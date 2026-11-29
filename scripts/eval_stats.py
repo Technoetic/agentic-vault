@@ -44,7 +44,14 @@ HOLM_BONFERRONI_SCHEMA = 'agentic-vault/holm-bonferroni/v1'
 HOLM_BONFERRONI_METHOD = 'Holm (1979) step-down sequentially rejective FWER adjustment'
 PPI_PP_SCHEMA = 'agentic-vault/ppi-pp-mean/v1'
 PPI_PP_METHOD = 'PPI++ power-tuned prediction-powered mean estimator and asymptotic normal CI (Angelopoulos, Duchi & Zrnic)'
+JEFFREYS_E_VALUE_SCHEMA = 'agentic-vault/jeffreys-e-value/v1'
+JEFFREYS_E_VALUE_METHOD = (
+    'Jeffreys Beta(1/2, 1/2) mixture e-value and Ville anytime-valid confidence sequence '
+    '(Grunwald et al. 2024; Ramdas et al. 2023; Howard et al. 2021)'
+)
+SEQUENTIAL_E_PROCESS_SCHEMA = 'agentic-vault/sequential-e-process/v1'
 HOLM_MAX_HYPOTHESES = 10000
+E_PROCESS_MAX_OBSERVATIONS = 100000
 
 
 def paired_differences(baseline, improved) -> list:
@@ -617,4 +624,168 @@ def ppi_pp_mean_ci(
         'ci_width_ratio': width_ratio,
         'small_sample_warning': n < 30,
         'caveat': 'asymptotic_normal_ci_descriptive_only',
+    }
+
+
+def _log_jeffreys_e_value(successes: int, trials: int, p0: float) -> float:
+    """Exact log Jeffreys Beta(1/2, 1/2) mixture e-value log(B(k+1/2, n-k+1/2) / (B(1/2, 1/2) * p0^k * (1-p0)^(n-k)))."""
+    if trials == 0:
+        return 0.0
+    if p0 <= 0.0:
+        return float('inf') if successes > 0 else (
+            math.lgamma(0.5) + math.lgamma(trials + 0.5) - math.lgamma(trials + 1.0)
+            - (2.0 * math.lgamma(0.5) - math.lgamma(1.0))
+        )
+    if p0 >= 1.0:
+        return float('inf') if successes < trials else (
+            math.lgamma(trials + 0.5) + math.lgamma(0.5) - math.lgamma(trials + 1.0)
+            - (2.0 * math.lgamma(0.5) - math.lgamma(1.0))
+        )
+    log_beta_post = math.lgamma(successes + 0.5) + math.lgamma(trials - successes + 0.5) - math.lgamma(trials + 1.0)
+    log_beta_prior = 2.0 * math.lgamma(0.5) - math.lgamma(1.0)  # log(pi)
+    log_null = successes * math.log(p0) + (trials - successes) * math.log1p(-p0)
+    return log_beta_post - log_beta_prior - log_null
+
+
+def _jeffreys_confidence_sequence(successes: int, trials: int, alpha: float) -> tuple[float, float]:
+    """Invert the Jeffreys Beta(1/2, 1/2) e-value via bisection: {p in [0, 1] : log E_n(p) < log(1/alpha)}."""
+    if trials == 0:
+        return 0.0, 1.0
+    threshold = -math.log(alpha)
+    p_hat = successes / trials
+
+    # Lower endpoint: log E_n(p) is strictly decreasing on (0, p_hat]
+    if successes == 0 or _log_jeffreys_e_value(successes, trials, 0.0) < threshold:
+        lo = 0.0
+    else:
+        left, right = 0.0, p_hat
+        for _ in range(80):
+            mid = 0.5 * (left + right)
+            if _log_jeffreys_e_value(successes, trials, mid) >= threshold:
+                left = mid
+            else:
+                right = mid
+        lo = left
+
+    # Upper endpoint: log E_n(p) is strictly increasing on [p_hat, 1)
+    if successes == trials or _log_jeffreys_e_value(successes, trials, 1.0) < threshold:
+        hi = 1.0
+    else:
+        left, right = p_hat, 1.0
+        for _ in range(80):
+            mid = 0.5 * (left + right)
+            if _log_jeffreys_e_value(successes, trials, mid) >= threshold:
+                right = mid
+            else:
+                left = mid
+        hi = right
+
+    return lo, hi
+
+
+def jeffreys_beta_e_value(
+    successes: int,
+    trials: int,
+    *,
+    null_rate: float = 0.5,
+    alpha: float = 0.05,
+) -> dict:
+    """Anytime-valid Jeffreys Beta(1/2, 1/2) mixture e-value and confidence sequence (stdlib only).
+
+    Implements the Beta(1/2, 1/2) mixture martingale for i.i.d. Bernoulli(p)
+    observations under optional stopping (Grunwald, de Heide & Koolen 2024,
+    doi:10.1093/jrsssb/qkae011; Ramdas et al. 2023, doi:10.1214/23-sts894;
+    Howard et al. 2021, doi:10.1214/20-aos1991). Uses ``math.lgamma`` so
+    intermediate values stay finite even for large trial counts. Descriptive
+    uncertainty summary; never turns into a gate.
+    """
+    if type(successes) is not int or type(trials) is not int:
+        raise ValueError('successes and trials must be integers')
+    if trials < 0 or successes < 0 or successes > trials:
+        raise ValueError('require 0 <= successes <= trials')
+    if type(null_rate) not in (int, float) or not math.isfinite(null_rate) or not 0.0 < null_rate < 1.0:
+        raise ValueError('null_rate must be a finite real number strictly between 0 and 1')
+    if type(alpha) not in (int, float) or not math.isfinite(alpha) or not 0.0 < alpha < 1.0:
+        raise ValueError('alpha must be a finite real number strictly between 0 and 1')
+
+    p0 = float(null_rate)
+    alpha_f = float(alpha)
+    log_e = _log_jeffreys_e_value(successes, trials, p0)
+    e_val = math.exp(log_e) if log_e < 700.0 else float('inf')
+    anytime_p = 1.0 if log_e <= 0.0 else math.exp(-log_e)
+    threshold = 1.0 / alpha_f
+    cs_low, cs_high = _jeffreys_confidence_sequence(successes, trials, alpha_f)
+    return {
+        'schema': JEFFREYS_E_VALUE_SCHEMA,
+        'method': JEFFREYS_E_VALUE_METHOD,
+        'successes': successes,
+        'trials': trials,
+        'observed_rate': (successes / trials) if trials > 0 else None,
+        'null_rate': p0,
+        'alpha': alpha_f,
+        'log_e_value': log_e,
+        'e_value': e_val,
+        'anytime_p_value': min(1.0, anytime_p),
+        'threshold': threshold,
+        'rejected_at_alpha': log_e >= -math.log(alpha_f),
+        'cs_low': cs_low,
+        'cs_high': cs_high,
+        'caveat': 'anytime_valid_bernoulli_mixture_descriptive_only',
+    }
+
+
+def sequential_e_process(
+    observations,
+    *,
+    null_rate: float = 0.5,
+    alpha: float = 0.05,
+) -> dict:
+    """Running Jeffreys Beta(1/2, 1/2) e-process over a sequence of binary (0/1 or bool) outcomes."""
+    if not isinstance(observations, (list, tuple)) or len(observations) > E_PROCESS_MAX_OBSERVATIONS:
+        raise ValueError(f'observations must be a list or tuple of at most {E_PROCESS_MAX_OBSERVATIONS} outcomes')
+    if type(null_rate) not in (int, float) or not math.isfinite(null_rate) or not 0.0 < null_rate < 1.0:
+        raise ValueError('null_rate must be a finite real number strictly between 0 and 1')
+    if type(alpha) not in (int, float) or not math.isfinite(alpha) or not 0.0 < alpha < 1.0:
+        raise ValueError('alpha must be a finite real number strictly between 0 and 1')
+
+    p0 = float(null_rate)
+    alpha_f = float(alpha)
+    log_threshold = -math.log(alpha_f)
+    successes = 0
+    max_log_e = 0.0
+    stopping_time = None
+    running_log_e: list[float] = []
+
+    for step, obs in enumerate(observations, start=1):
+        if type(obs) is bool:
+            val = 1 if obs else 0
+        elif type(obs) is int and obs in (0, 1):
+            val = obs
+        else:
+            raise ValueError('observations must contain only 0, 1, or bool values')
+        successes += val
+        log_e = _log_jeffreys_e_value(successes, step, p0)
+        running_log_e.append(log_e)
+        if log_e > max_log_e:
+            max_log_e = log_e
+        if stopping_time is None and log_e >= log_threshold:
+            stopping_time = step
+
+    final = jeffreys_beta_e_value(successes, len(observations), null_rate=p0, alpha=alpha_f)
+    max_e = math.exp(max_log_e) if max_log_e < 700.0 else float('inf')
+    return {
+        'schema': SEQUENTIAL_E_PROCESS_SCHEMA,
+        'method': JEFFREYS_E_VALUE_METHOD,
+        'trials': len(observations),
+        'successes': successes,
+        'null_rate': p0,
+        'alpha': alpha_f,
+        'max_log_e_value': max_log_e,
+        'max_e_value': max_e,
+        'anytime_p_value': min(1.0, math.exp(-max_log_e) if max_log_e > 0.0 else 1.0),
+        'ever_rejected_at_alpha': stopping_time is not None,
+        'stopping_time': stopping_time,
+        'final': final,
+        'running_log_e_values': running_log_e,
+        'caveat': 'anytime_valid_bernoulli_mixture_descriptive_only',
     }

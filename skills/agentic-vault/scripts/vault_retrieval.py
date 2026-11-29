@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import vault_recall as _legacy
+from vault_hidden_text import sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path
 from vault_worktrees import checked_note_path
 import vault_query_expansion as _query_expansion
@@ -412,7 +413,7 @@ def _same_policy_stamp(vault: Path, expected: tuple) -> bool:
         return False
 
 
-def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False) -> dict:
+def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False) -> dict:
     """Retrieve source-bound review context; explicit temporal bounds are half-open.
 
     as_of: ISO date (UTC midnight) or zoned ISO datetime. checked_at is an
@@ -444,8 +445,9 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         and expand_query is False and query_mapping is None and lexical_ngrams is None
         and type(temporal_filter) is str and temporal_filter == "exclude"
         and exclude_withdrawn is False and exclude_superseded is False
+        and type(raw_snippets) is bool
     ):
-        return _legacy._legacy_recall(vault, query, limit, max_tokens)
+        return _legacy._legacy_recall(vault, query, limit, max_tokens, raw_snippets=raw_snippets)
     diagnostics = _legacy._diagnostics()
     diagnostics.update({"mode": "advanced", "backend": backend if isinstance(backend, str) else "invalid", "temporal": [], "temporal_rejected": 0, "graph_ambiguous": 0, "graph_unresolved": 0, "graph_links_considered": 0, "external_rejected": 0, "external_bytes_read": 0, "external_provider_status": "not_requested", "abstention": "host_decision", "source_authority": "unverified", "ranking": "lexical/BM25; hybrid uses RRF k=60; graph decays 0.5 per hop"})
     if not isinstance(query, str) or not _legacy._terms(query[:_legacy.MAX_QUERY_CHARS]):
@@ -461,6 +463,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             raise ValueError("query mapping requires explicit expansion")
         if type(exclude_withdrawn) is not bool or type(exclude_superseded) is not bool:
             raise ValueError("lifecycle exclusion flags must be booleans")
+        if type(raw_snippets) is not bool:
+            raise ValueError("raw_snippets flag must be a boolean")
         if lexical_ngrams is not None and (type(lexical_ngrams) is not str or lexical_ngrams not in LEXICAL_NGRAM_MODES):
             raise ValueError("invalid lexical n-gram mode")
         # Exact str, as for lexical_ngrams: a subclass cannot pose as a mode.
@@ -494,6 +498,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         diagnostics.update({"exclude_withdrawn": True, "withdrawn_excluded": 0})
     if exclude_superseded:
         diagnostics.update({"exclude_superseded": True, "superseded_excluded": 0})
+    if raw_snippets:
+        diagnostics["raw_snippets"] = True
     try:
         resolve_note_path(vault, _legacy.CONFIG_RELPATH)
         safe_vault = vault.resolve(strict=True)
@@ -583,7 +589,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 continue
             if revocations.enabled:
                 text = revocations.filter_text(rel, raw.decode("utf-8")).removeprefix("\ufeff")
-            documents[rel] = {"path": rel, "disk_path": path, "text": text, "stamp": before, "sha256": hashlib.sha256(raw).hexdigest(), "metadata": _metadata(text)}
+            metadata = _metadata(text)
+            if not raw_snippets:
+                text = sanitize_markdown_body(text, preserve_lines=True)
+            documents[rel] = {"path": rel, "disk_path": path, "text": text, "stamp": before, "sha256": hashlib.sha256(raw).hexdigest(), "metadata": metadata}
         except OverflowError:
             _legacy._omit(diagnostics, "total_byte_limit")
         except (ValueError, OSError):

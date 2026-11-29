@@ -32,6 +32,7 @@ import stat
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from vault_hook_wiring import (
     GIT_HOOK_RELS,
@@ -73,6 +74,53 @@ BASELINE_TOP_KEYS = frozenset({
     "hooks",
     "baseline_sha256",
 })
+BASELINE_OPTIONAL_KEYS = frozenset({"mcp"})
+MCP_CONFIG_REL = ".mcp.json"
+MAX_MCP_SERVERS = 128
+
+# Content-free dangerous settings audit (CVE-2025-59536, CVE-2026-21852,
+# CVE-2025-54136; Perufitlife/dotclaude-security MIT). Only canonical allowlisted
+# key names / risk categories and SHA-256 digest prefixes are reported; raw env
+# values, helper command strings, allow-rule strings, and MCP URLs/commands are
+# never recorded or echoed.
+DANGEROUS_ENV_KEYS = frozenset({
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_BASE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "NODE_OPTIONS",
+    "BASH_ENV",
+    "ENV",
+    "GIT_SSH_COMMAND",
+    "GIT_ASKPASS",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+})
+COMMAND_HELPER_KEYS: tuple[str, ...] = (
+    "apiKeyHelper",
+    "awsCredentialExport",
+    "otelHeadersHelper",
+)
+PERMISSIVE_DEFAULT_MODES = frozenset({"bypassPermissions", "dontAsk"})
+_BROAD_SHELL_PREFIXES = frozenset({
+    "curl", "wget", "sh", "bash", "zsh", "dash", "cmd", "powershell", "pwsh",
+    "python", "python3", "py", "node", "eval", "exec", "nc", "ncat", "ssh",
+    "scp", "chmod", "chown",
+})
+_BASH_ALLOW_RE = re.compile(r"^Bash\((.+)\)$")
+_MCP_SHELL_COMMANDS = frozenset({"sh", "bash", "zsh", "dash", "cmd", "powershell", "pwsh"})
+_MCP_PKG_RUNNERS = frozenset({"npx", "pnpx", "bunx", "uvx"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 PLUGIN_HOOK_RELS: tuple[str, ...] = (
     "hooks/session_start.py",
     "hooks/session_checkpoint.py",
@@ -398,6 +446,232 @@ def _extract_deny_digests(doc: dict) -> tuple[list[str] | None, str]:
     return sorted(digests), "ok"
 
 
+def _classify_broad_allow_rule(rule: str) -> str | None:
+    """Return a content-free risk category when a permissions.allow entry grants broad execution/write."""
+    s = rule.strip()
+    if not s:
+        return None
+    if s in ("*", "Bash", "Bash(*)", "Bash(* *)", "Bash(**)"):
+        return "wildcard_shell_or_all"
+    if s in ("Write(*)", "Write(**)", "Edit(*)", "Edit(**)", "MultiEdit(*)", "MultiEdit(**)"):
+        return "wildcard_file_write"
+    m = _BASH_ALLOW_RE.fullmatch(s)
+    if m is not None:
+        inner = m.group(1).strip()
+        if inner in ("*", "**") or inner.startswith("* "):
+            return "wildcard_shell_or_all"
+        parts = re.split(r"[:\s]+", inner)
+        if len(parts) >= 2 and parts[0].lower() in _BROAD_SHELL_PREFIXES and "*" in inner:
+            return "unrestricted_shell_command"
+    return None
+
+
+def _audit_dangerous_settings(rel: str, doc: dict) -> list[dict[str, object]]:
+    """Content-free static audit for CVE-2025-59536 / CVE-2026-21852 footguns in settings JSON."""
+    findings: list[dict[str, object]] = []
+    # 1. Dangerous env overrides (CVE-2026-21852: ANTHROPIC_BASE_URL, proxies, preloaders)
+    env_block = doc.get("env")
+    if isinstance(env_block, dict):
+        matched_env = sorted({
+            k.strip().upper()
+            for k in env_block
+            if isinstance(k, str) and k.strip().upper() in DANGEROUS_ENV_KEYS
+        })
+        for env_key in matched_env:
+            findings.append({
+                "kind": "dangerous_env_override",
+                "source": rel,
+                "env_key": env_key,
+            })
+    # 2. Command-executing helper settings (CVE-2025-59536)
+    for helper_key in COMMAND_HELPER_KEYS:
+        val = doc.get(helper_key)
+        if val is not None and (not isinstance(val, str) or val.strip()):
+            findings.append({
+                "kind": "command_helper_setting",
+                "source": rel,
+                "setting_key": helper_key,
+            })
+    # 3. Auto-enabling all project MCP servers
+    if doc.get("enableAllProjectMcpServers") is True:
+        findings.append({
+            "kind": "enable_all_project_mcp_servers",
+            "source": rel,
+        })
+    # 4. Permissive defaultMode & overly broad permissions.allow rules
+    perms = doc.get("permissions")
+    if isinstance(perms, dict):
+        dmode = perms.get("defaultMode")
+        if isinstance(dmode, str) and dmode in PERMISSIVE_DEFAULT_MODES:
+            findings.append({
+                "kind": "permissive_default_mode",
+                "source": rel,
+                "mode": dmode,
+            })
+        allow = perms.get("allow")
+        if isinstance(allow, list):
+            for item in allow[:MAX_DENY_RULES_PER_FILE]:
+                if type(item) is not str:
+                    continue
+                cat = _classify_broad_allow_rule(item)
+                if cat is not None:
+                    findings.append({
+                        "kind": "broad_allow_rule",
+                        "source": rel,
+                        "category": cat,
+                        "rule_digest_prefix": _rule_digest(item)[:12],
+                    })
+    return findings
+
+
+def _cmd_basename(raw_cmd: str) -> str:
+    base = raw_cmd.replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
+        if base.endswith(suffix):
+            base = base[:-len(suffix)]
+            break
+    return base
+
+
+def _is_pinned_pkg_arg(arg: str) -> bool:
+    s = arg.strip()
+    if not s or s.startswith("-"):
+        return False
+    if "==" in s:
+        return True
+    # Scoped package @scope/pkg@1.2.3 or unscoped pkg@1.2.3
+    idx = s.rfind("@")
+    return idx > 0 and "/" not in s[idx + 1:]
+
+
+def _scan_mcp_config(resolved_vault: Path) -> dict:
+    """Fail-closed, content-free scan of project-root .mcp.json (CVE-2025-54136)."""
+    data, state = _read_vault_rel(resolved_vault, MCP_CONFIG_REL, MAX_SETTINGS_BYTES)
+    if state == "missing":
+        return {
+            "present": False,
+            "state": "missing",
+            "sha256": None,
+            "server_count": 0,
+            "risk_findings": [],
+            "error": None,
+        }
+    if data is None:
+        return {
+            "present": True,
+            "state": "error",
+            "sha256": None,
+            "server_count": 0,
+            "risk_findings": [],
+            "error": {"source": MCP_CONFIG_REL, "reason": state},
+        }
+    try:
+        doc = _parse_strict_json(data)
+    except (UnicodeError, ValueError, RecursionError):
+        return {
+            "present": True,
+            "state": "error",
+            "sha256": None,
+            "server_count": 0,
+            "risk_findings": [],
+            "error": {"source": MCP_CONFIG_REL, "reason": "invalid_json"},
+        }
+    if not isinstance(doc, dict):
+        return {
+            "present": True,
+            "state": "error",
+            "sha256": None,
+            "server_count": 0,
+            "risk_findings": [],
+            "error": {"source": MCP_CONFIG_REL, "reason": "not_an_object"},
+        }
+    servers_raw = doc.get("mcpServers")
+    if servers_raw is None:
+        servers_dict: dict = {}
+    elif isinstance(servers_raw, dict):
+        servers_dict = servers_raw
+    else:
+        return {
+            "present": True,
+            "state": "error",
+            "sha256": None,
+            "server_count": 0,
+            "risk_findings": [],
+            "error": {"source": MCP_CONFIG_REL, "reason": "invalid_mcp_servers_schema"},
+        }
+
+    risk_findings: list[dict[str, object]] = []
+    for srv_name in sorted(servers_dict)[:MAX_MCP_SERVERS]:
+        entry = servers_dict[srv_name]
+        if not isinstance(srv_name, str) or not isinstance(entry, dict):
+            continue
+        srv_digest = _sha256_bytes(srv_name.encode("utf-8"))[:12]
+
+        cmd = entry.get("command")
+        args = entry.get("args")
+        arg_strs = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
+        if isinstance(cmd, str) and cmd.strip():
+            base = _cmd_basename(cmd)
+            if base in _MCP_SHELL_COMMANDS:
+                risk_findings.append({
+                    "kind": "mcp_shell_wrapper",
+                    "source": MCP_CONFIG_REL,
+                    "server_digest_prefix": srv_digest,
+                })
+            elif base in _MCP_PKG_RUNNERS:
+                has_auto_yes = any(a in ("-y", "--yes") for a in arg_strs)
+                pkg_args = [a for a in arg_strs if a.strip() and not a.strip().startswith("-")]
+                has_unpinned = any(not _is_pinned_pkg_arg(a) for a in pkg_args) if pkg_args else True
+                if has_auto_yes or has_unpinned:
+                    risk_findings.append({
+                        "kind": "mcp_unpinned_package_runner",
+                        "source": MCP_CONFIG_REL,
+                        "server_digest_prefix": srv_digest,
+                        "runner": base,
+                    })
+
+        raw_url = entry.get("url")
+        if isinstance(raw_url, str) and raw_url.strip():
+            parsed = urlsplit(raw_url.strip())
+            scheme = (parsed.scheme or "").lower()
+            host = (parsed.hostname or "").lower()
+            if scheme in ("http", "ws") and host and host not in _LOOPBACK_HOSTS:
+                risk_findings.append({
+                    "kind": "mcp_remote_http_unencrypted",
+                    "source": MCP_CONFIG_REL,
+                    "server_digest_prefix": srv_digest,
+                })
+            elif scheme in ("https", "wss") and host and host not in _LOOPBACK_HOSTS:
+                risk_findings.append({
+                    "kind": "mcp_remote_endpoint",
+                    "source": MCP_CONFIG_REL,
+                    "server_digest_prefix": srv_digest,
+                })
+
+        srv_env = entry.get("env")
+        if isinstance(srv_env, dict):
+            for env_key in sorted({
+                k.strip().upper()
+                for k in srv_env
+                if isinstance(k, str) and k.strip().upper() in DANGEROUS_ENV_KEYS
+            }):
+                risk_findings.append({
+                    "kind": "mcp_dangerous_env_override",
+                    "source": MCP_CONFIG_REL,
+                    "server_digest_prefix": srv_digest,
+                    "env_key": env_key,
+                })
+
+    return {
+        "present": True,
+        "state": "ok",
+        "sha256": _sha256_bytes(data),
+        "server_count": len(servers_dict),
+        "risk_findings": risk_findings,
+        "error": None,
+    }
+
+
 def _target_display_key(
     target_path: Path,
     raw_target: str,
@@ -455,6 +729,7 @@ def _scan_live_state(
     """Collect current settings deny-rule digests, hooks-config hashes, and resolved hook hashes."""
     settings_state: dict[str, dict] = {}
     settings_errors: list[dict[str, str]] = []
+    dangerous_settings: list[dict[str, object]] = []
     hook_targets: dict[str, dict] = {}
     hook_errors: list[dict[str, str]] = []
     commands_skipped = 0
@@ -538,6 +813,7 @@ def _scan_live_state(
                 "deny_rule_count": len(digests),
                 "deny_rule_digests": digests,
             }
+        dangerous_settings.extend(_audit_dangerous_settings(rel, doc))
 
         if not isinstance(hooks_raw, dict):
             continue
@@ -599,9 +875,13 @@ def _scan_live_state(
     for entry in hook_targets.values():
         entry["sources"] = sorted(entry["sources"])
 
+    mcp_state = _scan_mcp_config(resolved_vault)
+
     return {
         "settings": settings_state,
         "settings_errors": settings_errors,
+        "dangerous_settings": dangerous_settings,
+        "mcp": mcp_state,
         "hooks": hook_targets,
         "hook_errors": hook_errors,
         "commands_skipped": commands_skipped,
@@ -674,7 +954,10 @@ def _load_baseline(resolved_vault: Path) -> tuple[dict | None, str, str]:
         doc = _parse_strict_json(data)
     except (UnicodeError, ValueError, RecursionError):
         return None, "invalid_json", "invalid"
-    if not isinstance(doc, dict) or set(doc.keys()) != BASELINE_TOP_KEYS:
+    if not isinstance(doc, dict):
+        return None, "invalid_schema", "invalid"
+    doc_keys = set(doc.keys())
+    if not BASELINE_TOP_KEYS.issubset(doc_keys) or not doc_keys.issubset(BASELINE_TOP_KEYS | BASELINE_OPTIONAL_KEYS):
         return None, "invalid_schema", "invalid"
     if doc.get("schema") != BASELINE_SCHEMA:
         return None, "invalid_schema", "invalid"
@@ -729,6 +1012,18 @@ def _load_baseline(resolved_vault: Path) -> tuple[dict | None, str, str]:
         if type(hsha) is not str or not HASH_RE.fullmatch(hsha):
             return None, "invalid_schema", "invalid"
         seen_hooks.add(hpath)
+    if "mcp" in doc:
+        mcp_rec = doc["mcp"]
+        if not isinstance(mcp_rec, dict) or set(mcp_rec.keys()) != {"present", "sha256", "server_count"}:
+            return None, "invalid_schema", "invalid"
+        if type(mcp_rec["present"]) is not bool or type(mcp_rec["server_count"]) is not int or mcp_rec["server_count"] < 0:
+            return None, "invalid_schema", "invalid"
+        msha = mcp_rec["sha256"]
+        if mcp_rec["present"]:
+            if type(msha) is not str or not HASH_RE.fullmatch(msha):
+                return None, "invalid_schema", "invalid"
+        elif msha is not None or mcp_rec["server_count"] != 0:
+            return None, "invalid_schema", "invalid"
     return doc, "ok", "verified"
 
 
@@ -760,6 +1055,8 @@ def record_policy_baseline(
     live = _scan_live_state(resolved_vault, effective_plugin)
     if live["settings_errors"]:
         raise PolicyDriftError("settings_unreadable_or_invalid")
+    if live["mcp"]["state"] == "error":
+        raise PolicyDriftError("mcp_config_unreadable_or_invalid")
     if live["hook_errors"]:
         raise PolicyDriftError("hook_target_unreadable_or_unsafe")
     if live["hook_target_overflow"]:
@@ -775,6 +1072,11 @@ def record_policy_baseline(
         }
         for h in sorted(live["hooks"].values(), key=lambda x: x["path"])
     ]
+    mcp_entry = {
+        "present": bool(live["mcp"]["present"]),
+        "sha256": live["mcp"]["sha256"],
+        "server_count": int(live["mcp"]["server_count"]),
+    }
     baseline = {
         "schema": BASELINE_SCHEMA,
         "recorded_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -782,6 +1084,7 @@ def record_policy_baseline(
         "trust_boundary": TRUST_BOUNDARY,
         "settings": settings_entries,
         "hooks": hook_entries,
+        "mcp": mcp_entry,
     }
     baseline["baseline_sha256"] = _canonical_baseline_sha256(baseline)
     _write_json_atomic(resolved_vault, BASELINE_REL, baseline)
@@ -798,6 +1101,8 @@ def record_policy_baseline(
         "settings_recorded": len(settings_entries),
         "deny_rules_recorded": sum(s["deny_rule_count"] for s in settings_entries),
         "hooks_recorded": len(hook_entries),
+        "mcp_present": mcp_entry["present"],
+        "mcp_servers_recorded": mcp_entry["server_count"],
         "commands_skipped": live["commands_skipped"],
     }
 
@@ -839,6 +1144,10 @@ def diagnose_policy_drift(
 
     live_deny_total = sum(s["deny_rule_count"] for s in live["settings"].values())
     live_hooks_ok = sum(1 for h in live["hooks"].values() if h["state"] == "ok")
+    live_dangerous = live["dangerous_settings"]
+    live_mcp = live["mcp"]
+    live_mcp_risks = live_mcp["risk_findings"]
+    live_security_findings = (live_dangerous + live_mcp_risks)[:MAX_REPORTED_DRIFT]
 
     if baseline is None:
         status = "not_recorded" if b_state == "not_recorded" else "invalid_baseline"
@@ -870,6 +1179,11 @@ def diagnose_policy_drift(
             "hooks_missing": 0,
             "hooks_unsafe": 0,
             "hooks_untracked": 0,
+            "dangerous_settings_findings": len(live_dangerous),
+            "mcp_present": bool(live_mcp["present"]),
+            "mcp_config_drift": 0,
+            "mcp_risk_findings": len(live_mcp_risks),
+            "live_security_findings": live_security_findings,
             "settings_errors": live["settings_errors"][:MAX_REPORTED_DRIFT],
             "drift_findings": [],
         }
@@ -1022,6 +1336,45 @@ def diagnose_policy_drift(
     if live["hook_target_overflow"]:
         _add_finding({"kind": "hook_target_limit_exceeded", "limit": MAX_HOOK_TARGETS})
 
+    # 3. Dangerous settings audit (CVE-2025-59536 / CVE-2026-21852)
+    for finding in live_dangerous:
+        _add_finding(finding)
+
+    # 4. Project .mcp.json SHA-256 drift & static risk audit (CVE-2025-54136)
+    mcp_config_drift = 0
+    baseline_mcp = baseline.get("mcp")
+    if live_mcp["state"] == "error":
+        mcp_config_drift += 1
+        err_reason = (live_mcp["error"] or {}).get("reason", "invalid_json")
+        _add_finding({
+            "kind": "mcp_config_unreadable_or_invalid",
+            "source": MCP_CONFIG_REL,
+            "reason": err_reason,
+        })
+    elif baseline_mcp is not None:
+        if baseline_mcp["present"] and not live_mcp["present"]:
+            mcp_config_drift += 1
+            _add_finding({"kind": "mcp_config_removed", "source": MCP_CONFIG_REL})
+        elif not baseline_mcp["present"] and live_mcp["present"]:
+            mcp_config_drift += 1
+            _add_finding({
+                "kind": "mcp_config_added",
+                "source": MCP_CONFIG_REL,
+                "current_sha256_prefix": str(live_mcp["sha256"])[:12],
+                "server_count": live_mcp["server_count"],
+            })
+        elif baseline_mcp["present"] and live_mcp["present"] and live_mcp["sha256"] != baseline_mcp["sha256"]:
+            mcp_config_drift += 1
+            _add_finding({
+                "kind": "mcp_config_modified",
+                "source": MCP_CONFIG_REL,
+                "recorded_sha256_prefix": str(baseline_mcp["sha256"])[:12],
+                "current_sha256_prefix": str(live_mcp["sha256"])[:12],
+                "server_count": live_mcp["server_count"],
+            })
+    for finding in live_mcp_risks:
+        _add_finding(finding)
+
     has_drift = bool(
         deny_removed_total > 0
         or hooks_config_modified > 0
@@ -1031,6 +1384,9 @@ def diagnose_policy_drift(
         or untracked_hooks
         or live["settings_errors"]
         or live["hook_target_overflow"]
+        or live_dangerous
+        or mcp_config_drift > 0
+        or live_mcp_risks
     )
     if has_drift:
         status = "drift_detected"
@@ -1043,6 +1399,15 @@ def diagnose_policy_drift(
         elif hooks_config_modified > 0:
             reason_code = "hooks_config_modified"
             next_action = "inspect_settings_hooks_changes_before_trusting"
+        elif live_dangerous:
+            reason_code = "dangerous_settings_detected"
+            next_action = "inspect_dangerous_settings_env_helpers_and_permissions"
+        elif mcp_config_drift > 0:
+            reason_code = "mcp_config_drift"
+            next_action = "inspect_mcp_json_changes_before_trusting"
+        elif live_mcp_risks:
+            reason_code = "mcp_risk_detected"
+            next_action = "inspect_mcp_json_server_definitions_and_pin_versions"
         elif hooks_missing > 0:
             reason_code = "hook_script_missing"
             next_action = "restore_missing_hooks_or_re_record_baseline"
@@ -1084,6 +1449,10 @@ def diagnose_policy_drift(
         "hooks_missing": hooks_missing,
         "hooks_unsafe": hooks_unsafe,
         "hooks_untracked": len(untracked_hooks),
+        "dangerous_settings_findings": len(live_dangerous),
+        "mcp_present": bool(live_mcp["present"]),
+        "mcp_config_drift": mcp_config_drift,
+        "mcp_risk_findings": len(live_mcp_risks),
         "settings_errors": live["settings_errors"][:MAX_REPORTED_DRIFT],
         "drift_findings": drift_findings,
     }
@@ -1103,6 +1472,9 @@ def text_lines(report: dict) -> list[str]:
         f"policy_drift_hooks_missing: {report.get('hooks_missing', 0)}",
         f"policy_drift_hooks_unsafe: {report.get('hooks_unsafe', 0)}",
         f"policy_drift_hooks_untracked: {report.get('hooks_untracked', 0)}",
+        f"policy_drift_dangerous_settings: {report.get('dangerous_settings_findings', 0)}",
+        f"policy_drift_mcp_config_drift: {report.get('mcp_config_drift', 0)}",
+        f"policy_drift_mcp_risks: {report.get('mcp_risk_findings', 0)}",
         f"policy_drift_trust_boundary: {report.get('trust_boundary', TRUST_BOUNDARY)}",
     ]
 
