@@ -711,7 +711,8 @@ def jeffreys_beta_e_value(
     p0 = float(null_rate)
     alpha_f = float(alpha)
     log_e = _log_jeffreys_e_value(successes, trials, p0)
-    e_val = math.exp(log_e) if log_e < 700.0 else float('inf')
+    overflow = log_e >= 700.0
+    e_val = float('inf') if overflow else math.exp(log_e)
     anytime_p = 1.0 if log_e <= 0.0 else math.exp(-log_e)
     threshold = 1.0 / alpha_f
     cs_low, cs_high = _jeffreys_confidence_sequence(successes, trials, alpha_f)
@@ -725,6 +726,7 @@ def jeffreys_beta_e_value(
         'alpha': alpha_f,
         'log_e_value': log_e,
         'e_value': e_val,
+        'e_value_overflow': overflow,
         'anytime_p_value': min(1.0, anytime_p),
         'threshold': threshold,
         'rejected_at_alpha': log_e >= -math.log(alpha_f),
@@ -740,7 +742,16 @@ def sequential_e_process(
     null_rate: float = 0.5,
     alpha: float = 0.05,
 ) -> dict:
-    """Running Jeffreys Beta(1/2, 1/2) e-process over a sequence of binary (0/1 or bool) outcomes."""
+    """Running Jeffreys Beta(1/2, 1/2) e-process and running-intersection confidence sequence.
+
+    ``final['cs_low']`` / ``final['cs_high']`` give the pointwise Ville confidence set
+    ``C_n = {p : E_n(p) < 1/alpha}`` at the final sample size ``n``; ``intersection_cs_low``
+    and ``intersection_cs_high`` give the monotonically shrinking running-intersection
+    confidence sequence ``bigcap_{t=1}^n C_t`` (dual to ``ever_rejected_at_alpha``).
+    Note: ``max_e_value`` and ``final['e_value']`` may be ``float('inf')`` when
+    ``log_e >= 700.0`` (signaled by ``e_value_overflow: True``); strict JSON callers
+    (``allow_nan=False``) should serialize ``max_log_e_value`` / ``log_e_value`` instead.
+    """
     if not isinstance(observations, (list, tuple)) or len(observations) > E_PROCESS_MAX_OBSERVATIONS:
         raise ValueError(f'observations must be a list or tuple of at most {E_PROCESS_MAX_OBSERVATIONS} outcomes')
     if type(null_rate) not in (int, float) or not math.isfinite(null_rate) or not 0.0 < null_rate < 1.0:
@@ -755,6 +766,8 @@ def sequential_e_process(
     max_log_e = 0.0
     stopping_time = None
     running_log_e: list[float] = []
+    running_lo = 0.0
+    running_hi = 1.0
 
     for step, obs in enumerate(observations, start=1):
         if type(obs) is bool:
@@ -770,9 +783,27 @@ def sequential_e_process(
             max_log_e = log_e
         if stopping_time is None and log_e >= log_threshold:
             stopping_time = step
+        if running_lo <= running_hi:
+            p_hat = successes / step
+            need_lo = running_lo < p_hat and (
+                running_lo == 0.0
+                or _log_jeffreys_e_value(successes, step, running_lo) >= log_threshold
+            )
+            need_hi = running_hi > p_hat and (
+                running_hi == 1.0
+                or _log_jeffreys_e_value(successes, step, running_hi) >= log_threshold
+            )
+            if need_lo or need_hi:
+                step_lo, step_hi = _jeffreys_confidence_sequence(successes, step, alpha_f)
+                if step_lo > running_lo:
+                    running_lo = step_lo
+                if step_hi < running_hi:
+                    running_hi = step_hi
 
     final = jeffreys_beta_e_value(successes, len(observations), null_rate=p0, alpha=alpha_f)
-    max_e = math.exp(max_log_e) if max_log_e < 700.0 else float('inf')
+    max_overflow = max_log_e >= 700.0
+    max_e = float('inf') if max_overflow else math.exp(max_log_e)
+    cs_empty = running_lo > running_hi
     return {
         'schema': SEQUENTIAL_E_PROCESS_SCHEMA,
         'method': JEFFREYS_E_VALUE_METHOD,
@@ -782,9 +813,13 @@ def sequential_e_process(
         'alpha': alpha_f,
         'max_log_e_value': max_log_e,
         'max_e_value': max_e,
+        'e_value_overflow': max_overflow,
         'anytime_p_value': min(1.0, math.exp(-max_log_e) if max_log_e > 0.0 else 1.0),
         'ever_rejected_at_alpha': stopping_time is not None,
         'stopping_time': stopping_time,
+        'intersection_cs_low': None if cs_empty else running_lo,
+        'intersection_cs_high': None if cs_empty else running_hi,
+        'intersection_cs_empty': cs_empty,
         'final': final,
         'running_log_e_values': running_log_e,
         'caveat': 'anytime_valid_bernoulli_mixture_descriptive_only',

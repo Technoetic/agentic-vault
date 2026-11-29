@@ -54,7 +54,7 @@ _HTML_ATTR_RE = re.compile(
 _CSS_ZERO_OPACITY_RE = re.compile(r"(?:0+(?:\.0+)?|\.0+)%?(?:!important)?\Z")
 _CSS_ZERO_FONT_RE = re.compile(r"(?:0+(?:\.0+)?|\.0+)(?:[a-z]{1,6}|%)?(?:!important)?\Z")
 _HTML_ZERO_DIM_RE = re.compile(r"(?:0+(?:\.0+)?|\.0+)(?:[a-z]{1,6}|%)?\Z")
-_BLANK_LINE_RE = re.compile(r"\r?\n[ \t]*\r?\n")
+_BLANK_LINE_RE = re.compile(r"(?:\r\n|\n|\r)[ \t]*(?:\r\n|\n|\r)")
 _DELIM_RE = re.compile(r"[<`\\\%]")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
@@ -200,9 +200,19 @@ class _TagScanner:
 
         visited: list[tuple[int, str]] = [first_state]
         pos = first_q + 1
+        cur_gt = gt
+        cur_dq = self.next_dq
+        cur_sq = self.next_sq
         while pos < limit:
             if quote:
-                q_end = text.find(quote, pos, limit)
+                if quote == '"':
+                    if cur_dq != -1 and cur_dq < pos:
+                        cur_dq = text.find('"', pos, limit)
+                    q_end = cur_dq
+                else:
+                    if cur_sq != -1 and cur_sq < pos:
+                        cur_sq = text.find("'", pos, limit)
+                    q_end = cur_sq
                 if q_end == -1:
                     self.dead_states.update(visited)
                     self.dead_until = first_q
@@ -210,15 +220,20 @@ class _TagScanner:
                 pos = q_end + 1
                 quote = ""
             else:
-                gt2 = text.find(">", pos, limit)
-                if gt2 == -1:
-                    self.dead_states.update(visited)
-                    self.dead_until = first_q
-                    return -1
-                dq2 = text.find('"', pos, gt2)
-                sq2 = text.find("'", pos, gt2)
+                if cur_gt < pos:
+                    cur_gt = text.find(">", pos, limit)
+                    if cur_gt == -1:
+                        self.dead_states.update(visited)
+                        self.dead_until = first_q
+                        return -1
+                if cur_dq != -1 and cur_dq < pos:
+                    cur_dq = text.find('"', pos, limit)
+                if cur_sq != -1 and cur_sq < pos:
+                    cur_sq = text.find("'", pos, limit)
+                dq2 = cur_dq if (cur_dq != -1 and cur_dq < cur_gt) else -1
+                sq2 = cur_sq if (cur_sq != -1 and cur_sq < cur_gt) else -1
                 if dq2 == -1 and sq2 == -1:
-                    return gt2
+                    return cur_gt
                 if dq2 != -1 and (sq2 == -1 or dq2 < sq2):
                     q_state = (dq2, '"')
                     if q_state in self.dead_states:
@@ -327,14 +342,28 @@ def _is_hidden_open_tag(tag_name: str, attrs: str) -> bool:
 
 
 def _line_end(text: str, pos: int) -> tuple[int, int]:
-    """Return (eol_index, next_line_start) for the line containing pos."""
+    """Return (eol_index, next_line_start) for the line containing pos (LF, CRLF, or bare CR)."""
     n = len(text)
     nl = text.find("\n", pos)
+    cr = text.find("\r", pos)
+    if cr != -1 and (nl == -1 or cr < nl):
+        if cr + 1 < n and text[cr + 1] == "\n":
+            return cr, cr + 2
+        return cr, cr + 1
     if nl == -1:
         return n, n
-    if nl > pos and text[nl - 1] == "\r":
-        return nl - 1, nl + 1
     return nl, nl + 1
+
+
+def _count_line_breaks(text: str, start_idx: int, end_idx: int) -> int:
+    """Count logical line breaks (LF, CRLF, or bare CR) in text[start_idx:end_idx]."""
+    if end_idx <= start_idx:
+        return 0
+    return (
+        text.count("\n", start_idx, end_idx)
+        + text.count("\r", start_idx, end_idx)
+        - text.count("\r\n", start_idx, end_idx)
+    )
 
 
 def _consume_md_title(text: str, start: int) -> int:
@@ -600,6 +629,15 @@ def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
             if not (line_orig_nonempty and not rebuilt.strip()):
                 out.append(rebuilt + ending)
         else:
+            # Guard against bare CR in previous chunk fusing with a leading LF after stripping.
+            if (
+                preserve_lines
+                and not rebuilt
+                and ending.startswith("\n")
+                and out
+                and out[-1].endswith("\r")
+            ):
+                out[-1] = out[-1][:-1] + "\n"
             out.append(rebuilt + ending)
         line_buf.clear()
         line_had_strip = False
@@ -608,13 +646,13 @@ def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
     def _preserve_newlines(start_idx: int, end_idx: int) -> None:
         if not preserve_lines or end_idx <= start_idx:
             return
-        nl_count = text.count("\n", start_idx, end_idx)
+        nl_count = _count_line_breaks(text, start_idx, end_idx)
         if nl_count:
             _flush_line("\n" * nl_count)
 
     i = 0
     while i < n:
-        at_line_start = not line_buf and not line_had_strip and (i == 0 or text[i - 1] == "\n")
+        at_line_start = not line_buf and not line_had_strip and (i == 0 or text[i - 1] in ("\n", "\r"))
         if at_line_start:
             eol, next_line = _line_end(text, i)
             cur_eol = eol
@@ -641,8 +679,10 @@ def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
             if ref_end != -1:
                 changed = True
                 if preserve_lines:
-                    nl_count = text.count("\n", i, ref_end)
+                    nl_count = _count_line_breaks(text, i, ref_end)
                     if nl_count:
+                        if out and out[-1].endswith("\r"):
+                            out[-1] = out[-1][:-1] + "\n"
                         out.append("\n" * nl_count)
                 i = ref_end
                 continue
@@ -739,6 +779,7 @@ def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
                 trailing = text[end + 3:cur_eol]
                 if (
                     "\n" not in raw_comment
+                    and "\r" not in raw_comment
                     and _SAFE_ANCHOR_TOKEN_RE.fullmatch(inner_comment)
                     and not trailing.strip()
                 ):
@@ -806,7 +847,7 @@ def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
                     if tname == "svg" and not is_svg_self_closing:
                         svg_depth += 1
                     segment = text[i:tag_end + 1]
-                    if "\n" not in segment:
+                    if "\n" not in segment and "\r" not in segment:
                         line_buf.append(segment)
                         line_orig_nonempty = True
                     else:
@@ -820,6 +861,10 @@ def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
                                 line_buf.append(part[:-1])
                                 line_orig_nonempty = True
                                 _flush_line("\n")
+                            elif part.endswith("\r"):
+                                line_buf.append(part[:-1])
+                                line_orig_nonempty = True
+                                _flush_line("\r")
                             else:
                                 line_buf.append(part)
                                 line_orig_nonempty = True
@@ -855,36 +900,16 @@ def sanitize_hidden_text(text: str, *, preserve_lines: bool = False) -> str:
 
 
 def sanitize_markdown_body(text: str, *, preserve_lines: bool = True) -> str:
-    """Sanitize invisible smuggling across the whole note and hidden markup in the Markdown body.
+    """Sanitize invisible smuggling and hidden non-rendered markup across the whole note in O(N) time.
 
-    Leading YAML frontmatter stays structurally intact for metadata parsers while
-    invisible smuggling/bidi-override code points are stripped everywhere.
+    Applies line-preserving hidden-markup sanitization consistently across both YAML
+    frontmatter and Markdown body (matching ``hooks/session_start.py`` and
+    ``detect_hidden_text()``) while leaving benign YAML frontmatter and regular
+    Markdown prose byte-identical.
     """
     if not text:
         return text
     cleaned = _strip_invisible_smuggling(text)
-    if not cleaned.startswith(("---\n", "---\r\n")):
-        return _strip_hidden_markup(cleaned, preserve_lines=preserve_lines)
-    pos = cleaned.find("\n")
-    if pos == -1:
-        return cleaned
-    cur = pos + 1
-    n = len(cleaned)
-    while cur < n:
-        nl = cleaned.find("\n", cur)
-        end_line = n if nl == -1 else nl
-        line = cleaned[cur:end_line].rstrip("\r")
-        if line in ("---", "..."):
-            body_start = n if nl == -1 else nl + 1
-            head = cleaned[:body_start]
-            body = cleaned[body_start:]
-            sanitized_body = _strip_hidden_markup(body, preserve_lines=preserve_lines)
-            if sanitized_body is body:
-                return cleaned
-            return head + sanitized_body
-        if nl == -1:
-            break
-        cur = nl + 1
     return _strip_hidden_markup(cleaned, preserve_lines=preserve_lines)
 
 

@@ -740,6 +740,8 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
             return _empty_result(diagnostics)
     _sample_omitted(diagnostics, omitted)
     _record_scope(diagnostics, len(matches))
+    if raw_snippets:
+        diagnostics["raw_snippets"] = True
     return {"context": context, "matches": matches, "diagnostics": diagnostics}
 
 

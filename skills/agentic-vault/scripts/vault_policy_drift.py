@@ -446,6 +446,12 @@ def _extract_deny_digests(doc: dict) -> tuple[list[str] | None, str]:
     return sorted(digests), "ok"
 
 
+_FLOATING_PKG_TAGS = frozenset((
+    "", "latest", "next", "beta", "alpha", "canary", "rc", "dev", "main", "master", "nightly", "stable", "edge",
+))
+_MCP_PKG_VALUE_FLAGS = frozenset(("-p", "--package", "--from"))
+
+
 def _classify_broad_allow_rule(rule: str) -> str | None:
     """Return a content-free risk category when a permissions.allow entry grants broad execution/write."""
     s = rule.strip()
@@ -453,16 +459,21 @@ def _classify_broad_allow_rule(rule: str) -> str | None:
         return None
     if s in ("*", "Bash", "Bash(*)", "Bash(* *)", "Bash(**)"):
         return "wildcard_shell_or_all"
-    if s in ("Write(*)", "Write(**)", "Edit(*)", "Edit(**)", "MultiEdit(*)", "MultiEdit(**)"):
+    if s in (
+        "Write", "Write(*)", "Write(**)",
+        "Edit", "Edit(*)", "Edit(**)",
+        "MultiEdit", "MultiEdit(*)", "MultiEdit(**)",
+    ):
         return "wildcard_file_write"
     m = _BASH_ALLOW_RE.fullmatch(s)
     if m is not None:
         inner = m.group(1).strip()
         if inner in ("*", "**") or inner.startswith("* "):
             return "wildcard_shell_or_all"
-        parts = re.split(r"[:\s]+", inner)
-        if len(parts) >= 2 and parts[0].lower() in _BROAD_SHELL_PREFIXES and "*" in inner:
-            return "unrestricted_shell_command"
+        if "*" in inner:
+            head_m = re.match(r"^([A-Za-z0-9._-]+)(?:[:\s*]|\Z)", inner)
+            if head_m is not None and head_m.group(1).lower() in _BROAD_SHELL_PREFIXES:
+                return "unrestricted_shell_command"
     return None
 
 
@@ -538,10 +549,55 @@ def _is_pinned_pkg_arg(arg: str) -> bool:
     if not s or s.startswith("-"):
         return False
     if "==" in s:
-        return True
-    # Scoped package @scope/pkg@1.2.3 or unscoped pkg@1.2.3
+        _, ver = s.rsplit("==", 1)
+        ver = ver.strip()
+        return bool(ver) and ver.lower() not in _FLOATING_PKG_TAGS and any(ch.isdigit() for ch in ver)
+    # Scoped package @scope/pkg@1.2.3 or unscoped pkg@1.2.3 (reject floating tags and empty suffixes)
     idx = s.rfind("@")
-    return idx > 0 and "/" not in s[idx + 1:]
+    if idx <= 0:
+        return False
+    ver = s[idx + 1:].strip()
+    if not ver or "/" in ver or ver.lower() in _FLOATING_PKG_TAGS:
+        return False
+    return any(ch.isdigit() for ch in ver)
+
+
+def _extract_mcp_pkg_specs(arg_strs: list[str]) -> list[str]:
+    """Extract only package specifier argument(s), ignoring trailing positional workspace paths."""
+    specs: list[str] = []
+    i = 0
+    n = len(arg_strs)
+    while i < n:
+        tok = arg_strs[i].strip()
+        if not tok:
+            i += 1
+            continue
+        if tok == "--":
+            if i + 1 < n and not specs:
+                specs.append(arg_strs[i + 1].strip())
+            break
+        if tok in _MCP_PKG_VALUE_FLAGS:
+            if i + 1 < n:
+                specs.append(arg_strs[i + 1].strip())
+            i += 2
+            continue
+        matched_eq = False
+        for flag in ("--package=", "--from="):
+            if tok.startswith(flag):
+                specs.append(tok[len(flag):].strip())
+                matched_eq = True
+                break
+        if matched_eq:
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        # First non-flag positional argument is the executed package (trailing args are its arguments).
+        if not specs:
+            specs.append(tok)
+        break
+    return specs
 
 
 def _scan_mcp_config(resolved_vault: Path) -> dict:
@@ -601,6 +657,12 @@ def _scan_mcp_config(resolved_vault: Path) -> dict:
         }
 
     risk_findings: list[dict[str, object]] = []
+    if len(servers_dict) > MAX_MCP_SERVERS:
+        risk_findings.append({
+            "kind": "mcp_server_limit_exceeded",
+            "source": MCP_CONFIG_REL,
+            "limit": MAX_MCP_SERVERS,
+        })
     for srv_name in sorted(servers_dict)[:MAX_MCP_SERVERS]:
         entry = servers_dict[srv_name]
         if not isinstance(srv_name, str) or not isinstance(entry, dict):
@@ -620,8 +682,8 @@ def _scan_mcp_config(resolved_vault: Path) -> dict:
                 })
             elif base in _MCP_PKG_RUNNERS:
                 has_auto_yes = any(a in ("-y", "--yes") for a in arg_strs)
-                pkg_args = [a for a in arg_strs if a.strip() and not a.strip().startswith("-")]
-                has_unpinned = any(not _is_pinned_pkg_arg(a) for a in pkg_args) if pkg_args else True
+                pkg_specs = _extract_mcp_pkg_specs(arg_strs)
+                has_unpinned = any(not _is_pinned_pkg_arg(a) for a in pkg_specs) if pkg_specs else True
                 if has_auto_yes or has_unpinned:
                     risk_findings.append({
                         "kind": "mcp_unpinned_package_runner",
@@ -632,9 +694,18 @@ def _scan_mcp_config(resolved_vault: Path) -> dict:
 
         raw_url = entry.get("url")
         if isinstance(raw_url, str) and raw_url.strip():
-            parsed = urlsplit(raw_url.strip())
-            scheme = (parsed.scheme or "").lower()
-            host = (parsed.hostname or "").lower()
+            try:
+                parsed = urlsplit(raw_url.strip())
+                scheme = (parsed.scheme or "").lower()
+                host = (parsed.hostname or "").lower()
+            except ValueError:
+                risk_findings.append({
+                    "kind": "mcp_invalid_url",
+                    "source": MCP_CONFIG_REL,
+                    "server_digest_prefix": srv_digest,
+                })
+                scheme = ""
+                host = ""
             if scheme in ("http", "ws") and host and host not in _LOOPBACK_HOSTS:
                 risk_findings.append({
                     "kind": "mcp_remote_http_unencrypted",

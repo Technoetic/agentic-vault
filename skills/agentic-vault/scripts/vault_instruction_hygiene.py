@@ -28,7 +28,7 @@ from pathlib import Path
 
 from vault_healthcheck import HealthcheckError, validate_config
 from vault_hidden_text import detect_hidden_text
-from vault_paths import relative_parts, resolve_note_path, zone_matches
+from vault_paths import relative_parts, zone_matches
 from vault_worktrees import WorktreeScope
 
 try:
@@ -38,13 +38,40 @@ except ImportError:  # pragma: no cover - standalone fallback
         return Path(path)
 
 _WIN_DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:\\")
+_WIN_DEVICE_PREFIXES = ("\\\\.\\", "//./", "\\\\?\\unc\\", "//?/unc/")
+
+
+def _is_unsafe_raw_path(raw: str) -> bool:
+    """Reject NUL bytes, Windows UNC network shares, and device paths before any OS I/O."""
+    if not raw or "\x00" in raw:
+        return True
+    low = raw.lower()
+    if any(low.startswith(pref) for pref in _WIN_DEVICE_PREFIXES):
+        return True
+    if raw.startswith(("\\\\?\\", "//?/")):
+        rest = raw[4:]
+        if not rest or rest.lower().startswith("unc\\") or rest.lower().startswith("unc/"):
+            return True
+        if os.name == "nt" and not re.match(r"^[A-Za-z]:[\\/]", rest):
+            return True
+        return False
+    if raw.startswith(("\\\\", "//", "/\\", "\\/")):
+        return True
+    return False
 
 
 def _fs_str(path: Path | str) -> str:
-    raw = str(_plain_path(Path(path)))
+    raw_in = str(path)
+    if _is_unsafe_raw_path(raw_in):
+        raise ValueError("unsafe_raw_path")
+    raw = str(_plain_path(Path(raw_in)))
+    if _is_unsafe_raw_path(raw):
+        raise ValueError("unsafe_raw_path")
     if os.name != "nt":
         return raw
     ab = os.path.normpath(raw) if _WIN_DRIVE_ABS_RE.match(raw) else os.path.normpath(os.path.abspath(raw))
+    if _is_unsafe_raw_path(ab):
+        raise ValueError("unsafe_raw_path")
     if len(ab) >= 240 and _WIN_DRIVE_ABS_RE.match(ab):
         return "\\\\?\\" + ab
     return ab
@@ -68,7 +95,9 @@ _SECRET_SEGMENTS = frozenset((".git", ".ssh", ".aws", ".azure", ".gnupg", "secre
 _SECRET_SUFFIXES = frozenset((".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx"))
 _SECRET_BASENAMES = frozenset((".npmrc", ".pypirc", ".netrc", ".dockercfg", ".git-credentials"))
 
-_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+# CommonMark §4.5 fenced code block open/close (backtick info strings may not contain backticks).
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+_FENCE_CLOSE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$")
 # Backticked explicit relative paths with a slash and known file extension (excludes URLs/placeholders/globs)
 _BACKTICK_PATH_RE = re.compile(
     r"`([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+\.(?:md|py|ps1|sh|js|cjs|mjs|ts|json|yml|yaml|toml|txt))`"
@@ -126,6 +155,34 @@ def _is_secret_parts(parts: tuple[str, ...]) -> bool:
     )
 
 
+def _walk_components(resolved_vault: Path, parts: tuple[str, ...]) -> tuple[Path | None, str]:
+    """Walk vault-relative path components via _fs_str + lstat, fail-closed on links/reparse."""
+    cur = resolved_vault
+    last_idx = len(parts) - 1
+    for idx, part in enumerate(parts):
+        cur = cur / part
+        try:
+            st = os.lstat(_fs_str(cur))
+        except FileNotFoundError:
+            return None, "missing"
+        except (OSError, ValueError):
+            return None, "unreadable"
+        if stat.S_ISLNK(st.st_mode) or _is_reparse(st):
+            return None, "unsafe_path"
+        if idx < last_idx:
+            if not stat.S_ISDIR(st.st_mode):
+                return None, "missing"
+        else:
+            if stat.S_ISDIR(st.st_mode):
+                return cur, "dir"
+            if stat.S_ISREG(st.st_mode):
+                if st.st_nlink != 1:
+                    return None, "unsafe_path"
+                return cur, "regular"
+            return None, "unsafe_path"
+    return resolved_vault, "dir"
+
+
 def _read_regular_utf8(path: Path, limit: int) -> tuple[str | None, str]:
     try:
         fs_target = _fs_str(path)
@@ -138,13 +195,19 @@ def _read_regular_utf8(path: Path, limit: int) -> tuple[str | None, str]:
         return None, "unsafe_file"
     if lst.st_size > limit:
         return None, "too_large"
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         fd = os.open(fs_target, flags)
     except FileNotFoundError:
         return None, "missing"
     except (OSError, ValueError):
         return None, "unreadable"
+    fd_owned = True
     try:
         fst = os.fstat(fd)
         if (
@@ -153,15 +216,20 @@ def _read_regular_utf8(path: Path, limit: int) -> tuple[str | None, str]:
             or _is_reparse(fst)
             or (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino)
         ):
-            os.close(fd)
             return None, "unsafe_file"
         if fst.st_size > limit:
-            os.close(fd)
             return None, "too_large"
+        fd_owned = False
         with os.fdopen(fd, "rb") as handle:
             data = handle.read(limit + 1)
     except OSError:
         return None, "unreadable"
+    finally:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     if len(data) > limit:
         return None, "too_large"
     try:
@@ -174,17 +242,21 @@ def _extract_blind_rel_refs(text: str) -> list[tuple[int, str]]:
     """Extract explicit relative file references outside fenced code blocks."""
     refs: list[tuple[int, str]] = []
     seen: set[str] = set()
-    fence: str | None = None
+    fence_char: str | None = None
+    fence_len = 0
     for lineno, line in enumerate(text.splitlines(), start=1):
-        m_fence = _FENCE_OPEN_RE.match(line)
-        if m_fence:
-            marker = m_fence.group(1)
-            if fence is None:
-                fence = marker[0]
-            elif marker[0] == fence:
-                fence = None
-            continue
-        if fence is not None:
+        if fence_char is None:
+            m_open = _FENCE_OPEN_RE.fullmatch(line)
+            if m_open:
+                token = m_open.group(1) or m_open.group(2)
+                fence_char = token[0]
+                fence_len = len(token)
+                continue
+        else:
+            m_close = _FENCE_CLOSE_RE.fullmatch(line)
+            if m_close and m_close.group(1)[0] == fence_char and len(m_close.group(1)) >= fence_len:
+                fence_char = None
+                fence_len = 0
             continue
         for pat in (_BACKTICK_PATH_RE, _MD_REL_LINK_RE):
             for match in pat.finditer(line):
@@ -229,12 +301,25 @@ def diagnose_instruction_hygiene(
             "authority": AUTHORITY,
             "trust_boundary": TRUST_BOUNDARY,
         }
-    vault_path = _plain_path(Path(vault))
+    raw_vault = str(vault)
+    if _is_unsafe_raw_path(raw_vault):
+        return {
+            "schema": SCHEMA,
+            "status": "error",
+            "reason_code": "unsafe_vault",
+            "authority": AUTHORITY,
+            "trust_boundary": TRUST_BOUNDARY,
+        }
+    vault_path = _plain_path(Path(raw_vault))
     try:
-        lst = os.lstat(_fs_str(vault_path))
+        fs_vault = _fs_str(vault_path)
+        lst = os.lstat(fs_vault)
         if stat.S_ISLNK(lst.st_mode) or _is_reparse(lst) or not stat.S_ISDIR(lst.st_mode):
             raise ValueError("unsafe_vault")
-        resolved_vault = _plain_path(Path(os.path.realpath(_fs_str(vault_path))))
+        real_str = os.path.realpath(fs_vault)
+        if _is_unsafe_raw_path(real_str):
+            raise ValueError("unsafe_vault")
+        resolved_vault = _plain_path(Path(real_str))
     except (OSError, ValueError, RuntimeError):
         return {
             "schema": SCHEMA,
@@ -245,9 +330,9 @@ def diagnose_instruction_hygiene(
         }
 
     if config is None:
-        cfg_path = resolved_vault / "00-meta" / "vault-config.json"
-        if os.path.isfile(_fs_str(cfg_path)):
-            raw_cfg, st = _read_regular_utf8(cfg_path, MAX_FILE_BYTES)
+        cfg_path, cfg_state = _walk_components(resolved_vault, ("00-meta", "vault-config.json"))
+        if cfg_state == "regular" and cfg_path is not None:
+            raw_cfg, _ = _read_regular_utf8(cfg_path, MAX_FILE_BYTES)
             if raw_cfg is None:
                 return {
                     "schema": SCHEMA,
@@ -266,6 +351,14 @@ def diagnose_instruction_hygiene(
                     "authority": AUTHORITY,
                     "trust_boundary": TRUST_BOUNDARY,
                 }
+        elif cfg_state in ("unsafe_path", "unreadable", "dir"):
+            return {
+                "schema": SCHEMA,
+                "status": "error",
+                "reason_code": "invalid_config",
+                "authority": AUTHORITY,
+                "trust_boundary": TRUST_BOUNDARY,
+            }
         else:
             config = validate_config({"deny_zones": [], "exclude_dirs": [".git"]})
     else:
@@ -299,29 +392,33 @@ def diagnose_instruction_hygiene(
         else:
             truncated = True
 
-    def _safe_resolve(rel: str) -> Path | None:
+    def _resolve_entry(rel: str) -> tuple[Path | None, str]:
         try:
             parts = relative_parts(rel, "hygiene")
         except ValueError:
-            return None
+            return None, "unsafe_path"
         if _is_secret_parts(parts):
-            return None
+            return None, "denied"
         if any(zone_matches(parts, z) for z in (*deny_zones, *exclude_dirs)):
-            return None
+            return None, "denied"
         if worktrees.inside_registered(parts) or worktrees.denied(parts, (*deny_zones, *exclude_dirs)):
-            return None
-        try:
-            return resolve_note_path(resolved_vault, rel, deny_zones)
-        except (OSError, ValueError, RuntimeError):
-            return None
+            return None, "denied"
+        return _walk_components(resolved_vault, parts)
 
     def _inspect_instruction(rel: str, *, is_root: bool = False, is_skill: bool = False) -> None:
         nonlocal total_bytes, truncated
         if len(scanned_files) >= MAX_FILES:
             truncated = True
             return
-        target = _safe_resolve(rel)
-        if target is None:
+        target, entry_state = _resolve_entry(rel)
+        if entry_state in ("missing", "denied"):
+            return
+        if entry_state != "regular" or target is None:
+            _add_finding({
+                "kind": "instruction_unreadable_or_unsafe",
+                "path": rel,
+                "reason": entry_state if entry_state != "dir" else "unsafe_path",
+            })
             return
         remaining = min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - total_bytes)
         if remaining <= 0:
@@ -367,18 +464,14 @@ def diagnose_instruction_hygiene(
                     continue
                 if _is_secret_parts(parts) or any(zone_matches(parts, z) for z in (*deny_zones, *exclude_dirs)):
                     continue
-                ref_target = resolved_vault / ref
-                try:
-                    os.lstat(_fs_str(ref_target))
-                except FileNotFoundError:
+                _, ref_state = _walk_components(resolved_vault, parts)
+                if ref_state == "missing":
                     _add_finding({
                         "kind": "blind_path_reference",
                         "path": rel,
                         "line": lineno,
                         "referenced_path": ref,
                     })
-                except OSError:
-                    continue
 
         if is_skill:
             for lineno, ddipe_kind in _scan_skill_ddipe(text):
@@ -404,14 +497,14 @@ def diagnose_instruction_hygiene(
         if depth > MAX_DEPTH:
             truncated = True
             return
-        target_dir = _safe_resolve(base_rel)
-        if target_dir is None:
+        target_dir, dir_state = _resolve_entry(base_rel)
+        if dir_state in ("missing", "denied"):
+            return
+        if dir_state != "dir" or target_dir is None:
+            _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": base_rel, "reason": dir_state})
             return
         try:
             fs_dir = _fs_str(target_dir)
-            st = os.lstat(fs_dir)
-            if stat.S_ISLNK(st.st_mode) or _is_reparse(st) or not stat.S_ISDIR(st.st_mode):
-                return
             with os.scandir(fs_dir) as scan:
                 names = []
                 for entry in scan:
@@ -420,23 +513,20 @@ def diagnose_instruction_hygiene(
                         break
                     entries_seen += 1
                     names.append(entry.name)
-        except OSError:
+        except (OSError, ValueError):
+            _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": base_rel, "reason": "unreadable"})
             return
         for name in sorted(names):
             child_rel = f"{base_rel}/{name}"
-            child_path = _safe_resolve(child_rel)
-            if child_path is None:
+            _, child_state = _resolve_entry(child_rel)
+            if child_state in ("missing", "denied"):
                 continue
-            try:
-                cst = os.lstat(_fs_str(child_path))
-            except OSError:
+            if child_state == "unsafe_path" or child_state == "unreadable":
+                _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": child_rel, "reason": child_state})
                 continue
-            if stat.S_ISLNK(cst.st_mode) or _is_reparse(cst):
-                _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": child_rel, "reason": "unsafe_path"})
-                continue
-            if stat.S_ISDIR(cst.st_mode):
+            if child_state == "dir":
                 _walk_md(child_rel, is_skill_root=is_skill_root, depth=depth + 1)
-            elif stat.S_ISREG(cst.st_mode) and name.casefold().endswith(".md"):
+            elif child_state == "regular" and name.casefold().endswith(".md"):
                 if is_skill_root:
                     if name.casefold() == "skill.md":
                         _inspect_instruction(child_rel, is_skill=True)
@@ -478,39 +568,27 @@ def diagnose_instruction_hygiene(
 def text_lines(report: dict) -> list[str]:
     counts = report.get("finding_counts") or {}
     return [
-        f"instruction_hygiene: {report.get('status', 'unknown')} ({report.get('reason_code', 'unknown')})",
-        f"instruction_hygiene_root_files: {len(report.get('root_instructions') or [])}",
-        f"instruction_hygiene_files_scanned: {report.get('files_scanned', 0)}",
-        f"instruction_hygiene_skills_scanned: {report.get('skills_scanned', 0)}",
-        f"instruction_hygiene_findings: {report.get('findings_count', 0)}",
-        f"instruction_hygiene_hidden_markup: {counts.get('hidden_instruction_markup', 0)}",
-        f"instruction_hygiene_blind_refs: {counts.get('blind_path_reference', 0)}",
-        f"instruction_hygiene_skill_ddipe: {counts.get('skill_ddipe_risk', 0)}",
-        f"instruction_hygiene_trust_boundary: {report.get('trust_boundary', TRUST_BOUNDARY)}",
+        f"Instruction hygiene: {report.get('status')} ({report.get('reason_code')})",
+        f"  files_scanned={report.get('files_scanned', 0)} skills_scanned={report.get('skills_scanned', 0)} findings={report.get('findings_count', 0)}",
+        *(f"  {kind}: {n}" for kind, n in sorted(counts.items())),
     ]
 
 
 def main(argv: list[str] | None = None) -> int:
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8", errors="replace")
-        except (AttributeError, ValueError):
-            pass
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vault", required=True, type=Path)
-    parser.add_argument("--bloat-lines", type=int, default=DEFAULT_BLOAT_LINE_THRESHOLD)
-    parser.add_argument("--format", choices=("text", "json"), default="json")
+    parser = argparse.ArgumentParser(description="Read-only AGENTS.md/CLAUDE.md and SKILL.md hygiene audit")
+    parser.add_argument("--vault", required=True, help="Vault root directory")
+    parser.add_argument("--bloat-lines", type=int, default=DEFAULT_BLOAT_LINE_THRESHOLD, help="Root instruction line threshold (default 200)")
+    parser.add_argument("--json", action="store_true", help="Emit JSON report")
     args = parser.parse_args(argv)
-    report = diagnose_instruction_hygiene(args.vault, bloat_line_threshold=args.bloat_lines)
-    if args.format == "json":
-        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+    report = diagnose_instruction_hygiene(Path(args.vault), bloat_line_threshold=args.bloat_lines)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        print("\n".join(text_lines(report)))
-    if report["status"] == "clean":
-        return 0
-    if report["status"] == "findings":
-        return 1
-    return 2
+        for line in text_lines(report):
+            print(line)
+    if report.get("status") == "error":
+        return 2
+    return 1 if report.get("status") == "findings" else 0
 
 
 if __name__ == "__main__":
