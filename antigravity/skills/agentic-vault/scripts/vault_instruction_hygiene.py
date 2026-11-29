@@ -568,27 +568,39 @@ def diagnose_instruction_hygiene(
 def text_lines(report: dict) -> list[str]:
     counts = report.get("finding_counts") or {}
     return [
-        f"Instruction hygiene: {report.get('status')} ({report.get('reason_code')})",
-        f"  files_scanned={report.get('files_scanned', 0)} skills_scanned={report.get('skills_scanned', 0)} findings={report.get('findings_count', 0)}",
-        *(f"  {kind}: {n}" for kind, n in sorted(counts.items())),
+        f"instruction_hygiene: {report.get('status', 'unknown')} ({report.get('reason_code', 'unknown')})",
+        f"instruction_hygiene_root_files: {len(report.get('root_instructions') or [])}",
+        f"instruction_hygiene_files_scanned: {report.get('files_scanned', 0)}",
+        f"instruction_hygiene_skills_scanned: {report.get('skills_scanned', 0)}",
+        f"instruction_hygiene_findings: {report.get('findings_count', 0)}",
+        f"instruction_hygiene_hidden_markup: {counts.get('hidden_instruction_markup', 0)}",
+        f"instruction_hygiene_blind_refs: {counts.get('blind_path_reference', 0)}",
+        f"instruction_hygiene_skill_ddipe: {counts.get('skill_ddipe_risk', 0)}",
+        f"instruction_hygiene_trust_boundary: {report.get('trust_boundary', TRUST_BOUNDARY)}",
     ]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Read-only AGENTS.md/CLAUDE.md and SKILL.md hygiene audit")
-    parser.add_argument("--vault", required=True, help="Vault root directory")
-    parser.add_argument("--bloat-lines", type=int, default=DEFAULT_BLOAT_LINE_THRESHOLD, help="Root instruction line threshold (default 200)")
-    parser.add_argument("--json", action="store_true", help="Emit JSON report")
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vault", required=True, type=Path)
+    parser.add_argument("--bloat-lines", type=int, default=DEFAULT_BLOAT_LINE_THRESHOLD)
+    parser.add_argument("--format", choices=("text", "json"), default="json")
     args = parser.parse_args(argv)
-    report = diagnose_instruction_hygiene(Path(args.vault), bloat_line_threshold=args.bloat_lines)
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+    report = diagnose_instruction_hygiene(args.vault, bloat_line_threshold=args.bloat_lines)
+    if args.format == "json":
+        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     else:
-        for line in text_lines(report):
-            print(line)
-    if report.get("status") == "error":
-        return 2
-    return 1 if report.get("status") == "findings" else 0
+        print("\n".join(text_lines(report)))
+    if report["status"] == "clean":
+        return 0
+    if report["status"] == "findings":
+        return 1
+    return 2
 
 
 if __name__ == "__main__":

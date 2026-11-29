@@ -606,6 +606,35 @@ class V0610AuditHardeningTests(unittest.TestCase):
         self.assertTrue(extreme["e_value_overflow"])
         self.assertTrue(math.isfinite(extreme["log_e_value"]))
 
+    def test_r1_instruction_hygiene_cli_format_json_and_text_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = _make_vault(Path(tmp) / "v")
+            extended(vault / "AGENTS.md").write_text("# Clean\n", encoding="utf-8")
+            script = SCRIPTS_DIR / "vault_instruction_hygiene.py"
+            res_json = subprocess.run(
+                [sys.executable, str(script), "--vault", str(vault), "--format", "json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(res_json.returncode, 0, res_json.stderr)
+            parsed = json.loads(res_json.stdout)
+            self.assertEqual(parsed["status"], "clean")
+            self.assertEqual(parsed["schema"], vault_instruction_hygiene.SCHEMA)
+
+            res_text = subprocess.run(
+                [sys.executable, str(script), "--vault", str(vault), "--format", "text"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(res_text.returncode, 0, res_text.stderr)
+            self.assertIn("instruction_hygiene: clean (no_hygiene_findings)", res_text.stdout)
+            self.assertIn("instruction_hygiene_root_files: 1", res_text.stdout)
+            self.assertIn("instruction_hygiene_trust_boundary:", res_text.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
