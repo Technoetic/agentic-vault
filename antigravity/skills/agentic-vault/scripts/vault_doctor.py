@@ -670,6 +670,13 @@ POLICY_DRIFT_UNAVAILABLE = {
     "authority": "policy_drift_audit_only",
     "trust_boundary": "static_settings_and_hook_hashes_only_runtime_host_unverified",
 }
+INSTRUCTION_HYGIENE_UNAVAILABLE = {
+    "schema": "agentic-vault/instruction-hygiene/v1",
+    "status": "unavailable",
+    "reason_code": "probe_failed",
+    "authority": "instruction_hygiene_audit_only",
+    "trust_boundary": "static_instruction_and_skill_scan_only_runtime_host_unverified",
+}
 CLOUD_SYNC_UNAVAILABLE = {
     "schema_version": 1,
     "status": "unavailable",
@@ -784,6 +791,12 @@ def _format_text(report: dict) -> str:
             lines.extend(drift_lines(report["policy_drift"]))
         except Exception:  # fail-soft by contract: a fixed line, never exception text
             lines.append("policy_drift: unavailable (probe_failed)")
+    if "instruction_hygiene" in report:
+        try:
+            from vault_instruction_hygiene import text_lines as hygiene_lines
+            lines.extend(hygiene_lines(report["instruction_hygiene"]))
+        except Exception:  # fail-soft by contract: a fixed line, never exception text
+            lines.append("instruction_hygiene: unavailable (probe_failed)")
     if "cloud_sync" in report:
         try:
             from vault_cloud_sync import text_lines as sync_lines
@@ -876,8 +889,18 @@ def main(argv: list[str] | None = None) -> int:
         "--policy-drift", action="store_true",
         help=(
             "Also audit read-only drift against 00-meta/.vault-policy-baseline.json for "
-            "removed operator permissions.deny rules and modified/untracked hook script "
-            "SHA-256 digests. Content-free, fail-soft; never changes the exit code."
+            "removed operator permissions.deny rules, dangerous settings keys, .mcp.json "
+            "drift/risks, and modified/untracked hook script SHA-256 digests. "
+            "Content-free, fail-soft; never changes the exit code."
+        ),
+    )
+    parser.add_argument(
+        "--instruction-hygiene", action="store_true",
+        help=(
+            "Also audit AGENTS.md and CLAUDE.md coexistence, context bloat, broken "
+            "blind path references, hidden instruction markup, and workspace SKILL.md "
+            "DDIPE risk patterns. Read-only, content-free, fail-soft; never changes "
+            "the exit code."
         ),
     )
     parser.add_argument(
@@ -971,6 +994,13 @@ def main(argv: list[str] | None = None) -> int:
             report["policy_drift"] = diagnose_policy_drift(args.vault, plugin_root=REPO_ROOT)
         except Exception:  # fail-soft by contract: fixed words, never exception text
             report["policy_drift"] = dict(POLICY_DRIFT_UNAVAILABLE)
+    if args.instruction_hygiene:
+        # Loaded only on request; read-only dual-root & SKILL.md DDIPE hygiene, exit code stays the vault's.
+        try:
+            from vault_instruction_hygiene import diagnose_instruction_hygiene
+            report["instruction_hygiene"] = diagnose_instruction_hygiene(args.vault)
+        except Exception:  # fail-soft by contract: fixed words, never exception text
+            report["instruction_hygiene"] = dict(INSTRUCTION_HYGIENE_UNAVAILABLE)
     if args.cloud_sync:
         # Loaded only on request; lexical/env heuristic only, exit code stays the vault's.
         try:

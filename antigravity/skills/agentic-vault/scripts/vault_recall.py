@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Sequence
 
 from vault_healthcheck import HealthcheckError, estimate_tokens, validate_config
+from vault_hidden_text import sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path, zone_matches
 from vault_revocation import RevocationError, RevocationPolicy
 from vault_worktrees import WorktreeScope
@@ -614,7 +615,7 @@ def _render_context(matches: list[dict], max_tokens: int, diagnostics: dict) -> 
     return "\n\n".join(blocks)
 
 
-def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500) -> dict:
+def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, raw_snippets: bool = False) -> dict:
     """Return bounded lexical context, attributed source matches, and diagnostics."""
     diagnostics = _diagnostics()
     if not isinstance(query, str):
@@ -624,6 +625,7 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
     if (
         not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > MAX_RESULTS
         or not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 0
+        or type(raw_snippets) is not bool
     ):
         diagnostics["status"] = "invalid_options"
         diagnostics["search_complete"] = False
@@ -712,6 +714,8 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
                 _omit(diagnostics, "revoked_source_unavailable")
                 omitted.append(rel_path)
                 continue
+        if not raw_snippets:
+            text = sanitize_markdown_body(text, preserve_lines=True)
         match = _rank_document(rel_path, text, phrase, query_terms)
         if match is not None:
             if step_order and (proof := _order_evidence(text, step_order)):
@@ -736,6 +740,8 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
             return _empty_result(diagnostics)
     _sample_omitted(diagnostics, omitted)
     _record_scope(diagnostics, len(matches))
+    if raw_snippets:
+        diagnostics["raw_snippets"] = True
     return {"context": context, "matches": matches, "diagnostics": diagnostics}
 
 
@@ -744,6 +750,7 @@ def recall(
     as_of: str | None = None, expand_links: int = 0, backend: str = "lexical",
     external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None,
     lexical_ngrams=None, exclude_withdrawn: bool = False, exclude_superseded: bool = False,
+    raw_snippets: bool = False,
 ) -> dict:
     """Preserve legacy output by default; advanced options add source review data."""
     if (
@@ -751,14 +758,15 @@ def recall(
         and backend == "lexical" and external_candidates is None and excluded_sources == ()
         and expand_query is False and query_mapping is None and lexical_ngrams is None
         and exclude_withdrawn is False and exclude_superseded is False
+        and type(raw_snippets) is bool
     ):
-        return _legacy_recall(vault, query, limit, max_tokens)
+        return _legacy_recall(vault, query, limit, max_tokens, raw_snippets=raw_snippets)
     return _advanced_retrieval.retrieve(
         vault, query, limit, max_tokens, as_of=as_of, expand_links=expand_links,
         backend=backend, external_candidates=external_candidates,
         excluded_sources=excluded_sources, expand_query=expand_query, query_mapping=query_mapping,
         lexical_ngrams=lexical_ngrams, exclude_withdrawn=exclude_withdrawn,
-        exclude_superseded=exclude_superseded,
+        exclude_superseded=exclude_superseded, raw_snippets=raw_snippets,
     )
 
 
@@ -787,6 +795,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="opt-in exclusion of notes with frontmatter status: withdrawn")
     parser.add_argument("--exclude-superseded", action="store_true",
                         help="opt-in exclusion of notes with frontmatter status: superseded")
+    parser.add_argument("--raw-snippets", action="store_true",
+                        help="opt-out control: disable hidden-markup and invisible-Unicode sanitization in recalled snippets")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
@@ -802,6 +812,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         lexical_ngrams=args.lexical_ngrams,
         exclude_withdrawn=args.exclude_withdrawn,
         exclude_superseded=args.exclude_superseded,
+        raw_snippets=args.raw_snippets,
     )
     if args.format == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))

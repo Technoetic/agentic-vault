@@ -1,6 +1,6 @@
 # Operator deny-rule & hook hash drift audit (`vault_policy_drift.py`)
 
-`skills/agentic-vault/scripts/vault_policy_drift.py` is an opt-in, offline, standard-library helper added in `v0.60.0` (inspired by [arXiv:2611.32195](https://arxiv.org/abs/2611.32195) on silent removal of operator `deny` rules via permission replies and [arXiv:2611.01976](https://arxiv.org/abs/2611.01976) on post-trust mutations in external tool/hook updates).
+`skills/agentic-vault/scripts/vault_policy_drift.py` is an opt-in, offline, standard-library helper added in `v0.60.0` (inspired by [arXiv:2611.32195](https://arxiv.org/abs/2611.32195) on silent removal of operator `deny` rules via permission replies and [arXiv:2611.01976](https://arxiv.org/abs/2611.01976) on post-trust mutations in external tool/hook updates) and extended in `v0.61.0` for [CVE-2025-59536](https://nvd.nist.gov/vuln/detail/CVE-2025-59536), [CVE-2026-21852](https://nvd.nist.gov/vuln/detail/CVE-2026-21852), [CVE-2025-54136](https://nvd.nist.gov/vuln/detail/CVE-2025-54136), and [Perufitlife/dotclaude-security](https://github.com/Perufitlife/dotclaude-security) (MIT).
 
 ```sh
 # 1. Capture a sealed, content-free baseline (writes 00-meta/.vault-policy-baseline.json)
@@ -23,6 +23,11 @@ python skills/agentic-vault/scripts/vault_doctor.py --vault <vault> --policy-dri
    - Computes canonical content-free `hooks_config_sha256` of each `.claude/settings*.json` `hooks` block (detecting inline `python -c` / shell commands, matcher changes, event changes, or command flag tampering while still allowing monotonic `permissions.deny` additions).
    - Computes SHA-256 digests of scripts referenced by `.claude/settings*.json` hooks, managed vault git hooks (`00-meta/scripts/git-hooks/pre-commit`, `pre-push`, and `vault_healthcheck.py`), and bundled plugin hooks (`hooks/*.py`, `hooks/run_python_hook.sh` when `--plugin-root` is given).
    - Flags `hooks_config_modified`, `hooks_config_untracked`, `hook_script_modified`, `hook_script_missing`, `hook_unwired_from_settings`, `hook_script_unsafe` (symlink, junction, hardlink, UNC/device path, or oversized), `plugin_root_unset`, and `hook_script_untracked`.
+3. **Dangerous `.claude/settings*.json` keys & permission modes (`v0.61.0`, `CVE-2025-59536`, `CVE-2026-21852`)**:
+   - Flags allowlisted dangerous `env` overrides (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `HTTP(S)_PROXY`, `LD_PRELOAD`, `NODE_OPTIONS`, etc. — canonical key names only, never values), command-executing helper keys (`apiKeyHelper`, `awsCredentialExport`, `otelHeadersHelper`), `enableAllProjectMcpServers: true`, permissive `permissions.defaultMode` (`bypassPermissions`, `dontAsk`), and overly broad wildcard `permissions.allow` rules (`Bash(*)`, `Bash(curl *)`, `Write(*)`, etc. — category and SHA-256 digest prefix only).
+4. **Project `.mcp.json` SHA-256 drift & static risk audit (`v0.61.0`, `CVE-2025-54136`)**:
+   - Records `.mcp.json` presence, SHA-256 digest, and server count in the sealed baseline (keeping `v0.60.0` baselines without `"mcp"` backward-compatible) and detects `mcp_config_modified`, `mcp_config_added`, `mcp_config_removed`, and `mcp_config_unreadable_or_invalid`.
+   - Audits `mcpServers` entries content-free (using `server_digest_prefix` only, never echoing server names, URLs, commands, or env values) for `mcp_shell_wrapper`, `mcp_unpinned_package_runner`, `mcp_remote_http_unencrypted`, `mcp_remote_endpoint`, and `mcp_dangerous_env_override`.
 
 ## Schema & exit codes
 
