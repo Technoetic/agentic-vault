@@ -410,6 +410,22 @@ class V0610AuditHardeningTests(unittest.TestCase):
     def test_b1_tag_scanner_stays_linear_on_adversarial_quote_payloads(self) -> None:
         import time
 
+        # Deterministic O(N) memoization invariant (no wall-clock sensitivity):
+        # after the first two quote parities fail, every subsequent offset hits
+        # cached dead states without inserting new states or rescanning to EOF.
+        probe = '<a "' * 2000 + "'>"
+        scanner = vault_hidden_text._TagScanner(probe, len(probe))
+        self.assertEqual(scanner.find_tag_end(1), -1)
+        self.assertEqual(scanner.find_tag_end(5), -1)
+        cached_states = len(scanner.dead_states)
+        self.assertGreater(cached_states, 0)
+        for offset in range(9, len(probe) - 4, 4):
+            self.assertEqual(scanner.find_tag_end(offset), -1)
+        self.assertEqual(len(scanner.dead_states), cached_states)
+
+        # End-to-end adversarial payloads: linear O(N) finishes in <0.1s locally
+        # (~0.75s under heavy Windows CI contention), whereas quadratic O(N^2)
+        # exceeds 30s+.
         for payload in (
             "<a " + '""' * 80000 + ">",
             '<a "' * 40000 + "'>",
@@ -417,7 +433,7 @@ class V0610AuditHardeningTests(unittest.TestCase):
             t0 = time.perf_counter()
             out = vault_hidden_text.sanitize_markdown_body(payload, preserve_lines=True)
             elapsed = time.perf_counter() - t0
-            self.assertLess(elapsed, 0.5, f"Quadratic regression: {elapsed:.3f}s on {len(payload)} bytes")
+            self.assertLess(elapsed, 5.0, f"Quadratic regression: {elapsed:.3f}s on {len(payload)} bytes")
             self.assertEqual(len(out), len(payload))
 
     def test_m2_frontmatter_hidden_markup_stripped_and_bare_cr_line_numbers_preserved(self) -> None:
