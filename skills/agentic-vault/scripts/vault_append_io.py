@@ -30,19 +30,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import vault_paths  # noqa: E402
+
 
 SCHEMA = "agentic-vault/append-io/v1"
 MAX_LINE_BYTES = 1024 * 1024
 _DEFAULT_CHUNK_BYTES = 4096
 _REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
-_WINDOWS_RESERVED_NAMES = frozenset(
-    {
-        "con", "prn", "aux", "nul", "clock$", "conin$", "conout$",
-        *(f"com{i}" for i in (*range(1, 10), "¹", "²", "³")),
-        *(f"lpt{i}" for i in (*range(1, 10), "¹", "²", "³")),
-    }
-)
-_UNSAFE_WIN_SEGMENT_CHARS = '<>:"|?*'
 _DARWIN_SYSTEM_SYMLINKS = {
     "/var": "private/var",
     "/tmp": "private/tmp",
@@ -60,18 +57,18 @@ def _reject_unsafe_path_syntax(path_str: str) -> None:
         raise ValueError("invalid_path_syntax")
     if path_str.startswith(("\\\\", "//")):
         raise ValueError("unc_or_device_path_refused")
+    if ".." in Path(path_str).parts:
+        raise ValueError("parent_traversal_refused")
     if os.name == "nt":
         p = Path(path_str)
         parts = p.parts[1:] if p.anchor else p.parts
         for part in parts:
-            if part in (".", ".."):
+            if part == ".":
                 continue
-            if part.endswith((".", " ")) or any(
-                ord(ch) < 32 or ch in _UNSAFE_WIN_SEGMENT_CHARS for ch in part
-            ):
+            if vault_paths.unsafe_path_segment(part):
                 raise ValueError("windows_unsafe_path_segment")
             stem = part.split(".", 1)[0].rstrip(" ").casefold()
-            if stem in _WINDOWS_RESERVED_NAMES:
+            if stem in vault_paths.RESERVED_DEVICE_NAMES:
                 raise ValueError("windows_device_name_refused")
 
 

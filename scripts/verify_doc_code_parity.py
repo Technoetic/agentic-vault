@@ -527,7 +527,9 @@ def run_parity_gate(
     if audit_report_path is not None:
         try:
             parsed = _loads_strict_json(audit_report_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+        except OSError as exc:
+            audit_res = {"ok": False, "verdict": None, "errors": [f"invalid_audit_json:{type(exc).__name__}"]}
+        except ValueError as exc:
             audit_res = {"ok": False, "verdict": None, "errors": [f"invalid_audit_json:{exc}"]}
         else:
             audit_res = validate_audit_report(parsed)
