@@ -102,6 +102,8 @@ jobs:
         run: python scripts/evaluate_lesson_cue_effects.py
       - name: Compile Python sources
         run: python -m compileall -q hooks skills/agentic-vault/scripts scripts
+      - name: Bidirectional doc-vs-code CLI and SECURITY parity gate
+        run: python scripts/verify_doc_code_parity.py --repo . --json
       # Compare the committed tree with git's built-in empty tree so every
       # tracked file is checked. A bare `git diff --check` only compares the
       # working tree with the index, which is always clean after checkout.

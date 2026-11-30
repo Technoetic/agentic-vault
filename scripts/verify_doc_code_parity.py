@@ -1,0 +1,568 @@
+#!/usr/bin/env python3
+"""Mechanical bidirectional doc-vs-code parity gate and adversarial audit report validator.
+
+Adapted from the bidirectional documentation verification pattern in
+``shirudo-dev/shirudo`` (``.github/scripts/check-docs.sh`` and
+``.agents/skills/security-audit/``, BSD-2-Clause):
+
+1. ``check_cli_flag_parity`` inspects core CLI scripts via AST (including
+   constant ``for``-loop ``"--" + name`` / ``f"--{name}"`` bindings) and verifies:
+   - Code -> Doc: every public ``--flag`` on core CLI scripts appears in active
+     user-facing documentation.
+   - Doc -> Code: every ``--flag`` passed to a core script inside fenced code
+     blocks of active documentation actually exists in that script's parser.
+2. ``check_security_claims_parity`` verifies:
+   - Forward (``SECURITY.md`` -> repo): every backticked repository path or
+     script name cited in ``SECURITY.md`` resolves to a real tracked/present
+     file or directory.
+   - Reverse (security surfaces -> ``SECURITY.md`` + ``tests/``): core security
+     modules are documented in ``SECURITY.md`` and referenced by tests.
+3. ``validate_audit_report`` validates structured adversarial audit reports
+   (``agentic-vault/security-audit-report/v1``) fail-closed: five-element
+   finding contract, mandatory self-refutation, global sibling-path variant
+   hunting, bidirectional claim checks, and pairwise-disjoint three-state
+   coverage matrix (``read_clean`` / ``not_read`` / ``out_of_scope``).
+
+Python standard library only; zero network calls; zero code execution of
+inspected modules.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+
+SCHEMA = "agentic-vault/doc-code-parity/v1"
+AUDIT_REPORT_SCHEMA = "agentic-vault/security-audit-report/v1"
+
+CORE_CLI_SCRIPTS: tuple[str, ...] = (
+    "skills/agentic-vault/scripts/vault_healthcheck.py",
+    "skills/agentic-vault/scripts/vault_doctor.py",
+    "skills/agentic-vault/scripts/vault_recall.py",
+    "skills/agentic-vault/scripts/vault_policy_drift.py",
+    "skills/agentic-vault/scripts/vault_instruction_hygiene.py",
+    "skills/agentic-vault/scripts/vault_lifecycle.py",
+    "skills/agentic-vault/scripts/vault_install_state.py",
+    "skills/agentic-vault/scripts/vault_append_io.py",
+    "skills/agentic-vault/scripts/backup_vault.py",
+    "skills/agentic-vault/scripts/jev_ask.py",
+    "skills/agentic-vault/scripts/vault_judge.py",
+    "scripts/verify_release_claims.py",
+    "scripts/verify_doc_code_parity.py",
+)
+
+REQUIRED_SECURITY_SURFACES: tuple[tuple[str, str], ...] = (
+    ("hooks/session_start.py", "session_start.py"),
+    ("hooks/session_checkpoint.py", "session_checkpoint.py"),
+    ("hooks/antigravity_hook.py", "antigravity_hook.py"),
+    ("skills/agentic-vault/scripts/vault_policy_drift.py", "vault_policy_drift.py"),
+    ("skills/agentic-vault/scripts/vault_hidden_text.py", "vault_hidden_text.py"),
+    ("skills/agentic-vault/scripts/vault_instruction_hygiene.py", "vault_instruction_hygiene.py"),
+    ("skills/agentic-vault/scripts/vault_append_io.py", "vault_append_io.py"),
+    ("scripts/verify_release_claims.py", "verify_release_claims.py"),
+    ("scripts/verify_doc_code_parity.py", "verify_doc_code_parity.py"),
+)
+
+_FINDING_FIVE_ELEMENTS: tuple[str, ...] = (
+    "adversary_and_input",
+    "guard",
+    "trust_boundary",
+    "broken_goal",
+    "observed_result",
+)
+_VALID_SEVERITIES = frozenset({"blocking", "major", "minor"})
+_VALID_FINDING_STATUSES = frozenset({"open", "fixed"})
+_VALID_VERDICTS = frozenset({"PASS", "FAIL"})
+
+_FENCE_RE = re.compile(r"^([`~]{3,})([^\n]*)$")
+_FLAG_RE = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
+_BACKTICK_RE = re.compile(r"`([^`\s]+)`")
+_SCRIPT_CALL_RE = re.compile(r"(?:^|[\s/\\\"'])([a-zA-Z0-9_]+\.py)(?=[\s\"']|$)")
+_NON_REPO_PATH_PREFIXES = (
+    "http://",
+    "https://",
+    "00-meta/",
+    ".claude/",
+    "~/",
+    "/",
+    "scheme://",
+    "google/",
+    "v0.",
+)
+
+
+def _const_string_seq(node: ast.AST, env: dict[str, list[str]]) -> list[str]:
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        out: list[str] = []
+        for elt in node.elts:
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                out.append(elt.value)
+        return out
+    if isinstance(node, ast.Name) and node.id in env:
+        return list(env[node.id])
+    return []
+
+
+def _eval_flag_expr(node: ast.AST, loop_vars: dict[str, list[str]]) -> list[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value] if node.value.startswith("--") else []
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        if isinstance(node.left, ast.Constant) and node.left.value == "--":
+            if isinstance(node.right, ast.Name) and node.right.id in loop_vars:
+                return ["--" + v for v in loop_vars[node.right.id]]
+    if isinstance(node, ast.JoinedStr) and len(node.values) == 2:
+        first, second = node.values
+        if (
+            isinstance(first, ast.Constant)
+            and first.value == "--"
+            and isinstance(second, ast.FormattedValue)
+            and isinstance(second.value, ast.Name)
+            and second.value.id in loop_vars
+        ):
+            return ["--" + v for v in loop_vars[second.value.id]]
+    return []
+
+
+def extract_cli_flags(py_path: Path) -> set[str]:
+    """Statically extract all ``--flag`` names declared via ``add_argument``."""
+    tree = ast.parse(py_path.read_text(encoding="utf-8"))
+    const_seqs: dict[str, list[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            vals = _const_string_seq(node.value, const_seqs)
+            if vals:
+                const_seqs[node.targets[0].id] = vals
+
+    flags: set[str] = set()
+
+    def _visit(node: ast.AST, loop_vars: dict[str, list[str]]) -> None:
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            seq = _const_string_seq(node.iter, const_seqs)
+            next_vars = dict(loop_vars)
+            if seq:
+                next_vars[node.target.id] = seq
+            for child in node.body:
+                _visit(child, next_vars)
+            for child in node.orelse:
+                _visit(child, loop_vars)
+            return
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
+            for arg in node.args:
+                for flag in _eval_flag_expr(arg, loop_vars):
+                    if _FLAG_RE.fullmatch(flag):
+                        flags.add(flag)
+        for child in ast.iter_child_nodes(node):
+            _visit(child, loop_vars)
+
+    _visit(tree, {})
+    return flags
+
+
+def _active_docs(repo_root: Path) -> list[Path]:
+    docs: list[Path] = []
+    for rel in ("README.md", "SECURITY.md", "skills/agentic-vault/SKILL.md"):
+        p = repo_root / rel
+        if p.is_file():
+            docs.append(p)
+    for folder in ("commands", "skills/agentic-vault/references", "docs"):
+        d = repo_root / folder
+        if d.is_dir():
+            docs.extend(sorted(p for p in d.glob("*.md") if p.is_file()))
+    return docs
+
+
+def _iter_fenced_blocks(text: str) -> list[tuple[int, str, list[tuple[int, str]]]]:
+    blocks: list[tuple[int, str, list[tuple[int, str]]]] = []
+    open_fence: str | None = None
+    open_lang = ""
+    open_line = 0
+    current: list[tuple[int, str]] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if open_fence is None:
+            m = _FENCE_RE.match(stripped)
+            if m:
+                open_fence = m.group(1)
+                open_lang = m.group(2).strip().lower()
+                open_line = lineno
+                current = []
+        else:
+            if stripped.startswith(open_fence[0] * len(open_fence)) and stripped.strip(open_fence[0]) == "":
+                blocks.append((open_line, open_lang, current))
+                open_fence = None
+                current = []
+            else:
+                current.append((lineno, line))
+    return blocks
+
+
+def _join_shell_continuations(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    joined: list[tuple[int, str]] = []
+    buf = ""
+    start_line = 0
+    for lineno, raw in lines:
+        stripped = raw.strip()
+        if not buf:
+            if not stripped or stripped.startswith("#"):
+                continue
+            start_line = lineno
+            buf = stripped
+        else:
+            buf = buf + " " + stripped
+        if buf.endswith("\\") and not buf.endswith("\\\\"):
+            buf = buf[:-1].rstrip()
+        else:
+            joined.append((start_line, buf))
+            buf = ""
+    if buf:
+        joined.append((start_line, buf))
+    return joined
+
+
+def check_cli_flag_parity(
+    repo_root: Path,
+    *,
+    scripts: tuple[str, ...] = CORE_CLI_SCRIPTS,
+) -> dict[str, Any]:
+    """Run bidirectional Code <-> Doc CLI ``--flag`` parity checks."""
+    script_flags: dict[str, set[str]] = {}
+    missing_scripts: list[str] = []
+    for rel in scripts:
+        p = repo_root / rel
+        if not p.is_file():
+            missing_scripts.append(rel)
+            continue
+        script_flags[p.name] = extract_cli_flags(p)
+
+    docs = _active_docs(repo_root)
+    doc_texts = {doc: doc.read_text(encoding="utf-8") for doc in docs}
+    combined_doc_text = "\n".join(doc_texts.values())
+
+    undocumented_flags: list[dict[str, str]] = []
+    for rel in scripts:
+        name = Path(rel).name
+        if name not in script_flags:
+            continue
+        for flag in sorted(script_flags[name]):
+            if flag not in combined_doc_text:
+                undocumented_flags.append({"script": rel, "flag": flag})
+
+    phantom_doc_flags: list[dict[str, Any]] = []
+    checked_invocations = 0
+    for doc, text in doc_texts.items():
+        rel_doc = doc.relative_to(repo_root).as_posix()
+        for _blk_line, lang, blk_lines in _iter_fenced_blocks(text):
+            if lang and lang not in ("bash", "sh", "shell", "zsh", "powershell", "pwsh", "console", "text", ""):
+                continue
+            for lineno, cmd in _join_shell_continuations(blk_lines):
+                # Split shell pipelines/conjunctions cleanly
+                for segment in re.split(r"\s*(?:&&|\|\||;|\|)\s*", cmd):
+                    matches = list(_SCRIPT_CALL_RE.finditer(segment))
+                    if not matches:
+                        continue
+                    first = matches[0]
+                    script_name = first.group(1)
+                    if script_name not in script_flags:
+                        continue
+                    tail = segment[first.end():]
+                    if len(matches) > 1:
+                        tail = segment[first.end():matches[1].start()]
+                    found_flags = _FLAG_RE.findall(tail)
+                    if not found_flags:
+                        continue
+                    checked_invocations += 1
+                    allowed = script_flags[script_name] | {"--help"}
+                    for fl in found_flags:
+                        if fl not in allowed:
+                            phantom_doc_flags.append(
+                                {
+                                    "doc": rel_doc,
+                                    "line": lineno,
+                                    "script": script_name,
+                                    "flag": fl,
+                                }
+                            )
+
+    ok = not (missing_scripts or undocumented_flags or phantom_doc_flags)
+    return {
+        "ok": ok,
+        "scripts_checked": len(script_flags),
+        "docs_checked": len(docs),
+        "invocations_checked": checked_invocations,
+        "missing_scripts": missing_scripts,
+        "undocumented_flags": undocumented_flags,
+        "phantom_doc_flags": phantom_doc_flags,
+    }
+
+
+def _resolve_security_token(repo_root: Path, token: str) -> bool:
+    if (repo_root / token).exists():
+        return True
+    if token.endswith("/") and (repo_root / token.rstrip("/")).is_dir():
+        return True
+    if "/" not in token and token.endswith(".py"):
+        for folder in (
+            repo_root / "skills" / "agentic-vault" / "scripts",
+            repo_root / "scripts",
+            repo_root / "hooks",
+            repo_root / "assets",
+        ):
+            if folder.is_dir() and any(folder.rglob(token)):
+                return True
+    return False
+
+
+def check_security_claims_parity(
+    repo_root: Path,
+    *,
+    required_surfaces: tuple[tuple[str, str], ...] = REQUIRED_SECURITY_SURFACES,
+) -> dict[str, Any]:
+    """Verify bidirectional SECURITY.md claims <-> repository code & tests parity."""
+    sec_path = repo_root / "SECURITY.md"
+    if not sec_path.is_file():
+        return {
+            "ok": False,
+            "error": "missing_security_md",
+            "checked_paths": 0,
+            "broken_security_paths": [],
+            "missing_surface_docs": [],
+            "missing_surface_tests": [],
+        }
+
+    sec_text = sec_path.read_text(encoding="utf-8")
+    tokens = sorted(set(_BACKTICK_RE.findall(sec_text)))
+    checked_paths = 0
+    broken_paths: list[str] = []
+    for tok in tokens:
+        if any(tok.startswith(prefix) for prefix in _NON_REPO_PATH_PREFIXES):
+            continue
+        is_repo_ref = tok.endswith(".py") or (
+            "/" in tok
+            and (
+                tok.endswith("/")
+                or tok.startswith(("hooks/", "assets/", "scripts/", "skills/", "docs/", "tests/", "antigravity/", "commands/"))
+            )
+        )
+        if not is_repo_ref:
+            continue
+        checked_paths += 1
+        if not _resolve_security_token(repo_root, tok):
+            broken_paths.append(tok)
+
+    tests_dir = repo_root / "tests"
+    all_test_text = ""
+    if tests_dir.is_dir():
+        all_test_text = "\n".join(
+            p.read_text(encoding="utf-8", errors="replace")
+            for p in sorted(tests_dir.glob("test_*.py"))
+        )
+
+    missing_surface_docs: list[str] = []
+    missing_surface_tests: list[str] = []
+    for rel_path, symbol in required_surfaces:
+        if not (repo_root / rel_path).is_file():
+            broken_paths.append(rel_path)
+            continue
+        if rel_path not in sec_text and symbol not in sec_text:
+            missing_surface_docs.append(rel_path)
+        stem = Path(rel_path).stem
+        if symbol not in all_test_text and stem not in all_test_text:
+            missing_surface_tests.append(rel_path)
+
+    ok = not (broken_paths or missing_surface_docs or missing_surface_tests)
+    return {
+        "ok": ok,
+        "checked_paths": checked_paths,
+        "surfaces_checked": len(required_surfaces),
+        "broken_security_paths": sorted(set(broken_paths)),
+        "missing_surface_docs": missing_surface_docs,
+        "missing_surface_tests": missing_surface_tests,
+    }
+
+
+def _nonempty_str(val: Any) -> bool:
+    return isinstance(val, str) and bool(val.strip())
+
+
+def _string_list(val: Any) -> list[str] | None:
+    if not isinstance(val, list):
+        return None
+    out: list[str] = []
+    for item in val:
+        if not _nonempty_str(item):
+            return None
+        out.append(item.strip())
+    return out
+
+
+def validate_audit_report(report: Any) -> dict[str, Any]:
+    """Fail-closed validator for ``agentic-vault/security-audit-report/v1``."""
+    errors: list[str] = []
+    if not isinstance(report, dict):
+        return {"ok": False, "errors": ["report_must_be_object"]}
+
+    if report.get("schema") != AUDIT_REPORT_SCHEMA:
+        errors.append("invalid_schema")
+
+    verdict = report.get("verdict")
+    if verdict not in _VALID_VERDICTS:
+        errors.append("invalid_verdict")
+
+    claims_checked = report.get("claims_checked")
+    if not isinstance(claims_checked, dict):
+        errors.append("missing_claims_checked")
+    else:
+        if claims_checked.get("forward_checked") is not True:
+            errors.append("forward_claims_not_checked")
+        if claims_checked.get("reverse_checked") is not True:
+            errors.append("reverse_claims_not_checked")
+
+    coverage = report.get("coverage")
+    read_clean: list[str] = []
+    if not isinstance(coverage, dict):
+        errors.append("missing_coverage_matrix")
+    else:
+        sets: dict[str, set[str]] = {}
+        for bucket in ("read_clean", "not_read", "out_of_scope"):
+            parsed = _string_list(coverage.get(bucket))
+            if parsed is None:
+                errors.append(f"invalid_coverage_{bucket}")
+            else:
+                sets[bucket] = set(parsed)
+                if bucket == "read_clean":
+                    read_clean = parsed
+        if len(sets) == 3:
+            if not sets["read_clean"] and verdict == "PASS":
+                errors.append("pass_requires_nonempty_read_clean")
+            for a, b in (
+                ("read_clean", "not_read"),
+                ("read_clean", "out_of_scope"),
+                ("not_read", "out_of_scope"),
+            ):
+                overlap = sorted(sets[a] & sets[b])
+                if overlap:
+                    errors.append(f"overlapping_coverage:{a}&{b}")
+
+    findings = report.get("findings")
+    open_high_severity = 0
+    if not isinstance(findings, list):
+        errors.append("findings_must_be_list")
+    else:
+        for idx, item in enumerate(findings):
+            if not isinstance(item, dict):
+                errors.append(f"finding_{idx}_not_object")
+                continue
+            sev = item.get("severity")
+            status = item.get("status")
+            if sev not in _VALID_SEVERITIES:
+                errors.append(f"finding_{idx}_invalid_severity")
+            if status not in _VALID_FINDING_STATUSES:
+                errors.append(f"finding_{idx}_invalid_status")
+            if sev in ("blocking", "major") and status == "open":
+                open_high_severity += 1
+            for field in _FINDING_FIVE_ELEMENTS:
+                if not _nonempty_str(item.get(field)):
+                    errors.append(f"finding_{idx}_missing_{field}")
+            if item.get("refutation_attempted") is not True:
+                errors.append(f"finding_{idx}_missing_self_refutation")
+            if not _nonempty_str(item.get("refutation_summary")):
+                errors.append(f"finding_{idx}_missing_refutation_summary")
+            variants = _string_list(item.get("variant_hunt_paths"))
+            if not variants:
+                errors.append(f"finding_{idx}_missing_variant_hunt_paths")
+
+    if verdict == "PASS" and open_high_severity > 0:
+        errors.append("pass_with_open_blocking_or_major_finding")
+
+    return {
+        "ok": len(errors) == 0,
+        "verdict": verdict if verdict in _VALID_VERDICTS else None,
+        "read_clean_count": len(read_clean),
+        "finding_count": len(findings) if isinstance(findings, list) else 0,
+        "open_high_severity": open_high_severity,
+        "errors": errors,
+    }
+
+
+def run_parity_gate(
+    repo_root: Path,
+    *,
+    audit_report_path: Path | None = None,
+) -> dict[str, Any]:
+    cli_res = check_cli_flag_parity(repo_root)
+    sec_res = check_security_claims_parity(repo_root)
+    audit_res = None
+    if audit_report_path is not None:
+        parsed = json.loads(audit_report_path.read_text(encoding="utf-8"))
+        audit_res = validate_audit_report(parsed)
+    ok = cli_res["ok"] and sec_res["ok"] and (audit_res is None or audit_res["ok"])
+    return {
+        "schema": SCHEMA,
+        "status": "pass" if ok else "fail",
+        "cli_flag_parity": cli_res,
+        "security_claims_parity": sec_res,
+        "audit_report": audit_res,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Verify bidirectional doc-vs-code CLI/SECURITY parity and optional adversarial audit reports."
+    )
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        default=Path(__file__).resolve().parents[1],
+        help="Repository root directory (defaults to this repository).",
+    )
+    parser.add_argument(
+        "--audit-report",
+        type=Path,
+        default=None,
+        help="Optional JSON adversarial security audit report to validate fail-closed.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit JSON output.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    args = build_parser().parse_args(argv)
+    try:
+        report = run_parity_gate(args.repo, audit_report_path=args.audit_report)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        err = {"schema": SCHEMA, "status": "error", "error": type(exc).__name__}
+        print(json.dumps(err, ensure_ascii=False))
+        return 2
+
+    if args.as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        cli = report["cli_flag_parity"]
+        sec = report["security_claims_parity"]
+        print(
+            f"[{report['status'].upper()}] cli_flags(scripts={cli['scripts_checked']}, "
+            f"invocations={cli['invocations_checked']}, undocumented={len(cli['undocumented_flags'])}, "
+            f"phantom={len(cli['phantom_doc_flags'])}) "
+            f"security_claims(paths={sec['checked_paths']}, broken={len(sec['broken_security_paths'])}, "
+            f"missing_docs={len(sec['missing_surface_docs'])}, missing_tests={len(sec['missing_surface_tests'])})"
+        )
+    return 0 if report["status"] == "pass" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

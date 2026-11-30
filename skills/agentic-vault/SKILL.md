@@ -240,8 +240,8 @@ capture/check는 읽기 전용이고 설정·대장 저장·원문 삭제를 덧
 [단계별 검증](../../docs/staged-evaluation.md)의 `scripts/vault_staged_evaluation.py` evaluate,
 반복 기록 관찰은 [개선 반복](../../docs/improvement-cycles.md)의 `scripts/vault_improvement_cycles.py` audit,
 철회·대체 노트 수명주기 및 연쇄 인용 감사는 [노트 수명주기](../../docs/note-lifecycle.md)의 `scripts/vault_lifecycle.py` check,
-운영자 `deny` 규칙·위험 설정·`.mcp.json`·훅 해시 드리프트 감사는 [정책 드리프트](../../docs/policy-drift.md)의 `scripts/vault_policy_drift.py` record / check, 양파일 `AGENTS.md`/`CLAUDE.md` 및 워크스페이스 `SKILL.md` 위생 감사는 [지침 위생](../../docs/instruction-hygiene.md)의 `scripts/vault_instruction_hygiene.py`다.
-여섯 도구는 자동 실행·모델 호출·게시·권한 부여를 하지 않는다. 이미 확정된 단순 작업에 새 인터뷰를 강제하지 않는다.
+운영자 `deny` 규칙·위험 설정·`.mcp.json`·훅 해시 드리프트 감사는 [정책 드리프트](../../docs/policy-drift.md)의 `scripts/vault_policy_drift.py` record / check, 양파일 `AGENTS.md`/`CLAUDE.md` 및 워크스페이스 `SKILL.md` 위생 감사는 [지침 위생](../../docs/instruction-hygiene.md)의 `scripts/vault_instruction_hygiene.py`, 크래시 안전 append-only 로그 검사·꼬리 복구는 [append-only I/O](../../docs/append-io.md)의 `scripts/vault_append_io.py` inspect / recover다. 릴리스 전 보안 검토는 [적대적 보안 감사 규약](../../docs/security-audit-protocol.md)을 따른다.
+일곱 도구는 자동 실행·모델 호출·게시·권한 부여를 하지 않는다. 이미 확정된 단순 작업에 새 인터뷰를 강제하지 않는다.
 
 ## 7. 참조 문서
 
