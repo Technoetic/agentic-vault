@@ -500,13 +500,14 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
 
 ## 릴리스 주장·문서 일치·설치 상태 검증 CLI (v0.62.0)
 
-게시 전 릴리스 주장과 정확한 번들 트리 소속은 `scripts/verify_release_claims.py`로, 문서↔코드 양방향 CLI·보안 범위 일치와 적대적 감사 보고서 스키마는 `scripts/verify_doc_code_parity.py`([감사 규약](security-audit-protocol.md))로 기계 검증한다. 볼트 설치 상태 스냅숏에는 `vault_install_state.py record --engine-version`으로 엔진 판을 고정한다.
+게시 전 릴리스 주장과 정확한 번들 트리 소속은 `scripts/verify_release_claims.py`로, 문서↔코드 양방향 CLI·보안 범위 일치와 적대적 감사 보고서 스키마는 `scripts/verify_doc_code_parity.py`([감사 규약](security-audit-protocol.md))로 기계 검증한다. 볼트 설치 상태 스냅숏은 `vault_install_state.py record --engine-version`으로 엔진 판을 고정하고, 관리 파일 제거가 필요할 때만 `vault_install_state.py uninstall --apply`를 사용한다.
 
 ```bash
 python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.62.0.md --checksums SHA256SUMS --tag v0.62.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
 python scripts/verify_doc_code_parity.py --repo . --json
 python scripts/verify_doc_code_parity.py --repo . --audit-report audit-report.json --json
 python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.62.0
+python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault <VAULT> --apply
 ```
 
 ## 참고

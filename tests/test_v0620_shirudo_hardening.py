@@ -180,11 +180,28 @@ class VaultAppendIOTests(unittest.TestCase):
     def test_rejects_unc_hardlink_and_symlink_targets(self) -> None:
         with self.assertRaises(ValueError):
             append_io.append_line_durable(Path("//server/share/events.log"), "ok")
-        if os.name == "nt":
+        # Relative path resolved under a UNC current working directory must also fail closed
+        with mock.patch("vault_append_io.os.path.abspath", return_value=r"\\server\share\events.log"):
             with self.assertRaises(ValueError):
-                append_io.append_line_durable(Path("C:/tmp/NUL"), "ok")
+                append_io.append_line_durable(Path("events.log"), "ok")
 
         with tempfile.TemporaryDirectory() as tmp:
+            if os.name == "nt":
+                for bad_win in (
+                    Path("C:/tmp/NUL"),
+                    Path(tmp) / "NUL:stream",
+                    Path(tmp) / "base.log:hidden",
+                    Path(tmp) / "CLOCK$",
+                    Path(tmp) / "CONIN$",
+                    Path(tmp) / "CONOUT$",
+                    Path(tmp) / "COM¹.log",
+                    Path(tmp) / "nul .log",
+                    Path(tmp) / "trailing.",
+                ):
+                    with self.subTest(bad_win=str(bad_win)):
+                        with self.assertRaises(ValueError):
+                            append_io.append_line_durable(bad_win, "ok")
+
             real_file = Path(tmp) / "real.log"
             real_file.write_bytes(b"base\n")
             hardlink = Path(tmp) / "hard.log"
@@ -205,6 +222,41 @@ class VaultAppendIOTests(unittest.TestCase):
             if sym is not None:
                 with self.assertRaises(ValueError):
                     append_io.append_line_durable(sym, "denied")
+
+            # Depth >= 2 ancestor symlink / Windows directory junction traversal must fail closed
+            outside = Path(tmp) / "outside"
+            (outside / "sub").mkdir(parents=True)
+            outside_target = outside / "sub" / "target.jsonl"
+            outside_target.write_bytes(b'{"orig":1}\n')
+            link_dir = Path(tmp) / "link_dir"
+            link_created = False
+            if os.name == "nt":
+                import subprocess
+                proc = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link_dir), str(outside)],
+                    capture_output=True,
+                    check=False,
+                )
+                link_created = proc.returncode == 0
+            else:
+                try:
+                    os.symlink(outside, link_dir)
+                    link_created = True
+                except OSError:
+                    link_created = False
+            if link_created:
+                nested = link_dir / "sub" / "target.jsonl"
+                with self.assertRaises(ValueError):
+                    append_io.append_line_durable(nested, '{"injected":2}')
+                with self.assertRaises(ValueError):
+                    append_io.inspect_append_log(nested)
+                with self.assertRaises(ValueError):
+                    append_io.recover_trailing_partial_line(nested, apply=True)
+                self.assertEqual(outside_target.read_bytes(), b'{"orig":1}\n')
+                if os.name == "nt":
+                    os.rmdir(link_dir)
+                else:
+                    link_dir.unlink()
 
     def test_long_path_and_cli_inspect_recover_content_free(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -287,6 +339,11 @@ class DocCodeParityAndAuditReportTests(unittest.TestCase):
                 "```bash\npython scripts/tool.py --real-flag --phantom-flag\n```\n",
                 encoding="utf-8",
             )
+            # An unrelated doc mentioning --missing-from-doc or --real-flag-extra must NOT mask tool.py
+            (root / "docs" / "unrelated.md").write_text(
+                "Some other tool accepts --missing-from-doc and --real-flag-extra.\n",
+                encoding="utf-8",
+            )
             (root / "SECURITY.md").write_text(
                 "Checks `scripts/tool.py` and `scripts/nonexistent_module.py`.\n",
                 encoding="utf-8",
@@ -335,12 +392,19 @@ class DocCodeParityAndAuditReportTests(unittest.TestCase):
         self.assertFalse(res_var["ok"])
         self.assertIn("finding_0_missing_variant_hunt_paths", res_var["errors"])
 
-        # Overlapping 3-state coverage matrix fails closed (including ./ and backslash variants)
-        bad_cov = json.loads(json.dumps(good))
-        bad_cov["coverage"]["not_read"].append("./skills\\agentic-vault\\scripts\\vault_append_io.py")
-        res_cov = doc_parity.validate_audit_report(bad_cov)
-        self.assertFalse(res_cov["ok"])
-        self.assertIn("overlapping_coverage:read_clean&not_read", res_cov["errors"])
+        # Overlapping 3-state coverage matrix fails closed (including ./, //, /../, and backslash variants)
+        for sneaky in (
+            "./skills\\agentic-vault\\scripts\\vault_append_io.py",
+            "skills/agentic-vault/./scripts/vault_append_io.py",
+            "skills/agentic-vault//scripts/vault_append_io.py",
+            "skills/agentic-vault/foo/../scripts/vault_append_io.py",
+        ):
+            with self.subTest(sneaky=sneaky):
+                bad_cov = json.loads(json.dumps(good))
+                bad_cov["coverage"]["not_read"].append(sneaky)
+                res_cov = doc_parity.validate_audit_report(bad_cov)
+                self.assertFalse(res_cov["ok"])
+                self.assertIn("overlapping_coverage:read_clean&not_read", res_cov["errors"])
 
         # PASS with open blocking/major finding fails closed
         bad_open = json.loads(json.dumps(good))

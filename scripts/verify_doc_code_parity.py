@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import posixpath
 import re
 import sys
 from pathlib import Path
@@ -241,15 +242,16 @@ def check_cli_flag_parity(
 
     docs = _active_docs(repo_root)
     doc_texts = {doc: doc.read_text(encoding="utf-8") for doc in docs}
-    combined_doc_text = "\n".join(doc_texts.values())
 
     undocumented_flags: list[dict[str, str]] = []
     for rel in scripts:
         name = Path(rel).name
         if name not in script_flags:
             continue
+        scoped_text = "\n".join(text for text in doc_texts.values() if name in text)
         for flag in sorted(script_flags[name]):
-            if flag not in combined_doc_text:
+            flag_pat = re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(flag) + r"(?![A-Za-z0-9_-])")
+            if not flag_pat.search(scoped_text):
                 undocumented_flags.append({"script": rel, "flag": flag})
 
     phantom_doc_flags: list[dict[str, Any]] = []
@@ -390,11 +392,13 @@ def _nonempty_str(val: Any) -> bool:
 
 
 def _normalize_coverage_path(raw: str) -> str:
-    norm = raw.strip().replace("\\", "/")
+    stripped = raw.strip().replace("\\", "/")
+    if not stripped:
+        return ""
+    norm = posixpath.normpath(stripped)
     while norm.startswith("./"):
         norm = norm[2:]
-    norm = norm.rstrip("/")
-    return norm or raw.strip()
+    return norm or stripped
 
 
 def _string_list(val: Any) -> list[str] | None:
@@ -497,6 +501,21 @@ def validate_audit_report(report: Any) -> dict[str, Any]:
     }
 
 
+def _loads_strict_json(raw: str) -> Any:
+    def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate_json_key:{k}")
+            out[k] = v
+        return out
+
+    def _reject_const(token: str) -> Any:
+        raise ValueError(f"non_finite_json_constant:{token}")
+
+    return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_reject_const)
+
+
 def run_parity_gate(
     repo_root: Path,
     *,
@@ -506,8 +525,12 @@ def run_parity_gate(
     sec_res = check_security_claims_parity(repo_root)
     audit_res = None
     if audit_report_path is not None:
-        parsed = json.loads(audit_report_path.read_text(encoding="utf-8"))
-        audit_res = validate_audit_report(parsed)
+        try:
+            parsed = _loads_strict_json(audit_report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            audit_res = {"ok": False, "verdict": None, "errors": [f"invalid_audit_json:{exc}"]}
+        else:
+            audit_res = validate_audit_report(parsed)
     ok = (
         cli_res["ok"]
         and sec_res["ok"]

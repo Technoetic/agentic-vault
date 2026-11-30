@@ -37,11 +37,17 @@ _DEFAULT_CHUNK_BYTES = 4096
 _REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
-        "CON", "PRN", "AUX", "NUL",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "con", "prn", "aux", "nul", "clock$", "conin$", "conout$",
+        *(f"com{i}" for i in (*range(1, 10), "¹", "²", "³")),
+        *(f"lpt{i}" for i in (*range(1, 10), "¹", "²", "³")),
     }
 )
+_UNSAFE_WIN_SEGMENT_CHARS = '<>:"|?*'
+_DARWIN_SYSTEM_SYMLINKS = {
+    "/var": "private/var",
+    "/tmp": "private/tmp",
+    "/etc": "private/etc",
+}
 _IGNORABLE_DIR_FSYNC_ERRNOS = frozenset(
     e
     for name in ("EINVAL", "ENOTSUP", "EOPNOTSUPP", "EBADF", "EROFS", "EPERM", "ENOSYS")
@@ -49,26 +55,39 @@ _IGNORABLE_DIR_FSYNC_ERRNOS = frozenset(
 )
 
 
-def _reject_unsafe_path_syntax(path: Path) -> None:
-    raw = os.fspath(path)
-    if not raw or "\x00" in raw:
+def _reject_unsafe_path_syntax(path_str: str) -> None:
+    if not path_str or "\x00" in path_str:
         raise ValueError("invalid_path_syntax")
-    if raw.startswith(("\\\\", "//")):
+    if path_str.startswith(("\\\\", "//")):
         raise ValueError("unc_or_device_path_refused")
     if os.name == "nt":
-        for part in path.parts:
-            stem = part.rstrip(". ").split(".", 1)[0].upper()
+        p = Path(path_str)
+        parts = p.parts[1:] if p.anchor else p.parts
+        for part in parts:
+            if part in (".", ".."):
+                continue
+            if part.endswith((".", " ")) or any(
+                ord(ch) < 32 or ch in _UNSAFE_WIN_SEGMENT_CHARS for ch in part
+            ):
+                raise ValueError("windows_unsafe_path_segment")
+            stem = part.split(".", 1)[0].rstrip(" ").casefold()
             if stem in _WINDOWS_RESERVED_NAMES:
                 raise ValueError("windows_device_name_refused")
 
 
+def _to_fs_str(abs_raw: str) -> str:
+    if os.name == "nt" and len(abs_raw) >= 240 and not abs_raw.startswith("\\\\?\\"):
+        return "\\\\?\\" + abs_raw
+    return abs_raw
+
+
 def _fs_str(path: Path) -> str:
     """Return a filesystem path string safe for >260-char Windows paths."""
-    _reject_unsafe_path_syntax(path)
-    raw = os.path.abspath(os.fspath(path))
-    if os.name == "nt" and len(raw) >= 240 and not raw.startswith("\\\\?\\"):
-        return "\\\\?\\" + raw
-    return raw
+    raw_in = os.fspath(path)
+    _reject_unsafe_path_syntax(raw_in)
+    abs_raw = os.path.abspath(raw_in)
+    _reject_unsafe_path_syntax(abs_raw)
+    return _to_fs_str(abs_raw)
 
 
 def _stat_is_reparse_or_symlink(st: os.stat_result) -> bool:
@@ -78,12 +97,44 @@ def _stat_is_reparse_or_symlink(st: os.stat_result) -> bool:
     return bool(attrs & _REPARSE_FLAG)
 
 
+def _is_darwin_system_root_alias(candidate: Path) -> bool:
+    if sys.platform != "darwin":
+        return False
+    expected = _DARWIN_SYSTEM_SYMLINKS.get(str(candidate))
+    if expected is None:
+        return False
+    try:
+        return os.readlink(str(candidate)) == expected
+    except OSError:
+        return False
+
+
+def _validate_ancestors_no_links(abs_raw: str) -> None:
+    """Walk every lexical ancestor directory of ``abs_raw`` and refuse symlinks/reparse points."""
+    p = Path(abs_raw)
+    parent = p.parent
+    current = Path(parent.anchor)
+    for part in parent.parts[1:]:
+        current = current / part
+        try:
+            st = os.lstat(_to_fs_str(str(current)))
+        except OSError as exc:
+            raise OSError(exc.errno, "parent_directory_missing") from exc
+        if _stat_is_reparse_or_symlink(st):
+            if _is_darwin_system_root_alias(current):
+                continue
+            raise ValueError("unsafe_parent_directory")
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError("unsafe_parent_directory")
+
+
 def _fsync_dir(directory: Path) -> None:
     """Best-effort POSIX parent-directory fsync (no-op on Windows)."""
     if os.name == "nt":
         return
     o_dir = getattr(os, "O_DIRECTORY", 0)
-    flags = os.O_RDONLY | o_dir
+    o_nofollow = getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | o_dir | o_nofollow
     fd = -1
     try:
         fd = os.open(_fs_str(directory), flags)
@@ -171,15 +222,12 @@ def _open_checked_regular(
     reject_hardlinks: bool = True,
 ) -> tuple[int, bool]:
     """Open ``path`` fail-closed without following symlinks or reparse points."""
-    fs_target = _fs_str(path)
-    parent = path.parent
-    fs_parent = _fs_str(parent)
-    try:
-        parent_st = os.lstat(fs_parent)
-    except OSError as exc:
-        raise OSError(exc.errno, "parent_directory_missing") from exc
-    if _stat_is_reparse_or_symlink(parent_st) or not stat.S_ISDIR(parent_st.st_mode):
-        raise ValueError("unsafe_parent_directory")
+    raw_in = os.fspath(path)
+    _reject_unsafe_path_syntax(raw_in)
+    abs_raw = os.path.abspath(raw_in)
+    _reject_unsafe_path_syntax(abs_raw)
+    _validate_ancestors_no_links(abs_raw)
+    fs_target = _to_fs_str(abs_raw)
 
     pre_stat: os.stat_result | None = None
     try:
@@ -225,8 +273,11 @@ def _open_checked_regular(
                 raise ValueError("non_regular_or_symlink_target")
             if reject_hardlinks and post_st.st_nlink > 1:
                 raise ValueError("hardlink_target_refused")
-            if fst.st_ino and post_st.st_ino and (fst.st_ino != post_st.st_ino or fst.st_dev != post_st.st_dev):
-                raise ValueError("target_changed_during_open")
+            if fst.st_ino and post_st.st_ino:
+                if fst.st_ino != post_st.st_ino:
+                    raise ValueError("target_changed_during_open")
+                if fst.st_dev and post_st.st_dev and fst.st_dev != post_st.st_dev:
+                    raise ValueError("target_changed_during_open")
         return fd, created
     except Exception:
         if fd >= 0:
