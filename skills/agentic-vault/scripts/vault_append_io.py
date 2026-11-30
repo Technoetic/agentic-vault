@@ -138,7 +138,7 @@ def _read_exact_at(fd: int, offset: int, length: int) -> bytes:
     return b"".join(chunks)
 
 
-def last_line_end(fd: int, *, chunk_size: int = _DEFAULT_CHUNK_BYTES) -> int:
+def last_line_end(fd: int, *, chunk_size: int = _DEFAULT_CHUNK_BYTES, size: int | None = None) -> int:
     """Return the byte offset immediately after the last ``\\n`` in ``fd`` (or 0).
 
     If the file ends cleanly with ``\\n``, this equals its current byte size.
@@ -148,10 +148,10 @@ def last_line_end(fd: int, *, chunk_size: int = _DEFAULT_CHUNK_BYTES) -> int:
     """
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
-    size = os.fstat(fd).st_size
-    if size <= 0:
+    file_size = os.fstat(fd).st_size if size is None else size
+    if file_size <= 0:
         return 0
-    pos = size
+    pos = file_size
     while pos > 0:
         step = min(chunk_size, pos)
         pos -= step
@@ -225,6 +225,8 @@ def _open_checked_regular(
                 raise ValueError("non_regular_or_symlink_target")
             if reject_hardlinks and post_st.st_nlink > 1:
                 raise ValueError("hardlink_target_refused")
+            if fst.st_ino and post_st.st_ino and (fst.st_ino != post_st.st_ino or fst.st_dev != post_st.st_dev):
+                raise ValueError("target_changed_during_open")
         return fd, created
     except Exception:
         if fd >= 0:
@@ -280,7 +282,7 @@ def append_line_durable(
     )
     try:
         size = os.fstat(fd).st_size
-        clean_end = last_line_end(fd)
+        clean_end = last_line_end(fd, size=size)
         truncated_bytes = size - clean_end
         if truncated_bytes > 0:
             os.ftruncate(fd, clean_end)
@@ -359,7 +361,7 @@ def inspect_append_log(path: Path, *, reject_hardlinks: bool = True) -> dict[str
     )
     try:
         size = os.fstat(fd).st_size
-        clean_end = last_line_end(fd)
+        clean_end = last_line_end(fd, size=size)
         truncated_bytes = size - clean_end
         complete_lines = 0
         os.lseek(fd, 0, os.SEEK_SET)
@@ -409,7 +411,7 @@ def recover_trailing_partial_line(
     )
     try:
         size = os.fstat(fd).st_size
-        clean_end = last_line_end(fd)
+        clean_end = last_line_end(fd, size=size)
         truncated_bytes = size - clean_end
         if truncated_bytes > 0:
             os.ftruncate(fd, clean_end)

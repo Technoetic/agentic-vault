@@ -335,9 +335,9 @@ class DocCodeParityAndAuditReportTests(unittest.TestCase):
         self.assertFalse(res_var["ok"])
         self.assertIn("finding_0_missing_variant_hunt_paths", res_var["errors"])
 
-        # Overlapping 3-state coverage matrix fails closed
+        # Overlapping 3-state coverage matrix fails closed (including ./ and backslash variants)
         bad_cov = json.loads(json.dumps(good))
-        bad_cov["coverage"]["not_read"].append("skills/agentic-vault/scripts/vault_append_io.py")
+        bad_cov["coverage"]["not_read"].append("./skills\\agentic-vault\\scripts\\vault_append_io.py")
         res_cov = doc_parity.validate_audit_report(bad_cov)
         self.assertFalse(res_cov["ok"])
         self.assertIn("overlapping_coverage:read_clean&not_read", res_cov["errors"])
@@ -358,6 +358,18 @@ class DocCodeParityAndAuditReportTests(unittest.TestCase):
                 rc = doc_parity.main(["--repo", str(REPO_ROOT), "--audit-report", str(valid_path), "--json"])
             self.assertEqual(rc, 0, buf.getvalue())
             self.assertEqual(json.loads(buf.getvalue())["status"], "pass")
+
+            # Structurally valid report with verdict="FAIL" must still fail the gate (exit 1)
+            fail_verdict_path = Path(tmp) / "audit-verdict-fail.json"
+            fail_report = _valid_audit_report()
+            fail_report["verdict"] = "FAIL"
+            fail_report["findings"][0]["status"] = "open"
+            fail_verdict_path.write_text(json.dumps(fail_report), encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = doc_parity.main(["--repo", str(REPO_ROOT), "--audit-report", str(fail_verdict_path), "--json"])
+            self.assertEqual(rc, 1)
+            self.assertEqual(json.loads(buf.getvalue())["status"], "fail")
 
             invalid_path = Path(tmp) / "audit-fail.json"
             broken = _valid_audit_report()

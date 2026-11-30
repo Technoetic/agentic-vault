@@ -389,6 +389,14 @@ def _nonempty_str(val: Any) -> bool:
     return isinstance(val, str) and bool(val.strip())
 
 
+def _normalize_coverage_path(raw: str) -> str:
+    norm = raw.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.rstrip("/")
+    return norm or raw.strip()
+
+
 def _string_list(val: Any) -> list[str] | None:
     if not isinstance(val, list):
         return None
@@ -433,9 +441,9 @@ def validate_audit_report(report: Any) -> dict[str, Any]:
             if parsed is None:
                 errors.append(f"invalid_coverage_{bucket}")
             else:
-                sets[bucket] = set(parsed)
+                sets[bucket] = {_normalize_coverage_path(p) for p in parsed}
                 if bucket == "read_clean":
-                    read_clean = parsed
+                    read_clean = sorted(sets[bucket])
         if len(sets) == 3:
             if not sets["read_clean"] and verdict == "PASS":
                 errors.append("pass_requires_nonempty_read_clean")
@@ -500,7 +508,11 @@ def run_parity_gate(
     if audit_report_path is not None:
         parsed = json.loads(audit_report_path.read_text(encoding="utf-8"))
         audit_res = validate_audit_report(parsed)
-    ok = cli_res["ok"] and sec_res["ok"] and (audit_res is None or audit_res["ok"])
+    ok = (
+        cli_res["ok"]
+        and sec_res["ok"]
+        and (audit_res is None or (audit_res["ok"] and audit_res.get("verdict") == "PASS"))
+    )
     return {
         "schema": SCHEMA,
         "status": "pass" if ok else "fail",
