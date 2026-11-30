@@ -231,13 +231,12 @@ class VaultAppendIOTests(unittest.TestCase):
             link_dir = Path(tmp) / "link_dir"
             link_created = False
             if os.name == "nt":
-                import subprocess
-                proc = subprocess.run(
-                    ["cmd", "/c", "mklink", "/J", str(link_dir), str(outside)],
-                    capture_output=True,
-                    check=False,
-                )
-                link_created = proc.returncode == 0
+                from tests import _winfs
+                try:
+                    _winfs.make_junction(link_dir, outside)
+                    link_created = True
+                except OSError:
+                    link_created = False
             else:
                 try:
                     os.symlink(outside, link_dir)
