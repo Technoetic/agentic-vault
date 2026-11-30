@@ -1,0 +1,69 @@
+# Structured Adversarial Security Audit Protocol
+
+This protocol defines the evidence contract for pre-release and security reviews of `agentic-vault` and companion Technoetic plugins. It adapts the adversarial security-audit discipline from [`shirudo-dev/shirudo`](https://github.com/shirudo-dev/shirudo) (`.agents/skills/security-audit/`, `BSD-2-Clause`, commit `dbdb125e`) to pure-stdlib, local-first agent plugins—with zero runtime dependencies and no external code copied.
+
+## 1. Five-Element Finding Contract
+
+Every reported security or correctness finding **must** state all five concrete elements before it can be classified as a blocking or major defect:
+
+1. **`adversary_and_input`**: Who holds the capability and what exact untrusted input or sequence triggers the path (for example, a note inside a synced vault, a malformed `.mcp.json`, or a symlink placed under a candidate directory).
+2. **`guard`**: Which deterministic check, sanitizer, parser, or boundary is supposed to prevent the issue (exact file and function).
+3. **`trust_boundary`**: Which boundary from [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.62.0/SECURITY.md) is crossed (deny zone, secret egress, read-only guarantee, symlink/reparse containment, or content-free output).
+4. **`broken_goal`**: Which stated security or integrity invariant fails.
+5. **`observed_result`**: The concrete failure observed by reading code or running a synthetic reproduction (never real credentials, private vault text, or speculative chains).
+
+### Explicit Not-Findings
+
+Do **not** report any of the following as vulnerabilities:
+
+- Documented design boundaries already listed under `## Known limitations` or `Out of scope` in [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.62.0/SECURITY.md) unless a concrete bypass violates the stated limit itself.
+- Local same-user adversaries who already hold arbitrary write access to both the repository/engine and its local baselines.
+- Speculative multi-step chains without a verified reachable code path or synthetic witness.
+
+## 2. Mandatory Self-Refutation ("Refute it")
+
+Before reporting any candidate finding, the reviewer must attempt to refute it:
+
+- Check upstream callers, canonicalization steps, OS open flags (`O_NOFOLLOW`, `lstat`/`fstat`), and fail-closed defaults that might already block the input.
+- Record `refutation_attempted: true` and a concise `refutation_summary` explaining why the finding survived refutation (or drop the candidate if refuted).
+
+## 3. Global Sibling-Path Variant Hunting
+
+Whenever a real defect class is confirmed in one path, do not stop at the first instance. Explicitly enumerate and inspect all sibling paths (`variant_hunt_paths`) across:
+
+- All supported host surfaces (Claude Code, Codex, and generated `antigravity/`).
+- All parallel backends or modes (for example, `lexical`, `bm25`, and `hybrid` recall; `inspect` and `recover` paths; Windows and POSIX path handling).
+- All hooks, adapters, and release-verification scripts that touch the same untrusted input class.
+
+## 4. Bidirectional Claims ↔ Code Verification
+
+Every audit checks both directions mechanically (backed by `scripts/verify_doc_code_parity.py`):
+
+- **Forward (`docs` / `SECURITY.md` → `code` + `tests`)**: Every documented CLI flag, hook guarantee, and security scope item maps to an existing file, parser option, and regression test.
+- **Reverse (`code` → `docs` / `SECURITY.md`)**: Every public CLI flag on core tools and every security-critical module is documented without stale or missing entries.
+
+## 5. Three-State Coverage Matrix
+
+Every review report must explicitly partition the audited surface into three disjoint sets:
+
+| State | Meaning |
+| --- | --- |
+| `read_clean` | File or surface was actually inspected and no unrefuted findings remain. |
+| `not_read` | File or surface was **not** inspected in this pass; never treat `not_read` as clean. |
+| `out_of_scope` | Explicitly excluded with documented rationale (for example, upstream host internals). |
+
+## 6. Machine-Checkable Audit Report Schema (`agentic-vault/security-audit-report/v1`)
+
+Independent pre-release audit reports can be validated fail-closed with:
+
+```bash
+python scripts/verify_doc_code_parity.py --audit-report audit-report.json --json
+```
+
+Required top-level keys:
+
+- `schema`: `"agentic-vault/security-audit-report/v1"`
+- `verdict`: `"PASS"` or `"FAIL"` (`"PASS"` is rejected if `coverage.read_clean` is empty or any unresolved `blocking`/`major` finding remains)
+- `claims_checked`: `{"forward_checked": true, "reverse_checked": true}`
+- `coverage`: `{"read_clean": [...], "not_read": [...], "out_of_scope": [...]}` (pairwise disjoint)
+- `findings`: list of objects, each requiring `severity` (`blocking`|`major`|`minor`), `status` (`open`|`fixed`), the five contract fields, `refutation_attempted: true`, non-empty `refutation_summary`, and non-empty `variant_hunt_paths`.
