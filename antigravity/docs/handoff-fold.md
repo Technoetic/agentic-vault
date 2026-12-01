@@ -8,9 +8,10 @@ Host-agnostic Python 3.10+ standard library. No network, model or subprocess is 
 python skills/agentic-vault/scripts/vault_handoff_fold.py --vault /path/to/vault analyze --threshold-bytes 262144 --protect-sections 20
 python skills/agentic-vault/scripts/vault_handoff_fold.py --vault /path/to/vault apply --threshold-bytes 262144 --protect-sections 20 --expected-sha256 HASH
 python skills/agentic-vault/scripts/vault_handoff_fold.py --vault /path/to/vault apply --threshold-bytes 262144 --protect-sections 20 --expected-sha256 HASH --summaries 00-meta/scratch/summaries.json
+python skills/agentic-vault/scripts/vault_handoff_fold.py --vault /path/to/vault apply --threshold-bytes 262144 --protect-sections 20 --expected-sha256 HASH --summaries 00-meta/scratch/summaries.json --reject-ungrounded-summary-policy --audit-log 00-meta/scratch/fold-audit.jsonl
 ```
 
-`--threshold-bytes` and `--protect-sections` have no default and are required for `analyze` as well as `apply`. A run without one exits with `fold_threshold_required` or `fold_protect_required`. Below the threshold nothing happens; a handoff of exactly that size is eligible. `--newest top|bottom` (default `top`) says which end of the file is recent. `--archive-max-bytes` defaults to 256 KiB. `--folded-at` fixes the stub time; it defaults to the current UTC time.
+`--threshold-bytes` and `--protect-sections` have no default and are required for `analyze` as well as `apply`. A run without one exits with `fold_threshold_required` or `fold_protect_required`. Below the threshold nothing happens; a handoff of exactly that size is eligible. `--newest top|bottom` (default `top`) says which end of the file is recent. `--archive-max-bytes` defaults to 256 KiB. `--folded-at` fixes the stub time; it defaults to the current UTC time. `--reject-ungrounded-summary-policy` (v0.63.0) fails closed with `ungrounded_summary_policy` before writing if any host summary introduces normative or permission directives absent from its folded source section. `--audit-log` (v0.63.0) appends a content-free JSONL audit record (`agentic-vault/handoff-fold-audit/v1`) to an explicit vault-relative `.jsonl` path via `vault_append_io.append_jsonl_durable()` after a successful fold.
 
 Exit codes are 0 for a completed run, including `below_threshold`, `nothing_to_fold` and `no_reduction`; 1 for a refused or failed run, with `{"error":"<code>"}` on stderr; and 2 for invalid arguments. Errors are fixed codes and never carry paths or note text. `apply` without a hash exits with `expected_sha256_required`, and a changed handoff with `stale_base`; run `analyze` again.
 
@@ -47,7 +48,7 @@ Run `analyze`, write summaries for any candidate hashes you choose, then `apply`
 {"schema_version":1,"summaries":{"<section sha256>":"One line of host text."}}
 ```
 
-The file must be JSON inside the vault, outside deny and excluded paths. A summary is one line of at most 2,048 characters. A summary for a section that is not a current candidate stops the run with `unknown_summary_section`. Summaries are not checked against the section.
+The file must be JSON inside the vault, outside deny and excluded paths. A summary is one line of at most 2,048 characters. A summary for a section that is not a current candidate stops the run with `unknown_summary_section`. Since v0.63.0, summaries containing invisible Unicode smuggling, HTML comments, Obsidian `%%` comments, or hidden markup (`vault_hidden_text.detect_hidden_text()`) are refused with `invalid_summary`, and `apply` audits each summary against its folded source section bytes for newly invented policy/permission directives (`authorization_grant`, `guardrail_bypass`, `mandatory_directive`, `external_action_permission`; grounded in [arXiv:2611.06545](https://arxiv.org/abs/2611.06545) and [arXiv:2611.03223](https://arxiv.org/abs/2611.03223)), reporting content-free `summary_policy_warnings` (and failing closed before disk mutation when `--reject-ungrounded-summary-policy` is set). General semantic accuracy of summaries is still unverified.
 
 Unset configuration keeps the defaults. The tool only reads this optional key from `00-meta/vault-config.json`:
 

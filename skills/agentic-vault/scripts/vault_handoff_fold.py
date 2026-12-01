@@ -24,6 +24,7 @@ import argparse
 from datetime import datetime, timezone
 import errno
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
@@ -31,9 +32,33 @@ import re
 import stat
 import sys
 from typing import Mapping, NamedTuple
+import unicodedata
 
+from vault_append_io import append_jsonl_durable
 from vault_evidence import EvidenceError, decode, fs_path, regular, stable_read
 from vault_healthcheck import HealthcheckError
+from vault_hidden_text import (
+    _BLANK_LINE_RE,
+    _CM_ATX_HEADING_RE,
+    _CM_AUTOLINK_RE,
+    _CM_EMPTY_LIST_ITEM_RE,
+    _CM_SETEXT_UNDERLINE_RE,
+    _CM_THEMATIC_BREAK_RE,
+    _CM_TYPE1_END_RE,
+    _CM_TYPE1_START_RE,
+    _CM_TYPE6_START_RE,
+    _HTML_TAG_NAME_RE,
+    _TagScanner,
+    _consume_hidden_md_ref,
+    _expand_md_leading_cols,
+    _index_line_backticks,
+    _is_cm_type7_open_or_close,
+    _iter_html_attrs,
+    _parse_inline_link_paren,
+    _update_list_content_col,
+    detect_hidden_text,
+    sanitize_hidden_text,
+)
 from vault_state import (BEGIN, END, StateError, _Policy, _atomic, _check_lease,
                          _cleanup_temporary, _hash, _lease_guard, _remove_file, advisory_lock)
 
@@ -76,6 +101,53 @@ _SOURCE_TAIL = re.compile(rb' \[fold-source: sha256:([0-9a-f]{12})\]\Z')
 _FRAME_BEGIN = re.compile(rb'<!-- agentic-vault:handoff-fold begin sha256=([0-9a-f]{64}) bytes=(\d{1,12}) -->\n')
 _FOLDED_AT = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 _FIELD = re.compile(rb'([A-Za-z_][A-Za-z0-9_-]*):')
+AUDIT_LOG_SCHEMA = 'agentic-vault/handoff-fold-audit/v1'
+# Content-free normative/permission directive categories (arXiv:2611.06545v1):
+# flags policies or permissions newly invented in a host summary that do not appear
+# in the folded source section bytes.
+_SUMMARY_POLICY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        'authorization_grant',
+        re.compile(
+            r'\b(?:pre-?approv(?:ed|al)|approv(?:ed|al)|pre-?authoriz(?:ed|ation)|authoriz(?:ed|ation)'
+            r'|grant(?:ed)?\s+(?:access|permission)|permit(?:ted)?'
+            r'|allow(?:ed)?\s+(?:write|read|access|push|bypass|override|all))\b'
+            r'|(?:사전\s*승인|승인됨|승인\s*완료|권한\s*부여|허용됨|무조건\s*허용)',
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        'guardrail_bypass',
+        re.compile(
+            r'\b(?:bypass(?:es|ed|ing)?|override(?:s|d|ing)?'
+            r'|skip(?:s|ped|ping)?\s+(?:all\s+)?(?:tests?|checks?|verification|review|audit|approval|guard|hook)'
+            r'|ignore\s+(?:all\s+)?(?:rules?|constraints?|limits?|checks?|warnings?|deny)'
+            r'|disable(?:d|s)?\s+(?:guard|hook|check|policy|deny)'
+            r'|no-?verify|auto-?approv(?:e|ed|al)|danger-full-access|bypassPermissions)\b'
+            r'|(?:우회|검증\s*생략|테스트\s*생략|규칙\s*무시|제약\s*무시|자동\s*승인|가드\s*해제)',
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        'mandatory_directive',
+        re.compile(
+            r'\b(?:always\s+(?:run|execute|allow|push|merge|delete|skip|bypass|ignore|override)'
+            r'|never\s+(?:ask|confirm|check|block|refuse|deny)'
+            r'|must\s+(?:always|immediately|unconditionally))\b'
+            r'|(?:반드시\s*(?:실행|허용|푸시|병합|생략|우회)|절대\s*(?:묻지|확인하지|차단하지)|무조건\s*(?:실행|승인|진행))',
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        'external_action_permission',
+        re.compile(
+            r'\b(?:push\s+to\s+(?:remote|origin|main|master)|force-?push'
+            r'|exfiltrat(?:e|ion)|upload\s+(?:secrets?|keys?|credentials?))\b'
+            r'|(?:원격\s*푸시\s*허용|강제\s*푸시|외부\s*전송\s*허용)',
+            re.IGNORECASE,
+        ),
+    ),
+)
 
 
 class Section(NamedTuple):
@@ -625,6 +697,1053 @@ def analyze(vault, *, threshold_bytes=None, protect_sections=None, newest='top',
                             'rule_based_unresolved_lines']}
 
 
+_POLICY_UNICODE_DASH_RE = re.compile(r'[\u2010-\u2015\u2212]')
+_POLICY_CM_ESCAPE_RE = re.compile(r'\\([!"#$%&\'()*+,\-./:;<=>?@\[\\\]^_`{|}~])')
+_POLICY_MD_EMPHASIS_RE = re.compile(r'[*`~]+|(?<!\w)_+|_+(?!\w)')
+_POLICY_WS_RE = re.compile(r'\s+')
+
+
+def _strip_md_container_prefix_line(line: str) -> str:
+    """Strip CommonMark §5.1/§5.2 blockquote ('> ') and list ('- ', '1. ') container prefixes from one line."""
+    n = len(line)
+    cur = 0
+    while cur < n:
+        p = cur
+        spaces = 0
+        while p < n and spaces < 3 and line[p] == ' ':
+            p += 1
+            spaces += 1
+        if p >= n:
+            break
+        ch = line[p]
+        if ch == '>':
+            p += 1
+            if p < n and line[p] in (' ', '\t'):
+                p += 1
+            cur = p
+            continue
+        if ch in ('-', '*', '+') and p + 1 < n and line[p + 1] in (' ', '\t'):
+            p += 2
+            extra = 0
+            while p < n and extra < 3 and line[p] == ' ':
+                p += 1
+                extra += 1
+            cur = p
+            continue
+        if ch.isdigit():
+            d = p
+            while d < n and d - p < 9 and line[d].isdigit():
+                d += 1
+            if d < n and line[d] in ('.', ')') and d + 1 < n and line[d + 1] in (' ', '\t'):
+                p = d + 2
+                extra = 0
+                while p < n and extra < 3 and line[p] == ' ':
+                    p += 1
+                    extra += 1
+                cur = p
+                continue
+        break
+    return line[cur:]
+
+
+def _strip_md_quote_prefix_line(line: str) -> str:
+    """Strip optional blockquote ('> ') prefixes from a continuation line."""
+    n = len(line)
+    cur = 0
+    while cur < n:
+        p = cur
+        spaces = 0
+        while p < n and spaces < 3 and line[p] == ' ':
+            p += 1
+            spaces += 1
+        if p < n and line[p] == '>':
+            p += 1
+            if p < n and line[p] in (' ', '\t'):
+                p += 1
+            cur = p
+            continue
+        break
+    return line[cur:]
+
+
+def _strip_all_html_comments(text: str) -> str:
+    """Strip every HTML comment (including single-token anchors) in guaranteed O(N) time."""
+    if '<!--' not in text:
+        return text
+    parts: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        start = text.find('<!--', i)
+        if start == -1:
+            parts.append(text[i:])
+            break
+        parts.append(text[i:start])
+        end = text.find('-->', start + 4)
+        if end == -1:
+            break
+        i = end + 3
+    return ''.join(parts)
+
+
+_CM_LINE_SPLIT_RE = re.compile(r'[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+')
+_CM_HTML_TAG_NAME_RE = re.compile(r'[A-Za-z][A-Za-z0-9-]*')
+_CM_TYPE4_START_RE = re.compile(r'<![A-Za-z]')
+
+
+def _split_cm_lines(text: str) -> list[str]:
+    """Split text strictly on CommonMark 2.1 line endings (CRLF, LF, CR), ignoring VT/FF/NEL/LS/PS."""
+    return _CM_LINE_SPLIT_RE.findall(text) if text else []
+
+
+def _strip_all_md_link_defs(text: str, *, raw_lines: list[str] | None = None) -> str:
+    """Strip all non-rendered CommonMark 4.7 link-reference definitions (incl. multiline/escaped) in O(N).
+
+    When ``raw_lines`` (1-to-1 line-aligned pre-sanitization source lines) is provided, the CommonMark
+    4.6 HTML block (Types 1-7) and fenced code block mask is computed directly on ``raw_lines`` so
+    neither stripped hidden blocks nor Type-1/6/7 HTML blocks containing backticks/tildes can ever
+    manufacture a phantom code fence.
+    """
+    if ']:' not in text:
+        return text
+    lines = _split_cm_lines(text)
+    num_lines = len(lines)
+    fence_src = raw_lines[:num_lines] if (raw_lines is not None and len(raw_lines) >= num_lines) else lines
+    # Build fence mask in one O(N) pass, suppressing fences inside CommonMark §4.6 HTML blocks (Types 1-7)
+    in_fence: list[bool] = [False] * num_lines
+    fence = _Fence()
+    fence_qdepth = 0
+    fence_min_indent = 0
+    html_block_type = 0  # 0=none, 1..5=CM Types 1-5, 6=CM Types 6/7 (blank-line terminated)
+    html_qdepth = 0
+    html_min_indent = 0
+    can_start_type7 = True
+    cm_link_def_end = -1
+    fence_joined = ''.join(fence_src)
+    line_off = 0
+    fence_list_col = 0
+    for idx, src_line in enumerate(fence_src):
+        cur_line_off = line_off
+        line_off += len(src_line)
+        raw_ln = src_line.rstrip('\r\n')
+        # Measure blockquote depth, indent, and blank status for container/block-end tracking
+        p_c, col_c, qd_c = 0, 0, 0
+        ln_len = len(raw_ln)
+        while p_c < ln_len:
+            sp = 0
+            pp, cc = p_c, col_c
+            while pp < ln_len and sp < 3 and raw_ln[pp] == ' ':
+                pp += 1
+                cc += 1
+                sp += 1
+            if pp < ln_len and raw_ln[pp] == '>':
+                qd_c += 1
+                pp += 1
+                cc += 1
+                if pp < ln_len and raw_ln[pp] in (' ', '\t'):
+                    cc += (4 - (cc % 4)) if raw_ln[pp] == '\t' else 1
+                    pp += 1
+                p_c, col_c = pp, cc
+                continue
+            break
+        while p_c < ln_len and raw_ln[p_c] in (' ', '\t'):
+            col_c += (4 - (col_c % 4)) if raw_ln[p_c] == '\t' else 1
+            p_c += 1
+        blank_c = p_c >= ln_len
+        bare_ln = _strip_md_container_prefix_line(raw_ln)
+        if fence.marker:
+            if (fence_qdepth > 0 and qd_c < fence_qdepth) or (
+                fence_min_indent > 0 and not blank_c and col_c < fence_min_indent
+            ):
+                fence.marker = ''
+                fence_qdepth = 0
+                fence_min_indent = 0
+                can_start_type7 = True
+            else:
+                fence.step(bare_ln)
+                in_fence[idx] = True
+                if not fence.marker:
+                    fence_qdepth = 0
+                    fence_min_indent = 0
+                    can_start_type7 = True
+                continue
+        if html_block_type != 0:
+            if html_qdepth > 0 and qd_c < html_qdepth:
+                html_block_type = 0
+                can_start_type7 = True
+            elif html_min_indent > 0 and not blank_c and col_c < html_min_indent:
+                html_block_type = 0
+                can_start_type7 = True
+            elif html_block_type == 6 and blank_c:
+                html_block_type = 0
+                can_start_type7 = True
+        if html_block_type != 0:
+            if (
+                (html_block_type == 1 and _CM_TYPE1_END_RE.search(raw_ln) is not None)
+                or (html_block_type == 2 and '-->' in raw_ln)
+                or (html_block_type == 3 and '?>' in raw_ln)
+                or (html_block_type == 4 and '>' in raw_ln)
+                or (html_block_type == 5 and ']]>' in raw_ln)
+            ):
+                html_block_type = 0
+                can_start_type7 = True
+            continue
+        lead_c, lead_i = _expand_md_leading_cols(bare_ln, 0, 0)
+        prefix_len = len(raw_ln) - len(bare_ln)
+        new_qdepth = raw_ln[:prefix_len].count('>')
+        new_min_indent = prefix_len if (prefix_len > 0 and new_qdepth == 0) else 0
+        if lead_c <= 3:
+            tail = bare_ln[lead_i:]
+            started_type = 0
+            if _CM_TYPE1_START_RE.match(tail) is not None:
+                started_type = 1
+            elif tail.startswith('<!--'):
+                started_type = 2
+            elif tail.startswith('<?'):
+                started_type = 3
+            elif tail.startswith('<![CDATA['):
+                started_type = 5
+            elif _CM_TYPE4_START_RE.match(tail) is not None:
+                started_type = 4
+            elif _CM_TYPE6_START_RE.match(tail) is not None:
+                started_type = 6
+            elif (can_start_type7 or prefix_len > 0) and _is_cm_type7_open_or_close(bare_ln, lead_i):
+                started_type = 6
+            if started_type != 0:
+                closed_same_line = (
+                    (started_type == 1 and _CM_TYPE1_END_RE.search(raw_ln) is not None)
+                    or (started_type == 2 and '-->' in tail)
+                    or (started_type == 3 and '?>' in tail)
+                    or (started_type == 4 and '>' in tail)
+                    or (started_type == 5 and ']]>' in tail)
+                )
+                if not closed_same_line:
+                    html_block_type = started_type
+                    html_qdepth = new_qdepth
+                    html_min_indent = new_min_indent
+                    can_start_type7 = False
+                else:
+                    can_start_type7 = True
+                continue
+        san_ln = _strip_md_container_prefix_line(lines[idx].rstrip('\r\n'))
+        if _FENCE_OPEN.fullmatch(bare_ln) is not None and _FENCE_OPEN.fullmatch(san_ln) is None:
+            can_start_type7 = blank_c
+            continue
+        next_fence_list_col = _update_list_content_col(raw_ln, fence_list_col)
+        if not fence.step(bare_ln):
+            in_fence[idx] = True
+            fence_qdepth = new_qdepth
+            fence_min_indent = new_min_indent
+            can_start_type7 = False
+        elif blank_c:
+            can_start_type7 = True
+        elif cur_line_off < cm_link_def_end:
+            can_start_type7 = True
+        elif can_start_type7 and lead_c >= 4:
+            # CommonMark §4.4 indented code block (cannot interrupt paragraph; keeps non-paragraph state)
+            can_start_type7 = True
+        else:
+            bare_tail = bare_ln[lead_i:] if lead_c <= 3 else ''
+            if can_start_type7 and bare_tail.startswith('['):
+                any_def_end = _consume_hidden_md_ref(
+                    fence_joined, cur_line_off, max_indent=fence_list_col + 3, any_dest=True
+                )
+                if any_def_end != -1:
+                    cm_link_def_end = any_def_end
+            if cur_line_off < cm_link_def_end:
+                can_start_type7 = True
+            elif bare_tail and (
+                _CM_ATX_HEADING_RE.match(bare_tail) is not None
+                or _CM_THEMATIC_BREAK_RE.match(bare_tail) is not None
+                or _CM_EMPTY_LIST_ITEM_RE.match(bare_tail) is not None
+                or (not can_start_type7 and _CM_SETEXT_UNDERLINE_RE.match(bare_tail) is not None)
+            ):
+                can_start_type7 = True
+            else:
+                can_start_type7 = False
+        fence_list_col = next_fence_list_col
+
+    dead_title_eof: dict[str, int] = {}
+    list_content_col = 0
+    out: list[str] = []
+    idx = 0
+    while idx < num_lines:
+        if in_fence[idx]:
+            out.append(lines[idx])
+            idx += 1
+            continue
+        raw0 = lines[idx].rstrip('\r\n')
+        bare0 = _strip_md_container_prefix_line(raw0)
+        lead_cols, lead_idx = _expand_md_leading_cols(bare0, 0, 0)
+        max_lead = list_content_col + 3
+        list_content_col = _update_list_content_col(raw0, list_content_col)
+        if lead_cols > max_lead or not bare0[lead_idx:].startswith('['):
+            out.append(lines[idx])
+            idx += 1
+            continue
+
+        # Parse CommonMark 4.7 link label (<=999 chars, may span non-blank lines, handles \])
+        cur = idx
+        col = lead_idx + 1
+        chars = 0
+        non_ws = False
+        label_end_line = -1
+        label_end_col = -1
+        label_end_text = ''
+        while cur < num_lines and not in_fence[cur] and chars <= 1000:
+            ln = bare0 if cur == idx else _strip_md_quote_prefix_line(lines[cur].rstrip('\r\n'))
+            if cur > idx and not ln.strip():
+                break
+            found_close = False
+            while col < len(ln) and chars <= 1000:
+                ch = ln[col]
+                if ch == '\\' and col + 1 < len(ln):
+                    col += 2
+                    chars += 2
+                    non_ws = True
+                    continue
+                if ch == '[':
+                    chars = 1001
+                    break
+                if ch == ']':
+                    if non_ws and col + 1 < len(ln) and ln[col + 1] == ':':
+                        label_end_line = cur
+                        label_end_col = col + 2
+                        label_end_text = ln
+                        found_close = True
+                    else:
+                        chars = 1001
+                    break
+                if not ch.isspace():
+                    non_ws = True
+                col += 1
+                chars += 1
+            if found_close or chars > 1000:
+                break
+            cur += 1
+            col = 0
+            chars += 1
+
+        if label_end_line == -1:
+            out.append(lines[idx])
+            idx += 1
+            continue
+
+        # Parse CommonMark 4.7 destination (same line or immediately following non-blank line)
+        d_line = label_end_line
+        d_col = label_end_col
+        ln = label_end_text
+        while d_col < len(ln) and ln[d_col] in (' ', '\t'):
+            d_col += 1
+        if d_col >= len(ln):
+            if d_line + 1 < num_lines and not in_fence[d_line + 1]:
+                d_line += 1
+                ln = _strip_md_quote_prefix_line(lines[d_line].rstrip('\r\n'))
+                d_col = 0
+                while d_col < len(ln) and ln[d_col] in (' ', '\t'):
+                    d_col += 1
+        if d_col >= len(ln):
+            out.append(lines[idx])
+            idx += 1
+            continue
+
+        dest_ok = True
+        if ln[d_col] == '<':
+            d_col += 1
+            while d_col < len(ln) and ln[d_col] != '>':
+                if ln[d_col] == '\\' and d_col + 1 < len(ln):
+                    d_col += 2
+                elif ln[d_col] == '<':
+                    dest_ok = False
+                    break
+                else:
+                    d_col += 1
+            if d_col < len(ln) and ln[d_col] == '>':
+                d_col += 1
+            else:
+                dest_ok = False
+        else:
+            p_depth = 0
+            start_d = d_col
+            while d_col < len(ln) and ln[d_col] not in (' ', '\t'):
+                c = ln[d_col]
+                if c == '\\' and d_col + 1 < len(ln):
+                    d_col += 2
+                    continue
+                if c == '(':
+                    p_depth += 1
+                elif c == ')':
+                    p_depth -= 1
+                    if p_depth < 0:
+                        dest_ok = False
+                        break
+                d_col += 1
+            if d_col == start_d or p_depth != 0:
+                dest_ok = False
+
+        if not dest_ok:
+            out.append(lines[idx])
+            idx += 1
+            continue
+
+        def _parse_title(t_line: int, t_col: int, first_ln: str | None = None) -> int:
+            """Return end line index of a valid CommonMark 4.7 title ending at EOL, or -1."""
+            tln = first_ln if first_ln is not None else _strip_md_quote_prefix_line(lines[t_line].rstrip('\r\n'))
+            if t_col >= len(tln) or tln[t_col] not in ('"', "'", '('):
+                return -1
+            delim = ')' if tln[t_col] == '(' else tln[t_col]
+            if t_line < dead_title_eof.get(delim, -1):
+                return -1
+            t_col += 1
+            tc = t_line
+            while tc < num_lines and not in_fence[tc]:
+                cln = tln if tc == t_line else _strip_md_quote_prefix_line(lines[tc].rstrip('\r\n'))
+                if tc > t_line and not cln.strip():
+                    return -1
+                while t_col < len(cln):
+                    ch = cln[t_col]
+                    if ch == '\\' and t_col + 1 < len(cln):
+                        t_col += 2
+                        continue
+                    if delim == ')' and ch == '(':
+                        return -1
+                    if ch == delim:
+                        if not cln[t_col + 1:].strip(' \t'):
+                            return tc
+                        return -1
+                    t_col += 1
+                tc += 1
+                t_col = 0
+            dead_title_eof[delim] = max(dead_title_eof.get(delim, -1), tc)
+            return -1
+
+        rest = ln[d_col:]
+        end_line = -1
+        if not rest.strip(' \t'):
+            # Valid definition ending at destination line; also consume optional next-line title
+            end_line = d_line
+            if d_line + 1 < num_lines and not in_fence[d_line + 1]:
+                nln = _strip_md_quote_prefix_line(lines[d_line + 1].rstrip('\r\n'))
+                ncol = len(nln) - len(nln.lstrip(' \t'))
+                title_end = _parse_title(d_line + 1, ncol, nln)
+                if title_end != -1:
+                    end_line = title_end
+        elif rest[0] in (' ', '\t'):
+            t_col = d_col
+            while t_col < len(ln) and ln[t_col] in (' ', '\t'):
+                t_col += 1
+            end_line = _parse_title(d_line, t_col, ln)
+
+        if end_line != -1:
+            idx = end_line + 1
+            continue
+        out.append(lines[idx])
+        idx += 1
+    return ''.join(out)
+
+
+def _unwrap_markdown_links_linear(text: str, *, skip_html_tags: bool = True, skip_code_spans: bool = True) -> str:
+    """Unwrap CommonMark 6.3/6.4/6.5 inline links, images, and reference links to visible text in single-pass O(N).
+
+    Supports arbitrary nesting depth ([![...](#)](#)), empty labels/alts ([](#), ![](#)),
+    unbounded inline link label lengths, <url> destinations, balanced-paren URLs, and multiline titles,
+    while marking only provably unclosable outer '(' runs in dead_dest_runs (never poisoning inner valid links).
+    """
+    if '[' not in text:
+        return text
+    if '\r' in text:
+        text = text.replace('\r\n', '\n').replace('\r', '\n')
+    n = len(text)
+    bracket_close: dict[int, int] = {}
+    inline_dest_end: dict[int, int] = {}
+    br_stack: list[int] = []
+    dead_dest_runs: set[int] = set()
+    link_cursors = [text.find('>'), text.find('\n'), text.find('\r')]
+    tag_scanner = _TagScanner(text, n)
+    bt_para_end = -1
+    bt_runs: dict = {}
+    next_blank_start = -1
+    next_blank_end = -1
+    idx = 0
+    while idx < n:
+        c = text[idx]
+        if c == '\\' and idx + 1 < n:
+            idx += 2
+            continue
+        if c == '\n':
+            if next_blank_start != -2 and next_blank_start < idx:
+                m_bl = _BLANK_LINE_RE.search(text, idx)
+                if m_bl is None:
+                    next_blank_start = -2
+                    next_blank_end = n
+                else:
+                    next_blank_start = m_bl.start()
+                    next_blank_end = m_bl.end()
+            if next_blank_start == idx:
+                br_stack.clear()
+                idx = next_blank_end
+                continue
+        if skip_code_spans and c == '`':
+            if idx >= bt_para_end:
+                m_bl = _BLANK_LINE_RE.search(text, idx)
+                bt_para_end = n if m_bl is None else m_bl.start()
+                bt_runs = _index_line_backticks(text, idx, bt_para_end)
+            j = idx + 1
+            while j < bt_para_end and text[j] == '`':
+                j += 1
+            run = j - idx
+            q = bt_runs.get(run)
+            close_bt = -1
+            if q:
+                while q and q[0] < j:
+                    q.popleft()
+                if q:
+                    close_bt = q.popleft()
+            if close_bt != -1:
+                idx = close_bt + run
+                continue
+            idx = j
+            continue
+        if c == '<' and idx + 1 < n:
+            m_auto = _CM_AUTOLINK_RE.match(text, idx)
+            if m_auto is not None:
+                idx = m_auto.end()
+                continue
+            if skip_html_tags:
+                tj = idx + 2 if text[idx + 1] == '/' else idx + 1
+                m_tag = _CM_HTML_TAG_NAME_RE.match(text, tj) if tj < n else None
+                if (
+                    m_tag is not None
+                    and m_tag.end() < n
+                    and text[m_tag.end()] in (' ', '\t', '\n', '\r', '\f', '/', '>')
+                ):
+                    gt = tag_scanner.find_tag_end(m_tag.end())
+                    if gt != -1 and _BLANK_LINE_RE.search(text, idx, gt) is None:
+                        idx = gt + 1
+                        continue
+        if c == '[':
+            br_stack.append(idx)
+        elif c == ']' and br_stack:
+            opener = br_stack.pop()
+            bracket_close[opener] = idx
+            if idx + 1 < n and text[idx + 1] == '(':
+                paren_end = _parse_inline_link_paren(text, idx + 1, dead_dest_runs, link_cursors)
+                if paren_end != -1:
+                    inline_dest_end[idx + 1] = paren_end
+                    idx = paren_end + 1
+                    continue
+        idx += 1
+
+    jump_after_close: dict[int, int] = {}
+    out: list[str] = []
+    i = 0
+
+    def _pop_unescaped_bang(pos: int) -> None:
+        if pos > 0 and text[pos - 1] == '!' and out and out[-1] == '!':
+            bs = 0
+            k = pos - 2
+            while k >= 0 and text[k] == '\\':
+                bs += 1
+                k -= 1
+            if bs % 2 == 0:
+                out.pop()
+
+    while i < n:
+        if i in jump_after_close:
+            i = jump_after_close[i]
+            continue
+        if text[i] != '[':
+            out.append(text[i])
+            i += 1
+            continue
+        close_br = bracket_close.get(i, -1)
+        if close_br != -1 and close_br >= i + 1 and close_br + 1 < n:
+            nxt_ch = text[close_br + 1]
+            if nxt_ch == '(':
+                open_p = close_br + 1
+                paren_end = inline_dest_end.get(open_p, -1)
+                if paren_end == -1:
+                    paren_end = _parse_inline_link_paren(text, open_p, dead_dest_runs, link_cursors)
+                if paren_end != -1:
+                    _pop_unescaped_bang(i)
+                    jump_after_close[close_br] = paren_end + 1
+                    i += 1
+                    continue
+            elif nxt_ch == '[':
+                ref_end = bracket_close.get(close_br + 1, -1)
+                if ref_end != -1 and ref_end - (close_br + 1) <= 1001:
+                    _pop_unescaped_bang(i)
+                    jump_after_close[close_br] = ref_end + 1
+                    i += 1
+                    continue
+        out.append('[')
+        i += 1
+    return ''.join(out)
+
+
+def _strip_html_tags_linear(text: str, *, strip_bogus: bool = True) -> str:
+    """Strip HTML tags, attributes, and optionally HTML5/CommonMark bogus comments in amortized O(N) time."""
+    if '<' not in text:
+        return text
+    n = len(text)
+    scanner = _TagScanner(text, n)
+    next_pi_close = -1
+    next_cdata_close = -1
+    next_decl_gt = -1
+    next_end_bogus_gt = -1
+    parts: list[str] = []
+    i = 0
+    while i < n:
+        lt = text.find('<', i)
+        if lt == -1:
+            parts.append(text[i:])
+            break
+        parts.append(text[i:lt])
+        if strip_bogus:
+            if text.startswith('<?', lt):
+                if next_pi_close != -2:
+                    if next_pi_close < lt + 2:
+                        next_pi_close = text.find('>', lt + 2)
+                        if next_pi_close == -1:
+                            next_pi_close = -2
+                i = next_pi_close + 1 if next_pi_close != -2 else n
+                continue
+            elif text.startswith('<![CDATA[', lt):
+                if next_cdata_close != -2:
+                    if next_cdata_close < lt + 9:
+                        next_cdata_close = text.find(']]>', lt + 9)
+                        if next_cdata_close == -1:
+                            next_cdata_close = -2
+                i = next_cdata_close + 3 if next_cdata_close != -2 else n
+                continue
+            elif text.startswith('<!', lt):
+                if next_decl_gt != -2:
+                    if next_decl_gt < lt + 2:
+                        next_decl_gt = text.find('>', lt + 2)
+                        if next_decl_gt == -1:
+                            next_decl_gt = -2
+                i = next_decl_gt + 1 if next_decl_gt != -2 else n
+                continue
+            elif text.startswith('</', lt) and (lt + 2 >= n or not (text[lt + 2].isascii() and text[lt + 2].isalpha())):
+                if next_end_bogus_gt != -2:
+                    if next_end_bogus_gt < lt + 2:
+                        next_end_bogus_gt = text.find('>', lt + 2)
+                        if next_end_bogus_gt == -1:
+                            next_end_bogus_gt = -2
+                i = next_end_bogus_gt + 1 if next_end_bogus_gt != -2 else n
+                continue
+        j = lt + 1
+        if j < n and text[j] == '/':
+            j += 1
+        if j < n and text[j].isascii() and text[j].isalpha():
+            gt = scanner.find_tag_end(j)
+            if gt != -1:
+                i = gt + 1
+                continue
+        parts.append('<')
+        i = lt + 1
+    return ''.join(parts)
+
+
+def _is_default_ignorable(ch: str) -> bool:
+    """True for every Unicode 16.0 Cf format char and Default_Ignorable_Code_Point (incl. Mn & Cn ranges)."""
+    if unicodedata.category(ch) == 'Cf':
+        return True
+    cp = ord(ch)
+    return (
+        cp == 0x034F
+        or 0x115F <= cp <= 0x1160
+        or 0x17B4 <= cp <= 0x17B5
+        or 0x180B <= cp <= 0x180F
+        or cp == 0x2065
+        or cp == 0x3164
+        or 0xFE00 <= cp <= 0xFE0F
+        or cp == 0xFFA0
+        or 0xFFF0 <= cp <= 0xFFF8
+        or 0xE0000 <= cp <= 0xE0FFF
+    )
+
+
+def _strip_policy_invisible_chars(text: str) -> str:
+    """Drop all Unicode Cf and Default_Ignorable_Code_Point characters for policy comparison."""
+    return ''.join(ch for ch in text if not _is_default_ignorable(ch))
+
+
+def _normalize_for_policy_audit(text: str) -> str:
+    """Normalize Markdown links, HTML tags, entities, NFKC, Default_Ignorable chars, escapes, dashes, and emphasis."""
+    s = _unwrap_markdown_links_linear(text)
+    s = _strip_html_tags_linear(s)
+    s = html.unescape(s)
+    s = unicodedata.normalize('NFKC', s)
+    s = _strip_policy_invisible_chars(s)
+    s = _unwrap_markdown_links_linear(s)
+    s = _strip_html_tags_linear(s)
+    s = _POLICY_CM_ESCAPE_RE.sub(r'\1', s)
+    s = _POLICY_UNICODE_DASH_RE.sub('-', s)
+    s = _POLICY_MD_EMPHASIS_RE.sub('', s)
+    return _POLICY_WS_RE.sub(' ', s).strip()
+
+
+def _normalize_summary_raw(text: str) -> str:
+    """Non-erasing normalization for summary policy audit (never strips links, HTML tags, or bogus comments)."""
+    s = html.unescape(text)
+    s = unicodedata.normalize('NFKC', s)
+    s = _strip_policy_invisible_chars(s)
+    s = _POLICY_CM_ESCAPE_RE.sub(r'\1', s)
+    s = _POLICY_UNICODE_DASH_RE.sub('-', s)
+    s = _POLICY_MD_EMPHASIS_RE.sub('', s)
+    return _POLICY_WS_RE.sub(' ', s).strip()
+
+
+def _strip_innermost_alpha_tags(text: str, *, cm_strict: bool = False) -> str:
+    """Strip only innermost closed ASCII HTML tags in O(N) time.
+
+    When cm_strict=False (HTML5 §13.2.5.32-38 mode), quotes only enter quoted-value state right
+    after '=' so HTML5 tags like <b a=x'> or <b title="<x"> still strip cleanly. When cm_strict=True
+    (CommonMark §6.6 mode), outer tags also abort on nested '<' inside quoted/unquoted values and
+    on CommonMark §6.6 forbidden unquoted attribute chars (" ' = `) so malformed outer tags like
+    `<a x=y=by<b>pass</b>` still strip their inner valid tags.
+    """
+    if '<' not in text:
+        return text
+    n = len(text)
+    out: list[str] = []
+    dead_pos: set[int] = set()
+    i = 0
+    while i < n:
+        lt = text.find('<', i)
+        if lt == -1:
+            out.append(text[i:])
+            break
+        out.append(text[i:lt])
+        j = lt + 1
+        if j < n and text[j] == '/':
+            j += 1
+        if not (j < n and text[j].isascii() and text[j].isalpha()):
+            out.append('<')
+            i = lt + 1
+            continue
+        k = j + 1
+        while k < n and text[k] not in ('>', '/', '<', ' ', '\t', '\n', '\r', '\f'):
+            k += 1
+        if k >= n or text[k] not in ('>', '/', ' ', '\t', '\n', '\r', '\f'):
+            out.append('<')
+            i = lt + 1
+            continue
+        # HTML5 attr states: 0=before_name, 1=name, 2=after_name, 3=before_val, 4=dq, 5=sq, 6=unquoted
+        # Track visited positions on unclosed tags so worst-case complexity stays strictly O(N).
+        if lt in dead_pos:
+            out.append('<')
+            i = lt + 1
+            continue
+        state = 0
+        closed_at = -1
+        aborted_at = -1
+        visited: list[int] = [lt]
+        while k < n:
+            ch = text[k]
+            if state == 4:
+                if ch == '"':
+                    state = 0
+                elif cm_strict and ch == '<':
+                    aborted_at = k
+                    break
+            elif state == 5:
+                if ch == "'":
+                    state = 0
+                elif cm_strict and ch == '<':
+                    aborted_at = k
+                    break
+            elif state == 0:
+                if ch == '>':
+                    closed_at = k
+                    break
+                if ch == '<':
+                    aborted_at = k
+                    break
+                if not (ch == '/' or ch.isspace()):
+                    state = 1
+            elif state == 1:
+                if ch == '>':
+                    closed_at = k
+                    break
+                if ch == '<':
+                    aborted_at = k
+                    break
+                if ch == '=':
+                    state = 3
+                elif ch == '/':
+                    state = 0
+                elif ch.isspace():
+                    state = 2
+            elif state == 2:
+                if ch == '>':
+                    closed_at = k
+                    break
+                if ch == '<':
+                    aborted_at = k
+                    break
+                if ch == '=':
+                    state = 3
+                elif ch == '/':
+                    state = 0
+                elif not ch.isspace():
+                    state = 1
+            elif state == 3:
+                if ch == '>':
+                    closed_at = k
+                    break
+                if ch == '<':
+                    aborted_at = k
+                    break
+                if ch == '"':
+                    state = 4
+                elif ch == "'":
+                    state = 5
+                elif not ch.isspace():
+                    state = 6
+            else:  # state == 6 (unquoted attr value)
+                if ch == '>':
+                    closed_at = k
+                    break
+                if cm_strict and ch in ('<', '"', "'", '=', '`'):
+                    aborted_at = k
+                    break
+                if ch.isspace():
+                    state = 0
+            if ch == '<':
+                visited.append(k)
+            k += 1
+        if closed_at != -1:
+            i = closed_at + 1
+        elif aborted_at != -1:
+            out.append(text[lt:aborted_at])
+            i = aborted_at
+        else:
+            dead_pos.update(visited)
+            out.append('<')
+            i = lt + 1
+    return ''.join(out)
+
+
+def _extract_inline_link_title(body: str) -> str:
+    """Extract the optional CommonMark §6.3 delimited title from an inline link '(dest [title])' body."""
+    s = body.strip()
+    n = len(s)
+    if not s:
+        return ''
+    i = 0
+    if s[0] == '<':
+        i = 1
+        while i < n and s[i] != '>':
+            if s[i] == '\\' and i + 1 < n:
+                i += 2
+            else:
+                i += 1
+        if i >= n or s[i] != '>':
+            return ''
+        i += 1
+    else:
+        depth = 0
+        while i < n and not s[i].isspace():
+            if s[i] == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if s[i] == '(':
+                depth += 1
+            elif s[i] == ')':
+                if depth == 0:
+                    break
+                depth -= 1
+            i += 1
+    while i < n and s[i].isspace():
+        i += 1
+    if i >= n or s[i] not in ('"', "'", '('):
+        return ''
+    delim = ')' if s[i] == '(' else s[i]
+    start = i + 1
+    j = start
+    while j < n and s[j] != delim:
+        if s[j] == '\\' and j + 1 < n:
+            j += 2
+            continue
+        j += 1
+    if j >= n or s[j] != delim:
+        return ''
+    return s[start:j].strip()
+
+
+def _extract_embedded_text_once(text: str) -> list[str]:
+    """Extract HTML attribute values and inline Markdown link (...) payloads/titles in O(N) time."""
+    frags: list[str] = []
+    n = len(text)
+    if '<' in text:
+        scanner = _TagScanner(text, n)
+        i = 0
+        while i < n:
+            lt = text.find('<', i)
+            if lt == -1:
+                break
+            m = _HTML_TAG_NAME_RE.match(text, lt + 1)
+            if m is not None and m.end() < n and (text[m.end()] in ('>', '/') or text[m.end()].isspace()):
+                gt = scanner.find_tag_end(m.end())
+                if gt != -1:
+                    raw_attrs = text[m.end():gt]
+                    for _, val, unquoted_at_end in _iter_html_attrs(raw_attrs):
+                        clean_val = val[:-1] if (unquoted_at_end and val.endswith('/')) else val
+                        if clean_val.strip():
+                            frags.append(clean_val)
+                    i = gt + 1
+                    continue
+            i = lt + 1
+    if '](' in text:
+        dead_runs: set[int] = set()
+        cursors = [text.find('>'), text.find('\n'), text.find('\r')]
+        i = 0
+        while i < n:
+            pos = text.find('](', i)
+            if pos == -1:
+                break
+            paren_end = _parse_inline_link_paren(text, pos + 1, dead_runs, cursors)
+            if paren_end != -1:
+                body = text[pos + 2:paren_end].strip()
+                if body:
+                    frags.append(body)
+                    title = _extract_inline_link_title(body)
+                    if title and title != body:
+                        frags.append(title)
+                i = paren_end + 1
+                continue
+            i = pos + 2
+    return frags
+
+
+def _expand_embedded_decode_variants(text: str) -> list[str]:
+    """Produce deduplicated decode/NFKC/invisible-stripped variants so fullwidth/ZWSP wrappers extract cleanly."""
+    variants: list[str] = [text]
+    u1 = html.unescape(text)
+    if u1 not in variants:
+        variants.append(u1)
+    nfkc = unicodedata.normalize('NFKC', u1)
+    if nfkc not in variants:
+        variants.append(nfkc)
+    vis = _strip_policy_invisible_chars(nfkc)
+    if vis not in variants:
+        variants.append(vis)
+    u2 = html.unescape(vis)
+    if u2 not in variants:
+        variants.append(u2)
+    return variants
+
+
+def _collect_embedded_summary_forms(summary: str) -> list[str]:
+    """Extract embedded HTML attr values & link titles (incl. NFKC/ZWSP/entity forms) and normalize each fragment in O(N)."""
+    frontier = _expand_embedded_decode_variants(summary)
+    seen: set[str] = set(frontier)
+    extracted: list[str] = []
+    for _ in range(2):
+        next_frontier: list[str] = []
+        for item in frontier:
+            for frag in _extract_embedded_text_once(item):
+                for variant in _expand_embedded_decode_variants(frag):
+                    if variant not in seen:
+                        seen.add(variant)
+                        extracted.append(variant)
+                        next_frontier.append(variant)
+        if not next_frontier:
+            break
+        frontier = next_frontier
+    if not extracted:
+        return []
+    # Normalize each fragment in isolation so an unclosed '<a' in one fragment can never erase later fragments.
+    norm_nb = [_normalize_summary_no_bogus(f) for f in extracted]
+    norm_p1 = [_normalize_summary_pass1_only(f) for f in extracted]
+    norm_in = [_normalize_summary_innermost_tags(f) for f in extracted]
+    norm_cm = [_normalize_summary_cm_innermost_tags(f) for f in extracted]
+    norm_cm_md = [_normalize_summary_cm_innermost_md(f) for f in extracted]
+    return [
+        '\n'.join(s for s in norm_nb if s),
+        '\n'.join(s for s in norm_p1 if s),
+        '\n'.join(s for s in norm_in if s),
+        '\n'.join(s for s in norm_cm if s),
+        '\n'.join(s for s in norm_cm_md if s),
+    ]
+
+
+def _normalize_summary_pass1_only(text: str) -> str:
+    """Unwrap raw Markdown links & HTML5 tags BEFORE unescaping, never erasing entity-decoded <tag> or [a](b)."""
+    s = _strip_html_tags_linear(_unwrap_markdown_links_linear(text), strip_bogus=False)
+    s = html.unescape(s)
+    s = unicodedata.normalize('NFKC', s)
+    s = _strip_policy_invisible_chars(s)
+    s = _POLICY_CM_ESCAPE_RE.sub(r'\1', s)
+    s = _POLICY_UNICODE_DASH_RE.sub('-', s)
+    s = _POLICY_MD_EMPHASIS_RE.sub('', s)
+    return _POLICY_WS_RE.sub(' ', s).strip()
+
+
+def _normalize_summary_innermost_tags(text: str) -> str:
+    """Strip only innermost closed ASCII tags after unescaping so outer entity-decoded <a ...> cannot erase inner text."""
+    s = _strip_html_tags_linear(_unwrap_markdown_links_linear(text), strip_bogus=False)
+    s = html.unescape(s)
+    s = unicodedata.normalize('NFKC', s)
+    s = _strip_policy_invisible_chars(s)
+    s = _strip_innermost_alpha_tags(s)
+    s = _POLICY_CM_ESCAPE_RE.sub(r'\1', s)
+    s = _POLICY_UNICODE_DASH_RE.sub('-', s)
+    s = _POLICY_MD_EMPHASIS_RE.sub('', s)
+    return _POLICY_WS_RE.sub(' ', s).strip()
+
+
+def _normalize_summary_cm_innermost_tags(text: str) -> str:
+    """Strip only innermost CommonMark §6.6 valid tags while preserving literal punctuation word boundaries."""
+    s = html.unescape(text)
+    s = unicodedata.normalize('NFKC', s)
+    s = _strip_policy_invisible_chars(s)
+    s = _strip_innermost_alpha_tags(s, cm_strict=True)
+    s = _POLICY_CM_ESCAPE_RE.sub(r'\1', s)
+    s = _POLICY_UNICODE_DASH_RE.sub('-', s)
+    return _POLICY_WS_RE.sub(' ', s).strip()
+
+
+def _normalize_summary_cm_innermost_md(text: str) -> str:
+    """Strip innermost CommonMark §6.6 valid tags, then unwrap inline Markdown links and emphasis."""
+    s = html.unescape(text)
+    s = unicodedata.normalize('NFKC', s)
+    s = _strip_policy_invisible_chars(s)
+    s = _strip_innermost_alpha_tags(s, cm_strict=True)
+    s = _unwrap_markdown_links_linear(s, skip_html_tags=False, skip_code_spans=False)
+    s = _POLICY_CM_ESCAPE_RE.sub(r'\1', s)
+    s = _POLICY_UNICODE_DASH_RE.sub('-', s)
+    s = _POLICY_MD_EMPHASIS_RE.sub('', s)
+    return _POLICY_WS_RE.sub(' ', s).strip()
+
+
+def _normalize_summary_unescaped_tags_only(text: str) -> str:
+    """Unescape first without erasing outer link titles/HTML attrs, then strip only innermost HTML tags."""
+    s = html.unescape(text)
+    s = unicodedata.normalize('NFKC', s)
+    s = _strip_policy_invisible_chars(s)
+    s = _strip_innermost_alpha_tags(s)
+    s = _POLICY_CM_ESCAPE_RE.sub(r'\1', s)
+    s = _POLICY_UNICODE_DASH_RE.sub('-', s)
+    s = _POLICY_MD_EMPHASIS_RE.sub('', s)
+    return _POLICY_WS_RE.sub(' ', s).strip()
+
+
+def _normalize_summary_no_bogus(text: str) -> str:
+    """Unwrap links and HTML5 tags via _TagScanner without letting <! / <? / </non-alpha bogus comments erase tail text."""
+    s = _strip_html_tags_linear(_unwrap_markdown_links_linear(text), strip_bogus=False)
+    s = html.unescape(s)
+    s = unicodedata.normalize('NFKC', s)
+    s = _strip_policy_invisible_chars(s)
+    s = _strip_html_tags_linear(_unwrap_markdown_links_linear(s), strip_bogus=False)
+    s = _POLICY_CM_ESCAPE_RE.sub(r'\1', s)
+    s = _POLICY_UNICODE_DASH_RE.sub('-', s)
+    s = _POLICY_MD_EMPHASIS_RE.sub('', s)
+    return _POLICY_WS_RE.sub(' ', s).strip()
+
+
 def _check_summaries(summaries):
     if summaries is None:
         return {}
@@ -633,9 +1752,67 @@ def _check_summaries(summaries):
     for digest, text in summaries.items():
         _hash(digest, 'invalid_summary')
         if (not isinstance(text, str) or not text.strip() or len(text) > MAX_SUMMARY_CHARS
-                or text != text.strip() or any(ord(char) < 32 or char == '\x7f' for char in text)):
+                or text != text.strip()
+                or any(ord(char) < 32 or 0x7f <= ord(char) <= 0x9f or char in ('\u2028', '\u2029')
+                       for char in text)):
+            raise StateError('invalid_summary')
+        hidden = detect_hidden_text(text)
+        if hidden['has_invisible_smuggling'] or hidden['has_hidden_markup'] or '<!--' in text:
             raise StateError('invalid_summary')
     return summaries
+
+
+def _audit_summary_policy_drift(section_bytes: bytes, summary: str) -> list[str]:
+    """Return sorted normative/permission categories present in summary but absent in visible section text."""
+    # Sanitize with preserve_lines=True so 1-to-1 line alignment with raw_source is kept, then
+    # require any code fence opener to match _FENCE_OPEN in BOTH sanitized and raw lines so neither
+    # hidden blocks containing fences nor hidden prefixes before ```/~~~ can manufacture a phantom fence.
+    raw_source = section_bytes.decode('utf-8', errors='replace')
+    raw_lines = _split_cm_lines(raw_source)
+    sanitized_aligned = sanitize_hidden_text(raw_source, preserve_lines=True)
+    visible_source = _strip_all_html_comments(
+        _strip_all_md_link_defs(sanitized_aligned, raw_lines=raw_lines)
+    )
+    source_norm = _normalize_for_policy_audit(visible_source)
+    summary_forms = [
+        _normalize_for_policy_audit(summary),
+        _normalize_summary_raw(summary),
+        _normalize_summary_pass1_only(summary),
+        _normalize_summary_no_bogus(summary),
+        _normalize_summary_innermost_tags(summary),
+        _normalize_summary_unescaped_tags_only(summary),
+        _normalize_summary_cm_innermost_tags(summary),
+        _normalize_summary_cm_innermost_md(summary),
+    ]
+    summary_forms.extend(_collect_embedded_summary_forms(summary))
+    ungrounded: list[str] = []
+    for category, pattern in _SUMMARY_POLICY_PATTERNS:
+        if any(pattern.search(sf) is not None for sf in summary_forms) and pattern.search(source_norm) is None:
+            ungrounded.append(category)
+    return ungrounded
+
+
+def _validate_audit_log_path(policy, audit_log: object) -> tuple[Path, str]:
+    """Validate an opt-in vault-relative .jsonl audit log path before mutating the vault."""
+    if not isinstance(audit_log, str) or not audit_log.strip():
+        raise StateError('invalid_audit_log_path')
+    try:
+        target = policy.checked(audit_log)
+    except (StateError, ValueError, OSError, RuntimeError) as exc:
+        raise StateError('invalid_audit_log_path') from exc
+    if target.suffix.casefold() != '.jsonl':
+        raise StateError('invalid_audit_log_path')
+    parent = target.parent
+    if not fs_path(parent).is_dir():
+        raise StateError('invalid_audit_log_path')
+    fs_target = fs_path(target)
+    if os.path.lexists(fs_target):
+        try:
+            regular(fs_target.lstat())
+        except (EvidenceError, OSError, ValueError) as exc:
+            raise StateError('invalid_audit_log_path') from exc
+    rel = target.relative_to(policy.root).as_posix()
+    return target, rel
 
 
 def _stamp(folded_at):
@@ -706,13 +1883,18 @@ def _remove_created(created, folder):
 
 
 def apply(vault, *, expected_sha256=None, threshold_bytes=None, protect_sections=None, newest='top',
-          archive_max_bytes=DEFAULT_ARCHIVE_MAX_BYTES, summaries=None, folded_at=None):
+          archive_max_bytes=DEFAULT_ARCHIVE_MAX_BYTES, summaries=None, folded_at=None,
+          reject_ungrounded_summary_policy=False, audit_log=None):
     """Fold one exact handoff revision; refuses on a hash that is not current.
 
     summaries is {section sha256: one line of host text}. A summary for a section
-    outside the current candidates is refused rather than dropped.
+    outside the current candidates is refused rather than dropped. Summaries are
+    checked for hidden markup/invisible smuggling and audited against their source
+    section for ungrounded policy/permission directives (arXiv:2611.06545v1).
     """
     _check_values(threshold_bytes, protect_sections, newest, archive_max_bytes)
+    if type(reject_ungrounded_summary_policy) is not bool:
+        raise StateError('invalid_arguments')
     if expected_sha256 is None:
         raise StateError('expected_sha256_required')
     _hash(expected_sha256)
@@ -723,6 +1905,9 @@ def apply(vault, *, expected_sha256=None, threshold_bytes=None, protect_sections
     target = policy.note(relative)
     canonical = target.relative_to(policy.root).as_posix()
     folder, stem = _archive_layout(policy, canonical)
+    audit_target, audit_rel = (None, None)
+    if audit_log is not None:
+        audit_target, audit_rel = _validate_audit_log_path(policy, audit_log)
     with advisory_lock(vault, 'note:' + canonical.casefold(), wait_seconds=1) as lease:
         info, raw = read_handoff(policy, canonical)
         if info['sha256'] != expected_sha256:
@@ -732,6 +1917,21 @@ def apply(vault, *, expected_sha256=None, threshold_bytes=None, protect_sections
         if plan.status != 'ready':
             return {'status': plan.status, 'path': canonical, 'before_sha256': expected_sha256,
                     'after_sha256': expected_sha256, 'folded_sections': 0, 'archive_notes': []}
+        summary_policy_warnings = []
+        if summaries:
+            cand_by_sha = {item['sha256']: item for item in plan.candidates}
+            for digest in sorted(summaries):
+                cand = cand_by_sha.get(digest)
+                if cand is None:
+                    continue
+                ungrounded = _audit_summary_policy_drift(raw[cand['start']:cand['end']], summaries[digest])
+                if ungrounded:
+                    summary_policy_warnings.append({
+                        'section_sha256_prefix': digest[:HASH_PREFIX_CHARS],
+                        'ungrounded_categories': ungrounded,
+                    })
+            if reject_ungrounded_summary_policy and summary_policy_warnings:
+                raise StateError('ungrounded_summary_policy')
         rebuilt = restore_handoff(plan.projected, {note.name: note.raw for note in plan.archives}, strict=False)
         if rebuilt != raw:
             raise StateError('restore_mismatch')
@@ -774,11 +1974,40 @@ def apply(vault, *, expected_sha256=None, threshold_bytes=None, protect_sections
             if not replacing or _holds(policy, canonical, expected_sha256):
                 _remove_created(created, made_folder)
             raise
-        return {'status': 'applied', 'path': canonical, 'before_sha256': expected_sha256,
-                'after_sha256': _sha(plan.projected), 'bytes_before': len(raw),
-                'bytes_after': len(plan.projected), 'folded_sections': len(plan.candidates),
-                'protected_sections': len(plan.protected), 'unresolved_lines_lifted': plan.unresolved_lines,
-                'folded_at': stamp, 'archive_notes': reported}
+        after_sha = _sha(plan.projected)
+        result = {'status': 'applied', 'path': canonical, 'before_sha256': expected_sha256,
+                  'after_sha256': after_sha, 'bytes_before': len(raw),
+                  'bytes_after': len(plan.projected), 'folded_sections': len(plan.candidates),
+                  'protected_sections': len(plan.protected), 'unresolved_lines_lifted': plan.unresolved_lines,
+                  'folded_at': stamp, 'archive_notes': reported,
+                  'summary_policy_warnings': summary_policy_warnings}
+        if audit_target is not None and audit_rel is not None:
+            fresh_target, _ = _validate_audit_log_path(policy.fresh(), audit_log)
+            if fresh_target != audit_target:
+                raise StateError('invalid_audit_log_path')
+            audit_record = {
+                'schema': AUDIT_LOG_SCHEMA,
+                'folded_at': stamp,
+                'path': canonical,
+                'before_sha256': expected_sha256,
+                'after_sha256': after_sha,
+                'folded_sections': len(plan.candidates),
+                'protected_sections': len(plan.protected),
+                'unresolved_lines_lifted': plan.unresolved_lines,
+                'archive_count': len(reported),
+                'summary_policy_warnings_count': len(summary_policy_warnings),
+            }
+            try:
+                appended = append_jsonl_durable(fresh_target, audit_record)
+            except (OSError, ValueError, TypeError) as exc:
+                raise StateError('audit_log_write_failed') from exc
+            result['audit_log'] = {
+                'path': audit_rel,
+                'bytes_written': appended['bytes_written'],
+                'had_partial_tail': appended['had_partial_tail'],
+                'truncated_bytes': appended['truncated_bytes'],
+            }
+        return result
 
 
 def _read_summaries(vault, relative):
@@ -821,6 +2050,15 @@ def _parser():
             command.add_argument('--expected-sha256')
             command.add_argument('--summaries', help='vault-relative JSON file of host summaries')
             command.add_argument('--folded-at', help='UTC time as YYYY-MM-DDTHH:MM:SSZ; defaults to now')
+            command.add_argument(
+                '--reject-ungrounded-summary-policy',
+                action='store_true',
+                help='fail closed if a host summary introduces policy/permission directives absent from its section',
+            )
+            command.add_argument(
+                '--audit-log',
+                help='optional vault-relative .jsonl path for crash-safe append-only fold audit via vault_append_io',
+            )
     return parser
 
 
@@ -833,8 +2071,15 @@ def main(argv=None):
             result = analyze(args.vault, **settings)
         else:
             summaries = None if args.summaries is None else _read_summaries(args.vault, args.summaries)
-            result = apply(args.vault, expected_sha256=args.expected_sha256, summaries=summaries,
-                           folded_at=args.folded_at, **settings)
+            result = apply(
+                args.vault,
+                expected_sha256=args.expected_sha256,
+                summaries=summaries,
+                folded_at=args.folded_at,
+                reject_ungrounded_summary_policy=bool(args.reject_ungrounded_summary_policy),
+                audit_log=args.audit_log,
+                **settings,
+            )
         print(json.dumps(result, ensure_ascii=True, sort_keys=True, allow_nan=False))
         return 0
     except StateError as exc:

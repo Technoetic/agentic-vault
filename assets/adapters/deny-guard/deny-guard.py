@@ -1,4 +1,4 @@
-# agentic-vault:adapter deny-guard engine=0.58.0
+# agentic-vault:adapter deny-guard engine=0.63.0
 """deny-guard.py - opt-in deny-zone guard for Claude Code PreToolUse hooks.
 
 ASCII only, Python 3.10+ standard library only. The plugin ships this file in
@@ -74,6 +74,7 @@ hook matcher leaves out.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -108,7 +109,8 @@ _CASELESS_PATHS = sys.platform == "darwin"  # macOS volumes ignore case unless f
 _MSYS_DRIVE_RE = re.compile(r"^/([A-Za-z])(?=/|$)")
 _DEVICE_PREFIX_RE = re.compile(r"^[\\/]{2}[?.][\\/](?=[A-Za-z]:)")
 _ROOTED_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/~])")
-_WILDCARD_RE = re.compile(r"[*?\[{]")
+_WILDCARD_RE = re.compile(r"[*?\[{]|[@+*?!]\(")
+_EXTGLOB_RE = re.compile(r"[@+*?!]\(")
 _RUNTIME_RE = re.compile(r"[$`]")
 _RUNTIME_TEXT_RE = re.compile(r"`|\$\S")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -391,9 +393,109 @@ def _literal_prefix(text: str, stop: int) -> str:
     return head[:cut + 1] if cut >= 0 else ""
 
 
-def _may_match_control(pattern: str) -> bool:
-    last = re.split(r"[\\/]", pattern)[-1].casefold()
-    return "{" in last or any(fnmatch.fnmatchcase(name, last) for name in CONTROL_NAMES)
+_CONTROL_TARGETS = (*CONTROL_NAMES, ".claude")
+
+
+def _norm_pattern_segs(pattern: str) -> list[str]:
+    norm_segs: list[str] = []
+    for seg in (s for s in re.split(r"[\\/]+", pattern) if s):
+        if seg == ".":
+            continue
+        if seg == "..":
+            if norm_segs and norm_segs[-1] != "..":
+                norm_segs.pop()
+            else:
+                norm_segs.append(seg)
+            continue
+        norm_segs.append(seg)
+    return norm_segs
+
+
+def _seg_matches_claude(seg: str, *, negate_brackets: bool = True) -> bool:
+    cleaned = seg.rstrip(". ") if _WINDOWS else seg
+    if not cleaned:
+        return False
+    if cleaned.casefold() == ".claude":
+        return True
+    return _WILDCARD_RE.search(cleaned) is not None and _brace_dp_matches_zone(
+        cleaned, ".claude", negate_brackets=negate_brackets
+    )
+
+
+def _claude_dir_targeted_no_brace(pattern: str, *, negate_brackets: bool = True) -> bool:
+    norm_segs = _norm_pattern_segs(pattern)
+    if not norm_segs:
+        return False
+    if _seg_matches_claude(norm_segs[-1], negate_brackets=negate_brackets):
+        return True
+    if len(norm_segs) >= 2 and _seg_matches_claude(norm_segs[-2], negate_brackets=negate_brackets):
+        child = norm_segs[-1].rstrip(". ") if _WINDOWS else norm_segs[-1]
+        child_fold = child.casefold()
+        if _WILDCARD_RE.search(child) is not None and (
+            any(fnmatch.fnmatchcase(name, child_fold) for name in CONTROL_NAMES)
+            or any(
+                _brace_dp_matches_zone(child, name, negate_brackets=negate_brackets)
+                for name in CONTROL_NAMES
+            )
+        ):
+            return True
+    return False
+
+
+def _claude_dir_targeted(pattern: str, *, negate_brackets: bool = True) -> bool:
+    if not _has_brace_pattern(pattern):
+        return _claude_dir_targeted_no_brace(pattern, negate_brackets=negate_brackets)
+    for branch in _expand_simple_braces(pattern):
+        if _claude_dir_targeted_no_brace(branch, negate_brackets=negate_brackets):
+            return True
+    first_brace = pattern.find("{")
+    prefix_segs = _norm_pattern_segs(pattern[:first_brace]) if first_brace > 0 else []
+    brace_tail = pattern[first_brace:] if first_brace >= 0 else pattern
+    last_brace = pattern.rfind("}")
+    brace_inner = (
+        pattern[first_brace:last_brace + 1]
+        if first_brace >= 0 and last_brace > first_brace
+        else brace_tail
+    )
+    has_traversal_chars = (
+        ("/" in brace_tail or "\\" in brace_tail)
+        and (".." in brace_tail or "." in brace_inner)
+    )
+    # Only run whole-pattern DP for .claude when prefix is not already deep inside .claude/<a>/<b>/...
+    # unless the brace suffix can form a parent-directory traversal back to .claude.
+    if not has_traversal_chars:
+        for idx, seg in enumerate(prefix_segs):
+            if _seg_matches_claude(seg, negate_brackets=negate_brackets) and len(prefix_segs) - idx >= 2:
+                return False
+    return _brace_dp_matches_zone(pattern, ".claude", negate_brackets=negate_brackets)
+
+
+def _may_match_control(pattern: str, *, negate_brackets: bool = True) -> bool:
+    if _has_brace_pattern(pattern):
+        if any(_brace_dp_matches_zone(pattern, name, negate_brackets=negate_brackets) for name in CONTROL_NAMES):
+            return True
+        if _claude_dir_targeted(pattern, negate_brackets=negate_brackets):
+            return True
+        for branch in _expand_simple_braces(pattern):
+            b_segs = _norm_pattern_segs(branch)
+            if not b_segs:
+                continue
+            b_last = (b_segs[-1].rstrip(". ") if _WINDOWS else b_segs[-1]).casefold()
+            if b_last and any(fnmatch.fnmatchcase(name, b_last) for name in _CONTROL_TARGETS):
+                return True
+        return False
+    norm_segs = _norm_pattern_segs(pattern)
+    if not norm_segs:
+        return False
+    raw_last = norm_segs[-1].rstrip(". ") if _WINDOWS else norm_segs[-1]
+    if not raw_last:
+        return False
+    folded_last = raw_last.casefold()
+    return (
+        any(fnmatch.fnmatchcase(name, folded_last) for name in _CONTROL_TARGETS)
+        or any(_brace_dp_matches_zone(raw_last, name, negate_brackets=negate_brackets) for name in CONTROL_NAMES)
+        or _claude_dir_targeted_no_brace(pattern, negate_brackets=negate_brackets)
+    )
 
 
 def _short_stem(name: str) -> str | None:
@@ -842,7 +944,7 @@ def _exempt_words(plain: list[str], head_index: int, writes_file: bool) -> tuple
         if word == "--":
             options = False  # what follows is an operand, even --exclude
         name, has_value = word.split("=", 1)[0], "=" in word
-        if word.startswith("!") or (options and has_value and name in _EXCLUDE_OPTIONS):
+        if (word.startswith("!") and not word.startswith("!(")) or (options and has_value and name in _EXCLUDE_OPTIONS):
             exempt.add(index)
         value_next = (options and not has_value and name in _EXCLUDE_OPTIONS
                       and (name != "--ignore" or head in _IGNORE_VALUE_COMMANDS))
@@ -923,6 +1025,2255 @@ def _colon_tails(word: str, scoped_variables: bool = False) -> list[tuple[str, b
     return tails
 
 
+# -- ParseGap lexical & targeted wildcard normalization (v0.63.0, arXiv:2611.29546v1) --
+
+_ANSI_C_SIMPLE = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+    "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+    "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+_HEX_CHARS = "0123456789abcdefABCDEF"
+_OCT_CHARS = "01234567"
+_WILD_SEG_SPLIT_RE = re.compile(r"[\s/\\;<>|&()'\"=:]+")
+_WILD_TOK_SPLIT_RE = re.compile(r"[\s;<>|&()'\"=:]+")
+_SIMPLE_BRACE_RE = re.compile(r"\{([^{},]*(?:,[^{},]*)+)\}")
+_SEQ_BRACE_RE = re.compile(r"\{[^{},]*\.\.[^{},]*\}")
+_EXTGLOB_RE = re.compile(r"[@+*?!]\(")
+_CONTROL_FOLDED_NAMES = tuple(fold_path_part(name) for name in (*CONTROL_NAMES, ".claude"))
+_MAX_LEX_STACK = 64
+_MAX_BACKTICK_DEPTH = 32
+_LOOSE_CONT_RE = re.compile(r"\\\r?\n")
+
+
+def _find_ansi_c_end(text: str, start: int) -> int:
+    """Index of closing unescaped single quote for $'...' starting at body index start, or -1."""
+    size = len(text)
+    i = start
+    while i < size:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+        elif ch == "'":
+            return i
+        else:
+            i += 1
+    return -1
+
+
+def _find_backtick_end(text: str, start: int) -> int:
+    """Index of closing unescaped backtick starting at body index start, or -1."""
+    size = len(text)
+    i = start
+    while i < size:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+        elif ch == "`":
+            return i
+        else:
+            i += 1
+    return -1
+
+
+def _unescape_backtick_body(body: str, *, in_double: bool) -> str:
+    """Apply POSIX XCU 2.6.3 backtick backslash unescaping in O(N) time."""
+    if "\\" not in body:
+        return body
+    out: list[str] = []
+    size = len(body)
+    i = 0
+    while i < size:
+        ch = body[i]
+        if ch == "\\" and i + 1 < size:
+            nxt = body[i + 1]
+            if nxt in ("$", "`", "\\") or (in_double and nxt == '"'):
+                out.append(nxt)
+                i += 2
+                continue
+            if nxt == "\n":
+                i += 2
+                continue
+            if nxt == "\r" and i + 2 < size and body[i + 2] == "\n":
+                i += 3
+                continue
+            out.append(body[i:i + 2])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _decode_ansi_c_body(body: str) -> str:
+    """Decode Bash $'...' escape sequences in O(N) time with GNU Bash NUL truncation."""
+    if "\\" not in body and "\x00" not in body:
+        return body
+    out: list[str] = []
+    size = len(body)
+    i = 0
+    while i < size:
+        ch = body[i]
+        if ch == "\x00":
+            break
+        if ch != "\\" or i + 1 >= size:
+            out.append(ch)
+            i += 1
+            continue
+        esc = body[i + 1]
+        if esc in _ANSI_C_SIMPLE:
+            out.append(_ANSI_C_SIMPLE[esc])
+            i += 2
+        elif esc == "x":
+            j = i + 2
+            while j < size and j - (i + 2) < 2 and body[j] in _HEX_CHARS:
+                j += 1
+            if j > i + 2:
+                val = int(body[i + 2:j], 16)
+                if val == 0:
+                    break
+                out.append(chr(val))
+                i = j
+            else:
+                out.append("\\x")
+                i += 2
+        elif esc in _OCT_CHARS:
+            j = i + 1
+            while j < size and j - (i + 1) < 3 and body[j] in _OCT_CHARS:
+                j += 1
+            val = int(body[i + 1:j], 8) & 0xFF
+            if val == 0:
+                break
+            out.append(chr(val))
+            i = j
+        elif esc in ("u", "U"):
+            limit = 4 if esc == "u" else 8
+            j = i + 2
+            while j < size and j - (i + 2) < limit and body[j] in _HEX_CHARS:
+                j += 1
+            if j > i + 2:
+                code = int(body[i + 2:j], 16)
+                if code == 0:
+                    break
+                if 0 < code <= 0x10FFFF and not (0xD800 <= code <= 0xDFFF):
+                    out.append(chr(code))
+                else:
+                    out.append(body[i:j])
+                i = j
+            else:
+                out.append("\\" + esc)
+                i += 2
+        elif esc == "c" and i + 2 < size:
+            ctrl = body[i + 2]
+            if ctrl == "?":
+                out.append("\x7f")
+            else:
+                val = ord(ctrl) & 0x1F
+                if val == 0:
+                    break
+                out.append(chr(val))
+            i += 3
+        else:
+            out.append("\\" + esc)
+            i += 2
+    return "".join(out)
+
+
+def _single_quote_bash(value: str) -> str:
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def _bash_lex_pass(
+    text: str,
+    *,
+    strip_continuations: bool,
+    decode_ansi_c: bool,
+    depth: int = 0,
+) -> tuple[str, bool]:
+    """Single O(N) stack-tracked Bash lexical pass supporting nested $(...) and POSIX backticks.
+
+    Returns (normalized_text, desynced) where desynced is True if quoting/nesting stayed open at EOF.
+    """
+    out: list[str] = []
+    size = len(text)
+    i = 0
+    # Stack entries: ["outer"], ["double"], ["cmdsubst", paren_depth]
+    stack: list[list[object]] = [["outer"]]
+    word_start = True
+    desynced = False
+    while i < size:
+        state = stack[-1][0]
+        ch = text[i]
+        if state == "double":
+            if ch == "\\" and i + 1 < size:
+                nxt = text[i + 1]
+                if strip_continuations and nxt == "\n":
+                    i += 2
+                    continue
+                if strip_continuations and nxt == "\r" and i + 2 < size and text[i + 2] == "\n":
+                    i += 3
+                    continue
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if text.startswith("$(", i):
+                end = _heredoc_text_end(text, i)
+                if end is not None:
+                    out.append(text[i:end])
+                    i = end
+                    continue
+                if len(stack) < _MAX_LEX_STACK:
+                    out.append("$(")
+                    stack.append(["cmdsubst", 0])
+                    word_start = True
+                    i += 2
+                    continue
+                desynced = True
+            if ch == "`":
+                close = _find_backtick_end(text, i + 1)
+                raw_body = text[i + 1:close if close >= 0 else size]
+                if close < 0:
+                    desynced = True
+                if decode_ansi_c and depth < _MAX_BACKTICK_DEPTH:
+                    inner = _unescape_backtick_body(raw_body, in_double=True)
+                    norm_inner, inner_desync = _normalize_bash_lex_state(inner, depth=depth + 1)
+                    desynced = desynced or inner_desync
+                    out.append("`" + norm_inner + ("`" if close >= 0 else ""))
+                else:
+                    if decode_ansi_c and depth >= _MAX_BACKTICK_DEPTH:
+                        desynced = True
+                    out.append(text[i:close + 1 if close >= 0 else size])
+                i = close + 1 if close >= 0 else size
+                continue
+            if ch == '"':
+                stack.pop()
+                word_start = False
+            out.append(ch)
+            i += 1
+            continue
+
+        # state in ("outer", "cmdsubst")
+        if ch == "\\" and i + 1 < size:
+            nxt = text[i + 1]
+            if strip_continuations and nxt == "\n":
+                i += 2
+                continue
+            if strip_continuations and nxt == "\r" and i + 2 < size and text[i + 2] == "\n":
+                i += 3
+                continue
+            out.append(text[i:i + 2])
+            i += 2
+            word_start = False
+            continue
+        if text.startswith("$(", i):
+            if len(stack) < _MAX_LEX_STACK:
+                out.append("$(")
+                stack.append(["cmdsubst", 0])
+                word_start = True
+                i += 2
+                continue
+            desynced = True
+        if ch == "`":
+            close = _find_backtick_end(text, i + 1)
+            raw_body = text[i + 1:close if close >= 0 else size]
+            if close < 0:
+                desynced = True
+            if decode_ansi_c and depth < _MAX_BACKTICK_DEPTH:
+                inner = _unescape_backtick_body(raw_body, in_double=False)
+                norm_inner, inner_desync = _normalize_bash_lex_state(inner, depth=depth + 1)
+                desynced = desynced or inner_desync
+                out.append("`" + norm_inner + ("`" if close >= 0 else ""))
+            else:
+                if decode_ansi_c and depth >= _MAX_BACKTICK_DEPTH:
+                    desynced = True
+                out.append(text[i:close + 1 if close >= 0 else size])
+            i = close + 1 if close >= 0 else size
+            word_start = False
+            continue
+        if ch == "#" and word_start:
+            nl = text.find("\n", i)
+            if nl < 0:
+                out.append(text[i:])
+                break
+            out.append(text[i:nl + 1])
+            i = nl + 1
+            word_start = True
+            continue
+        if ch == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                desynced = True
+                out.append(text[i:])
+                break
+            out.append(text[i:end + 1])
+            i = end + 1
+            word_start = False
+            continue
+        if text.startswith("$'", i):
+            close = _find_ansi_c_end(text, i + 2)
+            if close < 0:
+                desynced = True
+                out.append(text[i:])
+                break
+            if decode_ansi_c:
+                out.append(_single_quote_bash(_decode_ansi_c_body(text[i + 2:close])))
+            else:
+                out.append(text[i:close + 1])
+            i = close + 1
+            word_start = False
+            continue
+        if text.startswith('$"', i):
+            if len(stack) < _MAX_LEX_STACK:
+                stack.append(["double"])
+            else:
+                desynced = True
+            # GNU Bash $"..." locale-specific double-quoted string (Bash Manual 3.1.2.5)
+            out.append('"' if decode_ansi_c else '$"')
+            i += 2
+            word_start = False
+            continue
+        if ch == '"':
+            if len(stack) < _MAX_LEX_STACK:
+                stack.append(["double"])
+            else:
+                desynced = True
+            out.append(ch)
+            i += 1
+            word_start = False
+            continue
+        if state == "cmdsubst":
+            if ch == "(":
+                stack[-1][1] = int(stack[-1][1]) + 1
+            elif ch == ")":
+                depth_paren = int(stack[-1][1])
+                if depth_paren > 0:
+                    stack[-1][1] = depth_paren - 1
+                else:
+                    stack.pop()
+        out.append(ch)
+        word_start = ch in " \t\r\n;|&()"
+        i += 1
+    return "".join(out), (desynced or len(stack) > 1)
+
+
+def _normalize_bash_lex_state(text: str, *, depth: int = 0) -> tuple[str, bool]:
+    """Resolve line continuations, $'...' ANSI-C quotes, $"..." locale quotes, and POSIX backticks."""
+    has_cont = "\\\n" in text or "\\\r\n" in text
+    has_ansi_or_bt = "$'" in text or '$"' in text or "`" in text
+    if not has_cont and not has_ansi_or_bt:
+        return text, False
+    desynced = False
+    step = text
+    if has_cont:
+        step, d1 = _bash_lex_pass(text, strip_continuations=True, decode_ansi_c=False, depth=depth)
+        desynced = desynced or d1
+    if "$'" not in step and '$"' not in step and "`" not in step:
+        return step, desynced
+    out, d2 = _bash_lex_pass(step, strip_continuations=False, decode_ansi_c=True, depth=depth)
+    return out, (desynced or d2)
+
+
+def _normalize_bash_lex(text: str) -> str:
+    """Resolve POSIX backslash-newline continuations, Bash $'...'/$"..." quotes, and backtick bodies in O(N)."""
+    return _normalize_bash_lex_state(text)[0]
+
+
+def _loose_decode_ansi_c(step: str, *, skip_decoy: bool) -> str:
+    """Decode $'...' spans without quote tracking; when skip_decoy=True, never let a decoy $' swallow a later $'."""
+    if "$'" not in step:
+        return step
+    out: list[str] = []
+    size = len(step)
+    i = 0
+    while i < size:
+        pos = step.find("$'", i)
+        if pos < 0:
+            out.append(step[i:])
+            break
+        out.append(step[i:pos])
+        close = _find_ansi_c_end(step, pos + 2)
+        if close < 0:
+            out.append(step[pos:])
+            break
+        if skip_decoy:
+            nested = step.find("$'", pos + 2, close + 1)
+            if nested >= 0 and _find_ansi_c_end(step, nested + 2) >= 0:
+                out.append(step[pos:nested])
+                i = nested
+                continue
+        out.append(_single_quote_bash(_decode_ansi_c_body(step[pos + 2:close])))
+        i = close + 1
+    return "".join(out)
+
+
+def _loose_bash_lex_variants(text: str) -> list[str]:
+    """Quote-agnostic fail-closed fallback variants handling heredocs, decoy $', $"...", case, ${...}, and backticks."""
+    pre = text.replace('$"', '"') if '$"' in text else text
+    post = _LOOSE_CONT_RE.sub("", pre)
+    variants = [
+        _loose_decode_ansi_c(pre, skip_decoy=False),
+        _loose_decode_ansi_c(pre, skip_decoy=True),
+        _loose_decode_ansi_c(post, skip_decoy=False),
+        _loose_decode_ansi_c(post, skip_decoy=True),
+    ]
+    return list(dict.fromkeys(variants))
+
+
+def _find_top_brace_spans(text: str) -> list[tuple[int, int]]:
+    """Return (start, end) slices of outermost balanced {...} groups containing ',' or '..' in O(N)."""
+    if "{" not in text or "}" not in text:
+        return []
+    spans: list[tuple[int, int]] = []
+    stack: list[int] = []
+    for idx, ch in enumerate(text):
+        if ch == "{":
+            stack.append(idx)
+        elif ch == "}" and stack:
+            opener = stack.pop()
+            if not stack:
+                inner = text[opener + 1:idx]
+                if "," in inner or ".." in inner:
+                    spans.append((opener, idx + 1))
+    return spans
+
+
+def _collapse_braces_to_star(text: str) -> str:
+    """Replace outermost balanced {...} brace groups containing ',' or '..' with '*' in O(N) time.
+
+    Flat single-char choice groups with <=3 alternatives (e.g. {s,x}) convert to [sx] so
+    multi-group single-char splits retain literal specificity.
+    """
+    if "{" not in text or "}" not in text:
+        return text
+    spans = _find_top_brace_spans(text)
+    if not spans:
+        return text
+    out: list[str] = []
+    pos = 0
+    for start, end in spans:
+        out.append(text[pos:start])
+        inner = text[start + 1:end - 1]
+        if "," in inner and "{" not in inner and "}" not in inner:
+            alts = inner.split(",")
+            if 1 < len(alts) <= 3 and all(len(a) == 1 and a not in "[]!^-" for a in alts):
+                out.append("[" + "".join(alts) + "]")
+            else:
+                out.append("*")
+        else:
+            out.append("*")
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _has_brace_pattern(text: str) -> bool:
+    return "{" in text and "}" in text and ("," in text or ".." in text)
+
+
+def _split_top_level_commas(body: str) -> list[str]:
+    """Split brace body at depth-0 commas in O(N) time."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(body):
+        if ch == "{":
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(body[start:idx])
+            start = idx + 1
+    parts.append(body[start:])
+    return parts
+
+
+_POSIX_BRACKET_CLASSES = {
+    "alnum": lambda ch: ch.isascii() and ch.isalnum(),
+    "alpha": lambda ch: ch.isascii() and ch.isalpha(),
+    "ascii": lambda ch: ord(ch) < 128,
+    "blank": lambda ch: ch in (" ", "\t"),
+    "cntrl": lambda ch: ord(ch) < 32 or ord(ch) == 127,
+    "digit": lambda ch: "0" <= ch <= "9",
+    "graph": lambda ch: 33 <= ord(ch) <= 126,
+    "lower": lambda ch: "a" <= ch <= "z",
+    "print": lambda ch: 32 <= ord(ch) <= 126,
+    "punct": lambda ch: 33 <= ord(ch) <= 126 and not ch.isalnum(),
+    "space": lambda ch: ch in (" ", "\t", "\n", "\r", "\x0b", "\x0c"),
+    "upper": lambda ch: "A" <= ch <= "Z",
+    "word": lambda ch: ch.isascii() and (ch.isalnum() or ch == "_"),
+    "xdigit": lambda ch: ch in "0123456789abcdefABCDEF",
+}
+
+_SHELL_META_CHARS = frozenset("{}[],()|*?; \t\r\n<>&=:'\"\\")
+_ASCII_INT_RE = re.compile(r"[+-]?[0-9]+")
+_MASK_META = "\x03"
+_MASK_SPACE = "\x04"
+_MASK_DASH = "\x05"
+_MASK_BANG = "\x06"
+_MASK_CARET = "\x07"
+_UNMASK_LIT = {
+    _MASK_SPACE: " ",
+    _MASK_DASH: "-",
+    _MASK_BANG: "!",
+    _MASK_CARET: "^",
+}
+
+
+def _mask_shell_char(ch: str) -> str:
+    if ch == " ":
+        return _MASK_SPACE
+    if ch == "-":
+        return _MASK_DASH
+    if ch == "!":
+        return _MASK_BANG
+    if ch == "^":
+        return _MASK_CARET
+    if ch in _SHELL_META_CHARS:
+        return _MASK_META
+    return ch
+
+
+def _mask_quoted_shell_meta(text: str) -> str:
+    """Strip Bash quotes/escapes while masking quoted/escaped metacharacters to non-delimiter sentinels in O(N).
+
+    Tracks nested $(...) and ${...} inside double quotes so "$(cat 90-as{"x}",s}ets)" and
+    "${x:-"'"}" never desync quote parsing. Uses \\x03-\\x07 (disjoint from _IO_MARK=\\x01 and NUL).
+    """
+    out: list[str] = []
+    size = len(text)
+    # Stack entries: ["root"] | ["dq"] | ["cmdsub", paren_depth] | ["param", brace_depth]
+    stack: list[list] = [["root"]]
+    unclosed_ifs = False
+    i = 0
+    while i < size:
+        top = stack[-1]
+        mode = top[0]
+        ch = text[i]
+        if mode == "dq":
+            if ch == "\\" and i + 1 < size:
+                nxt = text[i + 1]
+                if nxt == "\n":
+                    i += 2
+                    continue
+                if nxt == "\r" and i + 2 < size and text[i + 2] == "\n":
+                    i += 3
+                    continue
+                if nxt in ('"', "\\", "$", "`"):
+                    out.append(_mask_shell_char(nxt))
+                    i += 2
+                    continue
+                out.append(_MASK_META)
+                i += 1
+                continue
+            if ch == "$" and i + 1 < size and text[i + 1] == "(":
+                h_end = _heredoc_text_end(text, i)
+                if h_end is not None:
+                    for hc in text[i:h_end]:
+                        out.append(_mask_shell_char(hc))
+                    i = h_end
+                    continue
+                out.append("$(")
+                stack.append(["cmdsub", 1])
+                i += 2
+                continue
+            if ch == "$" and i + 1 < size and text[i + 1] == "{":
+                out.append("${")
+                stack.append(["param", 1])
+                i += 2
+                continue
+            if ch == '"':
+                stack.pop()
+                i += 1
+                continue
+            out.append(_mask_shell_char(ch))
+            i += 1
+            continue
+
+        # Unquoted context: "root", "cmdsub", or "param"
+        if mode != "param" and ch == "#" and (i == 0 or text[i - 1] in " \t\r\n;&|()<>"):
+            nl = text.find("\n", i + 1)
+            if nl < 0:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        if ch == "\\" and i + 1 < size:
+            nxt = text[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            if nxt == "\r" and i + 2 < size and text[i + 2] == "\n":
+                i += 3
+                continue
+            out.append(_mask_shell_char(nxt))
+            i += 2
+            continue
+        if ch == "$" and (text.startswith("$IFS", i) or (not unclosed_ifs and text.startswith("${IFS", i))):
+            ifs_end = _find_ifs_param_end(text, i)
+            if ifs_end > i:
+                out.append(" ")
+                i = ifs_end
+                continue
+            if ifs_end == -2:
+                unclosed_ifs = True
+        if ch == "$" and i + 1 < size and text[i + 1] == "'":
+            close = _find_ansi_c_end(text, i + 2)
+            if close >= 0:
+                decoded = _decode_ansi_c_body(text[i + 2:close])
+                for dc in decoded:
+                    out.append(_mask_shell_char(dc))
+                i = close + 1
+                continue
+        if ch == "$" and i + 1 < size and text[i + 1] == '"':
+            stack.append(["dq"])
+            i += 2
+            continue
+        if ch == "$" and i + 1 < size and text[i + 1] == "(":
+            out.append("$(")
+            stack.append(["cmdsub", 1])
+            i += 2
+            continue
+        if ch == "$" and i + 1 < size and text[i + 1] == "{":
+            out.append("${")
+            stack.append(["param", 1])
+            i += 2
+            continue
+        if ch == "'":
+            close = text.find("'", i + 1)
+            if close >= 0:
+                for sc in text[i + 1:close]:
+                    out.append(_mask_shell_char(sc))
+                i = close + 1
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            stack.append(["dq"])
+            i += 1
+            continue
+        if mode == "cmdsub":
+            if ch == "(":
+                top[1] += 1
+            elif ch == ")":
+                top[1] -= 1
+                if top[1] == 0:
+                    stack.pop()
+            out.append(ch)
+            i += 1
+            continue
+        if mode == "param":
+            if ch == "{":
+                top[1] += 1
+            elif ch == "}":
+                top[1] -= 1
+                if top[1] == 0:
+                    stack.pop()
+            out.append(ch)
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _find_bracket_close(
+    text: str,
+    open_idx: int,
+    end_lim: int,
+    *,
+    stop_chars: str = "",
+    abort_nested_after: str = "",
+) -> tuple[int, int]:
+    """Find matching ']' for a glob bracket starting at open_idx; return (close_idx, stop_bound).
+
+    Handles backslash escapes (\\], \\\\), POSIX [:class:] / [.c.] / [=c=], optional stop_chars
+    (e.g. '/\\\\' or ',}/\\\\'), and optional abort_nested_after so an outer standalone '[' before
+    ';'/'='/'('/',' never swallows an inner '[=s]' / '[;s]' bracket class.
+    """
+    j = open_idx + 1
+    next_cls = {":": -1, ".": -1, "=": -1}
+    saw_delim = False
+    if j < end_lim and text[j] in ("!", "^"):
+        j += 1
+    if j < end_lim and text[j] == "]":
+        j += 1
+    while j < end_lim:
+        ch = text[j]
+        if ch == "\\" and j + 1 < end_lim and (
+            not stop_chars or "\\" not in stop_chars or text[j + 1] in "]\\-!^"
+        ):
+            j += 2
+            continue
+        if stop_chars and ch in stop_chars:
+            return -1, j
+        if ch == "[" and j + 1 < end_lim and text[j + 1] in (":", ".", "="):
+            kind = text[j + 1]
+            cached = next_cls[kind]
+            if cached != -2:
+                if cached < j + 2:
+                    cached = text.find(kind + "]", j + 2, end_lim)
+                    next_cls[kind] = -2 if cached < 0 else cached
+                end_cls = next_cls[kind]
+                if end_cls >= 0:
+                    j = end_cls + 2
+                    continue
+        if ch == "[" and saw_delim:
+            return -1, j
+        if abort_nested_after and ch in abort_nested_after:
+            saw_delim = True
+        if ch == "]":
+            return j, end_lim
+        j += 1
+    return -1, end_lim
+
+
+def _bracket_class_size(inner: str, *, negate_brackets: bool = True) -> int | None:
+    """Distinct-character cardinality of a positive glob bracket class if <= 3 (raw case, handling escapes & [z-as])."""
+    if not inner or (negate_brackets and inner.startswith(("!", "^"))):
+        return None
+    chars: set[str] = set()
+    size = len(inner)
+    next_cls = {":": -1, ".": -1, "=": -1}
+    k = 0
+    while k < size:
+        if inner[k] == "\\" and k + 1 < size:
+            c = _UNMASK_LIT.get(inner[k + 1], inner[k + 1])
+            chars.add(c.casefold())
+            k += 2
+            if len(chars) > 3:
+                return None
+            continue
+        if inner[k] == "[" and k + 1 < size and inner[k + 1] in (":", ".", "="):
+            kind = inner[k + 1]
+            cached = next_cls[kind]
+            if cached != -2:
+                if cached < k + 2:
+                    cached = inner.find(kind + "]", k + 2)
+                    next_cls[kind] = -2 if cached < 0 else cached
+                end_cls = next_cls[kind]
+                if end_cls >= 0:
+                    if kind == ":":
+                        # POSIX classes ([:alpha:], [:lower:], etc.) match >3 chars (zero literal bonus).
+                        return None
+                    token = inner[k + 2:end_cls]
+                    if len(token) == 1:
+                        chars.add(_UNMASK_LIT.get(token, token).casefold())
+                    else:
+                        return None
+                    k = end_cls + 2
+                    if len(chars) > 3:
+                        return None
+                    continue
+        if k + 2 < size and inner[k + 1] == "-":
+            lo_ch = _UNMASK_LIT.get(inner[k], inner[k])
+            if inner[k + 2] == "\\" and k + 3 < size:
+                hi_ch = _UNMASK_LIT.get(inner[k + 3], inner[k + 3])
+                step_k = 4
+            else:
+                hi_ch = _UNMASK_LIT.get(inner[k + 2], inner[k + 2])
+                step_k = 3
+            lo = ord(lo_ch)
+            hi = ord(hi_ch)
+            if hi < lo:
+                k += step_k
+                continue
+            if hi - lo + 1 > 3:
+                return None
+            for code in range(lo, hi + 1):
+                chars.add(chr(code).casefold())
+            k += step_k
+        else:
+            c = _UNMASK_LIT.get(inner[k], inner[k])
+            chars.add(c.casefold())
+            k += 1
+        if len(chars) > 3:
+            return None
+    return len(chars) if chars else None
+
+
+@functools.lru_cache(maxsize=256)
+def _compile_bracket(
+    raw_inner: str,
+    negate_brackets: bool = True,
+) -> tuple[bool, frozenset[str], tuple[tuple[int, int], ...], tuple[str, ...]]:
+    """Compile a raw-case glob bracket body once in O(len(raw_inner)) into (negated, chars, ranges, posix_names)."""
+    negated = negate_brackets and raw_inner[0] in ("!", "^")
+    body = raw_inner[1:] if negated else raw_inner
+    size = len(body)
+    chars: set[str] = set()
+    ranges: list[tuple[int, int]] = []
+    posix_names: list[str] = []
+    next_cls = {":": -1, ".": -1, "=": -1}
+    k = 0
+    while k < size:
+        if body[k] == "\\" and k + 1 < size:
+            esc_ch = _UNMASK_LIT.get(body[k + 1], body[k + 1])
+            if k + 3 < size and body[k + 2] == "-":
+                if body[k + 3] == "\\" and k + 4 < size:
+                    hi_ch = _UNMASK_LIT.get(body[k + 4], body[k + 4])
+                    step_k = 5
+                else:
+                    hi_ch = _UNMASK_LIT.get(body[k + 3], body[k + 3])
+                    step_k = 4
+                lo_ord, hi_ord = ord(esc_ch), ord(hi_ch)
+                if lo_ord <= hi_ord:
+                    ranges.append((lo_ord, hi_ord))
+                k += step_k
+                continue
+            chars.add(esc_ch)
+            k += 2
+            continue
+        if body[k] == "[" and k + 1 < size and body[k + 1] in (":", ".", "="):
+            kind = body[k + 1]
+            cached = next_cls[kind]
+            if cached != -2:
+                if cached < k + 2:
+                    cached = body.find(kind + "]", k + 2)
+                    next_cls[kind] = -2 if cached < 0 else cached
+                end_cls = next_cls[kind]
+                if end_cls >= 0:
+                    token = body[k + 2:end_cls]
+                    if kind == ":":
+                        if token in _POSIX_BRACKET_CLASSES and token not in posix_names:
+                            posix_names.append(token)
+                    elif len(token) == 1:
+                        chars.add(_UNMASK_LIT.get(token, token))
+                    k = end_cls + 2
+                    continue
+        if k + 2 < size and body[k + 1] == "-":
+            lo_ch = _UNMASK_LIT.get(body[k], body[k])
+            if body[k + 2] == "\\" and k + 3 < size:
+                hi_ch = _UNMASK_LIT.get(body[k + 3], body[k + 3])
+                step_k = 4
+            else:
+                hi_ch = _UNMASK_LIT.get(body[k + 2], body[k + 2])
+                step_k = 3
+            lo_ord, hi_ord = ord(lo_ch), ord(hi_ch)
+            if lo_ord <= hi_ord:
+                ranges.append((lo_ord, hi_ord))
+            k += step_k
+        else:
+            chars.add(_UNMASK_LIT.get(body[k], body[k]))
+            k += 1
+    if len(ranges) > 1:
+        ranges.sort()
+        merged: list[tuple[int, int]] = [ranges[0]]
+        for lo_ord, hi_ord in ranges[1:]:
+            prev_lo, prev_hi = merged[-1]
+            if lo_ord <= prev_hi + 1:
+                if hi_ord > prev_hi:
+                    merged[-1] = (prev_lo, hi_ord)
+            else:
+                merged.append((lo_ord, hi_ord))
+        ranges = merged
+    return negated, frozenset(chars), tuple(ranges), tuple(posix_names)
+
+
+def _compiled_bracket_contains(
+    char: str,
+    chars: frozenset[str],
+    ranges: tuple[tuple[int, int], ...],
+    posix_names: tuple[str, ...],
+) -> bool:
+    if char in chars:
+        return True
+    if ranges:
+        code = ord(char)
+        for lo_ord, hi_ord in ranges:
+            if lo_ord <= code <= hi_ord:
+                return True
+    for name in posix_names:
+        if _POSIX_BRACKET_CLASSES[name](char):
+            return True
+    return False
+
+
+def _bracket_matches_char(target_folded: str, raw_inner: str, *, negate_brackets: bool = True) -> bool:
+    """Match a folded target char against a raw-case glob bracket class using the cached compiled body.
+
+    Positive classes match if either lower or upper case of target_folded is in the class;
+    negated classes ([!E], [!A-Z]) match if either lower or upper case is NOT excluded.
+    When negate_brackets=False (PowerShell WildcardPattern), leading ! and ^ are literal chars.
+    """
+    if not raw_inner:
+        return False
+    negated, chars, ranges, posix_names = _compile_bracket(raw_inner, negate_brackets)
+    target_up = target_folded.upper()
+    cands = (target_folded, target_up) if (len(target_up) == 1 and target_up != target_folded) else (target_folded,)
+    if negated:
+        return any(not _compiled_bracket_contains(c, chars, ranges, posix_names) for c in cands)
+    return any(_compiled_bracket_contains(c, chars, ranges, posix_names) for c in cands)
+
+
+def _split_top_level_pipes(body: str) -> list[str]:
+    """Split extglob body at depth-0 '|' separators in O(N) time."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(body):
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch == "|" and depth == 0:
+            parts.append(body[start:idx])
+            start = idx + 1
+    parts.append(body[start:])
+    return parts
+
+
+_PS_HERE_END_SINGLE_RE = re.compile(r"(?:\r\n|\r|\n|\u0085|\u2028|\u2029)'@")
+_PS_HERE_END_DOUBLE_RE = re.compile(r'(?:\r\n|\r|\n|\u0085|\u2028|\u2029)"@')
+_PS_LINE_BREAK_CHARS = frozenset("\r\n\u0085\u2028\u2029")
+_PS_SMART_QUOTES = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"',
+})
+_PS_COMMENT_PRE_CHARS = frozenset(" \t\x0b\x0c\r\n\u0085\u2028\u2029;|&(){}[],=+-*/%!.:~<>?^'\"")
+_PS_MASK_CHARS = frozenset("\t\x0b\x0c\r\n\u0085\u2028\u2029;<>|&()=:")
+_WILD_TOK_SPLIT_WITH_COMMA_RE = re.compile(r"[\s;<>|&()'\"=:,]+")
+
+
+def _is_ps_hws(ch: str) -> bool:
+    """True for PowerShell horizontal whitespace (PS Spec 2.2.4: space, tab, VT, FF, Unicode Zs)."""
+    return ch in (" ", "\t", "\x0b", "\x0c") or (ord(ch) > 127 and unicodedata.category(ch) == "Zs")
+
+
+def _is_ps_comment_pre(ch: str) -> bool:
+    return ch in _PS_COMMENT_PRE_CHARS or (ord(ch) > 127 and unicodedata.category(ch) == "Zs")
+
+
+def _find_ifs_param_end(text: str, start: int, *, track_case: bool = True) -> int:
+    """Return index past unquoted $IFS or arbitrary-depth ${IFS...} parameter expansion in O(N).
+
+    Returns -1 when text[start:] is not an IFS expansion (e.g. ${IFS_X}), and -2 when a real
+    ${IFS...} expansion reaches EOF unclosed (so callers can avoid O(N^2) rescanning).
+    Handles escaped \\}, single-quoted '}', double-quoted "}", ANSI-C $'...', bare '{' in
+    pattern removal (${IFS%{}, ${IFS#{}), and arbitrarily nested ${...} / $(...).
+    Inside $(...), tracks shell command-start position so `case`/`esac` only affect nesting
+    when parsed as Bash reserved words (not command arguments like `$(echo case)` or `$(: case)`).
+    """
+    size = len(text)
+    if text.startswith("$IFS", start):
+        end = start + 4
+        if end >= size or not (text[end].isascii() and (text[end].isalnum() or text[end] == "_")):
+            return end
+        return -1
+    if not text.startswith("${IFS", start):
+        return -1
+    p = start + 5
+    if p >= size:
+        return -2
+    if text[p] == "}":
+        return p + 1
+    if text[p].isascii() and (text[p].isalnum() or text[p] == "_"):
+        return -1
+    # Scan balanced ${...} tracking Bash quotes, escapes, $'...', backticks, and $(...) incl. # comments, case, heredocs
+    # Stack entries: ["param", brace_depth] | ["dq"]
+    #                | ["cmdsub", paren_depth, case_depth, at_cmd_start, after_in, after_time, heredocs]
+    stack: list[list] = [["param", 1]]
+    cmd_word_stop = " \t\r\n;&|()<>'\"\\$`"
+    cmd_intro_words = frozenset(("then", "do", "else", "elif", "if", "while", "until", "coproc", "{", "!", "time"))
+    saw_case = False
+    while p < size:
+        top = stack[-1]
+        mode = top[0]
+        ch = text[p]
+        if mode == "dq":
+            if ch == "\\" and p + 1 < size:
+                p += 2
+                continue
+            if ch == '"':
+                stack.pop()
+                p += 1
+                continue
+            if ch == "`":
+                end_bt = _find_backtick_end(text, p + 1)
+                if end_bt < 0:
+                    return -2
+                p = end_bt + 1
+                continue
+            if ch == "$" and p + 1 < size and text[p + 1] == "(":
+                stack.append(["cmdsub", 1, 0, True, False, False, []])
+                p += 2
+                continue
+            if ch == "$" and p + 1 < size and text[p + 1] == "{":
+                stack.append(["param", 1])
+                p += 2
+                continue
+            p += 1
+            continue
+        if ch == "\\" and p + 1 < size:
+            if mode == "cmdsub" and text[p + 1] != "\n":
+                top[3] = False
+                top[4] = False
+                top[5] = False
+            p += 2
+            continue
+        if ch == "`":
+            if mode == "cmdsub":
+                top[3] = False
+                top[4] = False
+                top[5] = False
+            end_bt = _find_backtick_end(text, p + 1)
+            if end_bt < 0:
+                return -2
+            p = end_bt + 1
+            continue
+        if ch == "$" and p + 1 < size and text[p + 1] == "'":
+            if mode == "cmdsub":
+                top[3] = False
+                top[4] = False
+                top[5] = False
+            end_q = _find_ansi_c_end(text, p + 2)
+            if end_q < 0:
+                return -2
+            p = end_q + 1
+            continue
+        if ch == "'":
+            if mode == "cmdsub":
+                top[3] = False
+                top[4] = False
+                top[5] = False
+            end_q = text.find("'", p + 1)
+            if end_q < 0:
+                return -2
+            p = end_q + 1
+            continue
+        if ch == '"':
+            if mode == "cmdsub":
+                top[3] = False
+                top[4] = False
+                top[5] = False
+            stack.append(["dq"])
+            p += 1
+            continue
+        if ch == "$" and p + 1 < size and text[p + 1] == "(":
+            if mode == "cmdsub":
+                top[3] = False
+                top[4] = False
+                top[5] = False
+            stack.append(["cmdsub", 1, 0, True, False, False, []])
+            p += 2
+            continue
+        if ch == "$" and p + 1 < size and text[p + 1] == "{":
+            if mode == "cmdsub":
+                top[3] = False
+                top[4] = False
+                top[5] = False
+            stack.append(["param", 1])
+            p += 2
+            continue
+        if mode == "cmdsub":
+            if ch in (" ", "\t", "\r"):
+                p += 1
+                continue
+            if ch == "\n":
+                top[3] = True
+                top[4] = False
+                top[5] = False
+                p += 1
+                if top[6]:
+                    pending_h = top[6]
+                    top[6] = []
+                    for h_delim, h_strip_tabs in pending_h:
+                        while p < size:
+                            nl = text.find("\n", p)
+                            ln_end = size if nl < 0 else nl
+                            ln_raw = text[p:ln_end]
+                            if ln_raw.endswith("\r"):
+                                ln_raw = ln_raw[:-1]
+                            if h_strip_tabs:
+                                ln_raw = ln_raw.lstrip("\t")
+                            p = size if nl < 0 else nl + 1
+                            if ln_raw == h_delim:
+                                break
+                        else:
+                            return -2
+                continue
+            if ch == "#" and (p == 0 or text[p - 1] in " \t\r\n;&|()<>"):
+                nl = text.find("\n", p + 1)
+                if nl < 0:
+                    return -2
+                p = nl
+                continue
+            if ch in (";", "&", "|"):
+                top[3] = True
+                top[4] = False
+                top[5] = False
+                p += 1
+                continue
+            if ch == "<" and p + 1 < size and text[p + 1] == "<" and not (p + 2 < size and text[p + 2] == "<"):
+                top[3] = False
+                top[4] = False
+                top[5] = False
+                q = p + 2
+                h_strip_tabs = False
+                if q < size and text[q] == "-":
+                    h_strip_tabs = True
+                    q += 1
+                while q < size and text[q] in (" ", "\t"):
+                    q += 1
+                delim_chars: list[str] = []
+                while q < size and text[q] not in " \t\r\n;&|()<>":
+                    dc = text[q]
+                    if dc == "\\" and q + 1 < size:
+                        delim_chars.append(text[q + 1])
+                        q += 2
+                    elif dc == "'":
+                        eq = text.find("'", q + 1)
+                        if eq < 0:
+                            return -2
+                        delim_chars.append(text[q + 1:eq])
+                        q = eq + 1
+                    elif dc == '"':
+                        q += 1
+                        while q < size and text[q] != '"':
+                            if text[q] == "\\" and q + 1 < size and text[q + 1] in ('"', "\\", "$", "`", "\n"):
+                                delim_chars.append(text[q + 1])
+                                q += 2
+                            else:
+                                delim_chars.append(text[q])
+                                q += 1
+                        if q >= size:
+                            return -2
+                        q += 1
+                    else:
+                        delim_chars.append(dc)
+                        q += 1
+                h_delim = "".join(delim_chars)
+                if h_delim:
+                    top[6].append((h_delim, h_strip_tabs))
+                p = q
+                continue
+            if ch in ("<", ">"):
+                top[3] = False
+                top[4] = False
+                top[5] = False
+                p += 1
+                continue
+            if ch == "(":
+                top[1] += 1
+                top[3] = True
+                top[4] = False
+                top[5] = False
+                p += 1
+                continue
+            if ch == ")":
+                if top[1] > 1 or top[2] == 0:
+                    top[1] -= 1
+                    if top[1] == 0:
+                        stack.pop()
+                    else:
+                        top[3] = True
+                        top[4] = False
+                        top[5] = False
+                else:
+                    # Closing ')' of a case pattern clause starts a command body.
+                    top[3] = True
+                    top[4] = False
+                    top[5] = False
+                p += 1
+                continue
+            w_end = p + 1
+            while w_end < size and text[w_end] not in cmd_word_stop:
+                w_end += 1
+            word = text[p:w_end]
+            if track_case:
+                k_peek = w_end
+                while k_peek < size and text[k_peek] in " \t":
+                    k_peek += 1
+                if top[5] and word.startswith("-"):
+                    # Keep command-start position across `time -p` / `time --` options.
+                    top[3] = True
+                    top[4] = False
+                elif top[3]:
+                    if word == "case" and w_end < size and text[w_end] in " \t\r\n":
+                        # A Bash `case <word> in` command cannot be followed by pattern/operator tokens like ) | ; &
+                        k_case = w_end
+                        while k_case < size and text[k_case] in " \t\r\n":
+                            k_case += 1
+                        if k_case < size and text[k_case] not in (")", "|", ";", "&"):
+                            top[2] += 1
+                            saw_case = True
+                        top[3] = False
+                        top[4] = False
+                        top[5] = False
+                    elif word == "esac" and top[2] > 0:
+                        if not (k_peek < size and text[k_peek] in (")", "|")):
+                            top[2] -= 1
+                        top[3] = False
+                        top[4] = False
+                        top[5] = False
+                    elif word in cmd_intro_words:
+                        top[3] = True
+                        top[4] = False
+                        top[5] = word == "time"
+                    else:
+                        top[3] = False
+                        top[4] = top[2] > 0 and word == "in"
+                        top[5] = False
+                else:
+                    top[5] = False
+                    if word == "esac" and top[2] > 0 and top[4]:
+                        if not (k_peek < size and text[k_peek] in (")", "|")):
+                            top[2] -= 1
+                        top[3] = False
+                        top[4] = False
+                    elif top[2] > 0 and word == "in":
+                        top[4] = True
+                    else:
+                        top[4] = False
+            p = w_end
+            continue
+        # mode == "param" (only '}' closes; bare '{' in ${IFS%{} is a literal pattern char in GNU Bash)
+        if ch == "}":
+            top[1] -= 1
+            p += 1
+            if top[1] == 0:
+                stack.pop()
+                if not stack:
+                    return p
+            continue
+        p += 1
+    if track_case and saw_case:
+        # Fallback without case-depth tracking if an unbalanced `case` word left $(...) unclosed.
+        return _find_ifs_param_end(text, start, track_case=False)
+    return -2
+
+
+def _replace_ifs_with_space(text: str) -> str:
+    """Replace $IFS and arbitrary-depth ${IFS...} expansions with spaces in guaranteed O(N) time."""
+    if "$IFS" not in text and "${IFS" not in text:
+        return text
+    out: list[str] = []
+    size = len(text)
+    unclosed_param = False
+    i = 0
+    while i < size:
+        pos = text.find("$", i)
+        if pos < 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:pos])
+        if text.startswith("$IFS", pos):
+            end = _find_ifs_param_end(text, pos)
+            if end > pos:
+                out.append(" ")
+                i = end
+                continue
+        elif not unclosed_param and text.startswith("${IFS", pos):
+            end = _find_ifs_param_end(text, pos)
+            if end > pos:
+                out.append(" ")
+                i = end
+                continue
+            if end == -2:
+                # Only a genuine unclosed ${IFS...} reaching EOF stops further scans; ${IFS_X} returns -1.
+                unclosed_param = True
+        out.append("$")
+        i = pos + 1
+    return "".join(out)
+
+
+def _split_after_ifs_braces(text: str) -> str:
+    """Split on unmatched closing '}' after '${IFS' in O(N) while preserving intra-token brace expansions.
+
+    Any '}' that does not close a non-parameter '{' within the same whitespace/operator-free
+    token cannot belong to a Bash brace expansion like 90-as{s,x}ets; treating it as a space
+    guarantees that arbitrary Bash syntax inside ${IFS...} can never glue onto a trailing path.
+    """
+    first = text.find("${IFS")
+    if first < 0:
+        return text
+    out: list[str] = [text[:first]]
+    plain_brace_depth = 0
+    reset_chars = " \t\r\n;&|()'\"`"
+    size = len(text)
+    for idx in range(first, size):
+        ch = text[idx]
+        if ch in reset_chars:
+            plain_brace_depth = 0
+            out.append(ch)
+        elif ch == "{" and (idx == 0 or text[idx - 1] != "$"):
+            plain_brace_depth += 1
+            out.append(ch)
+        elif ch == "}":
+            if plain_brace_depth > 0:
+                plain_brace_depth -= 1
+                out.append(ch)
+            else:
+                out.append(" ")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _mask_ps_literal(text: str) -> str:
+    """Mask whitespace and PowerShell metacharacters inside an already-parsed literal string or here-string."""
+    out: list[str] = []
+    for ch in text:
+        if ch == " " or (ord(ch) > 127 and unicodedata.category(ch) == "Zs"):
+            out.append(_MASK_SPACE)
+        elif ch in _PS_MASK_CHARS:
+            out.append(_MASK_META)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _mask_ps_quoted_wildcards(text: str, *, strip_comments: bool = True) -> tuple[str, list[str]]:
+    """Strip PowerShell quotes/escapes while masking spaces/delimiters and preserving *?[] wildcards in O(N).
+
+    Returns (masked_text, extracted_here_string_bodies). Normalizes PowerShell Unicode curly quotes,
+    tracks nested $(...) subexpressions inside double quotes, handles bareword backtick-escaped
+    delimiters (` `, `|, `>), and when strip_comments=True recognizes # (ending at \\n or bare \\r
+    per PS spec 2.2.2) and <# comments and token-start @'...'@ / @"..."@ here-string bodies.
+    Running both strip_comments=True and strip_comments=False covers both expression-mode comments
+    and argument-mode literal barewords (e.g. a.#b, a.<#b, x@').
+    """
+    norm = text.translate(_PS_SMART_QUOTES)
+    out: list[str] = []
+    here_bodies: list[str] = []
+    size = len(norm)
+    ps_mask = _PS_MASK_CHARS
+    # Stack entries: ["root"] | ["dq"] | ["subexpr", paren_depth] | ["here_dq", body_start]
+    stack: list[list] = [["root"]]
+    i = 0
+    while i < size:
+        top = stack[-1]
+        mode = top[0]
+        ch = norm[i]
+        if mode == "here_dq":
+            if (i == top[1] or norm[i - 1] in _PS_LINE_BREAK_CHARS) and norm.startswith('"@', i):
+                body_end = i
+                if body_end > top[1]:
+                    if body_end >= 2 and norm[body_end - 2:body_end] == "\r\n":
+                        body_end -= 2
+                    elif norm[body_end - 1] in _PS_LINE_BREAK_CHARS:
+                        body_end -= 1
+                if body_end > top[1]:
+                    here_bodies.append(norm[top[1]:body_end])
+                stack.pop()
+                out.append(" ")
+                i += 2
+                continue
+            if ch == "`" and i + 1 < size:
+                nxt = norm[i + 1]
+                out.append(_MASK_SPACE if _is_ps_hws(nxt) else (_MASK_META if nxt in ps_mask else nxt))
+                i += 2
+                continue
+            if ch == "$" and i + 1 < size and norm[i + 1] == "(":
+                out.append(" ")
+                stack.append(["subexpr", 1])
+                i += 2
+                continue
+            if ch in _PS_LINE_BREAK_CHARS:
+                out.append(" ")
+            elif ch == " " or (ord(ch) > 127 and unicodedata.category(ch) == "Zs"):
+                out.append(_MASK_SPACE)
+            elif ch in ps_mask:
+                out.append(_MASK_META)
+            else:
+                out.append(ch)
+            i += 1
+            continue
+        if mode == "dq":
+            if ch == "`" and i + 1 < size:
+                nxt = norm[i + 1]
+                out.append(_MASK_SPACE if _is_ps_hws(nxt) else (_MASK_META if nxt in ps_mask else nxt))
+                i += 2
+                continue
+            if ch == "$" and i + 1 < size and norm[i + 1] == "(":
+                out.append(" ")
+                stack.append(["subexpr", 1])
+                i += 2
+                continue
+            if ch == '"':
+                if i + 1 < size and norm[i + 1] == '"':
+                    out.append(_MASK_META)
+                    i += 2
+                    continue
+                stack.pop()
+                i += 1
+                continue
+            if ch == " " or (ord(ch) > 127 and unicodedata.category(ch) == "Zs"):
+                out.append(_MASK_SPACE)
+            elif ch in ps_mask:
+                out.append(_MASK_META)
+            else:
+                out.append(ch)
+            i += 1
+            continue
+
+        at_tok_start = i == 0 or _is_ps_comment_pre(norm[i - 1])
+        if strip_comments and at_tok_start and ch == "<" and i + 1 < size and norm[i + 1] == "#":
+            end_c = norm.find("#>", i + 2)
+            out.append(" ")
+            i = size if end_c < 0 else end_c + 2
+            continue
+        if strip_comments and at_tok_start and ch == "#":
+            end_ln = size
+            for k_ln in range(i + 1, size):
+                if norm[k_ln] in _PS_LINE_BREAK_CHARS:
+                    end_ln = k_ln
+                    break
+            if end_ln < size:
+                out.append("\n")
+                i = end_ln + 2 if (norm[end_ln] == "\r" and end_ln + 1 < size and norm[end_ln + 1] == "\n") else end_ln + 1
+            else:
+                out.append(" ")
+                i = size
+            continue
+        if strip_comments and at_tok_start and ch == "@" and i + 2 < size and norm[i + 1] in ("'", '"'):
+            quote_ch = norm[i + 1]
+            j = i + 2
+            while j < size and _is_ps_hws(norm[j]):
+                j += 1
+            if j < size and norm[j] in _PS_LINE_BREAK_CHARS:
+                body_start = j + 2 if (norm[j] == "\r" and j + 1 < size and norm[j + 1] == "\n") else j + 1
+                if quote_ch == '"':
+                    # Expandable double-quoted here-string: track nested $(...) and @"..."@ in single O(N) pass.
+                    stack.append(["here_dq", body_start])
+                    out.append(" ")
+                    i = body_start
+                    continue
+                m = _PS_HERE_END_SINGLE_RE.search(norm, body_start - 1)
+                if m is not None:
+                    here_bodies.append(norm[body_start:m.start()])
+                    out.append(" ")
+                    i = m.end()
+                    continue
+                here_bodies.append(norm[body_start:])
+                out.append(" ")
+                break
+        if ch == "`" and i + 1 < size:
+            nxt = norm[i + 1]
+            if _is_ps_hws(nxt):
+                out.append(_MASK_SPACE)
+            elif nxt in ps_mask:
+                out.append(_MASK_META)
+            else:
+                out.append(nxt)
+            i += 2
+            continue
+        if ch == "'":
+            j = i + 1
+            buf: list[str] = []
+            closed = False
+            while j < size:
+                c = norm[j]
+                if c == "'":
+                    if j + 1 < size and norm[j + 1] == "'":
+                        buf.append(_MASK_META)
+                        j += 2
+                        continue
+                    closed = True
+                    j += 1
+                    break
+                if c == " " or (ord(c) > 127 and unicodedata.category(c) == "Zs"):
+                    buf.append(_MASK_SPACE)
+                elif c in ps_mask:
+                    buf.append(_MASK_META)
+                else:
+                    buf.append(c)
+                j += 1
+            if closed:
+                out.extend(buf)
+                i = j
+                continue
+        elif ch == '"':
+            stack.append(["dq"])
+            i += 1
+            continue
+        if mode == "subexpr":
+            if ch == "(":
+                top[1] += 1
+            elif ch == ")":
+                top[1] -= 1
+                if top[1] == 0:
+                    stack.pop()
+                    out.append(" ")
+                    i += 1
+                    continue
+        # Convert unquoted PowerShell horizontal whitespace, Unicode line terminators, and comma array
+        # operators to ASCII space in strictly O(1) per char so wildcard extraction splits cleanly.
+        # (PowerShell argument mode always splits unquoted ','; literal ',' requires quotes or `,.)
+        if _is_ps_hws(ch) or ch in _PS_LINE_BREAK_CHARS or ch == ",":
+            out.append(" ")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    for frame in stack:
+        if frame[0] == "here_dq" and frame[1] < size:
+            here_bodies.append(norm[frame[1]:])
+    return "".join(out), here_bodies
+
+
+def _ps_adjacent_quoted_wild_spans(text: str) -> str:
+    """Extract parity-independent quoted wildcard spans in strictly O(N) time.
+
+    Masks spaces/metachars (including bare \\r inside bracket expressions) inside every adjacent
+    single-quoted or double-quoted span containing wildcards so no preceding PowerShell quote,
+    comment, or subexpression quirk can ever desync a subsequent quoted wildcard path.
+    """
+    norm = text.translate(_PS_SMART_QUOTES)
+    ps_mask = _PS_MASK_CHARS
+    spans: list[str] = []
+    size = len(norm)
+    for quote_ch in ("'", '"'):
+        if quote_ch not in norm:
+            continue
+        positions: list[int] = []
+        idx = 0
+        while idx < size:
+            c = norm[idx]
+            if quote_ch == '"' and c == "`" and idx + 1 < size:
+                idx += 2
+                continue
+            if c == quote_ch:
+                if idx + 1 < size and norm[idx + 1] == quote_ch:
+                    idx += 2
+                    continue
+                positions.append(idx)
+            idx += 1
+        for k in range(len(positions) - 1):
+            p1, p2 = positions[k], positions[k + 1]
+            seg = norm[p1 + 1:p2]
+            if "\n" in seg:
+                continue
+            if _WILDCARD_RE.search(seg) is None:
+                continue
+            buf: list[str] = []
+            j = 0
+            seg_n = len(seg)
+            while j < seg_n:
+                sc = seg[j]
+                if quote_ch == '"' and sc == "`" and j + 1 < seg_n:
+                    nxt = seg[j + 1]
+                    buf.append(_MASK_SPACE if _is_ps_hws(nxt) else (_MASK_META if nxt in ps_mask else nxt))
+                    j += 2
+                    continue
+                if sc == quote_ch and j + 1 < seg_n and seg[j + 1] == quote_ch:
+                    buf.append(_MASK_META)
+                    j += 2
+                    continue
+                if _is_ps_hws(sc):
+                    buf.append(_MASK_SPACE)
+                elif sc in ps_mask:
+                    buf.append(_MASK_META)
+                else:
+                    buf.append(sc)
+                j += 1
+            spans.append("".join(buf))
+    return " ".join(spans)
+
+
+def _match_same_line_groups(
+    text: str,
+    *,
+    strict_brackets: bool = True,
+) -> tuple[dict[int, int], dict[int, int], dict[int, int]]:
+    """Precompute same-word matching closers for {...}, [...], and extglob [@+*?!](...) in O(N) time.
+
+    Never matches braces, brackets, or extglobs across unquoted shell word breaks or command
+    separators (quoted spaces/metachars are masked to \\x03-\\x07 beforehand), so POSIX brace
+    groups `{ cmd; }` and separate `echo [` ... `echo ]` statements never swallow inner commands.
+    """
+    brace_close: dict[int, int] = {}
+    bracket_close: dict[int, int] = {}
+    ext_close: dict[int, int] = {}
+    brace_stack: list[int] = []
+    ext_stack: list[int] = []
+    size = len(text)
+    word_breaks = " \t\r\n;&<>"
+    i = 0
+    while i < size:
+        ch = text[i]
+        if ch in word_breaks:
+            brace_stack.clear()
+            ext_stack.clear()
+            i += 1
+            continue
+        if ch == "|" and not ext_stack:
+            brace_stack.clear()
+            i += 1
+            continue
+        if ch == "{":
+            brace_stack.append(i)
+            i += 1
+            continue
+        if ch == "}":
+            if brace_stack:
+                brace_close[brace_stack.pop()] = i
+            i += 1
+            continue
+        if ch in "@+?*!" and i + 1 < size and text[i + 1] == "(":
+            ext_stack.append(i)
+            i += 2
+            continue
+        if ch == "(" and ext_stack:
+            ext_stack.append(-1)
+            i += 1
+            continue
+        if ch == ")" and ext_stack:
+            opener = ext_stack.pop()
+            if opener >= 0:
+                ext_close[opener] = i
+            i += 1
+            continue
+        i += 1
+
+    # Second linear pass: match [...] bounded by line end, unquoted word breaks, and path separators
+    no_close_until = -1
+    next_nl = text.find("\n")
+    bracket_stops = " \t\r\n;<>|&/\\(),='\"" if strict_brackets else " \t\r\n<>|&/\\"
+    i = 0
+    while i < size:
+        if text[i] == "[":
+            if next_nl != -1 and next_nl < i:
+                next_nl = text.find("\n", i)
+            end_lim = size if next_nl < 0 else next_nl
+            if i < no_close_until:
+                if i + 1 < end_lim and text[i + 1] in (":", ".", "="):
+                    end_cls = text.find(text[i + 1] + "]", i + 2, min(end_lim, i + 32))
+                    if end_cls >= 0:
+                        bracket_close[i] = end_cls + 1
+                        i = end_cls + 2
+                        continue
+                i += 1
+                continue
+            close, stop_bound = _find_bracket_close(
+                text,
+                i,
+                end_lim,
+                stop_chars=bracket_stops,
+                abort_nested_after="" if strict_brackets else ";=,()",
+            )
+            if close >= 0:
+                bracket_close[i] = close
+                i = close + 1
+                continue
+            no_close_until = stop_bound
+        i += 1
+    return brace_close, bracket_close, ext_close
+
+
+def _extract_wild_tokens_once(text: str, *, strict_brackets: bool = True) -> list[str]:
+    """Split text into wildcard tokens in O(N) without splitting inside matched [...], {...}, or extglob."""
+    brace_close, bracket_close, ext_close = _match_same_line_groups(
+        text, strict_brackets=strict_brackets
+    )
+    tokens: list[str] = []
+    buf: list[str] = []
+    size = len(text)
+    i = 0
+    breaks = set(" \t\r\n;<>|&()'\"=:`")
+    while i < size:
+        if i in brace_close:
+            end = brace_close[i] + 1
+            buf.append(text[i:end])
+            i = end
+            continue
+        if i in ext_close:
+            end = ext_close[i] + 1
+            buf.append(text[i:end])
+            i = end
+            continue
+        if i in bracket_close:
+            end = bracket_close[i] + 1
+            span = text[i:end]
+            buf.append(span)
+            if not strict_brackets and any(c in span for c in ";,()"):
+                for sub in _WILD_TOK_SPLIT_WITH_COMMA_RE.split(span[1:-1]):
+                    if sub and _WILDCARD_RE.search(sub):
+                        tokens.append(sub)
+            i = end
+            continue
+        ch = text[i]
+        if ch in breaks:
+            if buf:
+                tok = "".join(buf)
+                if _WILDCARD_RE.search(tok):
+                    tokens.append(tok)
+                buf.clear()
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        tok = "".join(buf)
+        if _WILDCARD_RE.search(tok):
+            tokens.append(tok)
+    return tokens
+
+
+_PERMISSIVE_BRACKET_CHARS = frozenset(";,()='\"")
+
+
+def _extract_wild_tokens(text: str) -> list[str]:
+    """Extract wildcard tokens in O(N), preventing delimiter bracket swallowing and splitting $IFS/${IFS}."""
+    if _WILDCARD_RE.search(text) is None:
+        return []
+    tokens = _extract_wild_tokens_once(text, strict_brackets=True)
+    if "[" in text and "]" in text and any(c in text for c in _PERMISSIVE_BRACKET_CHARS):
+        extra = _extract_wild_tokens_once(text, strict_brackets=False)
+        if extra:
+            tokens = list(dict.fromkeys(tokens + extra))
+    if "$IFS" in text or "${IFS" in text:
+        ifs_split = _replace_ifs_with_space(text)
+        if ifs_split != text:
+            ifs_toks = _extract_wild_tokens_once(ifs_split, strict_brackets=True)
+            if "[" in ifs_split and "]" in ifs_split and any(c in ifs_split for c in _PERMISSIVE_BRACKET_CHARS):
+                ifs_toks = list(dict.fromkeys(ifs_toks + _extract_wild_tokens_once(ifs_split, strict_brackets=False)))
+            if ifs_toks:
+                tokens = list(dict.fromkeys(tokens + ifs_toks))
+    return tokens
+
+
+def _dp_wild_star(dp: dict[int, int], target_len: int) -> dict[int, int]:
+    """Advance DP state map {pos: max_lit} across a '*' wildcard in O(target_len)."""
+    if not dp:
+        return {}
+    nxt: dict[int, int] = {}
+    best = -1
+    for pos in range(target_len + 1):
+        val = dp.get(pos, -1)
+        if val > best:
+            best = val
+        if best >= 0:
+            nxt[pos] = best
+    return nxt
+
+
+def _dp_hit(dp: dict[int, int], target_len: int) -> bool:
+    lit = dp.get(target_len, -1)
+    if lit < 0:
+        return False
+    if target_len < 3:
+        return lit >= target_len
+    return lit >= 3 and lit * 2 >= target_len
+
+
+@functools.lru_cache(maxsize=64)
+def _parse_glob_ast(raw_tok: str, negate_brackets: bool = True) -> tuple[tuple[tuple, ...], int]:
+    """Parse brace, extglob, wildcard, and bracket token into bottom-up topological AST in O(|raw_tok|) time."""
+    size = len(raw_tok)
+    brace_close: dict[int, int] = {}
+    brace_has_comma: set[int] = set()
+    ext_close: dict[int, int] = {}
+    bracket_close: dict[int, int] = {}
+    b_stack: list[list[int]] = []
+    e_stack: list[int] = []
+    # Pass 1: match braces and extglobs first (GNU Bash expands braces before globbing '[...]').
+    i = 0
+    while i < size:
+        ch = raw_tok[i]
+        if ch == "{":
+            b_stack.append([i, 0])
+        elif ch == "," and b_stack:
+            b_stack[-1][1] = 1
+        elif ch == "}" and b_stack:
+            opener, has_c = b_stack.pop()
+            brace_close[opener] = i
+            if has_c:
+                brace_has_comma.add(opener)
+        elif ch in "@+?*!" and i + 1 < size and raw_tok[i + 1] == "(":
+            e_stack.append(i)
+            i += 2
+            continue
+        elif ch == "(" and e_stack:
+            e_stack.append(-1)
+        elif ch == ")" and e_stack:
+            opener = e_stack.pop()
+            if opener >= 0:
+                ext_close[opener] = i
+        i += 1
+
+    # Pass 2: match [...] in O(|raw_tok|) using two monotonic no-close watermarks (brace vs plain), never reset.
+    active_brace_depth = 0
+    brace_end_set = {brace_close[op] for op in brace_has_comma}
+    no_close_plain = -1
+    no_close_brace = -1
+    i = 0
+    while i < size:
+        ch = raw_tok[i]
+        if i in brace_has_comma:
+            active_brace_depth += 1
+        elif i in brace_end_set and active_brace_depth > 0:
+            active_brace_depth -= 1
+        elif ch == "[":
+            in_brace = active_brace_depth > 0
+            watermark = no_close_brace if in_brace else no_close_plain
+            if i < watermark:
+                if i + 1 < size and raw_tok[i + 1] in (":", ".", "="):
+                    end_cls = raw_tok.find(raw_tok[i + 1] + "]", i + 2, min(size, i + 32))
+                    if end_cls >= 0:
+                        bracket_close[i] = end_cls + 1
+                        i = end_cls + 2
+                        continue
+            else:
+                stops = ",}/\\" if in_brace else "/\\"
+                close, stop_bound = _find_bracket_close(raw_tok, i, size, stop_chars=stops)
+                if close >= 0:
+                    bracket_close[i] = close
+                    i = close + 1
+                    continue
+                if in_brace:
+                    no_close_brace = stop_bound
+                else:
+                    no_close_plain = stop_bound
+        i += 1
+
+    nodes: list[tuple] = []
+
+    def _add(node: tuple) -> int:
+        nodes.append(node)
+        return len(nodes) - 1
+
+    def _finalize_seq(items: list[int]) -> int:
+        if not items:
+            return _add(("eps",))
+        if len(items) == 1:
+            return items[0]
+        return _add(("seq", tuple(items)))
+
+    # Stack frames: ("root", items) | ("brace", close_idx, alts_list) | ("ext", op, close_idx, alts_list)
+    stack: list[tuple] = [("root", [])]
+    lit_fold: list[str] = []
+    lit_raw: list[str] = []
+
+    def _cur_items() -> list[int]:
+        top = stack[-1]
+        return top[1] if top[0] == "root" else top[-1][-1]
+
+    def _flush_lits() -> None:
+        if not lit_fold:
+            return
+        if len(lit_fold) == 1:
+            _cur_items().append(_add(("lit", lit_fold[0], lit_raw[0])))
+        else:
+            _cur_items().append(_add(("lits", "".join(lit_fold), "".join(lit_raw))))
+        lit_fold.clear()
+        lit_raw.clear()
+
+    i = 0
+    while i < size:
+        top = stack[-1]
+        if top[0] == "brace" and i == top[1]:
+            _flush_lits()
+            _, _, alts_list = stack.pop()
+            alt_ids = tuple(_finalize_seq(items) for items in alts_list)
+            _cur_items().append(_add(("alt", alt_ids)))
+            i += 1
+            continue
+        if top[0] == "ext" and i == top[2]:
+            _flush_lits()
+            _, op, _, alts_list = stack.pop()
+            alt_ids = tuple(_finalize_seq(items) for items in alts_list)
+            if op == "@":
+                _cur_items().append(_add(("alt", alt_ids)))
+            elif op == "?":
+                eps_id = _add(("eps",))
+                _cur_items().append(_add(("alt", alt_ids + (eps_id,))))
+            elif op == "!":
+                star_id = _add(("star",))
+                _cur_items().append(_add(("alt", alt_ids + (star_id,))))
+            else:
+                body_id = alt_ids[0] if len(alt_ids) == 1 else _add(("alt", alt_ids))
+                _cur_items().append(_add(("rep", body_id, op == "*")))
+            i += 1
+            continue
+        ch = raw_tok[i]
+        if top[0] == "brace" and ch == ",":
+            _flush_lits()
+            top[2].append([])
+            i += 1
+            continue
+        if top[0] == "ext" and ch == "|":
+            _flush_lits()
+            top[3].append([])
+            i += 1
+            continue
+        if ch in ("/", "\\"):
+            _flush_lits()
+            _cur_items().append(_add(("slash",)))
+            i += 1
+            continue
+        if i in brace_close:
+            close_idx = brace_close[i]
+            if i in brace_has_comma:
+                _flush_lits()
+                stack.append(("brace", close_idx, [[]]))
+                i += 1
+                continue
+            body = raw_tok[i + 1:close_idx]
+            if ".." in body:
+                _flush_lits()
+                parts = body.split("..")
+                if len(parts) in (2, 3) and len(parts[0]) == 1 and len(parts[1]) == 1:
+                    lo = ord(parts[0])
+                    hi = ord(parts[1])
+                    step = 1
+                    if len(parts) == 3 and _ASCII_INT_RE.fullmatch(parts[2]) and int(parts[2]) != 0:
+                        step = abs(int(parts[2]))
+                    count = (abs(hi - lo) // step) + 1
+                    bonus = 1 if count <= 3 else 0
+                    _cur_items().append(_add(("seqrange", lo, hi, step, bonus)))
+                else:
+                    _cur_items().append(_add(("star",)))
+                i = close_idx + 1
+                continue
+        if i in ext_close:
+            _flush_lits()
+            close_idx = ext_close[i]
+            stack.append(("ext", ch, close_idx, [[]]))
+            i += 2
+            continue
+        if ch == "*":
+            _flush_lits()
+            while i + 1 < size and raw_tok[i + 1] == "*":
+                i += 1
+            _cur_items().append(_add(("star",)))
+            i += 1
+            continue
+        if ch == "?":
+            _flush_lits()
+            _cur_items().append(_add(("qmark",)))
+            i += 1
+            continue
+        if i in bracket_close:
+            _flush_lits()
+            close_idx = bracket_close[i]
+            inner = raw_tok[i + 1:close_idx]
+            bonus = 1 if _bracket_class_size(inner, negate_brackets=negate_brackets) is not None else 0
+            _cur_items().append(_add(("bracket", inner, bonus)))
+            i = close_idx + 1
+            continue
+        lit_ch = _UNMASK_LIT.get(ch, ch)
+        folded_ch = lit_ch.casefold()
+        if len(folded_ch) == 1:
+            lit_fold.append(folded_ch)
+            lit_raw.append(lit_ch)
+        else:
+            _flush_lits()
+            _cur_items().append(_add(("lit", folded_ch, lit_ch)))
+        i += 1
+
+    _flush_lits()
+
+    while len(stack) > 1:
+        top = stack.pop()
+        if top[0] == "brace":
+            alt_ids = tuple(_finalize_seq(items) for items in top[2])
+            _cur_items().append(_add(("alt", alt_ids)))
+        else:
+            op = top[1]
+            alt_ids = tuple(_finalize_seq(items) for items in top[3])
+            if op == "@":
+                _cur_items().append(_add(("alt", alt_ids)))
+            elif op == "?":
+                eps_id = _add(("eps",))
+                _cur_items().append(_add(("alt", alt_ids + (eps_id,))))
+            elif op == "!":
+                star_id = _add(("star",))
+                _cur_items().append(_add(("alt", alt_ids + (star_id,))))
+            else:
+                body_id = alt_ids[0] if len(alt_ids) == 1 else _add(("alt", alt_ids))
+                _cur_items().append(_add(("rep", body_id, op == "*")))
+    root_id = _finalize_seq(stack[0][1])
+    return tuple(nodes), root_id
+
+
+def _brace_dp_matches_zone(token: str, zone_last: str, *, negate_brackets: bool = True) -> bool:
+    """Polynomial O(|token| * |zone_last|^3) bottom-up DAG DP matching braces, extglobs, wildcards, and brackets.
+
+    Evaluates each AST node once in topological order using max-plus transfer matrices over {0..|zone_last|},
+    eliminating exponential blowup on arbitrarily nested +(...) / *(...) extglobs while handling path
+    separators inside braces and raw-case ASCII bracket/sequence ranges ([Z-a], {Z..a..7}, [!A-Z], [[:alpha:]]).
+    """
+    target_len = len(zone_last)
+    if not zone_last or not token or _WILDCARD_RE.search(token) is None:
+        return False
+
+    def _is_hit(lit: int) -> bool:
+        if lit < 0:
+            return False
+        if target_len < 3:
+            return lit >= target_len
+        return lit >= 3 and lit * 2 >= target_len
+
+    def _compose(a: tuple, b: tuple) -> tuple:
+        cont_a, hp_a, rh_a, ro_a = a
+        cont_b, hp_b, rh_b, ro_b = b
+        rh = rh_a or rh_b
+        if not rh and ro_a and hp_b:
+            for k, v_a in ro_a.items():
+                if k in hp_b and _is_hit(v_a + hp_b[k]):
+                    rh = True
+                    break
+        if rh:
+            return ([{} for _ in range(target_len + 1)], {}, True, {})
+        a_live = any(cont_a)
+        if not a_live and not ro_a:
+            return (cont_a, hp_a, False, ro_b)
+        cont: list[dict[int, int]] = [{} for _ in range(target_len + 1)]
+        if a_live:
+            for p in range(target_len + 1):
+                row_a = cont_a[p]
+                if not row_a:
+                    continue
+                row_out = cont[p]
+                for k, v_a in row_a.items():
+                    row_b = cont_b[k]
+                    if not row_b:
+                        continue
+                    for q, v_b in row_b.items():
+                        nv = v_a + v_b
+                        if nv > row_out.get(q, -1):
+                            row_out[q] = nv
+        hp = dict(hp_a)
+        if a_live and hp_b:
+            for p in range(target_len + 1):
+                row_a = cont_a[p]
+                if not row_a:
+                    continue
+                for k, v_a in row_a.items():
+                    if k in hp_b:
+                        nv = v_a + hp_b[k]
+                        if nv > hp.get(p, -1):
+                            hp[p] = nv
+        ro = dict(ro_b)
+        if ro_a:
+            for k, v_a in ro_a.items():
+                row_b = cont_b[k]
+                if not row_b:
+                    continue
+                for q, v_b in row_b.items():
+                    nv = v_a + v_b
+                    if nv > ro.get(q, -1):
+                        ro[q] = nv
+        return (cont, hp, False, ro)
+
+    def _run_one(raw_tok: str) -> bool:
+        nodes, root_id = _parse_glob_ast(raw_tok, negate_brackets)
+        vals: list[tuple] = []
+        bracket_val_cache: dict[tuple[str, int], tuple] = {}
+        for node in nodes:
+            kind = node[0]
+            if kind == "eps":
+                vals.append(([{p: 0} for p in range(target_len + 1)], {}, False, {}))
+            elif kind == "slash":
+                vals.append(([{} for _ in range(target_len + 1)], {target_len: 0}, False, {0: 0}))
+            elif kind == "star":
+                cont = [{q: 0 for q in range(p, target_len + 1)} for p in range(target_len + 1)]
+                vals.append((cont, {}, False, {}))
+            elif kind == "qmark":
+                cont = [{p + 1: 0} if p < target_len else {} for p in range(target_len + 1)]
+                vals.append((cont, {}, False, {}))
+            elif kind == "lit":
+                ch_fold, raw_ch = node[1], node[2]
+                cont = [{} for _ in range(target_len + 1)]
+                for p in range(target_len):
+                    if zone_last[p] == ch_fold:
+                        cont[p][p + 1] = 1
+                if _WINDOWS and raw_ch in (".", " "):
+                    cont[target_len][target_len] = 0
+                vals.append((cont, {}, False, {}))
+            elif kind == "lits":
+                folded_str, raw_str = node[1], node[2]
+                lit_len = len(folded_str)
+                cont = [{} for _ in range(target_len + 1)]
+                if lit_len <= target_len:
+                    for p in range(target_len - lit_len + 1):
+                        if zone_last[p:p + lit_len] == folded_str:
+                            cont[p][p + lit_len] = lit_len
+                if _WINDOWS and raw_str and raw_str[-1] in (".", " "):
+                    s_len = len(raw_str.rstrip(". "))
+                    if s_len <= target_len:
+                        hi_m = lit_len if lit_len < target_len else target_len
+                        for m in range(s_len, hi_m + 1):
+                            p = target_len - m
+                            if zone_last[p:] == folded_str[:m] and m > cont[p].get(target_len, -1):
+                                cont[p][target_len] = m
+                vals.append((cont, {}, False, {}))
+            elif kind == "bracket":
+                inner, bonus = node[1], node[2]
+                bkey = (inner, bonus)
+                cached_val = bracket_val_cache.get(bkey)
+                if cached_val is None:
+                    cont = [{} for _ in range(target_len + 1)]
+                    for p in range(target_len):
+                        if _bracket_matches_char(zone_last[p], inner, negate_brackets=negate_brackets):
+                            cont[p][p + 1] = bonus
+                    cached_val = (cont, {}, False, {})
+                    bracket_val_cache[bkey] = cached_val
+                vals.append(cached_val)
+            elif kind == "seqrange":
+                lo, hi, step, bonus = node[1], node[2], node[3], node[4]
+                cont = [{} for _ in range(target_len + 1)]
+                for p in range(target_len):
+                    tgt = zone_last[p]
+                    tgt_up = tgt.upper()
+                    cands = (ord(tgt), ord(tgt_up)) if len(tgt_up) == 1 else (ord(tgt),)
+                    in_seq = any(
+                        (lo <= code <= hi and (code - lo) % step == 0)
+                        if lo <= hi
+                        else (hi <= code <= lo and (lo - code) % step == 0)
+                        for code in cands
+                    )
+                    if in_seq:
+                        cont[p][p + 1] = bonus
+                vals.append((cont, {}, False, {}))
+            elif kind == "seq":
+                acc = vals[node[1][0]]
+                for cid in node[1][1:]:
+                    acc = _compose(acc, vals[cid])
+                    if acc[2]:
+                        break
+                vals.append(acc)
+            elif kind == "alt":
+                cont = [{} for _ in range(target_len + 1)]
+                hp: dict[int, int] = {}
+                rh = False
+                ro: dict[int, int] = {}
+                for cid in node[1]:
+                    c_i, hp_i, rh_i, ro_i = vals[cid]
+                    if rh_i:
+                        rh = True
+                        break
+                    for p in range(target_len + 1):
+                        row_out = cont[p]
+                        for q, v in c_i[p].items():
+                            if v > row_out.get(q, -1):
+                                row_out[q] = v
+                    for p, v in hp_i.items():
+                        if v > hp.get(p, -1):
+                            hp[p] = v
+                    for q, v in ro_i.items():
+                        if v > ro.get(q, -1):
+                            ro[q] = v
+                if rh:
+                    vals.append(([{} for _ in range(target_len + 1)], {}, True, {}))
+                else:
+                    vals.append((cont, hp, False, ro))
+            else:
+                # kind == "rep" (allow_zero: False for +(...), True for *(...))
+                body_id, allow_zero = node[1], node[2]
+                cont_a, hp_a, rh_a, ro_a = vals[body_id]
+                if rh_a:
+                    vals.append(([{} for _ in range(target_len + 1)], {}, True, {}))
+                    continue
+                # Exact DAG max-plus transitive closure over {0..target_len} in O(target_len^3)
+                c_plus: list[dict[int, int]] = [dict(row) for row in cont_a]
+                for p in range(target_len, -1, -1):
+                    row_p = c_plus[p]
+                    if not row_p:
+                        continue
+                    for k in range(p + 1, target_len + 1):
+                        v_pk = row_p.get(k, -1)
+                        if v_pk < 0:
+                            continue
+                        row_k = c_plus[k]
+                        if not row_k:
+                            continue
+                        for q, v_kq in row_k.items():
+                            if q > k:
+                                nv = v_pk + v_kq
+                                if nv > row_p.get(q, -1):
+                                    row_p[q] = nv
+                c_star: list[dict[int, int]] = [dict(row) for row in c_plus]
+                for p in range(target_len + 1):
+                    if c_star[p].get(p, -1) < 0:
+                        c_star[p][p] = 0
+                hp_rep: dict[int, int] = {}
+                if hp_a:
+                    for p in range(target_len + 1):
+                        for k, v_pk in c_star[p].items():
+                            if k in hp_a:
+                                nv = v_pk + hp_a[k]
+                                if nv > hp_rep.get(p, -1):
+                                    hp_rep[p] = nv
+                ro_rep: dict[int, int] = {}
+                if ro_a:
+                    for k, v_k in ro_a.items():
+                        for q, v_kq in c_star[k].items():
+                            nv = v_k + v_kq
+                            if nv > ro_rep.get(q, -1):
+                                ro_rep[q] = nv
+                rh_rep = False
+                if ro_rep and hp_a:
+                    for k, v_k in ro_rep.items():
+                        if k in hp_a and _is_hit(v_k + hp_a[k]):
+                            rh_rep = True
+                            break
+                if rh_rep:
+                    vals.append(([{} for _ in range(target_len + 1)], {}, True, {}))
+                else:
+                    vals.append((c_star if allow_zero else c_plus, hp_rep, False, ro_rep))
+        cont_r, hp_r, rh_r, ro_r = vals[root_id]
+        return (
+            rh_r
+            or _is_hit(cont_r[0].get(target_len, -1))
+            or _is_hit(hp_r.get(0, -1))
+            or _is_hit(ro_r.get(target_len, -1))
+        )
+
+    if _run_one(token):
+        return True
+    if not token.isascii():
+        folded = fold_path_part(token)
+        if folded != token and _run_one(folded):
+            return True
+    return False
+
+
+def _expand_simple_braces(segment: str, max_results: int = 16) -> list[str]:
+    """Bounded flat expansion of simple {a,b} / {a..z} brace groups with O(N) wildcard fallback."""
+    if not _has_brace_pattern(segment):
+        return [segment]
+    if len(segment) > 512:
+        return [_collapse_braces_to_star(segment)]
+    seed = _SEQ_BRACE_RE.sub("*", segment)
+    results = [seed]
+    truncated = False
+    if "," in seed and "{" in seed:
+        for _ in range(2):
+            expanded: list[str] = []
+            changed = False
+            for item in results:
+                match = _SIMPLE_BRACE_RE.search(item)
+                if match is None:
+                    expanded.append(item)
+                    continue
+                changed = True
+                prefix = item[:match.start()]
+                suffix = item[match.end():]
+                for alt in match.group(1).split(","):
+                    if len(expanded) >= max_results:
+                        truncated = True
+                        break
+                    expanded.append(prefix + alt + suffix)
+                if truncated:
+                    break
+            results = expanded[:max_results]
+            if not changed or truncated:
+                break
+    if truncated or any(_has_brace_pattern(item) for item in results):
+        fallback = _collapse_braces_to_star(segment)
+        if fallback not in results:
+            results.append(fallback)
+    return results
+
+
+def _segment_wild_matches_zone(segment: str, zone_last: str, *, negate_brackets: bool = True) -> bool:
+    """True when a wildcard/brace segment targets zone_last with enough literal characters (not *, **, *.md)."""
+    if not zone_last or _WILDCARD_RE.search(segment) is None:
+        return False
+    return _brace_dp_matches_zone(segment, zone_last, negate_brackets=negate_brackets)
+
+
 # -- code inside words ------------------------------------------------------------
 
 def _skip_escaped(text: str, index: int, close: str) -> int:
@@ -988,7 +3339,7 @@ def _walk(text: str, index: int, spans: list[str] | None, inside: bool) -> int:
                 spans.append(text[index:end])
             index = end
         elif text.startswith("$(", index):
-            end = _heredoc_text_end(text, index)
+            end = _heredoc_text_end(text, index) if quoted else None
             if end is None:
                 end = _walk(text, index + 2, None, True)
                 if spans is not None:
@@ -1285,35 +3636,189 @@ class Guard:
         zones = [zone for zone, stem in self.zone_stems if any(_short_alias(base, stem) for base in bases)]
         return zones, any(_short_alias(base, stem) for base in bases for stem in _CONTROL_STEMS)
 
-    def zones_in(self, text: str) -> list[str]:
-        """Zones whose last segment, or a short name that can stand for it, appears in text, ignoring case and Unicode normalization."""
+    def zones_in(self, text: str, *, powershell: bool = False, whole_token: bool = False) -> list[str]:
+        """Zones whose last segment, short name, or targeted wildcard/brace/extglob pattern appears in text."""
         folded = fold_path_part(text)
         short = self.short_names(text)[0]
-        return [zone for zone in self.zones if fold_path_part(zone.split("/")[-1]) in folded or zone in short]
+        wild_toks = _extract_wild_tokens(text) if _WILDCARD_RE.search(text) else []
+        if whole_token and _WILDCARD_RE.search(text):
+            lit_tok = _mask_ps_literal(text)
+            if lit_tok and lit_tok not in wild_toks:
+                wild_toks.append(lit_tok)
+        negate_modes = (False, True) if powershell else (True,)
+        found: list[str] = []
+        for zone in self.zones:
+            last = fold_path_part(zone.split("/")[-1])
+            if (
+                last in folded
+                or zone in short
+                or any(
+                    _brace_dp_matches_zone(tok, last, negate_brackets=nb)
+                    for tok in wild_toks
+                    for nb in negate_modes
+                )
+            ):
+                found.append(zone)
+        return found
 
-    def control_named(self, text: str) -> bool:
-        """True when text names a guard control, or holds a short name that can stand for one."""
-        return bool(_CONTROL_TEXT_RE.search(text.casefold())) or self.short_names(text)[1]
+    def control_named(self, text: str, *, powershell: bool = False, whole_token: bool = False) -> bool:
+        """True when text names a guard control (literal, short name, or targeted wildcard/brace)."""
+        if bool(_CONTROL_TEXT_RE.search(text.casefold())) or self.short_names(text)[1]:
+            return True
+        if _WILDCARD_RE.search(text):
+            negate_modes = (False, True) if powershell else (True,)
+            toks = _extract_wild_tokens(text)
+            if whole_token:
+                lit_tok = _mask_ps_literal(text)
+                if lit_tok and lit_tok not in toks:
+                    toks.append(lit_tok)
+            for tok in toks:
+                for nb in negate_modes:
+                    if (
+                        any(_brace_dp_matches_zone(tok, ctrl, negate_brackets=nb) for ctrl in CONTROL_NAMES)
+                        or _claude_dir_targeted(tok, negate_brackets=nb)
+                    ):
+                        return True
+        return False
 
-    def zone_named_in(self, text: str) -> str | None:
+    def zone_named_in(self, text: str, *, powershell: bool = False, whole_token: bool = False) -> str | None:
         """The first zone named in text (zones_in), or None."""
-        zones = self.zones_in(text)
+        zones = self.zones_in(text, powershell=powershell, whole_token=whole_token)
         return zones[0] if zones else None
 
-    def mentions(self, text: str) -> tuple[list[str], bool]:
+    def mentions(self, text: str, *, powershell: bool = False) -> tuple[list[str], bool]:
         """Zones named in a raw command (zones_in), and whether a control name is.
 
         A second look drops quotes, backslashes, braces and commas, so 90-ass"ets"
-        and 90-ass\\ets still show the zone name. They are also dropped before the
-        fold: casefold turns U+0345 into a starter, after which the marks around a
-        dropped escape can no longer reorder to the zone's folded spelling.
+        and 90-ass\\ets still show the zone name. Also inspects quote/escape-stripped
+        variants that preserve brace/wildcard/extglob syntax ("90-as"{s,x}ets,
+        90-as\\s{e,x}ts), plus Bash ANSI-C ($'...') and $"..." locale strings and
+        line continuations (\\\n), with a quote-agnostic fallback on heredocs, case,
+        ${...}, backticks or quote desync. When powershell=True, also inspects a
+        PowerShell-quoted wildcard variant preserving *?[] inside '...' and "...".
         """
+        norm, desynced = _normalize_bash_lex_state(text)
         base = fold_path_part(text)
         unescape = re.compile(r"[\"'\\{},]")
-        variants = (base, unescape.sub("", base), fold_path_part(unescape.sub("", text)))
-        named = [set(self.zones_in(variant)) for variant in variants]
+        strip_quotes = re.compile(r"[\"']")
+        strip_bs_escape = re.compile(r"\\(?=[A-Za-z0-9_.\-{},*?\[\]@+!=:; ])")
+
+        def _add_wild_variants(raw_src: str, dest: list[str]) -> None:
+            if _WILDCARD_RE.search(raw_src) is None:
+                return
+            dest.append(raw_src)
+            if powershell:
+                ps_masked, ps_here_bodies = _mask_ps_quoted_wildcards(raw_src, strip_comments=True)
+                if ps_masked != raw_src:
+                    dest.append(ps_masked)
+                ps_nocomment, _ = _mask_ps_quoted_wildcards(raw_src, strip_comments=False)
+                if ps_nocomment != raw_src and ps_nocomment != ps_masked:
+                    dest.append(ps_nocomment)
+                ps_adj = _ps_adjacent_quoted_wild_spans(raw_src)
+                if ps_adj:
+                    dest.append(ps_adj)
+                if "\n" in raw_src or "\r" in raw_src or "\u0085" in raw_src or "\u2028" in raw_src or "\u2029" in raw_src:
+                    # Comment/nesting-agnostic per-line literal wildcard view for paths on their own here-string line.
+                    line_lits = [
+                        _mask_ps_literal(ln.strip())
+                        for ln in raw_src.splitlines()
+                        if ln.strip() and _WILDCARD_RE.search(ln) is not None
+                    ]
+                    if line_lits:
+                        dest.append(" ".join(line_lits))
+                # Top-level here-string bodies are disjoint slices of raw_src (sum of lengths <= len(raw_src)),
+                # so scanning every wildcard-bearing body stays strictly O(N) while capping only recursive nesting depth.
+                pending_bodies: list[tuple[str, int]] = [(hb, 0) for hb in ps_here_bodies]
+                seen_bodies: set[str] = set()
+                while pending_bodies:
+                    h_body, h_depth = pending_bodies.pop()
+                    if not h_body or h_body in seen_bodies or _WILDCARD_RE.search(h_body) is None:
+                        continue
+                    seen_bodies.add(h_body)
+                    h_lit = _mask_ps_literal(h_body)
+                    if h_lit:
+                        dest.append(h_lit)
+                    h_masked, sub_bodies = _mask_ps_quoted_wildcards(h_body, strip_comments=True)
+                    if h_masked:
+                        dest.append(h_masked)
+                    if sub_bodies and h_depth < 4:
+                        for sb in sub_bodies:
+                            pending_bodies.append((sb, h_depth + 1))
+                    h_nc, _ = _mask_ps_quoted_wildcards(h_body, strip_comments=False)
+                    if h_nc and h_nc != h_masked:
+                        dest.append(h_nc)
+                    h_adj = _ps_adjacent_quoted_wild_spans(h_body)
+                    if h_adj:
+                        dest.append(h_adj)
+            if "${IFS" in raw_src:
+                ifs_brace_split = _split_after_ifs_braces(raw_src)
+                if ifs_brace_split != raw_src:
+                    dest.append(ifs_brace_split)
+                    if "'" in ifs_brace_split or '"' in ifs_brace_split or "\\" in ifs_brace_split:
+                        ifs_masked = _mask_quoted_shell_meta(ifs_brace_split)
+                        if ifs_masked != ifs_brace_split:
+                            dest.append(ifs_masked)
+            if "'" in raw_src or '"' in raw_src or "\\" in raw_src:
+                masked = _mask_quoted_shell_meta(raw_src)
+                if masked != raw_src:
+                    dest.append(masked)
+                if "\n" in raw_src:
+                    line_masked = "\n".join(_mask_quoted_shell_meta(ln) for ln in raw_src.splitlines())
+                    if line_masked != masked and line_masked != raw_src:
+                        dest.append(line_masked)
+                q_free = strip_quotes.sub("", raw_src)
+                if q_free != raw_src:
+                    dest.append(q_free)
+                if "\\" in q_free:
+                    bs_free = strip_bs_escape.sub("", q_free)
+                    if bs_free != q_free:
+                        dest.append(bs_free)
+
+        variants = [base, unescape.sub("", base), fold_path_part(unescape.sub("", text))]
+        _add_wild_variants(text, variants)
+        if not powershell and "#" in text:
+            no_cmt = _strip_comments(text)
+            if no_cmt != text:
+                _add_wild_variants(no_cmt, variants)
+        if norm != text:
+            norm_base = fold_path_part(norm)
+            variants.extend((norm_base, unescape.sub("", norm_base), fold_path_part(unescape.sub("", norm))))
+            _add_wild_variants(norm, variants)
+        if (
+            desynced
+            or "<<" in text
+            or "${" in text
+            or '$"' in text
+            or "`" in text
+            or _CASE_RE.search(text) is not None
+        ):
+            loose_sources = _loose_bash_lex_variants(text)
+            if "`" in text:
+                # Apply delimiter-independent POSIX backtick unescaping up to _MAX_BACKTICK_DEPTH
+                # (stopping early on fixed point; <= ceil(log2(len)) halvings) so deeply nested
+                # or desynced backticks cannot hide $'...' escapes.
+                bt_step = text
+                for _ in range(_MAX_BACKTICK_DEPTH):
+                    nxt_bt = _unescape_backtick_body(bt_step, in_double=True)
+                    if nxt_bt == bt_step:
+                        break
+                    bt_step = nxt_bt
+                    loose_sources.extend(_loose_bash_lex_variants(bt_step))
+            if "$(" in text or "${" in text:
+                for span in _code_spans(text):
+                    if len(span) > 2:
+                        loose_sources.append(span[2:-1] if span.startswith("$(") and span.endswith(")") else span)
+            seen_loose = {text, norm}
+            for loose in loose_sources:
+                if loose not in seen_loose:
+                    seen_loose.add(loose)
+                    loose_base = fold_path_part(loose)
+                    variants.extend((loose_base, unescape.sub("", loose_base), fold_path_part(unescape.sub("", loose))))
+                    _add_wild_variants(loose, variants)
+        variants = list(dict.fromkeys(variants))
+        named = [set(self.zones_in(variant, powershell=powershell)) for variant in variants]
         zones = [zone for zone in self.zones if any(zone in found for found in named)]
-        return zones, any(self.control_named(variant) for variant in variants)
+        return zones, any(self.control_named(variant, powershell=powershell) for variant in variants)
 
     def tree_roots(self) -> list[str]:
         """Where a path in a git tree starts: the vault root, and the repository root above the working directory."""
@@ -1352,7 +3857,7 @@ class Guard:
         location = self.locate(absolute)
         return self.zone_of(location), self.control_of(location), True
 
-    def glob_hit(self, base: str, pattern: str) -> tuple[str, str] | None:
+    def glob_hit(self, base: str, pattern: str, *, powershell: bool = False) -> tuple[str, str] | None:
         """(DENY, zone) when a wildcard path starts in or names a zone,
         (ASK, zone) when a wildcard sits next to a zone name, else None."""
         text = _native(pattern.strip())
@@ -1364,7 +3869,7 @@ class Guard:
         rest = text[len(literal):]
         absolute = self.absolute(literal or ".", base)
         if absolute is None:
-            named = self.zone_named_in(text)
+            named = self.zone_named_in(text, powershell=powershell)
             return (ASK, named) if named else None
         location = self.locate(absolute)
         zone = self.zone_of(location)
@@ -1373,24 +3878,40 @@ class Guard:
         inside = bool(location.views or location.tree_views)
         if not inside and not self.above_vault(location):
             return None  # the wildcard part cannot reach the vault
-        segments = [segment for segment in re.split(r"[\\/]+", rest) if segment]
-        if ".." in segments:
-            named = self.zone_named_in(rest)
-            return (ASK, named) if named else None
+        rest_variants = (
+            _expand_simple_braces(rest)
+            if _has_brace_pattern(rest)
+            else [rest]
+        )
+        negate_modes = (False, True) if powershell else (True,)
         asked = None
-        for segment in segments:
-            folded = fold_path_part(_fold_part(segment))
-            wild = _WILDCARD_RE.search(segment) is not None
-            for zone in self.zones:
-                last = fold_path_part(zone.split("/")[-1])
-                if wild and last in folded:
-                    asked = asked or zone  # a wildcard next to the zone name
-                elif not wild and "/" not in zone and folded == last:
-                    if inside:
-                        return DENY, zone  # a one-segment zone matches at any depth
-                    asked = asked or zone
-                elif not wild and folded == last:
-                    asked = asked or zone  # the last segment of a longer zone after a wildcard
+        for zone in self.zones:
+            last = fold_path_part(zone.split("/")[-1])
+            if any(_brace_dp_matches_zone(rest, last, negate_brackets=nb) for nb in negate_modes):
+                asked = asked or zone
+        for rest_cand in rest_variants:
+            segments = [segment for segment in re.split(r"[\\/]+", rest_cand) if segment]
+            if ".." in segments:
+                named = self.zone_named_in(rest_cand, powershell=powershell)
+                if named:
+                    return ASK, named
+                continue
+            for segment in segments:
+                folded = fold_path_part(_fold_part(segment))
+                wild = _WILDCARD_RE.search(segment) is not None
+                for zone in self.zones:
+                    last = fold_path_part(zone.split("/")[-1])
+                    if wild and (
+                        last in folded
+                        or any(_segment_wild_matches_zone(segment, last, negate_brackets=nb) for nb in negate_modes)
+                    ):
+                        asked = asked or zone  # a wildcard targeting or next to the zone name
+                    elif not wild and "/" not in zone and folded == last:
+                        if inside and len(rest_variants) == 1:
+                            return DENY, zone  # a one-segment zone matches at any depth
+                        asked = asked or zone
+                    elif not wild and folded == last:
+                        asked = asked or zone  # the last segment of a longer zone after a wildcard
         return (ASK, asked) if asked else None
 
     # -- path tools ---------------------------------------------------------------
@@ -1457,14 +3978,15 @@ class Guard:
         return [(ASK, f"the shell's working directory is inside the deny zone '{_label(zone)}'.")]
 
     def shell_candidate(self, text: str, *, exempt: bool, cwd_known: bool,
-                        deny=_deny_shell, decision: str = DENY) -> list[tuple[str, str]]:
+                        deny=_deny_shell, decision: str = DENY,
+                        powershell: bool = False) -> list[tuple[str, str]]:
         """Verdicts for one literal piece of a shell word.
 
         A path in a zone gives (decision, deny(zone)): deny, or ask for the
         destination of a move that may replace a file there.
         """
-        named = None if exempt else self.zone_named_in(text)
-        control = self.control_named(text)
+        named = None if exempt else self.zone_named_in(text, powershell=powershell, whole_token=powershell)
+        control = self.control_named(text, powershell=powershell, whole_token=powershell)
         if named is None and not control:
             return []
         native = _native(text)
@@ -1493,12 +4015,15 @@ class Guard:
             verdicts.append((ASK, _ask_unchecked(named, "builds this path at run time")))
             return verdicts
         if not exempt:
-            hit = self.glob_hit(self.cwd, native)
+            hit = self.glob_hit(self.cwd, native, powershell=powershell)
             if hit is not None and hit[0] == DENY:
                 verdicts.append((decision, deny(hit[1])))
             elif hit is not None:
                 verdicts.append((ASK, _ask_wildcard("this command", hit[1])))
-        if control and _may_match_control(native):
+        if control and (
+            _may_match_control(native, negate_brackets=True)
+            or (powershell and _may_match_control(native, negate_brackets=False))
+        ):
             verdicts.append((ASK, _ask_unchecked(None, "matches it with a wildcard")))
         return verdicts
 
@@ -1518,16 +4043,17 @@ class Guard:
 
     def bash(self, command: str) -> list[tuple[str, str]]:
         verdicts = self.cwd_verdicts()
+        normalized = _normalize_bash_lex(command)
         zones, controls = self.mentions(command)
         if not zones and not controls:
             return verdicts
-        stripped = _strip_comments(command)
+        stripped = _strip_comments(normalized)
         verdicts.extend(self.code_verdicts(stripped))
-        if _IO_MARK in stripped:  # the character that marks descriptor numbers (_mark_io_numbers)
-            # No exceptions apply, so the character cannot lower a zone's deny to ask.
+        if _IO_MARK in stripped or "\x00" in stripped:  # control bytes that can confuse descriptor parsing or C paths
+            # No exceptions apply, so control bytes cannot lower a zone's deny to ask.
             if zones:
                 return verdicts + [(DENY, _deny_shell(zones[0]))]
-            return verdicts + [(ASK, _ask_unchecked(None, "holds the control character U+0001"))]
+            return verdicts + [(ASK, _ask_unchecked(None, "holds a NUL or U+0001 control character"))]
         try:
             words = _words(_mark_io_numbers(stripped))
         except ValueError:
@@ -1537,7 +4063,7 @@ class Guard:
         live: set[str] = set()   # zones named by a word that is not exempt
         control_seen = False     # a control name in some word
         control_live = False     # a control name in a word that is not exempt
-        dynamic = bool(_RUNTIME_TEXT_RE.search(command))
+        dynamic = bool(_RUNTIME_TEXT_RE.search(normalized))
         cwd_known = True
         for simple in _simple_commands(words):
             plain = [word for word, redirect in simple if not redirect]
@@ -1558,6 +4084,10 @@ class Guard:
                     deny = _ask_replace if replaces else _deny_git_add if staging else _deny_shell
                 named = set(self.zones_in(word)) & set(zones)
                 has_control = self.control_named(word)
+                if not word_exempt and (len(named) < len(zones) or (controls and not has_control)):
+                    m_zones, m_ctrl = self.mentions(word)
+                    named.update(set(m_zones) & set(zones))
+                    has_control = has_control or m_ctrl
                 if not named and not has_control:
                     continue
                 seen.update(named)
@@ -1570,6 +4100,64 @@ class Guard:
                                                          deny=deny, decision=ASK if replaces else DENY))
             if head_index < len(plain) and _command_name(plain[head_index]) in _CD_COMMANDS:
                 cwd_known = False
+        # Pass 2: re-inspect non-exempt wildcard/brace/extglob words on the quote-masked command so
+        # an exempt decoy word (e.g. `echo 90-assets > /dev/null && cat 90-as{"x}",s}ets/secret.md`
+        # or `echo 90-assets > /dev/null && cat 90-as@(s|x)ets/secret.md`) cannot silence a real command.
+        masked_stripped = _mask_quoted_shell_meta(stripped)
+        if (masked_stripped != stripped or _EXTGLOB_RE.search(stripped)) and _WILDCARD_RE.search(masked_stripped):
+            # Protect extglob (@(...) / +(...) / ?(...) / *(...) / !(...)) from shlex operator splitting on (, |, )
+            _, _, ext_close = _match_same_line_groups(masked_stripped)
+            if ext_close:
+                buf_ext: list[str] = []
+                ei = 0
+                elen = len(masked_stripped)
+                while ei < elen:
+                    if ei in ext_close:
+                        eend = ext_close[ei] + 1
+                        buf_ext.append("'" + masked_stripped[ei:eend].replace("'", "") + "'")
+                        ei = eend
+                    else:
+                        buf_ext.append(masked_stripped[ei])
+                        ei += 1
+                masked_for_words = "".join(buf_ext)
+            else:
+                masked_for_words = masked_stripped
+            try:
+                masked_words = _words(_mark_io_numbers(masked_for_words))
+            except ValueError:
+                return verdicts + [(ASK, _ask_unchecked(zones[0] if zones else None,
+                                                        "cannot be split into words (unbalanced quotes)"))]
+            masked_cwd_known = True
+            for simple in _simple_commands(masked_words):
+                plain = [word for word, redirect in simple if not redirect]
+                head_index = _head_index(plain)
+                exempt, replacing = _exempt_words(plain, head_index, _writes_stdout_to_file(simple))
+                sub = _git_subcommand(plain, head_index)
+                staging = sub is not None and plain[sub] == "add"
+                plain_index = 0
+                for word, redirect in simple:
+                    word_exempt = False
+                    replaces = False
+                    deny = _deny_shell
+                    if not redirect:
+                        word_exempt = plain_index in exempt
+                        replaces = plain_index in replacing
+                        plain_index += 1
+                        deny = _ask_replace if replaces else _deny_git_add if staging else _deny_shell
+                    if _WILDCARD_RE.search(word) is None:
+                        continue
+                    named = set() if word_exempt else (set(self.zones_in(word)) & set(zones))
+                    has_control = self.control_named(word)
+                    if not named and not has_control:
+                        continue
+                    if not word_exempt:
+                        live.update(named)
+                        control_live = control_live or has_control
+                    for candidate in self.word_candidates(word):
+                        verdicts.extend(self.shell_candidate(candidate, exempt=word_exempt, cwd_known=masked_cwd_known,
+                                                             deny=deny, decision=ASK if replaces else DENY))
+                if head_index < len(plain) and _command_name(plain[head_index]) in _CD_COMMANDS:
+                    masked_cwd_known = False
         missing = [zone for zone in zones if zone not in seen]
         control_missing = controls and not control_seen
         if dynamic and (live or missing or control_live or control_missing):
@@ -1588,9 +4176,9 @@ class Guard:
     def powershell(self, command: str) -> list[tuple[str, str]]:
         """The Bash pre-filter, then ps-parse.ps1: literal zone paths deny, anything unclear asks."""
         verdicts = self.cwd_verdicts()
-        zones, controls = self.mentions(command)
+        zones, controls = self.mentions(command, powershell=True)
         if "`" in command:  # PowerShell's escape character: 90-ass`ets is 90-assets
-            unescaped, more = self.mentions(command.replace("`", ""))
+            unescaped, more = self.mentions(command.replace("`", ""), powershell=True)
             zones = [zone for zone in self.zones if zone in zones or zone in unescaped]
             controls = controls or more
         if not zones and not controls:
@@ -1605,33 +4193,33 @@ class Guard:
         for text in texts:
             path = _ps_file_path(text)
             if path is None:  # Registry::, Env:, HKLM:, another PSDrive
-                named = self.zone_named_in(text)
-                if named or self.control_named(text):
+                named = self.zone_named_in(text, powershell=True, whole_token=True)
+                if named or self.control_named(text, powershell=True, whole_token=True):
                     verdicts.append((ASK, _ask_unchecked(named, "only in a provider path outside the file "
                                                                 "system (Registry::, Env:, a PSDrive)")))
                 continue
             for candidate in self.word_candidates(path, powershell=True):
                 if moved and not _ps_fixed(_native(candidate)):
                     # Set-Location may run before or after this word (loops, blocks).
-                    named = self.zone_named_in(candidate)
-                    if named or self.control_named(candidate):
+                    named = self.zone_named_in(candidate, powershell=True, whole_token=True)
+                    if named or self.control_named(candidate, powershell=True, whole_token=True):
                         verdicts.append((ASK, _ask_unchecked(named, "changes the location (Set-Location, cd) "
                                                                     "in the same command")))
                     continue
                 verdicts.extend(self.shell_candidate(candidate, exempt=False, cwd_known=True,
-                                                     deny=_deny_powershell))
+                                                     deny=_deny_powershell, powershell=True))
         if facts["errors"]:
             verdicts.append((ASK, _ask_unchecked(first, "does not parse as Windows PowerShell 5.1")))
         run_time = _ps_run_time(facts, names)
         if run_time:
             verdicts.append((ASK, _ask_unchecked(first, f"has parts that are only known when it runs "
                                                         f"({run_time})")))
-        named_by = [set(self.zones_in(text)) for text in texts]
+        named_by = [set(self.zones_in(text, powershell=True, whole_token=True)) for text in texts]
         missing = [zone for zone in zones if not any(zone in found for found in named_by)]
         if missing:
             verdicts.append((ASK, _ask_unchecked(missing[0], "not as a literal path it can resolve (a comment, "
                                                              "a variable or function name, or joined text)")))
-        elif controls and not any(self.control_named(text) for text in texts):
+        elif controls and not any(self.control_named(text, powershell=True, whole_token=True) for text in texts):
             verdicts.append((ASK, _ask_unchecked(None, "not as a literal path it can resolve")))
         return verdicts
 

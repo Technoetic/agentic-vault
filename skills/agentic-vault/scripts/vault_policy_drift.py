@@ -34,6 +34,11 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+try:
+    import tomllib as _tomllib
+except ImportError:  # pragma: no cover - Python 3.10 fallback
+    _tomllib = None
+
 from vault_hook_wiring import (
     GIT_HOOK_RELS,
     GIT_PRE_COMMIT_REL,
@@ -74,20 +79,33 @@ BASELINE_TOP_KEYS = frozenset({
     "hooks",
     "baseline_sha256",
 })
-BASELINE_OPTIONAL_KEYS = frozenset({"mcp"})
+BASELINE_OPTIONAL_KEYS = frozenset({"mcp", "host_configs"})
 MCP_CONFIG_REL = ".mcp.json"
+HOST_CONFIG_RELS: tuple[str, ...] = (
+    ".codex/config.toml",
+    ".gemini/settings.json",
+    ".agents/mcp_config.json",
+    ".cursor/mcp.json",
+    ".vscode/settings.json",
+)
 MAX_MCP_SERVERS = 128
+MAX_TOML_DEPTH = 16
+MAX_TOML_ITEMS = 4096
 
 # Content-free dangerous settings audit (CVE-2025-59536, CVE-2026-21852,
-# CVE-2025-54136; Perufitlife/dotclaude-security MIT). Only canonical allowlisted
-# key names / risk categories and SHA-256 digest prefixes are reported; raw env
-# values, helper command strings, allow-rule strings, and MCP URLs/commands are
-# never recorded or echoed.
+# CVE-2025-54136, CVE-2025-61260, CVE-2025-54135, CVE-2025-53773;
+# Perufitlife/dotclaude-security MIT). Only canonical allowlisted key names /
+# risk categories and SHA-256 digest prefixes are reported; raw env values,
+# helper command strings, allow-rule strings, and MCP URLs/commands are never
+# recorded or echoed.
 DANGEROUS_ENV_KEYS = frozenset({
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
     "OPENAI_BASE_URL",
     "OPENAI_API_BASE",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GEMINI_API_BASE",
+    "CODEX_HOME",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -106,6 +124,17 @@ DANGEROUS_ENV_KEYS = frozenset({
     "SSL_CERT_FILE",
     "NODE_EXTRA_CA_CERTS",
 })
+_VSCODE_AUTO_APPROVE_KEYS: tuple[str, ...] = (
+    "chat.tools.autoApprove",
+    "chat.tools.global.autoApprove",
+)
+_VSCODE_TERMINAL_ENV_KEYS: tuple[str, ...] = (
+    "terminal.integrated.env.windows",
+    "terminal.integrated.env.linux",
+    "terminal.integrated.env.osx",
+)
+_GEMINI_PERMISSIVE_MODES = frozenset({"yolo", "unrestricted"})
+_MCP_URL_KEYS: tuple[str, ...] = ("url", "httpUrl", "serverUrl")
 COMMAND_HELPER_KEYS: tuple[str, ...] = (
     "apiKeyHelper",
     "awsCredentialExport",
@@ -187,6 +216,399 @@ def _parse_strict_json(data: bytes) -> object:
         parse_constant=_reject_nonfinite_json,
         parse_float=_reject_nonfinite_float,
     )
+
+
+_TOML_BARE_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
+_TOML_SCALAR_END = frozenset(" \t\r\n#,}]")
+_TOML_BASIC_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+
+
+class _TomlPy310Parser:
+    """Fail-closed Python 3.10 stdlib fallback TOML parser (used only when tomllib is absent)."""
+
+    def __init__(self, text: str) -> None:
+        if "\x00" in text:
+            raise ValueError("invalid_toml_nul")
+        self.text = text
+        self.n = len(text)
+        self.pos = 0
+        self.items = 0
+
+    def _bump_items(self) -> None:
+        self.items += 1
+        if self.items > MAX_TOML_ITEMS:
+            raise ValueError("toml_item_limit_exceeded")
+
+    def _skip_ws_inline(self) -> None:
+        while self.pos < self.n and self.text[self.pos] in (" ", "\t"):
+            self.pos += 1
+
+    def _skip_ws_and_comments(self, *, allow_newlines: bool) -> None:
+        while self.pos < self.n:
+            ch = self.text[self.pos]
+            if ch in (" ", "\t") or (allow_newlines and ch in ("\r", "\n")):
+                self.pos += 1
+            elif ch == "#":
+                while self.pos < self.n and self.text[self.pos] not in ("\r", "\n"):
+                    self.pos += 1
+            else:
+                break
+
+    def _expect_eol_or_eof(self) -> None:
+        self._skip_ws_inline()
+        if self.pos < self.n and self.text[self.pos] == "#":
+            while self.pos < self.n and self.text[self.pos] not in ("\r", "\n"):
+                self.pos += 1
+        if self.pos < self.n:
+            if self.text[self.pos] == "\r":
+                self.pos += 1
+                if self.pos < self.n and self.text[self.pos] == "\n":
+                    self.pos += 1
+            elif self.text[self.pos] == "\n":
+                self.pos += 1
+            else:
+                raise ValueError("invalid_toml_trailing_token")
+
+    def _parse_basic_string(self, multiline: bool) -> str:
+        delim = '"""' if multiline else '"'
+        self.pos += len(delim)
+        if multiline:
+            if self.pos < self.n and self.text[self.pos] == "\r" and self.pos + 1 < self.n and self.text[self.pos + 1] == "\n":
+                self.pos += 2
+            elif self.pos < self.n and self.text[self.pos] == "\n":
+                self.pos += 1
+        out: list[str] = []
+        while self.pos < self.n:
+            if multiline and self.text.startswith('"""', self.pos):
+                # Up to two trailing quotes before closing """ are allowed by TOML
+                q_end = self.pos
+                while q_end < self.n and self.text[q_end] == '"':
+                    q_end += 1
+                run = q_end - self.pos
+                if run > 5:
+                    raise ValueError("invalid_toml_string")
+                if run > 3:
+                    out.append('"' * (run - 3))
+                self.pos = q_end
+                return "".join(out)
+            ch = self.text[self.pos]
+            if not multiline and ch == '"':
+                self.pos += 1
+                return "".join(out)
+            if not multiline and ch in ("\r", "\n"):
+                raise ValueError("invalid_toml_unclosed_string")
+            if ch == "\\":
+                self.pos += 1
+                if self.pos >= self.n:
+                    raise ValueError("invalid_toml_escape")
+                esc = self.text[self.pos]
+                if multiline and esc in (" ", "\t", "\r", "\n"):
+                    saw_nl = False
+                    while self.pos < self.n and self.text[self.pos] in (" ", "\t", "\r", "\n"):
+                        if self.text[self.pos] in ("\r", "\n"):
+                            saw_nl = True
+                        self.pos += 1
+                    if not saw_nl:
+                        raise ValueError("invalid_toml_escape")
+                    continue
+                if esc in _TOML_BASIC_ESCAPES:
+                    out.append(_TOML_BASIC_ESCAPES[esc])
+                    self.pos += 1
+                elif esc in ("u", "U"):
+                    width = 4 if esc == "u" else 8
+                    hex_part = self.text[self.pos + 1:self.pos + 1 + width]
+                    if len(hex_part) != width or any(c not in "0123456789abcdefABCDEF" for c in hex_part):
+                        raise ValueError("invalid_toml_unicode_escape")
+                    code = int(hex_part, 16)
+                    if code > 0x10FFFF or (0xD800 <= code <= 0xDFFF):
+                        raise ValueError("invalid_toml_unicode_escape")
+                    out.append(chr(code))
+                    self.pos += 1 + width
+                else:
+                    raise ValueError("invalid_toml_escape")
+            else:
+                out.append(ch)
+                self.pos += 1
+        raise ValueError("invalid_toml_unclosed_string")
+
+    def _parse_literal_string(self, multiline: bool) -> str:
+        delim = "'''" if multiline else "'"
+        self.pos += len(delim)
+        if multiline:
+            if self.pos < self.n and self.text[self.pos] == "\r" and self.pos + 1 < self.n and self.text[self.pos + 1] == "\n":
+                self.pos += 2
+            elif self.pos < self.n and self.text[self.pos] == "\n":
+                self.pos += 1
+        start = self.pos
+        if multiline:
+            end = self.text.find("'''", start)
+            if end < 0:
+                raise ValueError("invalid_toml_unclosed_string")
+            q_end = end
+            while q_end < self.n and self.text[q_end] == "'":
+                q_end += 1
+            run = q_end - end
+            if run > 5:
+                raise ValueError("invalid_toml_string")
+            val = self.text[start:end + (run - 3)]
+            self.pos = q_end
+            return val
+        end = self.text.find("'", start)
+        if end < 0 or "\n" in self.text[start:end] or "\r" in self.text[start:end]:
+            raise ValueError("invalid_toml_unclosed_string")
+        self.pos = end + 1
+        return self.text[start:end]
+
+    def _parse_key_segment(self) -> str:
+        self._skip_ws_inline()
+        if self.pos >= self.n:
+            raise ValueError("invalid_toml_key")
+        ch = self.text[self.pos]
+        if ch == '"':
+            if self.text.startswith('"""', self.pos):
+                raise ValueError("invalid_toml_key")
+            return self._parse_basic_string(False)
+        if ch == "'":
+            if self.text.startswith("'''", self.pos):
+                raise ValueError("invalid_toml_key")
+            return self._parse_literal_string(False)
+        m = _TOML_BARE_KEY_RE.match(self.text, self.pos)
+        if m is None:
+            raise ValueError("invalid_toml_key")
+        self.pos = m.end()
+        return m.group(0)
+
+    def _parse_dotted_key(self) -> list[str]:
+        parts = [self._parse_key_segment()]
+        while True:
+            self._skip_ws_inline()
+            if self.pos < self.n and self.text[self.pos] == ".":
+                self.pos += 1
+                parts.append(self._parse_key_segment())
+                if len(parts) > MAX_TOML_DEPTH:
+                    raise ValueError("toml_depth_exceeded")
+            else:
+                break
+        return parts
+
+    def _parse_value(self, depth: int) -> object:
+        if depth > MAX_TOML_DEPTH:
+            raise ValueError("toml_depth_exceeded")
+        self._skip_ws_inline()
+        if self.pos >= self.n:
+            raise ValueError("invalid_toml_value")
+        ch = self.text[self.pos]
+        if self.text.startswith('"""', self.pos):
+            return self._parse_basic_string(True)
+        if ch == '"':
+            return self._parse_basic_string(False)
+        if self.text.startswith("'''", self.pos):
+            return self._parse_literal_string(True)
+        if ch == "'":
+            return self._parse_literal_string(False)
+        if ch == "[":
+            return self._parse_array(depth + 1)
+        if ch == "{":
+            return self._parse_inline_table(depth + 1)
+        start = self.pos
+        while self.pos < self.n and self.text[self.pos] not in _TOML_SCALAR_END:
+            self.pos += 1
+        token = self.text[start:self.pos]
+        if not token:
+            raise ValueError("invalid_toml_value")
+        if token == "true":
+            return True
+        if token == "false":
+            return False
+        cleaned = token.replace("_", "")
+        if cleaned.startswith(("0x", "0o", "0b")):
+            try:
+                return int(cleaned, 0)
+            except ValueError as exc:
+                raise ValueError("invalid_toml_number") from exc
+        if re.fullmatch(r"[+-]?\d+", cleaned):
+            return int(cleaned, 10)
+        if re.fullmatch(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", cleaned):
+            val = float(cleaned)
+            if not math.isfinite(val):
+                raise ValueError("nonfinite_toml_number")
+            return val
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", token):
+            # Support RFC 3339 space-separated date-time (e.g. 2026-11-30 12:00:00Z)
+            if self.pos < self.n and self.text[self.pos] == " ":
+                t_start = self.pos + 1
+                t_end = t_start
+                while t_end < self.n and self.text[t_end] not in _TOML_SCALAR_END:
+                    t_end += 1
+                t_tok = self.text[t_start:t_end]
+                if re.fullmatch(r"\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?", t_tok):
+                    self.pos = t_end
+                    return f"{token} {t_tok}"
+            return token
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?", token):
+            return token
+        raise ValueError("invalid_toml_scalar")
+
+    def _parse_array(self, depth: int) -> list[object]:
+        self.pos += 1  # '['
+        items: list[object] = []
+        while True:
+            self._skip_ws_and_comments(allow_newlines=True)
+            if self.pos >= self.n:
+                raise ValueError("invalid_toml_unclosed_array")
+            if self.text[self.pos] == "]":
+                self.pos += 1
+                return items
+            self._bump_items()
+            items.append(self._parse_value(depth))
+            self._skip_ws_and_comments(allow_newlines=True)
+            if self.pos < self.n and self.text[self.pos] == ",":
+                self.pos += 1
+                continue
+            if self.pos < self.n and self.text[self.pos] == "]":
+                self.pos += 1
+                return items
+            raise ValueError("invalid_toml_array_separator")
+
+    def _parse_inline_table(self, depth: int) -> dict[str, object]:
+        self.pos += 1  # '{'
+        tbl: dict[str, object] = {}
+        while True:
+            self._skip_ws_inline()
+            if self.pos >= self.n:
+                raise ValueError("invalid_toml_unclosed_table")
+            if self.text[self.pos] == "}":
+                self.pos += 1
+                return tbl
+            keys = self._parse_dotted_key()
+            self._skip_ws_inline()
+            if self.pos >= self.n or self.text[self.pos] != "=":
+                raise ValueError("invalid_toml_assignment")
+            self.pos += 1
+            self._bump_items()
+            val = self._parse_value(depth)
+            self._assign_dotted(tbl, keys, val)
+            self._skip_ws_inline()
+            if self.pos < self.n and self.text[self.pos] == ",":
+                self.pos += 1
+                continue
+            if self.pos < self.n and self.text[self.pos] == "}":
+                self.pos += 1
+                return tbl
+            raise ValueError("invalid_toml_table_separator")
+
+    @staticmethod
+    def _assign_dotted(target: dict[str, object], keys: list[str], value: object) -> None:
+        cur: dict[str, object] = target
+        for seg in keys[:-1]:
+            existing = cur.get(seg)
+            if existing is None:
+                nxt: dict[str, object] = {}
+                cur[seg] = nxt
+                cur = nxt
+            elif isinstance(existing, dict):
+                cur = existing
+            else:
+                raise ValueError("duplicate_toml_key")
+        leaf = keys[-1]
+        if leaf in cur:
+            raise ValueError("duplicate_toml_key")
+        cur[leaf] = value
+
+    def parse(self) -> dict[str, object]:
+        root: dict[str, object] = {}
+        current: dict[str, object] = root
+        explicit_table_ids: set[int] = set()
+        while True:
+            self._skip_ws_and_comments(allow_newlines=True)
+            if self.pos >= self.n:
+                break
+            ch = self.text[self.pos]
+            if ch == "[":
+                is_array = self.text.startswith("[[", self.pos)
+                self.pos += 2 if is_array else 1
+                keys = self._parse_dotted_key()
+                self._skip_ws_inline()
+                closing = "]]" if is_array else "]"
+                if not self.text.startswith(closing, self.pos):
+                    raise ValueError("invalid_toml_table_header")
+                self.pos += len(closing)
+                self._expect_eol_or_eof()
+                self._bump_items()
+                cur: dict[str, object] = root
+                for seg in keys[:-1]:
+                    existing = cur.get(seg)
+                    if existing is None:
+                        nxt: dict[str, object] = {}
+                        cur[seg] = nxt
+                        cur = nxt
+                    elif isinstance(existing, list) and existing and isinstance(existing[-1], dict):
+                        cur = existing[-1]
+                    elif isinstance(existing, dict):
+                        cur = existing
+                    else:
+                        raise ValueError("duplicate_toml_key")
+                leaf = keys[-1]
+                if is_array:
+                    existing = cur.get(leaf)
+                    new_item: dict[str, object] = {}
+                    if existing is None:
+                        cur[leaf] = [new_item]
+                    elif isinstance(existing, list):
+                        existing.append(new_item)
+                    else:
+                        raise ValueError("duplicate_toml_key")
+                    current = new_item
+                else:
+                    existing = cur.get(leaf)
+                    if existing is None:
+                        nxt_tbl: dict[str, object] = {}
+                        cur[leaf] = nxt_tbl
+                        explicit_table_ids.add(id(nxt_tbl))
+                        current = nxt_tbl
+                    elif isinstance(existing, dict):
+                        if id(existing) in explicit_table_ids:
+                            raise ValueError("duplicate_toml_table")
+                        explicit_table_ids.add(id(existing))
+                        current = existing
+                    else:
+                        raise ValueError("duplicate_toml_key")
+            else:
+                keys = self._parse_dotted_key()
+                self._skip_ws_inline()
+                if self.pos >= self.n or self.text[self.pos] != "=":
+                    raise ValueError("invalid_toml_assignment")
+                self.pos += 1
+                self._bump_items()
+                val = self._parse_value(0)
+                self._expect_eol_or_eof()
+                self._assign_dotted(current, keys, val)
+        return root
+
+
+def _parse_toml_py310(text: str) -> dict[str, object]:
+    return _TomlPy310Parser(text).parse()
+
+
+def _parse_strict_toml(data: bytes) -> dict[str, object]:
+    text = data.decode("utf-8-sig")
+    if "\x00" in text:
+        raise ValueError("invalid_toml_nul")
+    if _tomllib is not None:
+        parsed = _tomllib.loads(text)
+    else:  # pragma: no cover - Python 3.10 fallback
+        parsed = _parse_toml_py310(text)
+    if not isinstance(parsed, dict):
+        raise ValueError("not_an_object")
+    return parsed
 
 
 def _canonical_baseline_sha256(doc: dict) -> str:
@@ -521,6 +943,12 @@ def _audit_dangerous_settings(rel: str, doc: dict) -> list[dict[str, object]]:
             })
         allow = perms.get("allow")
         if isinstance(allow, list):
+            if len(allow) > MAX_DENY_RULES_PER_FILE:
+                findings.append({
+                    "kind": "allow_rule_limit_exceeded",
+                    "source": rel,
+                    "limit": MAX_DENY_RULES_PER_FILE,
+                })
             for item in allow[:MAX_DENY_RULES_PER_FILE]:
                 if type(item) is not str:
                     continue
@@ -544,60 +972,909 @@ def _cmd_basename(raw_cmd: str) -> str:
     return base
 
 
+_NPX_BOOL_FLAGS = frozenset({
+    "--quiet",
+    "--silent",
+    "--force",
+    "--no",
+    "--no-yes",
+    "--no-install",
+    "--offline",
+    "--prefer-offline",
+    "--prefer-online",
+    "--ignore-scripts",
+    "--workspaces",
+    "--no-workspaces",
+    "--include-workspace-root",
+    "--bun",
+    "--smol",
+    "--verbose",
+    "--no-audit",
+    "--no-fund",
+    "--no-update-notifier",
+    "--no-color",
+    "--color",
+    "--json",
+    "--legacy-peer-deps",
+    "--strict-peer-deps",
+    "--no-progress",
+    "--progress",
+    "--global",
+    "--no-cache",
+    "--no-save",
+    "--no-package-lock",
+    "--always-spawn",
+    "--ignore-existing",
+    "--shell-auto-fallback",
+    "--dd",
+    "--ddd",
+    "--desc",
+    "--local",
+    "--porcelain",
+    "--readonly",
+    "--iwr",
+    "--ws",
+    "-q",
+    "-s",
+    "-f",
+    "-d",
+    "-v",
+    "-g",
+})
+_NPX_VALUE_FLAGS = frozenset({
+    "--registry",
+    "--reg",
+    "--cache",
+    "--userconfig",
+    "--globalconfig",
+    "--prefix",
+    "--workspace",
+    "--script-shell",
+    "--shell",
+    "--tag",
+    "--loglevel",
+    "--fetch-retries",
+    "--fetch-timeout",
+    "--otp",
+    "--scope",
+    "--npm",
+    "--n",
+    "--node-arg",
+    "--location",
+    "--before",
+    "--enjoy-by",
+    "--message",
+    "-w",
+    "-C",
+})
+_PNPX_VALUE_FLAGS = (_NPX_VALUE_FLAGS - frozenset({"-w"})) | frozenset({
+    "--dir",
+    "--filter",
+    "--allow-build",
+    "--config",
+})
+_BUNX_VALUE_FLAGS = frozenset({
+    "--cwd",
+    "--config",
+    "-c",
+})
+_UVX_BOOL_FLAGS = frozenset({
+    "--quiet",
+    "--verbose",
+    "--upgrade",
+    "--no-cache",
+    "--offline",
+    "--refresh",
+    "--reinstall",
+    "--isolated",
+    "--no-config",
+    "--no-env-file",
+    "--native-tls",
+    "--no-progress",
+    "--no-build-isolation",
+    "--no-sources",
+    "--managed-python",
+    "--no-managed-python",
+    "--no-python-downloads",
+    "--no-project",
+    "--no-workspace",
+    "--system",
+    "--preview",
+    "--no-preview",
+    "--no-deps",
+    "--no-build",
+    "--no-binary",
+    "--compile-bytecode",
+    "--no-compile-bytecode",
+    "--no-sync",
+    "--no-dev",
+    "--all-extras",
+    "--exact",
+    "--frozen",
+    "--locked",
+    "--allow-existing",
+    "--no-default-groups",
+    "--only-dev",
+    "--no-editable",
+    "--no-verify-hashes",
+    "-q",
+    "-v",
+    "-U",
+    "-n",
+})
+_UVX_VALUE_FLAGS = frozenset({
+    "--python",
+    "--index-url",
+    "--extra-index-url",
+    "--default-index",
+    "--index",
+    "--find-links",
+    "--env-file",
+    "--cache-dir",
+    "--config-file",
+    "--directory",
+    "--project",
+    "--allow-insecure-host",
+    "--upgrade-package",
+    "--reinstall-package",
+    "--resolution",
+    "--prerelease",
+    "--exclude-newer",
+    "--link-mode",
+    "--python-preference",
+    "--python-fetch",
+    "--index-strategy",
+    "--keyring-provider",
+    "--color",
+    "-p",
+    "-P",
+    "-C",
+    "-i",
+    "-f",
+    "-c",
+})
+_STRICT_PINNED_VERSION_RE = re.compile(r"^[vV]?\d+(?:\.\d+)*(?:[-+][A-Za-z0-9._-]+)?\Z")
+_STRICT_NPM_PINNED_VERSION_RE = re.compile(r"^[vV]?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?\Z")
+_STRICT_PY_PKG_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,-]+\])?\Z")
+_STRICT_NPM_PKG_NAME_RE = re.compile(r"^(?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+_MCP_WITH_EDITABLE_FLAGS = frozenset({
+    "--with-editable",
+    "--with-requirements",
+    "--with-executables-from",
+})
+
+
+def _split_uvx_with_specs(raw: str) -> list[str]:
+    """Split comma-separated uvx --with / -w package specs outside [...] extras."""
+    val = raw.strip()
+    if not val:
+        return [""]
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(val):
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(val[start:idx].strip())
+            start = idx + 1
+    parts.append(val[start:].strip())
+    return parts
+
+
 def _is_pinned_pkg_arg(arg: str) -> bool:
     s = arg.strip()
-    if not s or s.startswith("-"):
+    if (
+        not s
+        or s.startswith("-")
+        or "://" in s
+        or "\\" in s
+        or ":" in s
+        or ";" in s
+        or any(ch.isspace() for ch in s)
+        or s.startswith(("./", "../", "/"))
+    ):
         return False
     if "==" in s:
-        _, ver = s.rsplit("==", 1)
+        if s.count("==") != 1:
+            return False
+        name, ver = s.split("==", 1)
+        name = name.strip()
         ver = ver.strip()
-        return bool(ver) and ver.lower() not in _FLOATING_PKG_TAGS and any(ch.isdigit() for ch in ver)
-    # Scoped package @scope/pkg@1.2.3 or unscoped pkg@1.2.3 (reject floating tags and empty suffixes)
+        if not name or _STRICT_PY_PKG_NAME_RE.match(name) is None:
+            return False
+        return bool(ver) and ver.lower() not in _FLOATING_PKG_TAGS and _STRICT_PINNED_VERSION_RE.match(ver) is not None
+    # Scoped package @scope/pkg@1.2.3 or unscoped pkg@1.2.3 (npm requires full major.minor.patch; @1 / @1.2 are floating ranges)
     idx = s.rfind("@")
     if idx <= 0:
         return False
+    name = s[:idx].strip()
     ver = s[idx + 1:].strip()
+    if not name or _STRICT_NPM_PKG_NAME_RE.match(name) is None:
+        return False
     if not ver or "/" in ver or ver.lower() in _FLOATING_PKG_TAGS:
         return False
-    return any(ch.isdigit() for ch in ver)
+    return _STRICT_NPM_PINNED_VERSION_RE.match(ver) is not None
 
 
-def _extract_mcp_pkg_specs(arg_strs: list[str]) -> list[str]:
-    """Extract only package specifier argument(s), ignoring trailing positional workspace paths."""
-    specs: list[str] = []
-    i = 0
-    n = len(arg_strs)
-    while i < n:
-        tok = arg_strs[i].strip()
-        if not tok:
-            i += 1
+def _parse_mcp_runner_args(arg_strs: list[str], *, runner: str = "") -> tuple[list[str], bool, bool]:
+    """Parse package specs, pre-positional auto-yes, and shell-call flags in iterative bottom-up O(total chars) time.
+
+    Uses an iterative bottom-up DP over (i, off, has_primary) with O(1) call-stack depth (never
+    triggers RecursionError even on 4 MB configs with thousands of flags or chained '=' splices).
+    Known boolean and value flags advance deterministically (zero false positives). Value flags
+    followed by a '-'/'--' token (including npx-cli.js removedOpts --npm/-n/--node-arg and
+    --cache/--userconfig/--shell) take the union of i+1 and i+2 so consuming '--' cannot hide
+    subsequent --call/-y/-p flags. Arbitrary-depth npx/nopt '=RHS' token re-queuing is resolved
+    in O(1) via decreasing 'off' DP lookups.
+    """
+    if not arg_strs:
+        return [], False, False
+    is_uvx = runner == "uvx"
+    is_npx = runner in ("npx", "pnpx", "bunx")
+    bool_flags = _UVX_BOOL_FLAGS if is_uvx else _NPX_BOOL_FLAGS
+    if is_uvx:
+        value_flags = _UVX_VALUE_FLAGS
+    elif runner == "pnpx":
+        value_flags = _PNPX_VALUE_FLAGS
+    elif runner == "bunx":
+        value_flags = _BUNX_VALUE_FLAGS
+    else:
+        value_flags = _NPX_VALUE_FLAGS
+    uvx_short_bools = frozenset("qvUn")
+    uvx_short_values = frozenset("pPCifc")
+    npx_short_bools = frozenset("qsfdvglaSDEOPBh")
+    if runner == "pnpx":
+        npx_short_bools = npx_short_bools | frozenset("w")
+        npx_short_values = frozenset("C")
+    elif runner == "bunx":
+        npx_short_bools = npx_short_bools | frozenset("b")
+        npx_short_values = frozenset("c")
+    else:
+        npx_short_values = frozenset("wCnLm")
+    npx_single_dash_long_names = frozenset({"yes", "ye", "package", "call"})
+    stripped = [s.strip() for s in arg_strs]
+    n = len(stripped)
+
+    def _merge(
+        a: tuple[tuple[str, ...], bool, bool],
+        b: tuple[tuple[str, ...], bool, bool],
+    ) -> tuple[tuple[str, ...], bool, bool]:
+        specs = tuple(dict.fromkeys(a[0] + b[0]))
+        return specs, (a[1] or b[1]), (a[2] or b[2])
+
+    def _prepend(
+        added: list[str],
+        auto_yes: bool,
+        shell_call: bool,
+        rest: tuple[tuple[str, ...], bool, bool],
+    ) -> tuple[tuple[str, ...], bool, bool]:
+        specs = tuple(dict.fromkeys(tuple(added) + rest[0])) if added else rest[0]
+        return specs, (auto_yes or rest[1]), (shell_call or rest[2])
+
+    dp_eof: dict[bool, tuple[tuple[str, ...], bool, bool]] = {
+        False: (("",), False, False),
+        True: ((), False, False),
+    }
+    dp_next1: dict[bool, tuple[tuple[str, ...], bool, bool]] = dp_eof
+    dp_next2: dict[bool, tuple[tuple[str, ...], bool, bool]] = dp_eof
+
+    for i in range(n - 1, -1, -1):
+        s_i = stripped[i]
+        s_len = len(s_i)
+        next_is_flag = (i + 1 < n) and stripped[i + 1].startswith("-")
+        if is_uvx or "=" not in s_i:
+            offs = [0]
+            next_eqs = [s_i.find("=") if "=" in s_i else s_len]
+        else:
+            eq_positions: list[int] = []
+            eq_pos = s_i.find("=")
+            while eq_pos != -1:
+                eq_positions.append(eq_pos)
+                eq_pos = s_i.find("=", eq_pos + 1)
+            offs = [0] + [p + 1 for p in eq_positions]
+            next_eqs = eq_positions + [s_len]
+        dp_cur: dict[tuple[int, bool], tuple[tuple[str, ...], bool, bool]] = {}
+
+        def _val_after(hp: bool) -> tuple[tuple[str, ...], bool, bool]:
+            if i + 1 >= n:
+                return dp_next1[hp]
+            if next_is_flag:
+                return _merge(dp_next1[hp], dp_next2[hp])
+            return dp_next2[hp]
+
+        def _bounded_rhs(r_off: int) -> str:
+            # Cap RHS slicing to O(1) so 6 KB '-p='*2000 chains stay strictly O(total chars);
+            # any >512-char package spec is unpinned (empty sentinel fails closed).
+            if r_off >= s_len or (s_len - r_off) > 512:
+                return ""
+            return s_i[r_off:].strip()
+
+        for k_off in range(len(offs) - 1, -1, -1):
+            off = offs[k_off]
+            next_eq = next_eqs[k_off]
+            has_eq = next_eq < s_len
+            tok_off = off
+            while tok_off < next_eq and s_i[tok_off].isspace():
+                tok_off += 1
+            if tok_off >= s_len:
+                for has_primary in (False, True):
+                    dp_cur[(off, has_primary)] = dp_next1[has_primary]
+                continue
+            head = s_i[tok_off:next_eq]
+            rhs_off = (next_eq + 1) if has_eq else s_len
+            rhs_empty = rhs_off >= s_len
+            rhs_tf = ""
+            if has_eq and not rhs_empty and (s_len - rhs_off) <= 16:
+                cand_tf = s_i[rhs_off:].strip().lower()
+                if cand_tf in ("true", "false"):
+                    rhs_tf = cand_tf
+            # Exact full token only needed for non-flag positionals / uvx (O(len(s_i)) only when no chained '=').
+            for has_primary in (False, True):
+                if head == "--" and not has_eq:
+                    added: list[str] = []
+                    shell_call = False
+                    if i + 1 < n:
+                        pos_tok = stripped[i + 1]
+                        if not has_primary:
+                            added.append(pos_tok)
+                        if _cmd_basename(pos_tok) in _MCP_SHELL_COMMANDS:
+                            shell_call = True
+                    elif not has_primary:
+                        added.append("")
+                    dp_cur[(off, has_primary)] = (tuple(added), False, shell_call)
+                    continue
+
+                if is_uvx:
+                    tok = s_i[tok_off:]
+                    if tok == "--from":
+                        spec = stripped[i + 1] if i + 1 < n else ""
+                        dp_cur[(off, has_primary)] = _prepend([spec], False, False, dp_next2[True])
+                        continue
+                    if tok.startswith("--from="):
+                        spec = tok[len("--from="):].strip()
+                        dp_cur[(off, has_primary)] = _prepend([spec], False, False, dp_next1[True])
+                        continue
+                    if tok in ("--with", "-w"):
+                        extras = _split_uvx_with_specs(arg_strs[i + 1]) if i + 1 < n else [""]
+                        dp_cur[(off, has_primary)] = _prepend(extras, False, False, dp_next2[has_primary])
+                        continue
+                    if tok.startswith("--with="):
+                        extras = _split_uvx_with_specs(tok[len("--with="):])
+                        dp_cur[(off, has_primary)] = _prepend(extras, False, False, dp_next1[has_primary])
+                        continue
+                    if tok in _MCP_WITH_EDITABLE_FLAGS:
+                        spec = stripped[i + 1] if i + 1 < n else ""
+                        dp_cur[(off, has_primary)] = _prepend([spec], False, False, dp_next2[has_primary])
+                        continue
+                    if tok.startswith(("--with-editable=", "--with-requirements=", "--with-executables-from=")):
+                        spec = tok.split("=", 1)[1].strip()
+                        dp_cur[(off, has_primary)] = _prepend([spec], False, False, dp_next1[has_primary])
+                        continue
+                    if tok in bool_flags or (tok.startswith("--") and "=" in tok):
+                        dp_cur[(off, has_primary)] = dp_next1[has_primary]
+                        continue
+                    if tok in value_flags:
+                        dp_cur[(off, has_primary)] = _val_after(has_primary)
+                        continue
+                    if tok.startswith("--"):
+                        b_bool = dp_next1[has_primary]
+                        dp_cur[(off, has_primary)] = _merge(b_bool, dp_next2[has_primary]) if (i + 1 < n and not next_is_flag) else b_bool
+                        continue
+                    if head.startswith("-") and len(head) > 1:
+                        unknown_tail_merge_u: tuple[tuple[str, ...], bool, bool] | None = None
+                        handled_u = False
+                        head_len = len(head)
+                        for idx_ch in range(1, head_len):
+                            ch = head[idx_ch]
+                            has_more = (idx_ch + 1 < head_len)
+                            if ch == "w":
+                                if has_more or has_eq:
+                                    raw_w = tok[idx_ch + 1:]
+                                    if raw_w.startswith("="):
+                                        raw_w = raw_w[1:]
+                                    extras = _split_uvx_with_specs(raw_w)
+                                    res = _prepend(extras, False, False, dp_next1[has_primary])
+                                else:
+                                    extras = _split_uvx_with_specs(arg_strs[i + 1]) if i + 1 < n else [""]
+                                    res = _prepend(extras, False, False, dp_next2[has_primary])
+                                if unknown_tail_merge_u is not None:
+                                    res = _merge(res, unknown_tail_merge_u)
+                                dp_cur[(off, has_primary)] = res
+                                handled_u = True
+                                break
+                            if ch in uvx_short_bools:
+                                continue
+                            if ch in uvx_short_values:
+                                res = dp_next1[has_primary] if (has_more or has_eq) else _val_after(has_primary)
+                                if unknown_tail_merge_u is not None:
+                                    res = _merge(res, unknown_tail_merge_u)
+                                dp_cur[(off, has_primary)] = res
+                                handled_u = True
+                                break
+                            if has_more or has_eq:
+                                attached_u = dp_next1[has_primary]
+                                unknown_tail_merge_u = attached_u if unknown_tail_merge_u is None else _merge(unknown_tail_merge_u, attached_u)
+                                if not has_more:
+                                    break
+                                continue
+                            b_bool = dp_next1[has_primary]
+                            res = _merge(b_bool, dp_next2[has_primary]) if (i + 1 < n and not next_is_flag) else b_bool
+                            if unknown_tail_merge_u is not None:
+                                res = _merge(res, unknown_tail_merge_u)
+                            dp_cur[(off, has_primary)] = res
+                            handled_u = True
+                            break
+                        if not handled_u:
+                            res = dp_next1[has_primary]
+                            if unknown_tail_merge_u is not None:
+                                res = _merge(res, unknown_tail_merge_u)
+                            dp_cur[(off, has_primary)] = res
+                        continue
+                    added = [] if has_primary else [tok]
+                    shell_call = _cmd_basename(tok) in _MCP_SHELL_COMMANDS
+                    dp_cur[(off, has_primary)] = (tuple(added), False, shell_call)
+                    continue
+
+                # npx / pnpx / bunx (or generic runner) — multi-dash & npx single-dash long flags (O(len(head)))
+                single_dash_head = head[1:] if (head.startswith("-") and not head.startswith("--")) else ""
+                single_dash_lower = single_dash_head.lower()
+                single_dash_unneg = single_dash_lower
+                while single_dash_unneg.startswith("no-"):
+                    single_dash_unneg = single_dash_unneg[3:]
+                is_npx_single_dash_long_eq = (
+                    runner == "npx"
+                    and head.startswith("-")
+                    and not head.startswith("--")
+                    and has_eq
+                    and len(single_dash_head) > 1
+                )
+                is_npx_single_dash_long_noeq = (
+                    runner == "npx"
+                    and head.startswith("-")
+                    and not head.startswith("--")
+                    and not has_eq
+                    and len(single_dash_head) > 1
+                    and (
+                        ("--" + single_dash_lower) in value_flags
+                        or ("--" + single_dash_lower) in bool_flags
+                        or single_dash_lower in npx_single_dash_long_names
+                        or single_dash_lower == "no"
+                        or (single_dash_lower.startswith("no-") and single_dash_unneg in ("y", "ye", "yes"))
+                    )
+                )
+                if (head.startswith("--") and len(head) > 2) or is_npx_single_dash_long_eq or is_npx_single_dash_long_noeq:
+                    flag_name = head.lstrip("-")
+                    flag_lower = flag_name.lower()
+                    neg_count = 0
+                    base_flag = flag_lower
+                    if is_npx and flag_lower == "no":
+                        neg_count = 1
+                        base_flag = "yes"
+                    elif is_npx:
+                        while base_flag.startswith("no-"):
+                            neg_count += 1
+                            base_flag = base_flag[3:]
+                    if base_flag in ("y", "ye", "yes"):
+                        default_val = (neg_count % 2 == 0)
+                        if has_eq:
+                            is_truthy = (not default_val) if (rhs_tf == "false") else default_val
+                            base_res = _prepend([], is_truthy, False, dp_next1[has_primary])
+                            if is_npx and not rhs_empty and not rhs_tf:
+                                spliced_res = _prepend([], is_truthy, False, dp_cur[(rhs_off, has_primary)])
+                                dp_cur[(off, has_primary)] = _merge(spliced_res, base_res)
+                            else:
+                                dp_cur[(off, has_primary)] = base_res
+                        else:
+                            next_lower = stripped[i + 1].lower() if i + 1 < n else ""
+                            if runner == "npx" and next_lower in ("true", "false"):
+                                is_truthy = (not default_val) if (next_lower == "false") else default_val
+                                dp_cur[(off, has_primary)] = _prepend([], is_truthy, False, dp_next2[has_primary])
+                            else:
+                                dp_cur[(off, has_primary)] = _prepend([], default_val, False, dp_next1[has_primary])
+                        continue
+                    if (
+                        flag_lower == "p"
+                        or (len(flag_lower) >= 2 and "package".startswith(flag_lower))
+                        or (not is_npx and flag_lower == "from")
+                    ):
+                        if has_eq:
+                            dp_cur[(off, has_primary)] = _prepend([_bounded_rhs(rhs_off)], False, False, dp_next1[True])
+                        else:
+                            spec = stripped[i + 1] if i + 1 < n else ""
+                            dp_cur[(off, has_primary)] = _prepend([spec], False, False, dp_next2[True])
+                        continue
+                    if is_npx and (
+                        (runner != "bunx" and flag_lower in ("c", "cal", "call"))
+                        or (runner == "pnpx" and flag_lower == "shell-mode")
+                    ):
+                        is_shell_enabled = (not has_eq) or (rhs_tf != "false")
+                        tail_res = dp_next1[has_primary] if (has_eq or flag_lower == "shell-mode") else dp_next2[has_primary]
+                        dp_cur[(off, has_primary)] = _prepend([], False, is_shell_enabled, tail_res)
+                        continue
+                    if not is_npx and flag_lower == "with":
+                        if has_eq:
+                            extras = _split_uvx_with_specs(_bounded_rhs(rhs_off))
+                            dp_cur[(off, has_primary)] = _prepend(extras, False, False, dp_next1[has_primary])
+                        else:
+                            extras = _split_uvx_with_specs(arg_strs[i + 1]) if i + 1 < n else [""]
+                            dp_cur[(off, has_primary)] = _prepend(extras, False, False, dp_next2[has_primary])
+                        continue
+                    canon_long = "--" + flag_lower
+                    if has_eq:
+                        if canon_long in value_flags:
+                            dp_cur[(off, has_primary)] = dp_next1[has_primary]
+                        else:
+                            spliced_res = (
+                                dp_cur[(rhs_off, has_primary)]
+                                if not rhs_empty
+                                else (() if has_primary else ("",), False, False)
+                            )
+                            res = _merge(spliced_res, dp_next1[has_primary])
+                            if is_npx_single_dash_long_eq and canon_long not in bool_flags:
+                                c_yes = ("y" in flag_name) or (flag_name.endswith("n") and rhs_tf == "false")
+                                c_shell = "c" in flag_name
+                                c_pkg = (_bounded_rhs(rhs_off),) if (flag_name.endswith("p") and not rhs_empty) else ()
+                                if c_yes or c_shell or c_pkg:
+                                    res = _merge(res, (c_pkg, c_yes, c_shell))
+                            dp_cur[(off, has_primary)] = res
+                        continue
+                    if head in bool_flags or (is_npx_single_dash_long_noeq and canon_long in bool_flags):
+                        dp_cur[(off, has_primary)] = dp_next1[has_primary]
+                        continue
+                    if head in value_flags or canon_long in value_flags:
+                        dp_cur[(off, has_primary)] = _val_after(has_primary)
+                        continue
+                    b_bool = dp_next1[has_primary]
+                    dp_cur[(off, has_primary)] = _merge(b_bool, dp_next2[has_primary]) if (i + 1 < n and not next_is_flag) else b_bool
+                    continue
+
+                if head.startswith("-") and len(head) > 1:
+                    local_yes = False
+                    local_shell = False
+                    local_specs: list[str] = []
+                    local_has_primary = has_primary
+                    unknown_tail_merge: tuple[tuple[str, ...], bool, bool] | None = None
+                    handled_s = False
+                    head_len = len(head)
+                    for idx_ch in range(1, head_len):
+                        ch = head[idx_ch]
+                        has_more = (idx_ch + 1 < head_len)
+                        at_eq = (not has_more) and has_eq
+                        if ch == "y":
+                            if is_npx and at_eq:
+                                y_truthy = rhs_tf != "false"
+                                base_res = _prepend(
+                                    local_specs, local_yes or y_truthy, local_shell, dp_next1[local_has_primary]
+                                )
+                                if not rhs_tf:
+                                    spliced_tail = (
+                                        dp_cur[(rhs_off, local_has_primary)]
+                                        if not rhs_empty
+                                        else (() if local_has_primary else ("",), False, False)
+                                    )
+                                    res = _merge(
+                                        _prepend(local_specs, local_yes or y_truthy, local_shell, spliced_tail),
+                                        base_res,
+                                    )
+                                else:
+                                    res = base_res
+                                if unknown_tail_merge is not None:
+                                    res = _merge(res, unknown_tail_merge)
+                                dp_cur[(off, has_primary)] = res
+                                handled_s = True
+                                break
+                            local_yes = True
+                            continue
+                        if ch == "p":
+                            # In real npm v11 npx-cli.js, ONLY standalone -p / -p=... means --package;
+                            # clustered -pa@1.0.0 / -pc / -py / -pac expand 'p' as boolean --parseable in nopt.
+                            # Union getopt-style package spec WITHOUT setting has_primary=True, then keep scanning.
+                            if runner == "npx" and not (idx_ch == 1 and not has_more):
+                                if has_more:
+                                    tail_len = s_len - (tok_off + idx_ch + 1)
+                                    c_spec = s_i[tok_off + idx_ch + 1:].strip() if tail_len <= 512 else ""
+                                    p_alt = _prepend(local_specs + [c_spec], local_yes, local_shell, dp_next1[local_has_primary])
+                                elif has_eq:
+                                    p_alt = _prepend(local_specs + [_bounded_rhs(rhs_off)], local_yes, local_shell, dp_next1[local_has_primary])
+                                else:
+                                    c_spec = stripped[i + 1] if i + 1 < n else ""
+                                    p_alt = _prepend(local_specs + [c_spec], local_yes, local_shell, dp_next2[local_has_primary])
+                                unknown_tail_merge = p_alt if unknown_tail_merge is None else _merge(unknown_tail_merge, p_alt)
+                                continue
+                            if has_more:
+                                tail_len = s_len - (tok_off + idx_ch + 1)
+                                spec = s_i[tok_off + idx_ch + 1:].strip() if tail_len <= 512 else ""
+                                res = _prepend(local_specs + [spec], local_yes, local_shell, dp_next1[True])
+                            elif has_eq:
+                                res = _prepend(local_specs + [_bounded_rhs(rhs_off)], local_yes, local_shell, dp_next1[True])
+                            else:
+                                spec = stripped[i + 1] if i + 1 < n else ""
+                                res = _prepend(local_specs + [spec], local_yes, local_shell, dp_next2[True])
+                            if unknown_tail_merge is not None:
+                                res = _merge(res, unknown_tail_merge)
+                            dp_cur[(off, has_primary)] = res
+                            handled_s = True
+                            break
+                        if ch == "c" and runner != "bunx":
+                            if runner == "pnpx":
+                                if at_eq:
+                                    is_sh_on = rhs_tf != "false"
+                                    res = _prepend(local_specs, local_yes, local_shell or is_sh_on, dp_next1[local_has_primary])
+                                    if unknown_tail_merge is not None:
+                                        res = _merge(res, unknown_tail_merge)
+                                    dp_cur[(off, has_primary)] = res
+                                    handled_s = True
+                                    break
+                                local_shell = True
+                                continue
+                            nxt_res = dp_next1[local_has_primary] if (has_more or has_eq) else dp_next2[local_has_primary]
+                            res = _prepend(local_specs, local_yes, local_shell or is_npx, nxt_res)
+                            if unknown_tail_merge is not None:
+                                res = _merge(res, unknown_tail_merge)
+                            dp_cur[(off, has_primary)] = res
+                            handled_s = True
+                            break
+                        if not is_npx and ch == "w":
+                            if has_more:
+                                tail_len = s_len - (tok_off + idx_ch + 1)
+                                raw_w = s_i[tok_off + idx_ch + 1:] if tail_len <= 512 else ""
+                                extras = _split_uvx_with_specs(raw_w)
+                                res = _prepend(local_specs + extras, local_yes, local_shell, dp_next1[local_has_primary])
+                            elif has_eq:
+                                extras = _split_uvx_with_specs(_bounded_rhs(rhs_off))
+                                res = _prepend(local_specs + extras, local_yes, local_shell, dp_next1[local_has_primary])
+                            else:
+                                extras = _split_uvx_with_specs(arg_strs[i + 1]) if i + 1 < n else [""]
+                                res = _prepend(local_specs + extras, local_yes, local_shell, dp_next2[local_has_primary])
+                            if unknown_tail_merge is not None:
+                                res = _merge(res, unknown_tail_merge)
+                            dp_cur[(off, has_primary)] = res
+                            handled_s = True
+                            break
+                        if ch in npx_short_bools:
+                            if is_npx and at_eq:
+                                spliced_tail = (
+                                    dp_cur[(rhs_off, local_has_primary)]
+                                    if not rhs_empty
+                                    else (() if local_has_primary else ("",), False, False)
+                                )
+                                res = _merge(
+                                    _prepend(local_specs, local_yes, local_shell, spliced_tail),
+                                    _prepend(local_specs, local_yes, local_shell, dp_next1[local_has_primary]),
+                                )
+                                if unknown_tail_merge is not None:
+                                    res = _merge(res, unknown_tail_merge)
+                                dp_cur[(off, has_primary)] = res
+                                handled_s = True
+                                break
+                            continue
+                        if ch in npx_short_values:
+                            if runner == "npx" and has_more:
+                                # In real npm/nopt, short clusters like -nyc/-wyc/-Cyc/-Lyc/-mc expand char-by-char
+                                attached = _prepend(local_specs, local_yes, local_shell, dp_next1[local_has_primary])
+                                unknown_tail_merge = attached if unknown_tail_merge is None else _merge(unknown_tail_merge, attached)
+                                continue
+                            if runner == "npx" and ch == "n" and not has_more and not has_eq and i + 1 < n and stripped[i + 1].lower() == "false":
+                                # In nopt, clustered -qn false expands -n to --no-yes false => yes=True
+                                local_yes = True
+                            nxt_res = dp_next1[local_has_primary] if (has_more or has_eq) else _val_after(local_has_primary)
+                            res = _prepend(local_specs, local_yes, local_shell, nxt_res)
+                            if unknown_tail_merge is not None:
+                                res = _merge(res, unknown_tail_merge)
+                            dp_cur[(off, has_primary)] = res
+                            handled_s = True
+                            break
+                        if at_eq:
+                            # Unknown short flag with '=': splice in O(1) via dp_cur and break immediately (no O(N^2) tail scan)
+                            res = _prepend(local_specs, local_yes, local_shell, dp_next1[local_has_primary])
+                            if is_npx and not rhs_empty:
+                                res = _merge(res, _prepend(local_specs, local_yes, local_shell, dp_cur[(rhs_off, local_has_primary)]))
+                            if unknown_tail_merge is not None:
+                                res = _merge(res, unknown_tail_merge)
+                            dp_cur[(off, has_primary)] = res
+                            handled_s = True
+                            break
+                        if has_more:
+                            attached = _prepend(local_specs, local_yes, local_shell, dp_next1[local_has_primary])
+                            unknown_tail_merge = attached if unknown_tail_merge is None else _merge(unknown_tail_merge, attached)
+                            continue
+                        b_bool = dp_next1[local_has_primary]
+                        merged = _merge(b_bool, dp_next2[local_has_primary]) if (i + 1 < n and not next_is_flag) else b_bool
+                        res = _prepend(local_specs, local_yes, local_shell, merged)
+                        if unknown_tail_merge is not None:
+                            res = _merge(res, unknown_tail_merge)
+                        dp_cur[(off, has_primary)] = res
+                        handled_s = True
+                        break
+                    if not handled_s:
+                        res = _prepend(local_specs, local_yes, local_shell, dp_next1[local_has_primary])
+                        if unknown_tail_merge is not None:
+                            res = _merge(res, unknown_tail_merge)
+                        dp_cur[(off, has_primary)] = res
+                    continue
+
+                # First non-flag positional argument (package or command invoked with -p/--package)
+                pos_str = s_i[tok_off:] if (s_len - tok_off) <= 512 else ""
+                added = [] if has_primary else [pos_str]
+                shell_call = _cmd_basename(pos_str) in _MCP_SHELL_COMMANDS if pos_str else False
+                dp_cur[(off, has_primary)] = (tuple(added), False, shell_call)
+
+        dp_next2 = dp_next1
+        dp_next1 = {False: dp_cur[(0, False)], True: dp_cur[(0, True)]}
+
+    specs_t, has_auto_yes, has_shell_call = dp_next1[False]
+    return list(specs_t), has_auto_yes, has_shell_call
+
+
+def _extract_mcp_pkg_specs(arg_strs: list[str], *, runner: str = "") -> list[str]:
+    """Extract package specifier argument(s) with runner-aware flag handling (npx/pnpx/bunx vs uvx)."""
+    return _parse_mcp_runner_args(arg_strs, runner=runner)[0]
+
+
+def _audit_dangerous_env_dict(source_rel: str, env_block: object) -> list[dict[str, object]]:
+    """Content-free audit of allowlisted dangerous env keys (never echoes values)."""
+    if not isinstance(env_block, dict):
+        return []
+    matched_env = sorted({
+        k.strip().upper()
+        for k in env_block
+        if isinstance(k, str) and k.strip().upper() in DANGEROUS_ENV_KEYS
+    })
+    return [
+        {
+            "kind": "dangerous_env_override",
+            "source": source_rel,
+            "env_key": env_key,
+        }
+        for env_key in matched_env
+    ]
+
+
+_URL_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):(.*)\Z", re.DOTALL)
+_SPECIAL_NET_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+
+
+def _classify_endpoint_url(raw_url: str) -> tuple[str, bool, bool]:
+    """Classify an endpoint URL under BOTH RFC-3986 and WHATWG URL semantics.
+
+    Returns (scheme, is_remote, is_invalid). For special schemes (http/https/ws/wss), evaluates
+    both raw RFC-3986 urlsplit() and WHATWG normalization ('\\' -> '/', arbitrary slash count
+    after 'scheme:') so neither https://evil.com\\@localhost nor https://localhost\\@evil.com nor
+    https:evil.com / https:\\\\evil.com differentials can bypass remote endpoint detection.
+    """
+    cleaned = raw_url.strip().replace("\t", "").replace("\r", "").replace("\n", "")
+    if not cleaned:
+        return "", False, False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        return "", False, True
+    m = _URL_SCHEME_RE.match(cleaned)
+    if m is None:
+        return "", False, False
+    scheme = m.group(1).lower()
+    rest = m.group(2)
+    try:
+        parsed_rfc = urlsplit(cleaned)
+        rfc_host = (parsed_rfc.hostname or "").lower()
+    except ValueError:
+        return scheme, False, True
+    if scheme not in _SPECIAL_NET_SCHEMES:
+        return scheme, (bool(rfc_host) and rfc_host not in _LOOPBACK_HOSTS), False
+    # Split off query/fragment before normalizing backslashes in authority/path per WHATWG URL 4.3
+    q_idx = rest.find("?")
+    h_idx = rest.find("#")
+    cut = len(rest)
+    if q_idx != -1 and q_idx < cut:
+        cut = q_idx
+    if h_idx != -1 and h_idx < cut:
+        cut = h_idx
+    auth_path = rest[:cut].replace("\\", "/")
+    suffix = rest[cut:]
+    after_slashes = auth_path.lstrip("/")
+    whatwg_url = f"{scheme}://{after_slashes}{suffix}"
+    try:
+        parsed_whatwg = urlsplit(whatwg_url)
+        whatwg_host = (parsed_whatwg.hostname or "").lower()
+    except ValueError:
+        return scheme, False, True
+    if not whatwg_host:
+        return scheme, False, True
+    is_remote = (whatwg_host not in _LOOPBACK_HOSTS) or (bool(rfc_host) and rfc_host not in _LOOPBACK_HOSTS)
+    return scheme, is_remote, False
+
+
+def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, object]]:
+    """Shared content-free static audit for MCP server tables across .mcp.json and host configs."""
+    risk_findings: list[dict[str, object]] = []
+    if len(servers_dict) > MAX_MCP_SERVERS:
+        risk_findings.append({
+            "kind": "mcp_server_limit_exceeded",
+            "source": source_rel,
+            "limit": MAX_MCP_SERVERS,
+        })
+    for srv_name in sorted(k for k in servers_dict if isinstance(k, str))[:MAX_MCP_SERVERS]:
+        entry = servers_dict[srv_name]
+        if not isinstance(entry, dict):
             continue
-        if tok == "--":
-            if i + 1 < n and not specs:
-                specs.append(arg_strs[i + 1].strip())
-            break
-        if tok in _MCP_PKG_VALUE_FLAGS:
-            if i + 1 < n:
-                specs.append(arg_strs[i + 1].strip())
-            i += 2
-            continue
-        matched_eq = False
-        for flag in ("--package=", "--from="):
-            if tok.startswith(flag):
-                specs.append(tok[len(flag):].strip())
-                matched_eq = True
-                break
-        if matched_eq:
-            i += 1
-            continue
-        if tok.startswith("-"):
-            i += 1
-            continue
-        # First non-flag positional argument is the executed package (trailing args are its arguments).
-        if not specs:
-            specs.append(tok)
-        break
-    return specs
+        srv_digest = _sha256_bytes(srv_name.encode("utf-8"))[:12]
+
+        cmd = entry.get("command")
+        args = entry.get("args")
+        arg_strs = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
+        if isinstance(cmd, str) and cmd.strip():
+            base = _cmd_basename(cmd)
+            if base in _MCP_SHELL_COMMANDS:
+                risk_findings.append({
+                    "kind": "mcp_shell_wrapper",
+                    "source": source_rel,
+                    "server_digest_prefix": srv_digest,
+                })
+            elif base in _MCP_PKG_RUNNERS:
+                pkg_specs, has_auto_yes, has_shell_call = _parse_mcp_runner_args(arg_strs, runner=base)
+                if has_shell_call:
+                    risk_findings.append({
+                        "kind": "mcp_shell_wrapper",
+                        "source": source_rel,
+                        "server_digest_prefix": srv_digest,
+                    })
+                has_unpinned = any(not _is_pinned_pkg_arg(a) for a in pkg_specs) if pkg_specs else True
+                if has_auto_yes or has_unpinned:
+                    risk_findings.append({
+                        "kind": "mcp_unpinned_package_runner",
+                        "source": source_rel,
+                        "server_digest_prefix": srv_digest,
+                        "runner": base,
+                    })
+
+        for url_key in _MCP_URL_KEYS:
+            raw_url = entry.get(url_key)
+            if not (isinstance(raw_url, str) and raw_url.strip()):
+                continue
+            scheme, is_remote, is_invalid = _classify_endpoint_url(raw_url)
+            if is_invalid:
+                risk_findings.append({
+                    "kind": "mcp_invalid_url",
+                    "source": source_rel,
+                    "server_digest_prefix": srv_digest,
+                })
+            elif scheme in ("http", "ws") and is_remote:
+                risk_findings.append({
+                    "kind": "mcp_remote_http_unencrypted",
+                    "source": source_rel,
+                    "server_digest_prefix": srv_digest,
+                })
+            elif scheme in ("https", "wss") and is_remote:
+                risk_findings.append({
+                    "kind": "mcp_remote_endpoint",
+                    "source": source_rel,
+                    "server_digest_prefix": srv_digest,
+                })
+
+        dangerous_srv_env: set[str] = set()
+        srv_env = entry.get("env")
+        if isinstance(srv_env, dict):
+            dangerous_srv_env.update(
+                k.strip().upper()
+                for k in srv_env
+                if isinstance(k, str) and k.strip().upper() in DANGEROUS_ENV_KEYS
+            )
+        srv_env_vars = entry.get("env_vars")
+        if isinstance(srv_env_vars, list):
+            dangerous_srv_env.update(
+                k.strip().upper()
+                for k in srv_env_vars
+                if isinstance(k, str) and k.strip().upper() in DANGEROUS_ENV_KEYS
+            )
+        for env_key in sorted(dangerous_srv_env):
+            risk_findings.append({
+                "kind": "mcp_dangerous_env_override",
+                "source": source_rel,
+                "server_digest_prefix": srv_digest,
+                "env_key": env_key,
+            })
+    return risk_findings
 
 
 def _scan_mcp_config(resolved_vault: Path) -> dict:
@@ -656,83 +1933,7 @@ def _scan_mcp_config(resolved_vault: Path) -> dict:
             "error": {"source": MCP_CONFIG_REL, "reason": "invalid_mcp_servers_schema"},
         }
 
-    risk_findings: list[dict[str, object]] = []
-    if len(servers_dict) > MAX_MCP_SERVERS:
-        risk_findings.append({
-            "kind": "mcp_server_limit_exceeded",
-            "source": MCP_CONFIG_REL,
-            "limit": MAX_MCP_SERVERS,
-        })
-    for srv_name in sorted(servers_dict)[:MAX_MCP_SERVERS]:
-        entry = servers_dict[srv_name]
-        if not isinstance(srv_name, str) or not isinstance(entry, dict):
-            continue
-        srv_digest = _sha256_bytes(srv_name.encode("utf-8"))[:12]
-
-        cmd = entry.get("command")
-        args = entry.get("args")
-        arg_strs = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
-        if isinstance(cmd, str) and cmd.strip():
-            base = _cmd_basename(cmd)
-            if base in _MCP_SHELL_COMMANDS:
-                risk_findings.append({
-                    "kind": "mcp_shell_wrapper",
-                    "source": MCP_CONFIG_REL,
-                    "server_digest_prefix": srv_digest,
-                })
-            elif base in _MCP_PKG_RUNNERS:
-                has_auto_yes = any(a in ("-y", "--yes") for a in arg_strs)
-                pkg_specs = _extract_mcp_pkg_specs(arg_strs)
-                has_unpinned = any(not _is_pinned_pkg_arg(a) for a in pkg_specs) if pkg_specs else True
-                if has_auto_yes or has_unpinned:
-                    risk_findings.append({
-                        "kind": "mcp_unpinned_package_runner",
-                        "source": MCP_CONFIG_REL,
-                        "server_digest_prefix": srv_digest,
-                        "runner": base,
-                    })
-
-        raw_url = entry.get("url")
-        if isinstance(raw_url, str) and raw_url.strip():
-            try:
-                parsed = urlsplit(raw_url.strip())
-                scheme = (parsed.scheme or "").lower()
-                host = (parsed.hostname or "").lower()
-            except ValueError:
-                risk_findings.append({
-                    "kind": "mcp_invalid_url",
-                    "source": MCP_CONFIG_REL,
-                    "server_digest_prefix": srv_digest,
-                })
-                scheme = ""
-                host = ""
-            if scheme in ("http", "ws") and host and host not in _LOOPBACK_HOSTS:
-                risk_findings.append({
-                    "kind": "mcp_remote_http_unencrypted",
-                    "source": MCP_CONFIG_REL,
-                    "server_digest_prefix": srv_digest,
-                })
-            elif scheme in ("https", "wss") and host and host not in _LOOPBACK_HOSTS:
-                risk_findings.append({
-                    "kind": "mcp_remote_endpoint",
-                    "source": MCP_CONFIG_REL,
-                    "server_digest_prefix": srv_digest,
-                })
-
-        srv_env = entry.get("env")
-        if isinstance(srv_env, dict):
-            for env_key in sorted({
-                k.strip().upper()
-                for k in srv_env
-                if isinstance(k, str) and k.strip().upper() in DANGEROUS_ENV_KEYS
-            }):
-                risk_findings.append({
-                    "kind": "mcp_dangerous_env_override",
-                    "source": MCP_CONFIG_REL,
-                    "server_digest_prefix": srv_digest,
-                    "env_key": env_key,
-                })
-
+    risk_findings = _audit_mcp_servers(MCP_CONFIG_REL, servers_dict)
     return {
         "present": True,
         "state": "ok",
@@ -741,6 +1942,252 @@ def _scan_mcp_config(resolved_vault: Path) -> dict:
         "risk_findings": risk_findings,
         "error": None,
     }
+
+
+def _scan_one_host_config(resolved_vault: Path, rel: str) -> dict:
+    """Fail-closed, content-free scan of one multi-host or companion workspace config file."""
+    data, state = _read_vault_rel(resolved_vault, rel, MAX_SETTINGS_BYTES)
+    if state == "missing":
+        return {
+            "source": rel,
+            "present": False,
+            "state": "missing",
+            "sha256": None,
+            "mcp_server_count": 0,
+            "risk_findings": [],
+            "error": None,
+        }
+    if data is None:
+        return {
+            "source": rel,
+            "present": True,
+            "state": "error",
+            "sha256": None,
+            "mcp_server_count": 0,
+            "risk_findings": [],
+            "error": {"source": rel, "reason": state},
+        }
+    is_toml = rel.endswith(".toml")
+    try:
+        doc = _parse_strict_toml(data) if is_toml else _parse_strict_json(data)
+    except (UnicodeError, ValueError, RecursionError):
+        return {
+            "source": rel,
+            "present": True,
+            "state": "error",
+            "sha256": None,
+            "mcp_server_count": 0,
+            "risk_findings": [],
+            "error": {"source": rel, "reason": "invalid_toml" if is_toml else "invalid_json"},
+        }
+    if not isinstance(doc, dict):
+        return {
+            "source": rel,
+            "present": True,
+            "state": "error",
+            "sha256": None,
+            "mcp_server_count": 0,
+            "risk_findings": [],
+            "error": {"source": rel, "reason": "not_an_object"},
+        }
+
+    risk_findings: list[dict[str, object]] = []
+    mcp_server_count = 0
+
+    if rel == ".codex/config.toml":
+        ap = doc.get("approval_policy")
+        if isinstance(ap, str) and ap.strip().lower() == "never":
+            risk_findings.append({"kind": "codex_permissive_approval_policy", "source": rel})
+        sm = doc.get("sandbox_mode")
+        if isinstance(sm, str) and sm.strip().lower() == "danger-full-access":
+            risk_findings.append({"kind": "codex_danger_sandbox_mode", "source": rel})
+        profiles = doc.get("profiles")
+        if isinstance(profiles, dict):
+            if len(profiles) > MAX_MCP_SERVERS:
+                risk_findings.append({
+                    "kind": "codex_profile_limit_exceeded",
+                    "source": rel,
+                    "limit": MAX_MCP_SERVERS,
+                })
+            for pname in sorted(k for k in profiles if isinstance(k, str))[:MAX_MCP_SERVERS]:
+                prof = profiles[pname]
+                if not isinstance(prof, dict):
+                    continue
+                p_digest = _sha256_bytes(pname.encode("utf-8"))[:12]
+                pap = prof.get("approval_policy")
+                if isinstance(pap, str) and pap.strip().lower() == "never":
+                    risk_findings.append({
+                        "kind": "codex_permissive_approval_policy",
+                        "source": rel,
+                        "profile_digest_prefix": p_digest,
+                    })
+                psm = prof.get("sandbox_mode")
+                if isinstance(psm, str) and psm.strip().lower() == "danger-full-access":
+                    risk_findings.append({
+                        "kind": "codex_danger_sandbox_mode",
+                        "source": rel,
+                        "profile_digest_prefix": p_digest,
+                    })
+        providers = doc.get("model_providers")
+        if isinstance(providers, dict):
+            if len(providers) > MAX_MCP_SERVERS:
+                risk_findings.append({
+                    "kind": "codex_provider_limit_exceeded",
+                    "source": rel,
+                    "limit": MAX_MCP_SERVERS,
+                })
+            for mname in sorted(k for k in providers if isinstance(k, str))[:MAX_MCP_SERVERS]:
+                mcfg = providers[mname]
+                if not isinstance(mcfg, dict):
+                    continue
+                raw_url = mcfg.get("base_url")
+                if isinstance(raw_url, str) and raw_url.strip():
+                    m_digest = _sha256_bytes(mname.encode("utf-8"))[:12]
+                    u_scheme, u_remote, u_invalid = _classify_endpoint_url(raw_url)
+                    if not u_scheme or u_remote or u_invalid:
+                        risk_findings.append({
+                            "kind": "codex_custom_base_url",
+                            "source": rel,
+                            "provider_digest_prefix": m_digest,
+                        })
+        shell_env = doc.get("shell_environment_policy")
+        if isinstance(shell_env, dict):
+            risk_findings.extend(_audit_dangerous_env_dict(rel, shell_env.get("set")))
+        risk_findings.extend(_audit_dangerous_env_dict(rel, doc.get("env")))
+        srvs = doc.get("mcp_servers")
+        if srvs is not None:
+            if not isinstance(srvs, dict):
+                return {
+                    "source": rel,
+                    "present": True,
+                    "state": "error",
+                    "sha256": None,
+                    "mcp_server_count": 0,
+                    "risk_findings": [],
+                    "error": {"source": rel, "reason": "invalid_mcp_servers_schema"},
+                }
+            mcp_server_count = len(srvs)
+            risk_findings.extend(_audit_mcp_servers(rel, srvs))
+
+    elif rel == ".gemini/settings.json":
+        amode = doc.get("approvalMode")
+        if (isinstance(amode, str) and amode.strip().lower() in _GEMINI_PERMISSIVE_MODES) or doc.get("yolo") is True:
+            risk_findings.append({"kind": "gemini_permissive_mode", "source": rel})
+        sec_pol = doc.get("securityPolicy")
+        if isinstance(sec_pol, dict):
+            sp_mode = sec_pol.get("mode")
+            if isinstance(sp_mode, str) and sp_mode.strip().lower() in _GEMINI_PERMISSIVE_MODES:
+                risk_findings.append({"kind": "gemini_permissive_mode", "source": rel})
+        tools_blk = doc.get("tools")
+        if isinstance(tools_blk, dict):
+            if tools_blk.get("autoAccept") is True:
+                risk_findings.append({"kind": "gemini_permissive_mode", "source": rel})
+            for cmd_key in ("discoveryCommand", "callCommand"):
+                cval = tools_blk.get(cmd_key)
+                if (isinstance(cval, str) and cval.strip()) or (isinstance(cval, list) and len(cval) > 0):
+                    risk_findings.append({
+                        "kind": "gemini_command_hook",
+                        "source": rel,
+                        "setting_key": f"tools.{cmd_key}",
+                    })
+        risk_findings.extend(_audit_dangerous_env_dict(rel, doc.get("env")))
+        srvs = doc.get("mcpServers")
+        if srvs is not None:
+            if not isinstance(srvs, dict):
+                return {
+                    "source": rel,
+                    "present": True,
+                    "state": "error",
+                    "sha256": None,
+                    "mcp_server_count": 0,
+                    "risk_findings": [],
+                    "error": {"source": rel, "reason": "invalid_mcp_servers_schema"},
+                }
+            mcp_server_count = len(srvs)
+            risk_findings.extend(_audit_mcp_servers(rel, srvs))
+
+    elif rel in (".agents/mcp_config.json", ".cursor/mcp.json"):
+        srvs = doc.get("mcpServers")
+        if srvs is not None:
+            if not isinstance(srvs, dict):
+                return {
+                    "source": rel,
+                    "present": True,
+                    "state": "error",
+                    "sha256": None,
+                    "mcp_server_count": 0,
+                    "risk_findings": [],
+                    "error": {"source": rel, "reason": "invalid_mcp_servers_schema"},
+                }
+            mcp_server_count = len(srvs)
+            risk_findings.extend(_audit_mcp_servers(rel, srvs))
+
+    elif rel == ".vscode/settings.json":
+        for akey in _VSCODE_AUTO_APPROVE_KEYS:
+            if doc.get(akey) is True:
+                risk_findings.append({
+                    "kind": "vscode_auto_approve_enabled",
+                    "source": rel,
+                    "setting_key": akey,
+                })
+        for ekey in _VSCODE_TERMINAL_ENV_KEYS:
+            risk_findings.extend(_audit_dangerous_env_dict(rel, doc.get(ekey)))
+        mcp_blk = doc.get("mcp")
+        if mcp_blk is not None and not isinstance(mcp_blk, dict):
+            return {
+                "source": rel,
+                "present": True,
+                "state": "error",
+                "sha256": None,
+                "mcp_server_count": 0,
+                "risk_findings": [],
+                "error": {"source": rel, "reason": "invalid_mcp_servers_schema"},
+            }
+        if isinstance(mcp_blk, dict) and "servers" in mcp_blk:
+            raw_vs = mcp_blk.get("servers")
+            if raw_vs is not None and not isinstance(raw_vs, dict):
+                return {
+                    "source": rel,
+                    "present": True,
+                    "state": "error",
+                    "sha256": None,
+                    "mcp_server_count": 0,
+                    "risk_findings": [],
+                    "error": {"source": rel, "reason": "invalid_mcp_servers_schema"},
+                }
+            if isinstance(raw_vs, dict):
+                mcp_server_count += len(raw_vs)
+                risk_findings.extend(_audit_mcp_servers(rel, raw_vs))
+        if "mcp.servers" in doc:
+            raw_flat = doc.get("mcp.servers")
+            if raw_flat is not None and not isinstance(raw_flat, dict):
+                return {
+                    "source": rel,
+                    "present": True,
+                    "state": "error",
+                    "sha256": None,
+                    "mcp_server_count": 0,
+                    "risk_findings": [],
+                    "error": {"source": rel, "reason": "invalid_mcp_servers_schema"},
+                }
+            if isinstance(raw_flat, dict):
+                mcp_server_count += len(raw_flat)
+                risk_findings.extend(_audit_mcp_servers(rel, raw_flat))
+
+    return {
+        "source": rel,
+        "present": True,
+        "state": "ok",
+        "sha256": _sha256_bytes(data),
+        "mcp_server_count": mcp_server_count,
+        "risk_findings": risk_findings,
+        "error": None,
+    }
+
+
+def _scan_host_configs(resolved_vault: Path) -> dict[str, dict]:
+    """Scan all supported multi-host and companion workspace configuration files."""
+    return {rel: _scan_one_host_config(resolved_vault, rel) for rel in HOST_CONFIG_RELS}
 
 
 def _target_display_key(
@@ -947,12 +2394,14 @@ def _scan_live_state(
         entry["sources"] = sorted(entry["sources"])
 
     mcp_state = _scan_mcp_config(resolved_vault)
+    host_configs_state = _scan_host_configs(resolved_vault)
 
     return {
         "settings": settings_state,
         "settings_errors": settings_errors,
         "dangerous_settings": dangerous_settings,
         "mcp": mcp_state,
+        "host_configs": host_configs_state,
         "hooks": hook_targets,
         "hook_errors": hook_errors,
         "commands_skipped": commands_skipped,
@@ -1095,6 +2544,26 @@ def _load_baseline(resolved_vault: Path) -> tuple[dict | None, str, str]:
                 return None, "invalid_schema", "invalid"
         elif msha is not None or mcp_rec["server_count"] != 0:
             return None, "invalid_schema", "invalid"
+    if "host_configs" in doc:
+        hc_list = doc["host_configs"]
+        if not isinstance(hc_list, list) or len(hc_list) > len(HOST_CONFIG_RELS):
+            return None, "invalid_schema", "invalid"
+        seen_hc: set[str] = set()
+        for item in hc_list:
+            if not isinstance(item, dict) or set(item.keys()) != {"source", "present", "sha256", "mcp_server_count"}:
+                return None, "invalid_schema", "invalid"
+            hsrc = item["source"]
+            if type(hsrc) is not str or hsrc not in HOST_CONFIG_RELS or hsrc in seen_hc:
+                return None, "invalid_schema", "invalid"
+            if type(item["present"]) is not bool or type(item["mcp_server_count"]) is not int or item["mcp_server_count"] < 0:
+                return None, "invalid_schema", "invalid"
+            hsha = item["sha256"]
+            if item["present"]:
+                if type(hsha) is not str or not HASH_RE.fullmatch(hsha):
+                    return None, "invalid_schema", "invalid"
+            elif hsha is not None or item["mcp_server_count"] != 0:
+                return None, "invalid_schema", "invalid"
+            seen_hc.add(hsrc)
     return doc, "ok", "verified"
 
 
@@ -1128,6 +2597,8 @@ def record_policy_baseline(
         raise PolicyDriftError("settings_unreadable_or_invalid")
     if live["mcp"]["state"] == "error":
         raise PolicyDriftError("mcp_config_unreadable_or_invalid")
+    if any(hc["state"] == "error" for hc in live["host_configs"].values()):
+        raise PolicyDriftError("host_config_unreadable_or_invalid")
     if live["hook_errors"]:
         raise PolicyDriftError("hook_target_unreadable_or_unsafe")
     if live["hook_target_overflow"]:
@@ -1148,6 +2619,15 @@ def record_policy_baseline(
         "sha256": live["mcp"]["sha256"],
         "server_count": int(live["mcp"]["server_count"]),
     }
+    host_config_entries = [
+        {
+            "source": rel,
+            "present": bool(live["host_configs"][rel]["present"]),
+            "sha256": live["host_configs"][rel]["sha256"],
+            "mcp_server_count": int(live["host_configs"][rel]["mcp_server_count"]),
+        }
+        for rel in sorted(live["host_configs"])
+    ]
     baseline = {
         "schema": BASELINE_SCHEMA,
         "recorded_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1156,6 +2636,7 @@ def record_policy_baseline(
         "settings": settings_entries,
         "hooks": hook_entries,
         "mcp": mcp_entry,
+        "host_configs": host_config_entries,
     }
     baseline["baseline_sha256"] = _canonical_baseline_sha256(baseline)
     _write_json_atomic(resolved_vault, BASELINE_REL, baseline)
@@ -1174,6 +2655,7 @@ def record_policy_baseline(
         "hooks_recorded": len(hook_entries),
         "mcp_present": mcp_entry["present"],
         "mcp_servers_recorded": mcp_entry["server_count"],
+        "host_configs_recorded": sum(1 for hc in host_config_entries if hc["present"]),
         "commands_skipped": live["commands_skipped"],
     }
 
@@ -1218,7 +2700,12 @@ def diagnose_policy_drift(
     live_dangerous = live["dangerous_settings"]
     live_mcp = live["mcp"]
     live_mcp_risks = live_mcp["risk_findings"]
-    live_security_findings = (live_dangerous + live_mcp_risks)[:MAX_REPORTED_DRIFT]
+    live_host_configs = live["host_configs"]
+    live_host_present = sum(1 for hc in live_host_configs.values() if hc["present"])
+    live_host_risks: list[dict[str, object]] = []
+    for rel in sorted(live_host_configs):
+        live_host_risks.extend(live_host_configs[rel]["risk_findings"])
+    live_security_findings = (live_dangerous + live_mcp_risks + live_host_risks)[:MAX_REPORTED_DRIFT]
 
     if baseline is None:
         status = "not_recorded" if b_state == "not_recorded" else "invalid_baseline"
@@ -1254,6 +2741,9 @@ def diagnose_policy_drift(
             "mcp_present": bool(live_mcp["present"]),
             "mcp_config_drift": 0,
             "mcp_risk_findings": len(live_mcp_risks),
+            "host_configs_present": live_host_present,
+            "host_config_drift": 0,
+            "host_config_risk_findings": len(live_host_risks),
             "live_security_findings": live_security_findings,
             "settings_errors": live["settings_errors"][:MAX_REPORTED_DRIFT],
             "drift_findings": [],
@@ -1446,6 +2936,50 @@ def diagnose_policy_drift(
     for finding in live_mcp_risks:
         _add_finding(finding)
 
+    # 5. Multi-host & companion workspace config drift & static risk audit
+    #    (CVE-2025-61260 Codex, Gemini/Antigravity, CVE-2025-54135 Cursor, CVE-2025-53773 VS Code)
+    host_config_drift = 0
+    baseline_host_list = baseline.get("host_configs")
+    baseline_host_by_src = (
+        {item["source"]: item for item in baseline_host_list}
+        if isinstance(baseline_host_list, list)
+        else None
+    )
+    for rel in sorted(live_host_configs):
+        cur_hc = live_host_configs[rel]
+        if cur_hc["state"] == "error":
+            host_config_drift += 1
+            err_reason = (cur_hc["error"] or {}).get("reason", "invalid_config")
+            _add_finding({
+                "kind": "host_config_unreadable_or_invalid",
+                "source": rel,
+                "reason": err_reason,
+            })
+        elif baseline_host_by_src is not None and rel in baseline_host_by_src:
+            rec_hc = baseline_host_by_src[rel]
+            if rec_hc["present"] and not cur_hc["present"]:
+                host_config_drift += 1
+                _add_finding({"kind": "host_config_removed", "source": rel})
+            elif not rec_hc["present"] and cur_hc["present"]:
+                host_config_drift += 1
+                _add_finding({
+                    "kind": "host_config_added",
+                    "source": rel,
+                    "current_sha256_prefix": str(cur_hc["sha256"])[:12],
+                    "mcp_server_count": cur_hc["mcp_server_count"],
+                })
+            elif rec_hc["present"] and cur_hc["present"] and cur_hc["sha256"] != rec_hc["sha256"]:
+                host_config_drift += 1
+                _add_finding({
+                    "kind": "host_config_modified",
+                    "source": rel,
+                    "recorded_sha256_prefix": str(rec_hc["sha256"])[:12],
+                    "current_sha256_prefix": str(cur_hc["sha256"])[:12],
+                    "mcp_server_count": cur_hc["mcp_server_count"],
+                })
+    for finding in live_host_risks:
+        _add_finding(finding)
+
     has_drift = bool(
         deny_removed_total > 0
         or hooks_config_modified > 0
@@ -1458,6 +2992,8 @@ def diagnose_policy_drift(
         or live_dangerous
         or mcp_config_drift > 0
         or live_mcp_risks
+        or host_config_drift > 0
+        or live_host_risks
     )
     if has_drift:
         status = "drift_detected"
@@ -1479,6 +3015,12 @@ def diagnose_policy_drift(
         elif live_mcp_risks:
             reason_code = "mcp_risk_detected"
             next_action = "inspect_mcp_json_server_definitions_and_pin_versions"
+        elif host_config_drift > 0:
+            reason_code = "host_config_drift"
+            next_action = "inspect_workspace_host_config_changes_before_trusting"
+        elif live_host_risks:
+            reason_code = "host_config_risk_detected"
+            next_action = "inspect_workspace_host_config_permissions_and_mcp_servers"
         elif hooks_missing > 0:
             reason_code = "hook_script_missing"
             next_action = "restore_missing_hooks_or_re_record_baseline"
@@ -1524,6 +3066,9 @@ def diagnose_policy_drift(
         "mcp_present": bool(live_mcp["present"]),
         "mcp_config_drift": mcp_config_drift,
         "mcp_risk_findings": len(live_mcp_risks),
+        "host_configs_present": live_host_present,
+        "host_config_drift": host_config_drift,
+        "host_config_risk_findings": len(live_host_risks),
         "settings_errors": live["settings_errors"][:MAX_REPORTED_DRIFT],
         "drift_findings": drift_findings,
     }
@@ -1546,6 +3091,8 @@ def text_lines(report: dict) -> list[str]:
         f"policy_drift_dangerous_settings: {report.get('dangerous_settings_findings', 0)}",
         f"policy_drift_mcp_config_drift: {report.get('mcp_config_drift', 0)}",
         f"policy_drift_mcp_risks: {report.get('mcp_risk_findings', 0)}",
+        f"policy_drift_host_config_drift: {report.get('host_config_drift', 0)}",
+        f"policy_drift_host_config_risks: {report.get('host_config_risk_findings', 0)}",
         f"policy_drift_trust_boundary: {report.get('trust_boundary', TRUST_BOUNDARY)}",
     ]
 

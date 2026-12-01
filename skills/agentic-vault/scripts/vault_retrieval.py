@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import vault_recall as _legacy
-from vault_hidden_text import sanitize_markdown_body
+from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path
 from vault_worktrees import checked_note_path
 import vault_query_expansion as _query_expansion
@@ -71,10 +71,18 @@ def _scalar(value: str) -> str:
             raise ValueError("scalar must be text")
         return decoded
     if value.startswith("'"):
-        if len(value) < 2 or not value.endswith("'"):
-            raise ValueError("unclosed scalar")
-        return value[1:-1].replace("''", "'")
-    if not value or value[:1] in "[{&*!>|" or " #" in value:
+        i = 1
+        while i < len(value):
+            if value[i] == "'":
+                if i + 1 < len(value) and value[i + 1] == "'":
+                    i += 2
+                    continue
+                if i != len(value) - 1:
+                    raise ValueError("trailing content after quoted scalar")
+                return value[1:-1].replace("''", "'")
+            i += 1
+        raise ValueError("unclosed scalar")
+    if not value or value[:1] in "[{&*!>|#" or " #" in value or "\t#" in value:
         raise ValueError("unsupported scalar")
     return value
 
@@ -250,6 +258,20 @@ def _temporal(doc: dict, documents: dict, filenames: dict, as_of: datetime | Non
         result["status"] = "within_explicit_bounds"
         result["currentness"] = "within_declared_interval"
     return result
+
+
+def _sanitize_temporal_output(temporal: dict) -> dict:
+    """Return a copy of temporal metadata with echoed string fields sanitized after evaluation."""
+    cleaned = dict(temporal)
+    for key in (*_TEMPORAL_FIELDS, "superseded_at"):
+        val = cleaned.get(key)
+        if isinstance(val, str):
+            clean_val = sanitize_hidden_text(val).strip()[:512]
+            if clean_val:
+                cleaned[key] = clean_val
+            else:
+                cleaned.pop(key, None)
+    return cleaned
 
 
 def _stamp(path: Path) -> tuple:
@@ -601,9 +623,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     eligible = {}
     for rel, doc in documents.items():
         temporal = _temporal(doc, documents, filenames, temporal_time, complete_names)
-        doc["temporal"] = temporal
+        emitted_temporal = temporal if raw_snippets else _sanitize_temporal_output(temporal)
+        doc["temporal"] = emitted_temporal
         if len(diagnostics["temporal"]) < _legacy.MAX_RESULTS:
-            diagnostics["temporal"].append({"path": rel, **temporal})
+            diagnostics["temporal"].append({"path": rel, **emitted_temporal})
         lc_status = doc["metadata"].get("lifecycle_status")
         if exclude_withdrawn and lc_status == "withdrawn":
             diagnostics["withdrawn_excluded"] += 1
