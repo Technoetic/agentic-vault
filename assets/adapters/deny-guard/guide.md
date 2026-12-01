@@ -109,7 +109,7 @@
 - 결정이 없으면 아무것도 출력하지 않고 종료 코드 0으로 끝난다. Claude Code의 일반 권한 흐름(Read deny 규칙·승인 창)이 그대로 진행된다.
 - 결정이 있으면 JSON 한 줄을 출력하고 0으로 끝난다:
   `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "deny-guard: ..."}}`
-  (`permissionDecision`은 `deny` 또는 `ask`). 이유는 고정 문구에 구역 이름과 순수 ASCII `Next legal steps: ...` 복구 안내를 붙인다(v0.58.0부터). `deny` 이유는 Claude에게, `ask` 이유는 승인 창에서
+  (`permissionDecision`은 `deny` 또는 `ask`). 이유는 고정 문구에 구역 이름과 순수 ASCII `Next legal steps: ...` 복구 안내를 붙인다(v0.58.0부터). v0.63.0부터는 `ParseGap`(`arXiv:2611.29546`) 우회인 Bash ANSI-C 따옴표(`$'...'`), POSIX 역슬래시-개행 연속(`\\\n`), 표적 난독화 와일드카드·중괄호 글롭(`?processed`, `[_]processed`, `_proc*sed`, `90-as{s,x}ets`)도 판정 전 정규화·검사하며 범용 글롭(`*`, `**`, `*.md`)은 오탐하지 않는다. `deny` 이유는 Claude에게, `ask` 이유는 승인 창에서
   사용자에게 보인다.
 - `allow`는 내지 않는다. 그래서 이 가드는 권한을 넓히지 못하고 좁히기만 한다. 여러 훅의 결정은 deny > defer > ask > allow 순서로
   합쳐지고, 설정 파일의 deny·ask 규칙은 훅 결과와 상관없이 평가된다.
@@ -267,10 +267,11 @@ Python 시작만이 중앙값 0.37초, 90백분위 0.43초였으므로 부하에
 
 - 파일 시스템 권한을 바꾸지 않는다. 우회할 수 없는 경계가 필요하면 OS 권한(ACL)을 쓴다.
 - 실행된 프로그램이 스스로 여는 파일(스크립트 안의 경로, `python -c` 문자열 안의 경로 — 인라인 코드는 ask로만 잡는다)과, 구역 이름을
-  글자 그대로 쓰지 않고 실행 중에 조립하는 경로는 보지 못한다. 와일드카드(`9*-assets`·`9?-assets`·`90-asset[s]`), Bash의 `$'...'` 이스케이프
-  (`$'90-ass\x65ts'`), 문자열 결합, 앞서 정의한 변수·별칭·함수가 그렇다. `echo`·`printf`로 파일에 쓴 구역 경로나 커밋 메시지를 같은 명령의
-  뒤 단계나 다음 명령이 읽어 경로로 쓰는 경우(`echo 90-assets/x > list; xargs cat < list`)도 뒤 단계가 구역 이름을 쓰지 않으므로 보지
-  못한다. `90-{assets,x}` 같은 중괄호 확장과 주석 속 구역 이름은 ask로만 잡는다.
+  글자 그대로 쓰지 않고 실행 중에 조립하는 경로는 보지 못한다. 문자열 결합, 앞서 정의한 변수·별칭·함수, 범용 와일드카드(`*`·`**`·`*.md`)가
+  그렇다. 반면 v0.63.0부터 Bash의 ANSI-C 따옴표(`$'90-ass\x65ts'`·NUL 절단 포함)와 POSIX 역슬래시-개행 연속(`\\\n`)은 `deny`로,
+  표적 난독화 와일드카드·중괄호(`9*-assets`·`9?-assets`·`90-asset[s]`·`90-as{s,x}ets`·`90-ass{,x}ets`)와 주석 속 구역 이름은 `ask`로
+  잡는다. `echo`·`printf`로 파일에 쓴 구역 경로나 커밋 메시지를 같은 명령의 뒤 단계나 다음 명령이 읽어 경로로 쓰는 경우
+  (`echo 90-assets/x > list; xargs cat < list`)도 뒤 단계가 구역 이름을 쓰지 않으므로 보지 못한다.
 - 볼트 루트에서 경로 없이 도는 Grep·Glob과 Bash의 `rg`·`find .`는 구역을 지나가도 막지 않는다(막으면 모든 검색이 막힌다). Read deny
   규칙이 파일 읽기를 따로 막는다.
 - 확인한 뒤 실행 전에 정션·링크를 바꿔치면 보지 못한다. 구역 이름(이나 그것을 대신할 수 있는 8.3 짧은 이름)이 들어 있지 않은 Bash
@@ -290,8 +291,8 @@ Python 시작만이 중앙값 0.37초, 90백분위 0.43초였으므로 부하에
   6단계에서 구역 폴더의 `.gitkeep`을 스테이징하는 명령)은 `deny`다. `git mv`로 옮기면 이동이 함께 스테이징되고, 이미 옮긴 파일은 구역 밖 상위 폴더로 스테이징한다(`git add 10-inbox`). `git add`의 `deny` 이유 문구도 이 두 방법을
   알려 준다. 상위 폴더를 스테이징하면 그 폴더의 다른 변경도 함께 올라가므로 커밋 전에 `git status`로 확인한다.
 - PowerShell은 미리 거르기에 걸린 명령만 구문 분석한다. `Get-Content (Join-Path 90 -assets)`처럼 구역 이름을 글자로 쓰지 않는 명령은
-  파서를 띄우지 않고 통과한다(실측). 문자열 결합(`'90-ass' + 'ets'`), `-f` 서식, 와일드카드(`9?-assets`), `-EncodedCommand`의 Base64,
-  앞서 정의한 별칭·함수·`New-PSDrive` 드라이브도 마찬가지다.
+  파서를 띄우지 않고 통과한다(실측). 문자열 결합(`'90-ass' + 'ets'`), `-f` 서식, 범용 와일드카드(`*`), `-EncodedCommand`의 Base64,
+  앞서 정의한 별칭·함수·`New-PSDrive` 드라이브도 마찬가지다(표적 와일드카드 `9?-assets` 등은 v0.63.0부터 미리 거르기가 포착해 `ask`다).
 - 구문 분석은 Windows PowerShell 5.1 파서로 한다. PowerShell 7 전용 문법(`&&`·`||`, 삼항 연산자, `??`)은 구문 오류라 `ask`가 된다
   (글자 그대로의 구역 경로가 트리에 남으면 `deny`). Windows가 아니면 파서를 띄우지 않으므로 구역 이름이 보이는 PowerShell 명령은
   모두 `ask`다.

@@ -9,8 +9,8 @@ GitHub 기능 설명은 공식 문서 [Immutable releases](https://docs.github.c
 직접 조회·실행한 측정값이며 각 항목에 대상 수를 적는다. 저장소의 현재 불변 릴리스 설정은
 2026-10-20 API 조회에서 `"enabled": true`, `"enforced_by_owner": false`였다. v0.23.0과 v0.24.0은
 불변 릴리스로 게시됐고(같은 날 `gh release view`의 `isImmutable`이 둘 다 `true`), v0.25.0도 2026-10-19
-게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.62.0의 최종 소스·CI·ZIP/blob 대조와
-재빌드 명세는 [릴리스 검증](verification/v0.62.0.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
+게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.63.0의 최종 소스·CI·ZIP/blob 대조와
+재빌드 명세는 [릴리스 검증](verification/v0.63.0.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
 `post-publication.json`에 보관한다. 게시 전 대기 상태를 검증 통과로 해석하지 않는다.
 
 ## 공개 자산
@@ -498,15 +498,15 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
   막아 준다고 가정하지 말라고 적는다.
 - 해시 고정은 CI의 pip-audit 설치에만 적용된다. 플러그인 런타임은 계속 표준 라이브러리만 쓰며 새 런타임 의존성은 없다.
 
-## 릴리스 주장·문서 일치·설치 상태 검증 CLI (v0.62.0)
+## 릴리스 주장·문서 일치·설치 상태 검증 CLI (v0.63.0)
 
 게시 전 릴리스 주장과 정확한 번들 트리 소속은 `scripts/verify_release_claims.py`로, 문서↔코드 양방향 CLI·보안 범위 일치와 적대적 감사 보고서 스키마는 `scripts/verify_doc_code_parity.py`([감사 규약](security-audit-protocol.md))로 기계 검증한다. 볼트 설치 상태 스냅숏은 `vault_install_state.py record --engine-version`으로 엔진 판을 고정하고, 관리 파일 제거가 필요할 때만 `vault_install_state.py uninstall --apply`를 사용한다.
 
 ```bash
-python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.62.0.md --checksums SHA256SUMS --tag v0.62.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
+python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.63.0.md --checksums SHA256SUMS --tag v0.63.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
 python scripts/verify_doc_code_parity.py --repo . --json
 python scripts/verify_doc_code_parity.py --repo . --audit-report audit-report.json --json
-python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.62.0
+python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.63.0
 python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault <VAULT> --apply
 ```
 

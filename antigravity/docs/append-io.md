@@ -10,6 +10,7 @@
 - **Write/`fsync` rollback**: writes the full newline-terminated frame and calls `os.fsync()`. If writing or `os.fsync()` fails with `OSError`, rolls back to `clean_end` via `os.ftruncate()` + `os.fsync()` so torn records do not linger.
 - **POSIX parent-directory durability**: when creating a new log file on POSIX, performs best-effort `O_RDONLY | O_DIRECTORY` parent-directory `fsync`.
 - **Content-free reporting**: return dicts and CLI outputs emit only byte offsets, sizes, and status words—never appended line text.
+- **Internal wiring (`v0.63.0`)**: `vault_handoff_fold.py apply --audit-log <vault-relative.jsonl>` uses `append_jsonl_durable()` to persist content-free fold audit records (`agentic-vault/handoff-fold-audit/v1`) with crash-tail recovery.
 
 ## CLI Usage
 

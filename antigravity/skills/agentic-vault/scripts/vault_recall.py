@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Sequence
 
 from vault_healthcheck import HealthcheckError, estimate_tokens, validate_config
-from vault_hidden_text import sanitize_markdown_body
+from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path, zone_matches
 from vault_revocation import RevocationError, RevocationPolicy
 from vault_worktrees import WorktreeScope
@@ -714,6 +714,7 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
                 _omit(diagnostics, "revoked_source_unavailable")
                 omitted.append(rel_path)
                 continue
+        lc_meta = _advanced_retrieval._metadata(text)
         if not raw_snippets:
             text = sanitize_markdown_body(text, preserve_lines=True)
         match = _rank_document(rel_path, text, phrase, query_terms)
@@ -722,6 +723,18 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
                 match["line"], line = proof
                 match["snippet"] = _snippet(line, phrase, query_terms)
                 supporting_paths.add(rel_path)
+            lc_status = lc_meta.get("lifecycle_status")
+            if lc_status in ("withdrawn", "superseded"):
+                match["lifecycle_status"] = lc_status
+                superseded_by = (lc_meta.get("fields") or {}).get("superseded_by")
+                if isinstance(superseded_by, str) and superseded_by:
+                    clean_sb = (
+                        superseded_by
+                        if raw_snippets
+                        else sanitize_hidden_text(superseded_by).strip()[:MAX_TITLE_CHARS]
+                    )
+                    if clean_sb:
+                        match["superseded_by"] = clean_sb
             ranked.append(match)
 
     ranked.sort(key=lambda match: (-match["score"], match["path"] not in supporting_paths,

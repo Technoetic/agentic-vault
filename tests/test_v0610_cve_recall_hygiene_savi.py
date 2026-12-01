@@ -411,15 +411,15 @@ class V0610AuditHardeningTests(unittest.TestCase):
         import time
 
         # Deterministic O(N) memoization invariant (no wall-clock sensitivity):
-        # after the first two quote parities fail, every subsequent offset hits
-        # cached dead states without inserting new states or rescanning to EOF.
-        probe = '<a "' * 2000 + "'>"
+        # after the first two quote parities fail on HTML5 attribute-value quotes,
+        # every subsequent offset hits cached dead states without inserting new states.
+        probe = '<a b="' * 2000 + "c='>"
         scanner = vault_hidden_text._TagScanner(probe, len(probe))
         self.assertEqual(scanner.find_tag_end(1), -1)
-        self.assertEqual(scanner.find_tag_end(5), -1)
+        self.assertEqual(scanner.find_tag_end(7), -1)
         cached_states = len(scanner.dead_states)
         self.assertGreater(cached_states, 0)
-        for offset in range(9, len(probe) - 4, 4):
+        for offset in range(13, len(probe) - 6, 6):
             self.assertEqual(scanner.find_tag_end(offset), -1)
         self.assertEqual(len(scanner.dead_states), cached_states)
 
@@ -429,6 +429,7 @@ class V0610AuditHardeningTests(unittest.TestCase):
         for payload in (
             "<a " + '""' * 80000 + ">",
             '<a "' * 40000 + "'>",
+            '<a b="' * 40000 + "c='>",
         ):
             t0 = time.perf_counter()
             out = vault_hidden_text.sanitize_markdown_body(payload, preserve_lines=True)

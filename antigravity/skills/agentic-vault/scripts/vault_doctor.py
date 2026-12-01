@@ -890,7 +890,9 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "Also audit read-only drift against 00-meta/.vault-policy-baseline.json for "
             "removed operator permissions.deny rules, dangerous settings keys, .mcp.json "
-            "drift/risks, and modified/untracked hook script SHA-256 digests. "
+            "and multi-host workspace configs (.codex/config.toml, .gemini/settings.json, "
+            ".agents/mcp_config.json, .cursor/mcp.json, .vscode/settings.json), and "
+            "modified/untracked hook script SHA-256 digests. "
             "Content-free, fail-soft; never changes the exit code."
         ),
     )
