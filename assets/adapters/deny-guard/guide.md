@@ -109,7 +109,7 @@
 - 결정이 없으면 아무것도 출력하지 않고 종료 코드 0으로 끝난다. Claude Code의 일반 권한 흐름(Read deny 규칙·승인 창)이 그대로 진행된다.
 - 결정이 있으면 JSON 한 줄을 출력하고 0으로 끝난다:
   `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "deny-guard: ..."}}`
-  (`permissionDecision`은 `deny` 또는 `ask`). 이유는 고정 문구에 구역 이름과 순수 ASCII `Next legal steps: ...` 복구 안내를 붙인다(v0.58.0부터). v0.63.0부터는 `ParseGap`(`arXiv:2611.29546`) 우회인 Bash ANSI-C 따옴표(`$'...'`), POSIX 역슬래시-개행 연속(`\\\n`), 표적 난독화 와일드카드·중괄호 글롭(`?processed`, `[_]processed`, `_proc*sed`, `90-as{s,x}ets`)도 판정 전 정규화·검사하며 범용 글롭(`*`, `**`, `*.md`)은 오탐하지 않는다. v0.64.0(`CVE-2025-64755`, `CVE-2026-26268`, `CARE arXiv:2607.21642`)부터는 `sed` `r/R/w/W`·`s///w` 파일 스크립트, Windows `cmd /c` 캐럿(`^`) 이스케이프, PowerShell `-EncodedCommand`/`-enc`/`-ec`, 인접 리터럴 문자열 결합(`'a' + 'b'`, `-join`), `base64 -d | sh` 디코드 파이프, `git config`/`git -c` 실행 훅 변조(`core.fsmonitor`·`core.hooksPath` 등)도 fail-closed `deny`/`ask`로 차단한다. `deny` 이유는 Claude에게, `ask` 이유는 승인 창에서
+  (`permissionDecision`은 `deny` 또는 `ask`). 이유는 고정 문구에 구역 이름과 순수 ASCII `Next legal steps: ...` 복구 안내를 붙인다(v0.58.0부터). v0.63.0부터는 `ParseGap`(`arXiv:2611.29546`) 우회인 Bash ANSI-C 따옴표(`$'...'`), POSIX 역슬래시-개행 연속(`\\\n`), 표적 난독화 와일드카드·중괄호 글롭(`?processed`, `[_]processed`, `_proc*sed`, `90-as{s,x}ets`)도 판정 전 정규화·검사하며 범용 글롭(`*`, `**`, `*.md`)은 오탐하지 않는다. v0.64.0(`CVE-2025-64755`, `CVE-2026-26268`, `CARE arXiv:2607.21642`)부터는 `sed` `r/R/w/W`·`s///w` 파일 스크립트, Windows `cmd /c` 캐럿(`^`) 이스케이프, PowerShell `-EncodedCommand`/`-enc`/`-ec`, 인접 리터럴 문자열 결합(`'a' + 'b'`, `-join`), `base64 -d | sh` 디코드 파이프, `git config`/`git -c` 실행 훅 변조(`core.fsmonitor`·`core.hooksPath` 등)도 fail-closed `deny`/`ask`로 차단한다. v0.65.0(`morluto/rea`)부터는 GNU `env` 묶음 단축 플래그(`-iu`/`-iC`/`-ivS`), `-a`/`--argv0`·`-C`/`--chdir`·`-P`, 그리고 `-S`/`--split-string=`(`\_`·`\c`·`#`·`${NAME}` 동적 확장 포함)까지 완전 언래핑해 직접·파이프·중첩 래퍼 우회를 fail-closed 차단한다. `deny` 이유는 Claude에게, `ask` 이유는 승인 창에서
   사용자에게 보인다.
 - `allow`는 내지 않는다. 그래서 이 가드는 권한을 넓히지 못하고 좁히기만 한다. 여러 훅의 결정은 deny > defer > ask > allow 순서로
   합쳐지고, 설정 파일의 deny·ask 규칙은 훅 결과와 상관없이 평가된다.
@@ -270,7 +270,7 @@ Python 시작만이 중앙값 0.37초, 90백분위 0.43초였으므로 부하에
   글자 그대로 쓰지 않고 실행 중에 조립하는 경로는 보지 못한다. 런타임 변수 결합(`$a + $b`), 앞서 정의한 변수·별칭·함수, 범용 와일드카드(`*`·`**`·`*.md`)가
   그렇다. 반면 v0.63.0부터 Bash의 ANSI-C 따옴표(`$'90-ass\x65ts'`·NUL 절단 포함)와 POSIX 역슬래시-개행 연속(`\\\n`)은 `deny`로,
   표적 난독화 와일드카드·중괄호(`9*-assets`·`9?-assets`·`90-asset[s]`·`90-as{s,x}ets`·`90-ass{,x}ets`)와 주석 속 구역 이름은 `ask`로
-  잡으며, v0.64.0부터 인접 리터럴 문자열 결합(`'90-ass' + 'ets'`, `-join`, `[string]::Join`)과 PowerShell `-EncodedCommand`·`base64 -d | sh`·`sed r/w`·`cmd /c ^`·`git config` 실행 훅 변조도 `deny` 또는 `ask`로 잡는다. `echo`·`printf`로 파일에 쓴 구역 경로나 커밋 메시지를 같은 명령의 뒤 단계나 다음 명령이 읽어 경로로 쓰는 경우
+  잡으며, v0.64.0부터 인접 리터럴 문자열 결합(`'90-ass' + 'ets'`, `-join`, `[string]::Join`)과 PowerShell `-EncodedCommand`·`base64 -d | sh`·`sed r/w`·`cmd /c ^`·`git config` 실행 훅 변조도 `deny` 또는 `ask`로 잡으며, v0.65.0부터는 GNU `env` 묶음 플래그(`-iu`/`-iC`/`-ivS`)·`-a`/`-C`/`-P`·`-S`/`--split-string=`(`\_`·`\c`·`#`·`${NAME}` 포함)도 정적으로 언래핑해 `deny` 또는 `ask`로 잡는다. `echo`·`printf`로 파일에 쓴 구역 경로나 커밋 메시지를 같은 명령의 뒤 단계나 다음 명령이 읽어 경로로 쓰는 경우
   (`echo 90-assets/x > list; xargs cat < list`)도 뒤 단계가 구역 이름을 쓰지 않으므로 보지 못한다.
 - 볼트 루트에서 경로 없이 도는 Grep·Glob과 Bash의 `rg`·`find .`는 구역을 지나가도 막지 않는다(막으면 모든 검색이 막힌다). Read deny
   규칙이 파일 읽기를 따로 막는다.

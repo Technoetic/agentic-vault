@@ -235,18 +235,62 @@ def _walk_components(resolved_vault: Path, parts: tuple[str, ...]) -> tuple[Path
     return resolved_vault, "dir"
 
 
-def _read_regular_utf8(path: Path, limit: int) -> tuple[str | None, str]:
+_WIDE_TEXT_HEADER_BYTES = 512
+_WIDE_TEXT_NUL_DIVISOR = 8
+_INCOMPLETE_CAP_REASONS = frozenset({
+    "max_files_exceeded",
+    "max_total_bytes_exceeded",
+    "max_entries_exceeded",
+    "max_depth_exceeded",
+    "frontmatter_line_limit_exceeded",
+    "max_findings_exceeded",
+})
+
+
+def _decode_instruction_bytes(data: bytes) -> tuple[str | None, bool, str]:
+    """Encoding-aware text decoder with explicit completeness reporting (REA memberTextDecoding pattern)."""
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return None, False, "utf32_unsupported"
+    if data.startswith(b"\xff\xfe"):
+        body = data[2:]
+        try:
+            return body.decode("utf-16-le"), True, "ok_utf16"
+        except UnicodeDecodeError:
+            return body.decode("utf-16-le", errors="replace"), False, "invalid_utf16"
+    if data.startswith(b"\xfe\xff"):
+        body = data[2:]
+        try:
+            return body.decode("utf-16-be"), True, "ok_utf16"
+        except UnicodeDecodeError:
+            return body.decode("utf-16-be", errors="replace"), False, "invalid_utf16"
+    if data.startswith(b"\xef\xbb\xbf"):
+        body = data[3:]
+        try:
+            return body.decode("utf-8"), True, "ok"
+        except UnicodeDecodeError:
+            return body.decode("utf-8", errors="replace"), False, "invalid_utf8"
+    sample = data[:_WIDE_TEXT_HEADER_BYTES]
+    if sample and sample.count(0) * _WIDE_TEXT_NUL_DIVISOR >= len(sample):
+        return None, False, "wide_text_without_bom"
+    try:
+        return data.decode("utf-8"), True, "ok"
+    except UnicodeDecodeError:
+        return data.decode("utf-8", errors="replace"), False, "invalid_utf8"
+
+
+def _read_regular_text(path: Path, limit: int) -> tuple[str | None, bool, str]:
+    """Read a regular non-symlink file with encoding-aware completeness reporting."""
     try:
         fs_target = _fs_str(path)
         lst = os.lstat(fs_target)
     except FileNotFoundError:
-        return None, "missing"
+        return None, True, "missing"
     except (OSError, ValueError):
-        return None, "unreadable"
+        return None, False, "unreadable"
     if stat.S_ISLNK(lst.st_mode) or _is_reparse(lst) or not stat.S_ISREG(lst.st_mode) or lst.st_nlink != 1:
-        return None, "unsafe_file"
+        return None, False, "unsafe_file"
     if lst.st_size > limit:
-        return None, "too_large"
+        return None, False, "too_large"
     flags = (
         os.O_RDONLY
         | getattr(os, "O_BINARY", 0)
@@ -256,9 +300,9 @@ def _read_regular_utf8(path: Path, limit: int) -> tuple[str | None, str]:
     try:
         fd = os.open(fs_target, flags)
     except FileNotFoundError:
-        return None, "missing"
+        return None, True, "missing"
     except (OSError, ValueError):
-        return None, "unreadable"
+        return None, False, "unreadable"
     fd_owned = True
     try:
         fst = os.fstat(fd)
@@ -268,14 +312,14 @@ def _read_regular_utf8(path: Path, limit: int) -> tuple[str | None, str]:
             or _is_reparse(fst)
             or (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino)
         ):
-            return None, "unsafe_file"
+            return None, False, "unsafe_file"
         if fst.st_size > limit:
-            return None, "too_large"
+            return None, False, "too_large"
         fd_owned = False
         with os.fdopen(fd, "rb") as handle:
             data = handle.read(limit + 1)
     except OSError:
-        return None, "unreadable"
+        return None, False, "unreadable"
     finally:
         if fd_owned:
             try:
@@ -283,11 +327,19 @@ def _read_regular_utf8(path: Path, limit: int) -> tuple[str | None, str]:
             except OSError:
                 pass
     if len(data) > limit:
-        return None, "too_large"
-    try:
-        return data.decode("utf-8-sig"), "ok"
-    except UnicodeError:
+        return None, False, "too_large"
+    return _decode_instruction_bytes(data)
+
+
+def _read_regular_utf8(path: Path, limit: int) -> tuple[str | None, str]:
+    text, complete, reason = _read_regular_text(path, limit)
+    if text is None:
+        if reason in ("utf32_unsupported", "wide_text_without_bom"):
+            return None, "invalid_encoding"
+        return None, reason
+    if not complete:
         return None, "invalid_encoding"
+    return text, "ok"
 
 
 def _extract_blind_rel_refs(text: str) -> list[tuple[int, str]]:
@@ -774,24 +826,28 @@ def diagnose_instruction_hygiene(
             return
         seen_files.add(rel)
         if entry_state != "regular" or target is None:
+            bad_reason = entry_state if entry_state != "dir" else "unsafe_path"
+            _record_cap(rel, bad_reason)
             _add_finding({
                 "kind": "instruction_unreadable_or_unsafe",
                 "path": rel,
-                "reason": entry_state if entry_state != "dir" else "unsafe_path",
+                "reason": bad_reason,
             })
             return
         remaining = min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - total_bytes)
         if remaining <= 0:
             _record_cap(rel, "max_total_bytes_exceeded")
             return
-        text, state = _read_regular_utf8(target, remaining)
+        text, enc_complete, state = _read_regular_text(target, remaining)
         if state == "missing":
             return
         if text is None:
-            if state == "too_large":
-                _record_cap(rel, "too_large")
+            _record_cap(rel, state)
             _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": rel, "reason": state})
             return
+        if not enc_complete:
+            _record_cap(rel, state)
+            _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": rel, "reason": state})
         total_bytes += len(text.encode("utf-8"))
         scanned_files.append(rel)
         lines = text.splitlines()
@@ -898,6 +954,7 @@ def diagnose_instruction_hygiene(
         if dir_state in ("missing", "denied"):
             return
         if dir_state != "dir" or target_dir is None:
+            _record_cap(base_rel, dir_state)
             _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": base_rel, "reason": dir_state})
             return
         try:
@@ -911,6 +968,7 @@ def diagnose_instruction_hygiene(
                     entries_seen += 1
                     names.append(entry.name)
         except (OSError, ValueError):
+            _record_cap(base_rel, "unreadable")
             _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": base_rel, "reason": "unreadable"})
             return
         for name in sorted(names):
@@ -919,6 +977,7 @@ def diagnose_instruction_hygiene(
             if child_state in ("missing", "denied"):
                 continue
             if child_state == "unsafe_path" or child_state == "unreadable":
+                _record_cap(child_rel, child_state)
                 _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": child_rel, "reason": child_state})
                 continue
             if child_state == "dir":
@@ -963,11 +1022,30 @@ def diagnose_instruction_hygiene(
                     top_names.append(entry.name)
             top_names.sort()
         except (OSError, ValueError):
+            _record_cap(".agents", "unreadable")
             _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": ".agents", "reason": "unreadable"})
             top_names = []
         for name in top_names:
             if name.casefold().endswith(".md"):
                 _inspect_instruction(f".agents/{name}", is_agent_or_cmd=True)
+
+    is_complete = not truncated and len(capped_items) == 0
+    if not is_complete:
+        cap_reasons = sorted({
+            str(c["reason"])
+            for c in capped_items
+            if str(c["reason"]) in _INCOMPLETE_CAP_REASONS
+        })
+        if cap_reasons:
+            incomplete_finding = {
+                "kind": "instruction_scan_incomplete",
+                "capped_count": len(capped_items),
+                "reasons": cap_reasons,
+            }
+            if len(findings) < MAX_FINDINGS:
+                findings.append(incomplete_finding)
+            else:
+                findings[-1] = incomplete_finding
 
     counts: dict[str, int] = {}
     for f in findings:
@@ -975,7 +1053,7 @@ def diagnose_instruction_hygiene(
         counts[k] = counts.get(k, 0) + 1
 
     completeness_ledger = {
-        "complete": not truncated and len(capped_items) == 0,
+        "complete": is_complete,
         "capped_items": capped_items,
         "limits": {
             "max_file_bytes": MAX_FILE_BYTES,
@@ -988,8 +1066,19 @@ def diagnose_instruction_hygiene(
         },
     }
 
-    status = "findings" if findings else "clean"
-    reason_code = "instruction_hygiene_findings" if findings else "no_hygiene_findings"
+    if findings:
+        status = "findings"
+        reason_code = (
+            "instruction_scan_incomplete"
+            if all(f.get("kind") == "instruction_scan_incomplete" for f in findings)
+            else "instruction_hygiene_findings"
+        )
+    elif not is_complete:
+        status = "findings"
+        reason_code = "instruction_scan_incomplete"
+    else:
+        status = "clean"
+        reason_code = "no_hygiene_findings"
     return {
         "schema": SCHEMA,
         "status": status,

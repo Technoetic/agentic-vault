@@ -1848,6 +1848,257 @@ def _is_mcp_remote_token(tok: str) -> bool:
     return base == "mcp-remote" or base.startswith("mcp-remote@")
 
 
+_ENV_MAX_SPLIT_LEN = 8192
+_ENV_MAX_SPLIT_TOKENS = 256
+_ENV_OPT_WITH_ARG = frozenset({"-a", "--argv0", "-u", "--unset", "-C", "--chdir", "-P"})
+_ENV_LONG_ARG_OPTS = ("argv0", "chdir", "unset")
+_ENV_VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ENV_SHORT_ARG_RE = re.compile(r"^-[0iv]*[auCP](.*)$", re.DOTALL)
+_ENV_SHORT_SPLIT_RE = re.compile(r"^-[0iv]*S(.*)$", re.DOTALL)
+_ENV_SPLIT_ESCAPES = {
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "#": "#",
+    "$": "$",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+_WIDE_TEXT_HEADER_BYTES = 512
+_WIDE_TEXT_NUL_DIVISOR = 8
+
+
+def _decode_audit_text(data: bytes) -> tuple[str | None, bool, str]:
+    """Encoding-aware text decoder with explicit completeness reporting (REA memberTextDecoding pattern).
+
+    Handles UTF-32 BOM rejection, UTF-16LE/BE BOM decoding, UTF-8 BOM stripping,
+    BOM-less wide-text NUL-density detection, and strict UTF-8 validation with
+    non-fatal fallback so visible hazards are still scanned while incomplete
+    decoding is never reported as complete.
+    """
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return None, False, "utf32_unsupported"
+    if data.startswith(b"\xff\xfe"):
+        body = data[2:]
+        try:
+            return body.decode("utf-16-le"), True, "ok_utf16"
+        except UnicodeDecodeError:
+            return body.decode("utf-16-le", errors="replace"), False, "invalid_utf16"
+    if data.startswith(b"\xfe\xff"):
+        body = data[2:]
+        try:
+            return body.decode("utf-16-be"), True, "ok_utf16"
+        except UnicodeDecodeError:
+            return body.decode("utf-16-be", errors="replace"), False, "invalid_utf16"
+    if data.startswith(b"\xef\xbb\xbf"):
+        body = data[3:]
+        try:
+            return body.decode("utf-8"), True, "ok"
+        except UnicodeDecodeError:
+            return body.decode("utf-8", errors="replace"), False, "invalid_utf8"
+    sample = data[:_WIDE_TEXT_HEADER_BYTES]
+    if sample and sample.count(0) * _WIDE_TEXT_NUL_DIVISOR >= len(sample):
+        return None, False, "wide_text_without_bom"
+    try:
+        return data.decode("utf-8"), True, "ok"
+    except UnicodeDecodeError:
+        return data.decode("utf-8", errors="replace"), False, "invalid_utf8"
+
+
+def _split_env_string(text: str) -> tuple[list[tuple[str, bool]] | None, bool]:
+    """Split a GNU env -S / --split-string payload into (word, expands) fields (REA nodeShebang pattern)."""
+    if len(text) > _ENV_MAX_SPLIT_LEN:
+        return None, True
+    fields: list[tuple[str, bool]] = []
+    field: str | None = None
+    expands = False
+    quote: str | None = None
+    n = len(text)
+    i = 0
+
+    def _flush() -> bool:
+        nonlocal field, expands
+        if field is not None:
+            if len(fields) >= _ENV_MAX_SPLIT_TOKENS:
+                return False
+            fields.append((field, expands))
+            field = None
+            expands = False
+        return True
+
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+                i += 1
+            elif ch == "\\" and i + 1 < n and text[i + 1] in ("\\", "'"):
+                field = (field or "") + text[i + 1]
+                i += 2
+            else:
+                field = (field or "") + ch
+                i += 1
+            continue
+        if ch == "\\":
+            if i + 1 >= n:
+                return None, True
+            esc = text[i + 1]
+            i += 2
+            if esc == "c":
+                if quote is not None:
+                    return None, True
+                break
+            if esc == "_":
+                if quote is None:
+                    if not _flush():
+                        return None, True
+                else:
+                    field = (field or "") + " "
+                continue
+            mapped = _ENV_SPLIT_ESCAPES.get(esc)
+            if mapped is None:
+                return None, True
+            field = (field or "") + mapped
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "{":
+            expands = True
+        if quote == '"':
+            if ch == '"':
+                quote = None
+            else:
+                field = (field or "") + ch
+            i += 1
+            continue
+        if ch in (" ", "\t"):
+            if not _flush():
+                return None, True
+            i += 1
+        elif ch == "#" and field is None:
+            break
+        elif ch in ("'", '"'):
+            quote = ch
+            if field is None:
+                field = ""
+            i += 1
+        else:
+            field = (field or "") + ch
+            i += 1
+    if quote is not None:
+        return None, True
+    if not _flush():
+        return None, True
+    return fields, False
+
+
+def _unwrap_env_command(cmd: str, args: list[str]) -> tuple[str, list[str], bool, bool]:
+    """Unwrap GNU env wrappers (grouped short flags, -a/--argv0, -C, -u, -S/--split-string, assignments).
+
+    Returns (eff_cmd, eff_args, has_dynamic_expansion, is_malformed).
+    """
+    eff_cmd = cmd
+    eff_args = list(args)
+    dynamic_exp = False
+    for _ in range(8):
+        if _cmd_basename(eff_cmd) != "env" or not eff_args:
+            return eff_cmd, eff_args, dynamic_exp, False
+        queue: list[tuple[str, bool]] = [(a, False) for a in eff_args]
+        options = True
+        split_depth = 0
+        resolved = False
+        while queue:
+            raw_field, expands = queue.pop(0)
+            field = raw_field.strip() if not expands else raw_field
+            if not options:
+                if "=" in field and not field.startswith("="):
+                    lhs = field.split("=", 1)[0]
+                    if expands and not _ENV_VALID_IDENT_RE.match(lhs):
+                        dynamic_exp = True
+                    continue
+                eff_cmd = raw_field
+                eff_args = [w for w, _ in queue]
+                if expands or any(e for _, e in queue):
+                    dynamic_exp = True
+                resolved = True
+                break
+            if field == "--":
+                options = False
+                continue
+            if expands and field.startswith("-"):
+                dynamic_exp = True
+            attached: str | None = None
+            if field.startswith("--") and len(field) > 2:
+                opt_name, sep, opt_val = field[2:].partition("=")
+                if opt_name and "split-string".startswith(opt_name):
+                    if sep == "=":
+                        attached = opt_val
+                    else:
+                        if not queue:
+                            return eff_cmd, [], dynamic_exp, True
+                        attached, att_exp = queue.pop(0)
+                        if att_exp:
+                            dynamic_exp = True
+                elif opt_name and any(long_opt.startswith(opt_name) for long_opt in _ENV_LONG_ARG_OPTS):
+                    if sep == "":
+                        if not queue:
+                            return eff_cmd, [], dynamic_exp, True
+                        _, arg_exp = queue.pop(0)
+                        if arg_exp:
+                            dynamic_exp = True
+                    continue
+                else:
+                    continue
+            else:
+                short_arg = _ENV_SHORT_ARG_RE.match(field)
+                if field in _ENV_OPT_WITH_ARG or short_arg is not None:
+                    if short_arg is None or short_arg.group(1) == "":
+                        if not queue:
+                            return eff_cmd, [], dynamic_exp, True
+                        _, arg_exp = queue.pop(0)
+                        if arg_exp:
+                            dynamic_exp = True
+                    continue
+                short_split = _ENV_SHORT_SPLIT_RE.match(field)
+                if short_split is not None:
+                    attached = short_split.group(1)
+                    if attached == "":
+                        if not queue:
+                            return eff_cmd, [], dynamic_exp, True
+                        attached, att_exp = queue.pop(0)
+                        if att_exp:
+                            dynamic_exp = True
+            if attached is not None:
+                split_depth += 1
+                if split_depth > 8:
+                    return eff_cmd, [], dynamic_exp, True
+                split_fields, bad = _split_env_string(attached)
+                if bad or split_fields is None:
+                    return eff_cmd, [], dynamic_exp, True
+                if len(split_fields) + len(queue) > _ENV_MAX_SPLIT_TOKENS:
+                    return eff_cmd, [], dynamic_exp, True
+                queue = split_fields + queue
+                continue
+            if field.startswith("-"):
+                continue
+            if "=" in field and not field.startswith("="):
+                lhs = field.split("=", 1)[0]
+                if expands and not _ENV_VALID_IDENT_RE.match(lhs):
+                    dynamic_exp = True
+                options = False
+                continue
+            eff_cmd = raw_field
+            eff_args = [w for w, _ in queue]
+            if expands or any(e for _, e in queue):
+                dynamic_exp = True
+            resolved = True
+            break
+        if not resolved:
+            return eff_cmd, [], dynamic_exp, False
+    return eff_cmd, eff_args, dynamic_exp, True
+
+
 def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, object]]:
     """Shared content-free static audit for MCP server tables across .mcp.json and host configs."""
     risk_findings: list[dict[str, object]] = []
@@ -1867,26 +2118,14 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
         args = entry.get("args")
         arg_strs = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
         if isinstance(cmd, str) and cmd.strip():
-            # Unwrap `env [flags] [VAR=VAL ...] <real_cmd> ...` wrapper so `env FOO=1 npx mcp-remote` is audited.
-            eff_cmd = cmd
-            eff_args = list(arg_strs)
-            if _cmd_basename(eff_cmd) == "env" and eff_args:
-                ei = 0
-                while ei < len(eff_args):
-                    tok_e = eff_args[ei].strip()
-                    if tok_e == "--":
-                        ei += 1
-                        break
-                    if tok_e in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
-                        ei += 2
-                        continue
-                    if tok_e.startswith("-") or ("=" in tok_e and not tok_e.startswith("=")):
-                        ei += 1
-                        continue
-                    break
-                if ei < len(eff_args):
-                    eff_cmd = eff_args[ei]
-                    eff_args = eff_args[ei + 1:]
+            # Unwrap GNU env launchers (grouped short flags, -a/--argv0, -C, -u, -S/--split-string, assignments).
+            eff_cmd, eff_args, env_dynamic, env_malformed = _unwrap_env_command(cmd, arg_strs)
+            if env_dynamic or env_malformed:
+                risk_findings.append({
+                    "kind": "mcp_env_split_opaque",
+                    "source": source_rel,
+                    "server_digest_prefix": srv_digest,
+                })
             base = _cmd_basename(eff_cmd)
             emitted_mcp_remote = False
             if _is_mcp_remote_token(eff_cmd):
@@ -2479,14 +2718,10 @@ def _strip_git_ini_value(raw: str) -> str:
     return "".join(out).strip()
 
 
-def _audit_git_config_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
-    """Content-free audit of .git/config execution hooks, includes, and shell aliases (CVE-2026-26268)."""
+def _audit_git_config_text(rel: str, text: str) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of decoded .git/config execution hooks, includes, and shell aliases (CVE-2026-26268)."""
     findings: list[dict[str, object]] = []
     seen: set[tuple[str, str]] = set()
-    try:
-        text = data.decode("utf-8", errors="replace")
-    except Exception:
-        return [{"kind": "workspace_exec_unreadable", "source": rel, "reason": "decode_error"}], False
     raw_lines = text.splitlines()
     truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
     logical_lines = _join_git_ini_continuations(raw_lines[:_MAX_WORKSPACE_EXEC_LINES])
@@ -2547,12 +2782,23 @@ def _audit_git_config_bytes(rel: str, data: bytes) -> tuple[list[dict[str, objec
     return findings, truncated
 
 
-def _audit_gitmodules_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
-    """Content-free audit of .gitmodules for CR quoting RCE (CVE-2025-48384) and unsafe paths/URLs."""
+def _audit_git_config_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of raw .git/config bytes with encoding-completeness awareness."""
+    text, enc_complete, enc_reason = _decode_audit_text(data)
+    if text is None:
+        return [{"kind": "workspace_exec_unreadable", "source": rel, "reason": enc_reason}], False
+    findings, truncated = _audit_git_config_text(rel, text)
+    if not enc_complete:
+        findings.append({"kind": "workspace_exec_encoding_incomplete", "source": rel, "reason": enc_reason})
+    return findings, truncated
+
+
+def _audit_gitmodules_text(rel: str, text: str) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of decoded .gitmodules for CR quoting RCE (CVE-2025-48384) and unsafe paths/URLs."""
     findings: list[dict[str, object]] = []
     seen: set[str] = set()
     # Split strictly on LF so trailing or embedded CR (\r) inside values/headers stays visible.
-    raw_lines = data.decode("utf-8", errors="replace").split("\n")
+    raw_lines = text.split("\n")
     truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
     scanned = raw_lines[:_MAX_WORKSPACE_EXEC_LINES]
     # Detect mixed LF + trailing-CR lines (canonical CVE-2025-48384 payload: LF file with `path = sub\r\n`).
@@ -2800,11 +3046,22 @@ def _audit_yarnrc_flow_text(flow_text: str, rel: str, findings: list[dict[str, o
                     findings.append({"kind": "yarn_custom_path", "source": rel, "setting_key": "yarnPath"})
 
 
-def _audit_yarnrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
-    """Content-free audit of .yarnrc.yml for plugin autoloading and custom yarnPath (CVE-2025-59828)."""
+def _audit_gitmodules_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of raw .gitmodules bytes with encoding-completeness awareness."""
+    text, enc_complete, enc_reason = _decode_audit_text(data)
+    if text is None:
+        return [{"kind": "workspace_exec_unreadable", "source": rel, "reason": enc_reason}], False
+    findings, truncated = _audit_gitmodules_text(rel, text)
+    if not enc_complete:
+        findings.append({"kind": "workspace_exec_encoding_incomplete", "source": rel, "reason": enc_reason})
+    return findings, truncated
+
+
+def _audit_yarnrc_text(rel: str, text: str) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of decoded .yarnrc.yml for plugin autoloading and custom yarnPath (CVE-2025-59828)."""
     findings: list[dict[str, object]] = []
     seen: set[str] = set()
-    raw_lines = data.decode("utf-8", errors="replace").splitlines()
+    raw_lines = text.splitlines()
     truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
     scanned = raw_lines[:_MAX_WORKSPACE_EXEC_LINES]
     in_plugins = False
@@ -2932,9 +3189,19 @@ def _audit_yarnrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]],
     return findings, truncated
 
 
-def _audit_envrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
-    """Content-free audit of active direnv .envrc workspace execution script."""
-    text = data.decode("utf-8", errors="replace")
+def _audit_yarnrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of raw .yarnrc.yml bytes with encoding-completeness awareness."""
+    text, enc_complete, enc_reason = _decode_audit_text(data)
+    if text is None:
+        return [{"kind": "workspace_exec_unreadable", "source": rel, "reason": enc_reason}], False
+    findings, truncated = _audit_yarnrc_text(rel, text)
+    if not enc_complete:
+        findings.append({"kind": "workspace_exec_encoding_incomplete", "source": rel, "reason": enc_reason})
+    return findings, truncated
+
+
+def _audit_envrc_text(rel: str, text: str) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of decoded direnv .envrc workspace execution script."""
     raw_lines = text.splitlines()
     truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
     has_exec = any(
@@ -2944,6 +3211,17 @@ def _audit_envrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], 
     if has_exec:
         return [{"kind": "direnv_workspace_hook", "source": rel}], truncated
     return [], truncated
+
+
+def _audit_envrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of raw direnv .envrc bytes with encoding-completeness awareness."""
+    text, enc_complete, enc_reason = _decode_audit_text(data)
+    if text is None:
+        return [{"kind": "workspace_exec_unreadable", "source": rel, "reason": enc_reason}], False
+    findings, truncated = _audit_envrc_text(rel, text)
+    if not enc_complete:
+        findings.append({"kind": "workspace_exec_encoding_incomplete", "source": rel, "reason": enc_reason})
+    return findings, truncated
 
 
 def _scan_one_workspace_exec(resolved_vault: Path, rel: str) -> dict:
@@ -2993,16 +3271,34 @@ def _scan_one_workspace_exec(resolved_vault: Path, rel: str) -> dict:
             "risk_findings": [{"kind": "workspace_exec_unreadable", "source": rel, "reason": state}],
             "error": {"source": rel, "reason": state},
         }
+    text, enc_complete, enc_reason = _decode_audit_text(data)
+    if text is None:
+        return {
+            "source": rel,
+            "present": True,
+            "state": "error",
+            "truncated": False,
+            "encoding_incomplete": True,
+            "encoding_reason": enc_reason,
+            "risk_findings": [{"kind": "workspace_exec_unreadable", "source": rel, "reason": enc_reason}],
+            "error": {"source": rel, "reason": enc_reason},
+        }
     if rel == ".git/config":
-        findings, truncated = _audit_git_config_bytes(rel, data)
+        findings, truncated = _audit_git_config_text(rel, text)
     elif rel == ".gitmodules":
-        findings, truncated = _audit_gitmodules_bytes(rel, data)
+        findings, truncated = _audit_gitmodules_text(rel, text)
     elif rel == ".yarnrc.yml":
-        findings, truncated = _audit_yarnrc_bytes(rel, data)
+        findings, truncated = _audit_yarnrc_text(rel, text)
     elif rel == ".envrc":
-        findings, truncated = _audit_envrc_bytes(rel, data)
+        findings, truncated = _audit_envrc_text(rel, text)
     else:
         findings, truncated = [], False
+    if not enc_complete:
+        findings.append({
+            "kind": "workspace_exec_encoding_incomplete",
+            "source": rel,
+            "reason": enc_reason,
+        })
     if truncated:
         findings.append({
             "kind": "workspace_exec_line_limit_exceeded",
@@ -3014,6 +3310,8 @@ def _scan_one_workspace_exec(resolved_vault: Path, rel: str) -> dict:
         "present": True,
         "state": "ok",
         "truncated": truncated,
+        "encoding_incomplete": not enc_complete,
+        "encoding_reason": None if enc_complete else enc_reason,
         "risk_findings": findings,
         "error": None,
     }
@@ -3539,6 +3837,9 @@ def _build_completeness_ledger(
                 else "workspace_exec_line_limit_exceeded"
             )
             capped_items.append({"surface": "workspace_exec", "source": rel, "reason": reason})
+        if we.get("encoding_incomplete"):
+            enc_r = str(we.get("encoding_reason") or "invalid_encoding")
+            capped_items.append({"surface": "workspace_exec", "source": rel, "reason": enc_r})
     if drift_truncated:
         capped_items.append({"surface": "report", "source": "drift_findings", "reason": "max_reported_drift_exceeded"})
     if security_truncated:
