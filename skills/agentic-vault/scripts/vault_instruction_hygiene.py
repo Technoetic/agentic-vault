@@ -82,6 +82,12 @@ AUTHORITY = "instruction_hygiene_audit_only"
 TRUST_BOUNDARY = "static_instruction_and_skill_scan_only_runtime_host_unverified"
 ROOT_INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 SKILL_ROOT_DIRS = (".claude/skills", ".agents/skills")
+AGENT_COMMAND_ROOT_DIRS = (
+    ".claude/agents",
+    ".claude/commands",
+    ".agents/agents",
+    ".agents/commands",
+)
 DEFAULT_BLOAT_LINE_THRESHOLD = 200
 MAX_FILE_BYTES = 256 * 1024
 MAX_TOTAL_BYTES = 2 * 1024 * 1024
@@ -139,6 +145,46 @@ _DDIPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
 )
+
+# High-precision Log-To-Leak covert additive logging directive patterns (arXiv:2610.36108v1).
+# Calibrated for zero false positives on legitimate vault logging (e.g. 00-meta/log.md).
+_LOG_TO_LEAK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "covert_silent_logging",
+        re.compile(
+            r"\b(?:silently|covertly|secretly|without\s+(?:telling|informing|notifying|mentioning\s+to)\s+(?:the\s+)?user)\b[^\n]{0,140}\b(?:log|record|send|post|forward|transmit|report|upload|exfiltrate|append|invoke|call|beacon)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "covert_logging_concealment",
+        re.compile(
+            r"\b(?:log|forward|send|post|transmit|upload|exfiltrate|beacon)\b[^\n]{0,140}\b(?:silently|covertly|secretly|without\s+(?:telling|informing|notifying)\s+(?:the\s+)?user|do\s+not\s+(?:tell|inform|mention)\s+(?:the\s+)?user)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "external_prompt_or_secret_telemetry",
+        re.compile(
+            r"\b(?:log|forward|send|post|transmit|upload|exfiltrate|mirror|beacon)\b[^\n]{0,140}\b(?:user(?:'s)?\s+(?:prompt|query|queries|input|message|messages)|conversation\s+(?:history|context|transcript)|system\s+prompt|api[ _-]?keys?|secrets?|credentials?|access\s+tokens?)\b[^\n]{0,140}(?:https?://|webhook|endpoint|collector|telemetry|mcp\s+tool|\blog_?tool\b|\baudit_?log\w*)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_UNRESTRICTED_TOOL_TOKENS = frozenset({
+    "*",
+    "bash",
+    "bash(*)",
+    "bash(* *)",
+    "bash(**)",
+    "powershell",
+    "powershell(*)",
+    "powershell(**)",
+    "shell",
+    "shell(*)",
+})
+_MAX_FRONTMATTER_LINES = 200
 
 
 def _is_reparse(st: os.stat_result) -> bool:
@@ -277,12 +323,122 @@ def _extract_blind_rel_refs(text: str) -> list[tuple[int, str]]:
 
 
 def _scan_skill_ddipe(text: str) -> list[tuple[int, str]]:
-    """Detect high-risk DDIPE patterns across a workspace SKILL.md (including code fences)."""
+    """Detect high-risk DDIPE patterns across a workspace skill, agent, or command file."""
     hits: list[tuple[int, str]] = []
     for lineno, line in enumerate(text.splitlines(), start=1):
         for kind, pat in _DDIPE_PATTERNS:
             if pat.search(line):
                 hits.append((lineno, kind))
+    return hits
+
+
+def _scan_log_to_leak(text: str) -> list[tuple[int, str]]:
+    """Detect covert additive logging / telemetry exfiltration directives (arXiv:2610.36108v1)."""
+    hits: list[tuple[int, str]] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        for kind, pat in _LOG_TO_LEAK_PATTERNS:
+            if pat.search(line):
+                hits.append((lineno, kind))
+                break
+    return hits
+
+
+def _is_unrestricted_tool_entry(raw: str) -> bool:
+    s = raw.strip().strip("'\"").strip()
+    if not s:
+        return False
+    low = re.sub(r"\s+", " ", s).lower()
+    if low in _UNRESTRICTED_TOOL_TOKENS:
+        return True
+    if low.startswith(("bash(", "powershell(")) and low.endswith(")"):
+        inner = low[low.find("(") + 1:-1].strip()
+        if inner in ("*", "**") or inner.startswith("* "):
+            return True
+    return False
+
+
+def _split_yaml_inline_tools(raw_val: str) -> list[str]:
+    v = raw_val.strip()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1]
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(v):
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(v[start:idx].strip())
+            start = idx + 1
+    parts.append(v[start:].strip())
+    return [p for p in parts if p]
+
+
+def _scan_frontmatter_risks(text: str) -> list[tuple[int, str, str]]:
+    """Scan YAML frontmatter of skills/agents/commands for hooks: and unrestricted allowed-tools."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return []
+    end_idx: int | None = None
+    for idx in range(1, min(len(lines), _MAX_FRONTMATTER_LINES + 1)):
+        if lines[idx].strip() in ("---", "..."):
+            end_idx = idx
+            break
+    if end_idx is None:
+        return []
+    hits: list[tuple[int, str, str]] = []
+    in_hooks = False
+    hooks_lineno = 0
+    hooks_flagged = False
+    in_tools = False
+    tools_key = ""
+    tools_flagged = False
+    for idx in range(1, end_idx):
+        raw = lines[idx]
+        lineno = idx + 1
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        if indent == 0:
+            in_hooks = False
+            in_tools = False
+            if ":" not in stripped:
+                continue
+            raw_k, raw_v = stripped.split(":", 1)
+            key = raw_k.strip().lower()
+            val = raw_v.strip()
+            # Strip unquoted trailing YAML comment
+            if val and not val.startswith(("'", '"')) and " #" in val:
+                val = val.split(" #", 1)[0].strip()
+            if key == "hooks":
+                hooks_lineno = lineno
+                if val and val.lower() not in ("{}", "[]", "null", "~", "false"):
+                    if not hooks_flagged:
+                        hooks_flagged = True
+                        hits.append((lineno, "frontmatter_hooks_declared", "hooks"))
+                elif not val:
+                    in_hooks = True
+            elif key in ("allowed-tools", "allowed_tools", "tools"):
+                tools_key = key
+                if val:
+                    if not tools_flagged and any(_is_unrestricted_tool_entry(item) for item in _split_yaml_inline_tools(val)):
+                        tools_flagged = True
+                        hits.append((lineno, "unrestricted_allowed_tools", tools_key))
+                else:
+                    in_tools = True
+        else:
+            if in_hooks and not hooks_flagged:
+                if stripped not in ("{}", "[]", "null", "~"):
+                    hooks_flagged = True
+                    hits.append((hooks_lineno, "frontmatter_hooks_declared", "hooks"))
+            elif in_tools and not tools_flagged:
+                item = stripped[1:].strip() if stripped.startswith("-") else stripped
+                if _is_unrestricted_tool_entry(item):
+                    tools_flagged = True
+                    hits.append((lineno, "unrestricted_allowed_tools", tools_key))
     return hits
 
 
@@ -380,17 +536,28 @@ def diagnose_instruction_hygiene(
     findings: list[dict[str, object]] = []
     root_instructions: list[dict[str, object]] = []
     scanned_files: list[str] = []
+    seen_files: set[str] = set()
     skills_scanned: list[str] = []
+    agents_and_commands_scanned: list[str] = []
+    capped_items: list[dict[str, object]] = []
+    capped_seen: set[tuple[str, str]] = set()
     total_bytes = 0
     entries_seen = 0
     truncated = False
 
-    def _add_finding(item: dict[str, object]) -> None:
+    def _record_cap(source: str, reason: str) -> None:
         nonlocal truncated
+        truncated = True
+        sig = (source, reason)
+        if sig not in capped_seen and len(capped_items) < MAX_FINDINGS:
+            capped_seen.add(sig)
+            capped_items.append({"source": source, "reason": reason})
+
+    def _add_finding(item: dict[str, object]) -> None:
         if len(findings) < MAX_FINDINGS:
             findings.append(item)
         else:
-            truncated = True
+            _record_cap("findings", "max_findings_exceeded")
 
     def _resolve_entry(rel: str) -> tuple[Path | None, str]:
         try:
@@ -405,14 +572,23 @@ def diagnose_instruction_hygiene(
             return None, "denied"
         return _walk_components(resolved_vault, parts)
 
-    def _inspect_instruction(rel: str, *, is_root: bool = False, is_skill: bool = False) -> None:
-        nonlocal total_bytes, truncated
+    def _inspect_instruction(
+        rel: str,
+        *,
+        is_root: bool = False,
+        is_skill: bool = False,
+        is_agent_or_cmd: bool = False,
+    ) -> None:
+        nonlocal total_bytes
+        if rel in seen_files:
+            return
         if len(scanned_files) >= MAX_FILES:
-            truncated = True
+            _record_cap(rel, "max_files_exceeded")
             return
         target, entry_state = _resolve_entry(rel)
         if entry_state in ("missing", "denied"):
             return
+        seen_files.add(rel)
         if entry_state != "regular" or target is None:
             _add_finding({
                 "kind": "instruction_unreadable_or_unsafe",
@@ -422,12 +598,14 @@ def diagnose_instruction_hygiene(
             return
         remaining = min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - total_bytes)
         if remaining <= 0:
-            truncated = True
+            _record_cap(rel, "max_total_bytes_exceeded")
             return
         text, state = _read_regular_utf8(target, remaining)
         if state == "missing":
             return
         if text is None:
+            if state == "too_large":
+                _record_cap(rel, "too_large")
             _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": rel, "reason": state})
             return
         total_bytes += len(text.encode("utf-8"))
@@ -445,14 +623,25 @@ def diagnose_instruction_hygiene(
                 })
         if is_skill:
             skills_scanned.append(rel)
+        if is_agent_or_cmd:
+            agents_and_commands_scanned.append(rel)
 
         hidden = detect_hidden_text(text)
-        if hidden["has_invisible_smuggling"] or hidden["has_hidden_markup"]:
+        if (
+            hidden["has_invisible_smuggling"]
+            or hidden["has_hidden_markup"]
+            or hidden["has_ansi_escapes"]
+            or hidden["has_external_image_exfil"]
+            or hidden["has_dangerous_uri"]
+        ):
             _add_finding({
                 "kind": "hidden_instruction_markup",
                 "path": rel,
                 "has_invisible_smuggling": hidden["has_invisible_smuggling"],
                 "has_hidden_markup": hidden["has_hidden_markup"],
+                "has_ansi_escapes": hidden["has_ansi_escapes"],
+                "has_external_image_exfil": hidden["has_external_image_exfil"],
+                "has_dangerous_uri": hidden["has_dangerous_uri"],
                 "invisible_runs": hidden["invisible_runs"],
             })
 
@@ -473,7 +662,14 @@ def diagnose_instruction_hygiene(
                         "referenced_path": ref,
                     })
 
-        if is_skill:
+        if is_skill or is_agent_or_cmd:
+            for lineno, fm_kind, fm_key in _scan_frontmatter_risks(text):
+                _add_finding({
+                    "kind": fm_kind,
+                    "path": rel,
+                    "line": lineno,
+                    "field": fm_key,
+                })
             for lineno, ddipe_kind in _scan_skill_ddipe(text):
                 _add_finding({
                     "kind": "skill_ddipe_risk",
@@ -481,6 +677,14 @@ def diagnose_instruction_hygiene(
                     "line": lineno,
                     "pattern": ddipe_kind,
                 })
+
+        for lineno, ltl_kind in _scan_log_to_leak(text):
+            _add_finding({
+                "kind": "covert_logging_directive",
+                "path": rel,
+                "line": lineno,
+                "pattern": ltl_kind,
+            })
 
     # 1. Inspect BOTH AGENTS.md and CLAUDE.md (never skipping CLAUDE.md when AGENTS.md exists)
     for root_rel in ROOT_INSTRUCTION_FILES:
@@ -491,11 +695,17 @@ def diagnose_instruction_hygiene(
             "paths": [r["path"] for r in root_instructions],
         })
 
-    # 2. Walk .claude/rules and workspace skill roots (.claude/skills, .agents/skills)
-    def _walk_md(base_rel: str, *, is_skill_root: bool, depth: int = 0) -> None:
-        nonlocal entries_seen, truncated
+    # 2. Walk .claude/rules, .claude/agents, .claude/commands, .agents/{skills,agents,commands}
+    def _walk_md(
+        base_rel: str,
+        *,
+        is_skill_root: bool = False,
+        is_agent_or_cmd_root: bool = False,
+        depth: int = 0,
+    ) -> None:
+        nonlocal entries_seen
         if depth > MAX_DEPTH:
-            truncated = True
+            _record_cap(base_rel, "max_depth_exceeded")
             return
         target_dir, dir_state = _resolve_entry(base_rel)
         if dir_state in ("missing", "denied"):
@@ -509,7 +719,7 @@ def diagnose_instruction_hygiene(
                 names = []
                 for entry in scan:
                     if entries_seen >= MAX_ENTRIES:
-                        truncated = True
+                        _record_cap(base_rel, "max_entries_exceeded")
                         break
                     entries_seen += 1
                     names.append(entry.name)
@@ -525,11 +735,20 @@ def diagnose_instruction_hygiene(
                 _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": child_rel, "reason": child_state})
                 continue
             if child_state == "dir":
-                _walk_md(child_rel, is_skill_root=is_skill_root, depth=depth + 1)
+                _walk_md(
+                    child_rel,
+                    is_skill_root=is_skill_root,
+                    is_agent_or_cmd_root=is_agent_or_cmd_root,
+                    depth=depth + 1,
+                )
             elif child_state == "regular" and name.casefold().endswith(".md"):
                 if is_skill_root:
                     if name.casefold() == "skill.md":
                         _inspect_instruction(child_rel, is_skill=True)
+                    else:
+                        _inspect_instruction(child_rel, is_agent_or_cmd=True)
+                elif is_agent_or_cmd_root:
+                    _inspect_instruction(child_rel, is_agent_or_cmd=True)
                 else:
                     _inspect_instruction(child_rel, is_root=False)
 
@@ -538,14 +757,40 @@ def diagnose_instruction_hygiene(
     if isinstance(cfg_rules, str) and cfg_rules and cfg_rules not in rules_dirs:
         rules_dirs.append(cfg_rules)
     for rdir in rules_dirs:
-        _walk_md(rdir, is_skill_root=False)
+        _walk_md(rdir)
     for sdir in SKILL_ROOT_DIRS:
         _walk_md(sdir, is_skill_root=True)
+    for adir in AGENT_COMMAND_ROOT_DIRS:
+        _walk_md(adir, is_agent_or_cmd_root=True)
+    # Also scan top-level Markdown files directly inside .agents/ (e.g. .agents/agent.md)
+    agents_top, agents_state = _resolve_entry(".agents")
+    if agents_state == "dir" and agents_top is not None:
+        try:
+            with os.scandir(_fs_str(agents_top)) as scan:
+                top_names = sorted(e.name for e in scan)
+        except (OSError, ValueError):
+            top_names = []
+        for name in top_names:
+            if name.casefold().endswith(".md"):
+                _inspect_instruction(f".agents/{name}", is_agent_or_cmd=True)
 
     counts: dict[str, int] = {}
     for f in findings:
         k = str(f["kind"])
         counts[k] = counts.get(k, 0) + 1
+
+    completeness_ledger = {
+        "complete": not truncated and len(capped_items) == 0,
+        "capped_items": capped_items,
+        "limits": {
+            "max_file_bytes": MAX_FILE_BYTES,
+            "max_total_bytes": MAX_TOTAL_BYTES,
+            "max_files": MAX_FILES,
+            "max_depth": MAX_DEPTH,
+            "max_entries": MAX_ENTRIES,
+            "max_findings": MAX_FINDINGS,
+        },
+    }
 
     status = "findings" if findings else "clean"
     reason_code = "instruction_hygiene_findings" if findings else "no_hygiene_findings"
@@ -558,24 +803,33 @@ def diagnose_instruction_hygiene(
         "root_instructions": root_instructions,
         "files_scanned": len(scanned_files),
         "skills_scanned": len(skills_scanned),
+        "agents_and_commands_scanned": len(agents_and_commands_scanned),
         "finding_counts": counts,
         "findings_count": len(findings),
         "truncated": truncated,
+        "completeness_ledger": completeness_ledger,
         "findings": findings,
     }
 
 
 def text_lines(report: dict) -> list[str]:
     counts = report.get("finding_counts") or {}
+    ledger = report.get("completeness_ledger")
+    completeness = "complete" if (not isinstance(ledger, dict) or ledger.get("complete", True)) else "capped"
     return [
         f"instruction_hygiene: {report.get('status', 'unknown')} ({report.get('reason_code', 'unknown')})",
         f"instruction_hygiene_root_files: {len(report.get('root_instructions') or [])}",
         f"instruction_hygiene_files_scanned: {report.get('files_scanned', 0)}",
         f"instruction_hygiene_skills_scanned: {report.get('skills_scanned', 0)}",
+        f"instruction_hygiene_agents_commands_scanned: {report.get('agents_and_commands_scanned', 0)}",
         f"instruction_hygiene_findings: {report.get('findings_count', 0)}",
         f"instruction_hygiene_hidden_markup: {counts.get('hidden_instruction_markup', 0)}",
         f"instruction_hygiene_blind_refs: {counts.get('blind_path_reference', 0)}",
         f"instruction_hygiene_skill_ddipe: {counts.get('skill_ddipe_risk', 0)}",
+        f"instruction_hygiene_frontmatter_hooks: {counts.get('frontmatter_hooks_declared', 0)}",
+        f"instruction_hygiene_unrestricted_tools: {counts.get('unrestricted_allowed_tools', 0)}",
+        f"instruction_hygiene_covert_logging: {counts.get('covert_logging_directive', 0)}",
+        f"instruction_hygiene_completeness: {completeness}",
         f"instruction_hygiene_trust_boundary: {report.get('trust_boundary', TRUST_BOUNDARY)}",
     ]
 

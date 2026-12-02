@@ -1,6 +1,6 @@
 # Instruction & workspace skill hygiene audit (`vault_instruction_hygiene.py`)
 
-`skills/agentic-vault/scripts/vault_instruction_hygiene.py` is an opt-in, offline, standard-library helper added in `v0.61.0` (grounded in [arXiv:2606.15828](https://arxiv.org/abs/2606.15828) on `AGENTS.md`/`CLAUDE.md` configuration smells, [arXiv:2604.03081](https://arxiv.org/abs/2604.03081) on Document-Driven Implicit Payload Execution [DDIPE] inside agent skills, and [cisco-ai-defense/skill-scanner](https://github.com/cisco-ai-defense/skill-scanner), Apache-2.0).
+`skills/agentic-vault/scripts/vault_instruction_hygiene.py` is an opt-in, offline, standard-library helper added in `v0.61.0` (grounded in [arXiv:2606.15828](https://arxiv.org/abs/2606.15828) on `AGENTS.md`/`CLAUDE.md` configuration smells, [arXiv:2604.03081](https://arxiv.org/abs/2604.03081) on Document-Driven Implicit Payload Execution [DDIPE] inside agent skills, and [cisco-ai-defense/skill-scanner](https://github.com/cisco-ai-defense/skill-scanner), Apache-2.0), and extended in `v0.64.0` for `.claude/agents/*.md`, `.claude/commands/*.md`, `.agents/` Markdown files, YAML frontmatter `hooks:`/`allowed-tools`, ANSI/EchoLeak/URI parity, `Log-To-Leak` covert logging directives ([arXiv:2610.36108](https://arxiv.org/abs/2610.36108)), and deterministic resource-bound completeness ledgers ([NVIDIA/SkillSpector](https://github.com/NVIDIA/SkillSpector), Apache-2.0).
 
 ```sh
 # 1. Standalone read-only audit (never modifies instruction or skill files)
@@ -18,10 +18,12 @@ python skills/agentic-vault/scripts/vault_doctor.py --vault <vault> --instructio
 2. **Context bloat & broken blind file references (`arXiv:2606.15828`)**:
    - Flags `context_bloat` when a root instruction file exceeds `--bloat-lines` (default `200`).
    - Flags `blind_path_reference` for explicit vault-relative file paths referenced in backticks or Markdown links outside code fences that do not exist on disk (skipping URLs, templates, deny zones, and secret paths).
-3. **Hidden instruction markup & invisible Unicode (`vault_hidden_text.py`)**:
-   - Flags `hidden_instruction_markup` in `AGENTS.md`, `CLAUDE.md`, `.claude/rules/**/*.md`, and workspace `SKILL.md` files using the same linear-time sanitizer shared with `hooks/session_start.py` and `vault_recall.py`.
-4. **Workspace `SKILL.md` DDIPE static risk patterns (`arXiv:2604.03081`)**:
-   - Scans `.claude/skills/**/SKILL.md` and `.agents/skills/**/SKILL.md` for high-precision implicit payload patterns (`remote_script_pipe_to_shell`, `powershell_download_exec`, `secret_file_network_exfil`, `obfuscated_shell_exec`), calibrated for zero false positives on `agentic-vault`'s bundled skills.
+3. **Hidden instruction markup, ANSI escapes, EchoLeak external images & dangerous URIs (`vault_hidden_text.py`)**:
+   - Flags `hidden_instruction_markup` (with additive `has_ansi_escapes`, `has_external_image_exfil`, `has_dangerous_uri` flags since `v0.64.0`) across `AGENTS.md`, `CLAUDE.md`, `.claude/rules/**/*.md`, workspace skills, `.claude/agents/*.md`, `.claude/commands/*.md`, and `.agents/` Markdown files using the same linear-time sanitizer shared with `hooks/session_start.py` and `vault_recall.py`.
+4. **Workspace skills, subagents & commands static risk patterns (`arXiv:2604.03081`, `arXiv:2610.36108`, `v0.64.0`)**:
+   - Scans `.claude/skills/`, `.agents/skills/`, `.claude/agents/`, `.claude/commands/`, `.agents/agents/`, `.agents/commands/`, and top-level `.agents/*.md` files for DDIPE shell patterns (`skill_ddipe_risk`), YAML frontmatter `hooks:` declarations (`frontmatter_hooks_declared`), unrestricted `allowed-tools` / `tools` entries (`unrestricted_allowed_tools`, e.g. `Bash`, `Bash(*)`, `*`), and `Log-To-Leak` covert additive logging directives (`covert_logging_directive`), calibrated for zero false positives on `agentic-vault`'s bundled skills and legitimate vault logging (`00-meta/log.md`).
+5. **Deterministic resource-bound completeness ledger (`v0.64.0`, `NVIDIA/SkillSpector`)**:
+   - Reports content-free `completeness_ledger` (`complete`, `capped_items`, and `limits` covering `max_file_bytes`, `max_total_bytes`, `max_files`, `max_depth`, `max_entries`, `max_findings`) so truncated scans are explicitly disclosed.
 
 ## Schema, exit codes & boundaries
 

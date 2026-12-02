@@ -109,7 +109,7 @@
 - 결정이 없으면 아무것도 출력하지 않고 종료 코드 0으로 끝난다. Claude Code의 일반 권한 흐름(Read deny 규칙·승인 창)이 그대로 진행된다.
 - 결정이 있으면 JSON 한 줄을 출력하고 0으로 끝난다:
   `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "deny-guard: ..."}}`
-  (`permissionDecision`은 `deny` 또는 `ask`). 이유는 고정 문구에 구역 이름과 순수 ASCII `Next legal steps: ...` 복구 안내를 붙인다(v0.58.0부터). v0.63.0부터는 `ParseGap`(`arXiv:2611.29546`) 우회인 Bash ANSI-C 따옴표(`$'...'`), POSIX 역슬래시-개행 연속(`\\\n`), 표적 난독화 와일드카드·중괄호 글롭(`?processed`, `[_]processed`, `_proc*sed`, `90-as{s,x}ets`)도 판정 전 정규화·검사하며 범용 글롭(`*`, `**`, `*.md`)은 오탐하지 않는다. `deny` 이유는 Claude에게, `ask` 이유는 승인 창에서
+  (`permissionDecision`은 `deny` 또는 `ask`). 이유는 고정 문구에 구역 이름과 순수 ASCII `Next legal steps: ...` 복구 안내를 붙인다(v0.58.0부터). v0.63.0부터는 `ParseGap`(`arXiv:2611.29546`) 우회인 Bash ANSI-C 따옴표(`$'...'`), POSIX 역슬래시-개행 연속(`\\\n`), 표적 난독화 와일드카드·중괄호 글롭(`?processed`, `[_]processed`, `_proc*sed`, `90-as{s,x}ets`)도 판정 전 정규화·검사하며 범용 글롭(`*`, `**`, `*.md`)은 오탐하지 않는다. v0.64.0(`CVE-2025-64755`, `CVE-2026-26268`, `CARE arXiv:2607.21642`)부터는 `sed` `r/R/w/W`·`s///w` 파일 스크립트, Windows `cmd /c` 캐럿(`^`) 이스케이프, PowerShell `-EncodedCommand`/`-enc`/`-ec`, 인접 리터럴 문자열 결합(`'a' + 'b'`, `-join`), `base64 -d | sh` 디코드 파이프, `git config`/`git -c` 실행 훅 변조(`core.fsmonitor`·`core.hooksPath` 등)도 fail-closed `deny`/`ask`로 차단한다. `deny` 이유는 Claude에게, `ask` 이유는 승인 창에서
   사용자에게 보인다.
 - `allow`는 내지 않는다. 그래서 이 가드는 권한을 넓히지 못하고 좁히기만 한다. 여러 훅의 결정은 deny > defer > ask > allow 순서로
   합쳐지고, 설정 파일의 deny·ask 규칙은 훅 결과와 상관없이 평가된다.
