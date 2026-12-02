@@ -1036,12 +1036,16 @@ def diagnose_instruction_hygiene(
             for c in capped_items
             if str(c["reason"]) in _INCOMPLETE_CAP_REASONS
         })
-        if cap_reasons and len(findings) < MAX_FINDINGS:
-            findings.append({
+        if cap_reasons:
+            incomplete_finding = {
                 "kind": "instruction_scan_incomplete",
                 "capped_count": len(capped_items),
                 "reasons": cap_reasons,
-            })
+            }
+            if len(findings) < MAX_FINDINGS:
+                findings.append(incomplete_finding)
+            else:
+                findings[-1] = incomplete_finding
 
     counts: dict[str, int] = {}
     for f in findings:

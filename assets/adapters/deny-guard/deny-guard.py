@@ -1022,6 +1022,8 @@ _WRAPPER_COMMANDS = frozenset({
 _ENV_MAX_SPLIT_LEN = 8192
 _ENV_MAX_SPLIT_TOKENS = 256
 _ENV_OPT_WITH_ARG = frozenset({"-a", "--argv0", "-u", "--unset", "-C", "--chdir", "-P"})
+_ENV_LONG_ARG_OPTS = ("argv0", "chdir", "unset")
+_ENV_VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ENV_SHORT_ARG_RE = re.compile(r"^-[0iv]*[auCP](.*)$", re.DOTALL)
 _ENV_SHORT_SPLIT_RE = re.compile(r"^-[0iv]*S(.*)$", re.DOTALL)
 _ENV_SPLIT_ESCAPES = {
@@ -1145,6 +1147,9 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
         field, expands = queue.pop(0)
         if not options:
             if "=" in field and not field.startswith("="):
+                lhs = field.split("=", 1)[0]
+                if expands and not _ENV_VALID_IDENT_RE.match(lhs):
+                    dynamic_exp = True
                 continue
             rem = [field] + [w for w, _ in queue]
             if expands or any(e for _, e in queue):
@@ -1153,27 +1158,49 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
         if field == "--":
             options = False
             continue
-        short_arg = _ENV_SHORT_ARG_RE.match(field)
-        if field in _ENV_OPT_WITH_ARG or short_arg is not None:
-            if short_arg is None or short_arg.group(1) == "":
-                if not queue:
-                    return [], used_split, dynamic_exp, True
-                queue.pop(0)
-            continue
-        short_split = _ENV_SHORT_SPLIT_RE.match(field)
+        if expands and field.startswith("-"):
+            dynamic_exp = True
         attached: str | None = None
-        if short_split is not None:
-            attached = short_split.group(1)
-            if attached == "":
-                if not queue:
-                    return [], True, dynamic_exp, True
-                attached, _ = queue.pop(0)
-        elif field == "--split-string":
-            if not queue:
-                return [], True, dynamic_exp, True
-            attached, _ = queue.pop(0)
-        elif field.startswith("--split-string="):
-            attached = field[len("--split-string="):]
+        if field.startswith("--") and len(field) > 2:
+            opt_name, sep, opt_val = field[2:].partition("=")
+            if opt_name and "split-string".startswith(opt_name):
+                if sep == "=":
+                    attached = opt_val
+                else:
+                    if not queue:
+                        return [], True, dynamic_exp, True
+                    attached, att_exp = queue.pop(0)
+                    if att_exp:
+                        dynamic_exp = True
+            elif opt_name and any(long_opt.startswith(opt_name) for long_opt in _ENV_LONG_ARG_OPTS):
+                if sep == "":
+                    if not queue:
+                        return [], used_split, dynamic_exp, True
+                    _, arg_exp = queue.pop(0)
+                    if arg_exp and "chdir".startswith(opt_name):
+                        dynamic_exp = True
+                continue
+            else:
+                continue
+        else:
+            short_arg = _ENV_SHORT_ARG_RE.match(field)
+            if field in _ENV_OPT_WITH_ARG or short_arg is not None:
+                if short_arg is None or short_arg.group(1) == "":
+                    if not queue:
+                        return [], used_split, dynamic_exp, True
+                    _, arg_exp = queue.pop(0)
+                    if arg_exp and "C" in field:
+                        dynamic_exp = True
+                continue
+            short_split = _ENV_SHORT_SPLIT_RE.match(field)
+            if short_split is not None:
+                attached = short_split.group(1)
+                if attached == "":
+                    if not queue:
+                        return [], True, dynamic_exp, True
+                    attached, att_exp = queue.pop(0)
+                    if att_exp:
+                        dynamic_exp = True
         if attached is not None:
             used_split = True
             split_depth += 1
@@ -1189,6 +1216,9 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
         if field.startswith("-"):
             continue
         if "=" in field and not field.startswith("="):
+            lhs = field.split("=", 1)[0]
+            if expands and not _ENV_VALID_IDENT_RE.match(lhs):
+                dynamic_exp = True
             options = False
             continue
         rem = [field] + [w for w, _ in queue]
@@ -1302,6 +1332,10 @@ def _unwrap_command_with_env_split(
         if nxt == idx:
             break
         idx = nxt
+    while idx < len(cur_plain) and (_ASSIGNMENT_RE.match(cur_plain[idx]) or cur_plain[idx] in _KEYWORDS):
+        idx += 1
+    if idx < len(cur_plain) and _command_name(cur_plain[idx]) in _WRAPPER_COMMANDS:
+        return [], 0, used_split, env_dynamic, True
     return cur_plain, idx, used_split, env_dynamic, env_malformed
 
 
@@ -4990,7 +5024,7 @@ class Guard:
                     "executed command from the deny-zone guard.",
                 ))
         # 2. Decode-inside-substitution fed to shell/eval/sed -f (e.g. eval "$(echo ... | base64 -d)", sed -f <(... | base64 -d))
-        if _depth == 0 and any(k in unquoted_low for k in ("base64", "openssl", "xxd")):
+        if any(k in unquoted_low for k in ("base64", "openssl", "xxd")):
             if "$(" in stripped or "`" in stripped or "<(" in stripped:
                 raw_sub_toks = [t for t in re.split(r"[\s'\"()$|<>;`&]+", stripped) if t]
                 stripped_deq = re.sub(r"[\"'\\]", "", stripped)
@@ -5041,13 +5075,13 @@ class Guard:
                 plain, head_index,
             )
             eff_cmd = _command_name(eff_plain[eff]) if eff < len(eff_plain) else ""
+            if env_malformed or env_dynamic:
+                verdicts.append((
+                    ASK,
+                    "this command uses env / wrapper options with dynamic variable expansion, excessive nesting, "
+                    "or malformed syntax that hides the executed command from the deny-zone guard.",
+                ))
             if used_env_split:
-                if env_malformed or env_dynamic:
-                    verdicts.append((
-                        ASK,
-                        "this command uses env -S / --split-string with dynamic variable expansion or "
-                        "malformed syntax that hides the executed command from the deny-zone guard.",
-                    ))
                 if _depth < 3 and eff < len(eff_plain):
                     inner_tokens = eff_plain[eff:]
                     expanded_cmd = " ".join(shlex.quote(t) for t in inner_tokens)
@@ -5059,6 +5093,12 @@ class Guard:
                             ez, ec = self.mentions(_strip_cmd_carets(expanded_cmd))
                         if ez or ec:
                             verdicts.extend(self.bash(expanded_cmd, _depth=_depth + 1))
+                elif eff < len(eff_plain):
+                    verdicts.append((
+                        ASK,
+                        "this command nests env -S / --split-string deeper than the static inspection limit, "
+                        "hiding the executed command from the deny-zone guard.",
+                    ))
                 continue
             git_key = _git_exec_config_mutation(plain, head_index)
             if git_key is not None:

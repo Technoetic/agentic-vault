@@ -1851,6 +1851,8 @@ def _is_mcp_remote_token(tok: str) -> bool:
 _ENV_MAX_SPLIT_LEN = 8192
 _ENV_MAX_SPLIT_TOKENS = 256
 _ENV_OPT_WITH_ARG = frozenset({"-a", "--argv0", "-u", "--unset", "-C", "--chdir", "-P"})
+_ENV_LONG_ARG_OPTS = ("argv0", "chdir", "unset")
+_ENV_VALID_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ENV_SHORT_ARG_RE = re.compile(r"^-[0iv]*[auCP](.*)$", re.DOTALL)
 _ENV_SHORT_SPLIT_RE = re.compile(r"^-[0iv]*S(.*)$", re.DOTALL)
 _ENV_SPLIT_ESCAPES = {
@@ -2011,6 +2013,9 @@ def _unwrap_env_command(cmd: str, args: list[str]) -> tuple[str, list[str], bool
             field = raw_field.strip() if not expands else raw_field
             if not options:
                 if "=" in field and not field.startswith("="):
+                    lhs = field.split("=", 1)[0]
+                    if expands and not _ENV_VALID_IDENT_RE.match(lhs):
+                        dynamic_exp = True
                     continue
                 eff_cmd = raw_field
                 eff_args = [w for w, _ in queue]
@@ -2021,27 +2026,49 @@ def _unwrap_env_command(cmd: str, args: list[str]) -> tuple[str, list[str], bool
             if field == "--":
                 options = False
                 continue
-            short_arg = _ENV_SHORT_ARG_RE.match(field)
-            if field in _ENV_OPT_WITH_ARG or short_arg is not None:
-                if short_arg is None or short_arg.group(1) == "":
-                    if not queue:
-                        return eff_cmd, [], dynamic_exp, True
-                    queue.pop(0)
-                continue
-            short_split = _ENV_SHORT_SPLIT_RE.match(field)
+            if expands and field.startswith("-"):
+                dynamic_exp = True
             attached: str | None = None
-            if short_split is not None:
-                attached = short_split.group(1)
-                if attached == "":
-                    if not queue:
-                        return eff_cmd, [], dynamic_exp, True
-                    attached, _ = queue.pop(0)
-            elif field == "--split-string":
-                if not queue:
-                    return eff_cmd, [], dynamic_exp, True
-                attached, _ = queue.pop(0)
-            elif field.startswith("--split-string="):
-                attached = field[len("--split-string="):]
+            if field.startswith("--") and len(field) > 2:
+                opt_name, sep, opt_val = field[2:].partition("=")
+                if opt_name and "split-string".startswith(opt_name):
+                    if sep == "=":
+                        attached = opt_val
+                    else:
+                        if not queue:
+                            return eff_cmd, [], dynamic_exp, True
+                        attached, att_exp = queue.pop(0)
+                        if att_exp:
+                            dynamic_exp = True
+                elif opt_name and any(long_opt.startswith(opt_name) for long_opt in _ENV_LONG_ARG_OPTS):
+                    if sep == "":
+                        if not queue:
+                            return eff_cmd, [], dynamic_exp, True
+                        _, arg_exp = queue.pop(0)
+                        if arg_exp and "chdir".startswith(opt_name):
+                            dynamic_exp = True
+                    continue
+                else:
+                    continue
+            else:
+                short_arg = _ENV_SHORT_ARG_RE.match(field)
+                if field in _ENV_OPT_WITH_ARG or short_arg is not None:
+                    if short_arg is None or short_arg.group(1) == "":
+                        if not queue:
+                            return eff_cmd, [], dynamic_exp, True
+                        _, arg_exp = queue.pop(0)
+                        if arg_exp and "C" in field:
+                            dynamic_exp = True
+                    continue
+                short_split = _ENV_SHORT_SPLIT_RE.match(field)
+                if short_split is not None:
+                    attached = short_split.group(1)
+                    if attached == "":
+                        if not queue:
+                            return eff_cmd, [], dynamic_exp, True
+                        attached, att_exp = queue.pop(0)
+                        if att_exp:
+                            dynamic_exp = True
             if attached is not None:
                 split_depth += 1
                 if split_depth > 8:
@@ -2056,6 +2083,9 @@ def _unwrap_env_command(cmd: str, args: list[str]) -> tuple[str, list[str], bool
             if field.startswith("-"):
                 continue
             if "=" in field and not field.startswith("="):
+                lhs = field.split("=", 1)[0]
+                if expands and not _ENV_VALID_IDENT_RE.match(lhs):
+                    dynamic_exp = True
                 options = False
                 continue
             eff_cmd = raw_field

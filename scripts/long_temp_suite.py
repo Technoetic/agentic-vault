@@ -19,7 +19,8 @@ The exit code is that of the suite; 2 is a usage error (the summary is not
 printed then, since no folder was made) or a ``--summary`` file that cannot be
 written after a passing suite (after a failing suite the suite's code stays),
 and 3 means that the folder is not the one ``tempfile`` uses (nothing was
-run). A Windows status code of 2**31 or more (for example 0xC000013A after
+run); with ``--fail-on-residue``, exit code 4 means a passing suite left
+temporary entries behind inside the isolated folder. A Windows status code of 2**31 or more (for example 0xC000013A after
 Ctrl+C) is passed on unchanged as the process status; the summary records it as
 the unsigned number the suite process returned. When the suite has not ended
 30 seconds after Ctrl+C, or at a second Ctrl+C, the tool kills it and uses the
@@ -27,7 +28,7 @@ status of an interrupted console program instead (0xC000013A on Windows, 130
 elsewhere).
 
 Usage:
-    python -B scripts/long_temp_suite.py [--length N] [--parent DIR] [--keep] [--summary OUT] [-- ARG ...]
+    python -B scripts/long_temp_suite.py [--length N] [--parent DIR] [--keep] [--summary OUT] [--check-residue] [--fail-on-residue] [-- ARG ...]
 
 ``ARG ...`` are the arguments for ``python -m unittest`` (default ``discover -s tests``).
 Python 3.10+ standard library only.
@@ -134,7 +135,7 @@ def list_residue(folder: Path, *, limit: int = MAX_LEAKED_PATHS) -> tuple[int, l
                 suffix = "/" if entry.is_dir(follow_symlinks=False) else ""
                 names.append(entry.name + suffix)
     except OSError:
-        return 0, []
+        return 1, ["<unreadable>"]
     names.sort()
     return len(names), names[:limit]
 
