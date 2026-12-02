@@ -1177,7 +1177,7 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
                     if not queue:
                         return [], used_split, dynamic_exp, True
                     _, arg_exp = queue.pop(0)
-                    if arg_exp and "chdir".startswith(opt_name):
+                    if arg_exp:
                         dynamic_exp = True
                 continue
             else:
@@ -1189,7 +1189,7 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
                     if not queue:
                         return [], used_split, dynamic_exp, True
                     _, arg_exp = queue.pop(0)
-                    if arg_exp and "C" in field:
+                    if arg_exp:
                         dynamic_exp = True
                 continue
             short_split = _ENV_SHORT_SPLIT_RE.match(field)
@@ -1226,6 +1226,44 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
             dynamic_exp = True
         return rem, used_split, dynamic_exp, False
     return [], used_split, dynamic_exp, False
+
+
+_TIMEOUT_LONG_ARG_OPTS = ("kill-after", "signal")
+_TIMEOUT_LONG_NOARG_OPTS = ("foreground", "preserve-status", "verbose", "help", "version")
+_TIMEOUT_SHORT_ARG_RE = re.compile(r"^-[v]*[ks]$")
+_NICE_LONG_ARG_OPTS = ("adjustment",)
+_NICE_LONG_NOARG_OPTS = ("help", "version")
+_STDBUF_LONG_ARG_OPTS = ("input", "output", "error")
+_STDBUF_LONG_NOARG_OPTS = ("help", "version")
+_SUDO_LONG_ARG_OPTS = (
+    "user", "group", "close-from", "prompt", "host", "role", "type",
+    "command-timeout", "chdir", "chroot", "other-user",
+)
+_SUDO_LONG_NOARG_OPTS = (
+    "askpass", "background", "bell", "edit", "help", "stdin",
+    "non-interactive", "preserve-env", "preserve-groups",
+    "reset-timestamp", "remove-timestamp", "shell", "set-home",
+    "login", "list", "validate", "version", "keep-timestamp",
+)
+_SUDO_SHORT_ARG_RE = re.compile(r"^-[AbBEHiKnPS]*[ugCphrtTDRU]$")
+
+
+def _matches_gnu_long_arg_opt(
+    word: str,
+    arg_opts: tuple[str, ...],
+    noarg_opts: tuple[str, ...] = (),
+) -> bool:
+    """Return True when word is an exact or unambiguous GNU getopt_long prefix taking a separate operand."""
+    if not word.startswith("--") or len(word) <= 2 or "=" in word:
+        return False
+    name = word[2:]
+    if name in arg_opts:
+        return True
+    if name in noarg_opts:
+        return False
+    arg_hits = [o for o in arg_opts if o.startswith(name)]
+    noarg_hits = [o for o in noarg_opts if o.startswith(name)]
+    return len(arg_hits) == 1 and len(noarg_hits) == 0
 
 
 def _unwrap_command_with_env_split(
@@ -1271,7 +1309,11 @@ def _unwrap_command_with_env_split(
                 if w == "--":
                     nxt += 1
                     break
-                if w in ("-k", "--kill-after", "-s", "--signal"):
+                if (
+                    w in ("-k", "--kill-after", "-s", "--signal")
+                    or _TIMEOUT_SHORT_ARG_RE.match(w) is not None
+                    or _matches_gnu_long_arg_opt(w, _TIMEOUT_LONG_ARG_OPTS, _TIMEOUT_LONG_NOARG_OPTS)
+                ):
                     nxt += 2
                     continue
                 if w.startswith("-"):
@@ -1286,7 +1328,10 @@ def _unwrap_command_with_env_split(
                 if w == "--":
                     nxt += 1
                     break
-                if w in ("-n", "--adjustment"):
+                if (
+                    w in ("-n", "--adjustment")
+                    or _matches_gnu_long_arg_opt(w, _NICE_LONG_ARG_OPTS, _NICE_LONG_NOARG_OPTS)
+                ):
                     nxt += 2
                     continue
                 if w.startswith("-"):
@@ -1299,7 +1344,10 @@ def _unwrap_command_with_env_split(
                 if w == "--":
                     nxt += 1
                     break
-                if w in ("-i", "-o", "-e", "--input", "--output", "--error"):
+                if (
+                    w in ("-i", "-o", "-e", "--input", "--output", "--error")
+                    or _matches_gnu_long_arg_opt(w, _STDBUF_LONG_ARG_OPTS, _STDBUF_LONG_NOARG_OPTS)
+                ):
                     nxt += 2
                     continue
                 if w.startswith("-"):
@@ -1312,7 +1360,11 @@ def _unwrap_command_with_env_split(
                 if w == "--":
                     nxt += 1
                     break
-                if w in ("-u", "-g", "-C", "-p", "-h", "-r", "-t", "-T"):
+                if (
+                    w in ("-u", "-g", "-C", "-p", "-h", "-r", "-t", "-T", "-D", "-R", "-U")
+                    or _SUDO_SHORT_ARG_RE.match(w) is not None
+                    or _matches_gnu_long_arg_opt(w, _SUDO_LONG_ARG_OPTS, _SUDO_LONG_NOARG_OPTS)
+                ):
                     nxt += 2
                     continue
                 if w.startswith("-") or _ASSIGNMENT_RE.match(w):

@@ -2045,7 +2045,7 @@ def _unwrap_env_command(cmd: str, args: list[str]) -> tuple[str, list[str], bool
                         if not queue:
                             return eff_cmd, [], dynamic_exp, True
                         _, arg_exp = queue.pop(0)
-                        if arg_exp and "chdir".startswith(opt_name):
+                        if arg_exp:
                             dynamic_exp = True
                     continue
                 else:
@@ -2057,7 +2057,7 @@ def _unwrap_env_command(cmd: str, args: list[str]) -> tuple[str, list[str], bool
                         if not queue:
                             return eff_cmd, [], dynamic_exp, True
                         _, arg_exp = queue.pop(0)
-                        if arg_exp and "C" in field:
+                        if arg_exp:
                             dynamic_exp = True
                     continue
                 short_split = _ENV_SHORT_SPLIT_RE.match(field)
