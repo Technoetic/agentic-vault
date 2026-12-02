@@ -992,28 +992,126 @@ def _builds_at_run_time(plain: list[str], head_index: int) -> bool:
 # -- v0.64.0 shell/PowerShell obfuscation, sed, piped-decode & git-exec closures --
 
 _STR_CONCAT_RE = re.compile(r"""['"][ \t\r\n`]*\+[ \t\r\n`]*['"]""")
-_PS_JOIN_HINT_RE = re.compile(r"(?:-join\b|::concat\b)", re.IGNORECASE)
+_PAREN_SINGLE_LIT_RE = re.compile(r"""\(\s*(?:'([^'\r\n]*)'|"([^"\r\n]*)")\s*\)""")
+_PS_JOIN_HINT_RE = re.compile(r"(?:-join\b|::(?:concat|join)\b)", re.IGNORECASE)
 _PS_COMMA_JOIN_RE = re.compile(r"""['"][ \t\r\n`]*,[ \t\r\n`]*['"]""")
 _B64_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/_-]{8,65536}={0,2}$")
-_SED_RW_SEG_RE = re.compile(
-    r"^[ \t]*(?:(?:\d+|\$|/[^/\n]*/)(?:[ \t]*,[ \t]*(?:\d+|\$|/[^/\n]*/|\+\d+|~\d+))?[ \t]*!?[ \t]*)?([rRwW])[ \t]*([^\n#]+)$"
-)
 _GIT_EXEC_CONFIG_KEYS = frozenset({
     "core.fsmonitor", "core.hookspath", "core.sshcommand", "core.pager",
     "core.editor", "core.gitproxy", "core.askpass", "diff.external",
     "credential.helper", "sequence.editor", "gpg.program",
-    "uploadpack.packobjectshook",
+    "uploadpack.packobjectshook", "include.path",
 })
 _GIT_CONFIG_READONLY_FLAGS = frozenset({
     "--get", "--get-all", "--get-regexp", "--get-urlmatch",
     "--list", "-l", "--unset", "--unset-all", "--remove-section",
     "--rename-section", "--show-origin", "--show-scope", "--name-only",
 })
+_GIT_CONFIG_READONLY_SUBS = frozenset({"get", "list", "unset"})
 _GIT_CONFIG_VALUE_FLAGS = frozenset({
     "-f", "--file", "--blob", "--type", "--default", "-C", "--git-dir", "--work-tree",
 })
 _PS_BIN_NAMES = frozenset({"powershell", "pwsh"})
+_PS_FLAG_PREFIXES = ("-", "/", "\u2013", "\u2014", "\u2015")
 _PIPE_EXEC_HEADS = _SHELLS | _INTERPRETERS | _SOURCE_COMMANDS | frozenset({"xargs"})
+_WRAPPER_COMMANDS = frozenset({
+    "env", "command", "builtin", "exec", "nohup", "nice", "stdbuf", "timeout", "sudo", "doas", "time",
+})
+
+
+def _unwrap_command_head(plain: list[str], start: int) -> int:
+    """Advance past common POSIX/GNU wrapper commands (env, command, timeout, nice, nohup, sudo)."""
+    idx = start
+    for _ in range(8):
+        while idx < len(plain) and (_ASSIGNMENT_RE.match(plain[idx]) or plain[idx] in _KEYWORDS):
+            idx += 1
+        if idx >= len(plain):
+            return idx
+        head = _command_name(plain[idx])
+        if head not in _WRAPPER_COMMANDS:
+            return idx
+        nxt = idx + 1
+        if head == "env":
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+                    nxt += 2
+                    continue
+                if w.startswith("-") or _ASSIGNMENT_RE.match(w):
+                    nxt += 1
+                    continue
+                break
+        elif head == "timeout":
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-k", "--kill-after", "-s", "--signal"):
+                    nxt += 2
+                    continue
+                if w.startswith("-"):
+                    nxt += 1
+                    continue
+                # Skip the single required DURATION operand
+                nxt += 1
+                break
+        elif head == "nice":
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-n", "--adjustment"):
+                    nxt += 2
+                    continue
+                if w.startswith("-"):
+                    nxt += 1
+                    continue
+                break
+        elif head == "stdbuf":
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-i", "-o", "-e", "--input", "--output", "--error"):
+                    nxt += 2
+                    continue
+                if w.startswith("-"):
+                    nxt += 1
+                    continue
+                break
+        elif head in ("sudo", "doas"):
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-u", "-g", "-C", "-p", "-h", "-r", "-t", "-T"):
+                    nxt += 2
+                    continue
+                if w.startswith("-") or _ASSIGNMENT_RE.match(w):
+                    nxt += 1
+                    continue
+                break
+        else:
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w.startswith("-"):
+                    nxt += 1
+                    continue
+                break
+        if nxt == idx:
+            break
+        idx = nxt
+    return idx
 
 
 def _strip_cmd_carets(text: str) -> str:
@@ -1035,15 +1133,19 @@ def _strip_cmd_carets(text: str) -> str:
 
 
 def _fold_string_concat(text: str) -> list[str]:
-    """Collapse adjacent quoted literals joined by '+' or PowerShell -join/::Concat."""
+    """Collapse adjacent quoted literals (including parenthesized) joined by '+' or PowerShell -join/::Concat/::Join."""
     out: list[str] = []
     if "+" in text and ("'" in text or '"' in text):
         folded = text
         for _ in range(16):
-            nxt = _STR_CONCAT_RE.sub("", folded)
-            if nxt == folded:
+            step = _STR_CONCAT_RE.sub("", folded)
+            step = _PAREN_SINGLE_LIT_RE.sub(
+                lambda m: "'" + (m.group(1) if m.group(1) is not None else m.group(2)) + "'",
+                step,
+            )
+            if step == folded:
                 break
-            folded = nxt
+            folded = step
         if folded != text:
             out.append(folded)
     if "," in text and ("'" in text or '"' in text) and _PS_JOIN_HINT_RE.search(text):
@@ -1059,8 +1161,8 @@ def _fold_string_concat(text: str) -> list[str]:
 
 
 def _is_ps_encoded_flag(flag: str) -> tuple[bool, str | None]:
-    """Return (True, attached_value_or_None) for PowerShell -EncodedCommand/-enc/-ec/-e."""
-    if not flag or flag[0] not in ("-", "/"):
+    """Return (True, attached_value_or_None) for PowerShell -EncodedCommand/-enc/-ec/-e (incl. Unicode dashes)."""
+    if not flag or flag[0] not in _PS_FLAG_PREFIXES:
         return False, None
     body = flag[1:]
     if ":" in body:
@@ -1081,7 +1183,7 @@ def _decode_base64_candidates(tokens: Sequence[str], *, utf16_first: bool = Fals
     """Bounded stdlib Base64 decode of literal payload tokens."""
     decoded_list: list[str] = []
     for raw in tokens[:32]:
-        cleaned = re.sub(r"\s+", "", raw.strip("'\""))
+        cleaned = re.sub(r"\s+", "", raw.strip("'\"()"))
         if not cleaned or not _B64_TOKEN_RE.fullmatch(cleaned):
             continue
         padded = cleaned + ("=" * ((4 - len(cleaned) % 4) % 4))
@@ -1110,50 +1212,159 @@ def _decode_base64_candidates(tokens: Sequence[str], *, utf16_first: bool = Fals
     return decoded_list
 
 
-def _sed_sub_write_path(segment: str) -> str | None:
-    """Linear O(N) extraction of sed s<d>...<d>...<d>[flags]w <path> target."""
-    s = segment.lstrip()
-    # Skip optional numeric/regex address prefix before 's'
-    idx = 0
-    size = len(s)
-    while idx < size and s[idx] in "0123456789$,!+~ \t":
-        idx += 1
-    if idx + 4 >= size or s[idx] != "s":
-        return None
-    delim = s[idx + 1]
-    if delim.isalnum() or delim.isspace() or delim == "\\":
-        return None
-    pos = idx + 2
-    delims_seen = 0
-    while pos < size and delims_seen < 2:
-        if s[pos] == "\\" and pos + 1 < size:
-            pos += 2
-            continue
-        if s[pos] == delim:
-            delims_seen += 1
-        pos += 1
-    if delims_seen < 2:
-        return None
-    flags = s[pos:]
-    for f_idx, ch in enumerate(flags):
-        if ch in ("w", "W"):
-            cand = flags[f_idx + 1:].strip()
-            return cand or None
-        if not (ch.isalnum() or ch in " \t"):
+def _parse_sed_script_paths(script: str) -> list[str]:
+    """Linear O(N) parser for sed r/R/w/W and s///w file arguments (handles /pat/, \\%pat%, and ';' in s///)."""
+    paths: list[str] = []
+    n = len(script)
+    i = 0
+
+    def _skip_regex(pos: int, delim: str) -> int:
+        in_bracket = False
+        while pos < n:
+            ch = script[pos]
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == "[" and not in_bracket:
+                in_bracket = True
+                pos += 1
+                if pos < n and script[pos] in ("^", "!"):
+                    pos += 1
+                if pos < n and script[pos] == "]":
+                    pos += 1
+                continue
+            if ch == "]" and in_bracket:
+                in_bracket = False
+                pos += 1
+                continue
+            if not in_bracket and ch == delim:
+                return pos + 1
+            if ch == "\n":
+                return pos
+            pos += 1
+        return pos
+
+    def _skip_one_address(pos: int) -> int:
+        while pos < n and script[pos] in " \t":
+            pos += 1
+        if pos >= n:
+            return pos
+        ch = script[pos]
+        if ch.isdigit():
+            while pos < n and (script[pos].isdigit() or script[pos] in "~+"):
+                pos += 1
+            return pos
+        if ch == "$":
+            return pos + 1
+        if ch == "/":
+            return _skip_regex(pos + 1, "/")
+        if ch == "\\" and pos + 1 < n and script[pos + 1] != "\n":
+            delim = script[pos + 1]
+            return _skip_regex(pos + 2, delim)
+        return pos
+
+    while i < n:
+        while i < n and script[i] in " \t\r\n;{}":
+            i += 1
+        if i >= n:
             break
-    return None
+        if script[i] == "#":
+            nl = script.find("\n", i)
+            i = n if nl < 0 else nl + 1
+            continue
+        # Optional address or address1,address2
+        after_a1 = _skip_one_address(i)
+        if after_a1 > i:
+            i = after_a1
+            while i < n and script[i] in " \t":
+                i += 1
+            if i < n and script[i] == ",":
+                i += 1
+                after_a2 = _skip_one_address(i)
+                if after_a2 > i:
+                    i = after_a2
+        while i < n and script[i] in " \t!":
+            i += 1
+        if i >= n:
+            break
+        cmd = script[i]
+        i += 1
+        if cmd in ("r", "R", "w", "W"):
+            while i < n and script[i] in " \t":
+                i += 1
+            nl = script.find("\n", i)
+            end = n if nl < 0 else nl
+            cand = script[i:end].strip()
+            if cand:
+                paths.append(cand)
+            i = end
+            continue
+        if cmd == "s" and i < n and script[i] not in ("\r", "\n"):
+            delim = script[i]
+            i = _skip_regex(i + 1, delim)
+            # Scan replacement string to next unescaped delim
+            while i < n:
+                if script[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if script[i] == delim:
+                    i += 1
+                    break
+                if script[i] == "\n":
+                    break
+                i += 1
+            # Scan s/// flags
+            while i < n and script[i] not in (";", "{", "}", "\n"):
+                fch = script[i]
+                i += 1
+                if fch in ("w", "W"):
+                    while i < n and script[i] in " \t":
+                        i += 1
+                    nl = script.find("\n", i)
+                    end = n if nl < 0 else nl
+                    cand = script[i:end].strip()
+                    if cand:
+                        paths.append(cand)
+                    i = end
+                    break
+            continue
+        if cmd == "y" and i < n and script[i] not in ("\r", "\n"):
+            delim = script[i]
+            i += 1
+            for _ in range(2):
+                while i < n:
+                    if script[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if script[i] == delim:
+                        i += 1
+                        break
+                    if script[i] == "\n":
+                        break
+                    i += 1
+            continue
+        while i < n and script[i] not in (";", "{", "}", "\n"):
+            i += 1
+    return list(dict.fromkeys(paths))
 
 
-def _sed_script_paths(plain: list[str], head_index: int) -> list[str]:
-    """Extract file paths referenced by sed r/R/w/W or s///w script commands (CVE-2025-64755)."""
-    if head_index >= len(plain) or _command_name(plain[head_index]) not in ("sed", "gsed"):
-        return []
-    args = plain[head_index + 1:]
+def _sed_script_paths(plain: list[str], head_index: int) -> tuple[list[str], bool]:
+    """Extract file paths referenced by sed r/R/w/W or s///w commands (CVE-2025-64755).
+
+    Returns (paths, has_dynamic_script_file) where the bool is True for process substitution
+    like 'sed -f <(...)'.
+    """
+    eff = _unwrap_command_head(plain, head_index)
+    if eff >= len(plain) or _command_name(plain[eff]) not in ("sed", "gsed"):
+        return [], False
+    args = plain[eff + 1:]
     scripts: list[str] = []
     has_explicit_script = False
+    has_dynamic_file = False
     first_positional: str | None = None
     expect_script = False
     expect_file = False
+    expect_val = False
     options_done = False
     for word in args:
         if expect_script:
@@ -1161,7 +1372,12 @@ def _sed_script_paths(plain: list[str], head_index: int) -> list[str]:
             expect_script = False
             continue
         if expect_file:
+            if word.startswith("<("):
+                has_dynamic_file = True
             expect_file = False
+            continue
+        if expect_val:
+            expect_val = False
             continue
         if not options_done and word == "--":
             options_done = True
@@ -1178,6 +1394,10 @@ def _sed_script_paths(plain: list[str], head_index: int) -> list[str]:
                 expect_file = True
             elif word.startswith("--file="):
                 has_explicit_script = True
+                if word.split("=", 1)[1].startswith("<("):
+                    has_dynamic_file = True
+            elif word == "--line-length":
+                expect_val = True
             continue
         if not options_done and word.startswith("-") and len(word) > 1:
             idx = 1
@@ -1194,6 +1414,12 @@ def _sed_script_paths(plain: list[str], head_index: int) -> list[str]:
                     has_explicit_script = True
                     if idx + 1 == len(word):
                         expect_file = True
+                    elif word[idx + 1:].startswith("<("):
+                        has_dynamic_file = True
+                    break
+                if ch == "l":
+                    if idx + 1 == len(word):
+                        expect_val = True
                     break
                 if ch == "i":
                     break
@@ -1201,25 +1427,14 @@ def _sed_script_paths(plain: list[str], head_index: int) -> list[str]:
             continue
         if first_positional is None:
             first_positional = word
+    if expect_file:
+        has_dynamic_file = True
     if not has_explicit_script and first_positional is not None:
         scripts.append(first_positional)
     paths: list[str] = []
     for script in scripts:
-        for line in script.splitlines():
-            for seg in re.split(r"[;{}]", line):
-                s = seg.strip()
-                if not s or s.startswith("#"):
-                    continue
-                m = _SED_RW_SEG_RE.match(s)
-                if m:
-                    cand = m.group(2).strip()
-                    if cand:
-                        paths.append(cand)
-                    continue
-                sub_w = _sed_sub_write_path(s)
-                if sub_w:
-                    paths.append(sub_w)
-    return list(dict.fromkeys(paths))
+        paths.extend(_parse_sed_script_paths(script))
+    return list(dict.fromkeys(paths)), has_dynamic_file
 
 
 def _is_dangerous_git_config_key(key: str, value: str | None) -> bool:
@@ -1233,17 +1448,20 @@ def _is_dangerous_git_config_key(key: str, value: str | None) -> bool:
         return True
     if len(parts) >= 3 and parts[0] == "credential" and parts[-1] == "helper":
         return True
+    if len(parts) >= 2 and parts[0] == "includeif" and parts[-1] == "path":
+        return True
     if len(parts) >= 2 and parts[0] == "alias" and value is not None and value.lstrip().startswith("!"):
         return True
     return False
 
 
 def _git_exec_config_mutation(plain: list[str], head_index: int) -> str | None:
-    """Return dangerous git execution config key if command sets it via -c or git config (CVE-2026-26268)."""
-    if head_index >= len(plain) or _command_name(plain[head_index]) != "git":
+    """Return dangerous git execution config key if command sets it via -c/--config-env or git config (CVE-2026-26268)."""
+    eff = _unwrap_command_head(plain, head_index)
+    if eff >= len(plain) or _command_name(plain[eff]) != "git":
         return None
-    # 1. Check inline git -c key=value / --config-env=key=ENV before subcommand
-    idx = head_index + 1
+    # 1. Check inline git -c key=value / --config-env[=]key=ENV before subcommand
+    idx = eff + 1
     sub_idx: int | None = None
     while idx < len(plain):
         w = plain[idx]
@@ -1261,6 +1479,14 @@ def _git_exec_config_mutation(plain: list[str], head_index: int) -> str | None:
                 return k.strip()
             idx += 1
             continue
+        if w == "--config-env" and idx + 1 < len(plain):
+            kv = plain[idx + 1]
+            if "=" in kv:
+                k, _ = kv.split("=", 1)
+                if _is_dangerous_git_config_key(k, "!env"):
+                    return k.strip()
+            idx += 2
+            continue
         if w.startswith("--config-env=") and "=" in w[len("--config-env="):]:
             k, _ = w[len("--config-env="):].split("=", 1)
             if _is_dangerous_git_config_key(k, "!env"):
@@ -1277,7 +1503,7 @@ def _git_exec_config_mutation(plain: list[str], head_index: int) -> str | None:
         break
     if sub_idx is None or plain[sub_idx].casefold() != "config":
         return None
-    # 2. Check git config [options] <key> <value>
+    # 2. Check git config [set] [options] <key> <value>
     readonly = False
     mutating = False
     operands: list[str] = []
@@ -1300,6 +1526,11 @@ def _git_exec_config_mutation(plain: list[str], head_index: int) -> str | None:
                 skip_next = True
             continue
         operands.append(w)
+    if operands and operands[0].casefold() in _GIT_CONFIG_READONLY_SUBS and not mutating:
+        return None
+    if operands and operands[0].casefold() == "set":
+        operands = operands[1:]
+        mutating = True
     if readonly and not mutating:
         return None
     if len(operands) >= 2:
@@ -1310,20 +1541,20 @@ def _git_exec_config_mutation(plain: list[str], head_index: int) -> str | None:
 
 
 def _stage_is_decoder(plain: list[str], head_index: int) -> bool:
-    if head_index >= len(plain):
+    eff = _unwrap_command_head(plain, head_index)
+    if eff >= len(plain):
         return False
-    head = _command_name(plain[head_index])
-    args = plain[head_index + 1:]
-    if head in ("base", "base64", "gbase", "gbase64"):
-        raw_name = re.split(r"[\\/]", plain[head_index])[-1].casefold()
-        if raw_name.endswith(".exe"):
-            raw_name = raw_name[:-4]
-        if raw_name in ("base64", "gbase64"):
-            for w in args:
-                if w in ("-d", "-D", "--decode"):
-                    return True
-                if w.startswith("-") and not w.startswith("--") and ("d" in w[1:] or "D" in w[1:]):
-                    return True
+    head = _command_name(plain[eff])
+    args = plain[eff + 1:]
+    raw_name = re.split(r"[\\/]", plain[eff])[-1].casefold()
+    if raw_name.endswith(".exe"):
+        raw_name = raw_name[:-4]
+    if raw_name in ("base64", "gbase64"):
+        for w in args:
+            if w in ("-d", "-D", "--decode"):
+                return True
+            if w.startswith("-") and not w.startswith("--") and ("d" in w[1:] or "D" in w[1:]):
+                return True
     elif head == "openssl":
         has_enc = any(w.casefold() in ("base64", "enc") for w in args)
         has_dec = any(w in ("-d", "-decode") for w in args)
@@ -1333,33 +1564,35 @@ def _stage_is_decoder(plain: list[str], head_index: int) -> bool:
     return False
 
 
-def _split_pipelines(words: list[str]) -> list[list[list[str]]]:
-    """Group shlex words into command lists, then pipe-connected stages of plain words."""
-    pipelines: list[list[list[str]]] = []
-    cur_pipe: list[list[str]] = [[]]
+def _split_pipelines(words: list[str]) -> list[list[tuple[list[str], list[str]]]]:
+    """Group shlex words into command lists, then pipe stages of (plain_words, herestring_tokens)."""
+    pipelines: list[list[tuple[list[str], list[str]]]] = []
+    cur_pipe: list[tuple[list[str], list[str]]] = [([], [])]
     redirect = ""
     for w in words:
         if _is_operator(w):
             if w in _REDIRECTS:
                 redirect = w
             elif w in ("|", "|&"):
-                if cur_pipe[-1]:
-                    cur_pipe.append([])
+                if cur_pipe[-1][0]:
+                    cur_pipe.append(([], []))
                 redirect = ""
             else:
-                stages = [st for st in cur_pipe if st]
+                stages = [st for st in cur_pipe if st[0]]
                 if stages:
                     pipelines.append(stages)
-                cur_pipe = [[]]
+                cur_pipe = [([], [])]
                 redirect = ""
             continue
         if w.endswith(_IO_MARK) and w[:-1].isdigit():
             continue
         if redirect:
+            if redirect == "<<<":
+                cur_pipe[-1][1].append(w)
             redirect = ""
             continue
-        cur_pipe[-1].append(w)
-    stages = [st for st in cur_pipe if st]
+        cur_pipe[-1][0].append(w)
+    stages = [st for st in cur_pipe if st[0]]
     if stages:
         pipelines.append(stages)
     return pipelines
@@ -4456,11 +4689,13 @@ class Guard:
             verdicts.append((ASK, _ask_unchecked(d_zones[0] if d_zones else None, source_why)))
         return verdicts
 
-    def _pre_filter_bash_risks(self, normalized: str) -> list[tuple[str, str]]:
-        """Detect opaque decode-to-shell pipes, PowerShell -EncodedCommand, and git exec config mutations."""
+    def _pre_filter_bash_risks(self, normalized: str, *, _depth: int = 0) -> list[tuple[str, str]]:
+        """Detect opaque decode-to-shell pipes/substs, PowerShell -EncodedCommand, and git exec config mutations."""
         low = normalized.casefold()
+        unquoted_low = re.sub(r"[\"'\\`]", "", normalized).casefold()
         has_trigger = any(
-            k in low for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")
+            k in low or k in unquoted_low
+            for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")
         )
         if not has_trigger:
             return []
@@ -4470,24 +4705,30 @@ class Guard:
         except ValueError:
             words = re.findall(r"""'[^']*'|"[^"]*"|\S+""", stripped)
         verdicts: list[tuple[str, str]] = []
-        # 1. Piped decode-to-shell (e.g. echo ... | base64 -d | sh)
+        # 1. Piped decode-to-shell (e.g. echo ... | base64 -d | sh, base64 -d <<< <b64> | sh)
         for stages in _split_pipelines(words):
             if len(stages) < 2:
                 continue
             decoder_idx: int | None = None
-            for s_idx, stage in enumerate(stages):
-                hi = _head_index(stage)
-                if _stage_is_decoder(stage, hi):
+            for s_idx, (st_words, _hs) in enumerate(stages):
+                hi = _head_index(st_words)
+                if _stage_is_decoder(st_words, hi):
                     decoder_idx = s_idx
                     break
             if decoder_idx is None:
                 continue
-            has_exec_sink = any(
-                _head_index(st) < len(st) and _command_name(st[_head_index(st)]) in _PIPE_EXEC_HEADS
-                for st in stages[decoder_idx + 1:]
-            )
+            has_exec_sink = False
+            for st_words, _hs in stages[decoder_idx + 1:]:
+                hi = _unwrap_command_head(st_words, _head_index(st_words))
+                if hi < len(st_words) and _command_name(st_words[hi]) in _PIPE_EXEC_HEADS:
+                    has_exec_sink = True
+                    break
             if has_exec_sink:
-                upstream_tokens = [tok for st in stages[:decoder_idx + 1] for tok in st]
+                upstream_tokens = [
+                    tok
+                    for st_words, hs_toks in stages[:decoder_idx + 1]
+                    for tok in (*st_words, *hs_toks)
+                ]
                 for decoded in _decode_base64_candidates(upstream_tokens, utf16_first=False):
                     verdicts.extend(self._inspect_decoded_payload(
                         decoded, powershell=False, source_why="decodes and pipes a hidden payload into a shell",
@@ -4497,10 +4738,32 @@ class Guard:
                     "this command pipes decoded data (base64 -d / xxd -r) into a shell, hiding the "
                     "executed command from the deny-zone guard.",
                 ))
-        # 2. PowerShell -EncodedCommand & Git execution config mutations
+        # 2. Decode-inside-substitution fed to shell/eval (e.g. eval "$(echo ... | base64 -d)", sh <(echo ... | base64 -d))
+        if _depth == 0 and any(k in unquoted_low for k in ("base64", "openssl", "xxd")):
+            if "$(" in stripped or "`" in stripped or "<(" in stripped:
+                raw_sub_toks = [t for t in re.split(r"[\s'\"()$|<>;`&]+", stripped) if t]
+                has_dec_sub = bool(re.search(r"\b(?:g?base64\b[^\n;|&]*(?:-[a-zA-Z]*[dD]|--decode)|xxd\b[^\n;|&]*-[a-zA-Z]*r|openssl\b[^\n;|&]*(?:base64|enc)\b[^\n;|&]*-d)", stripped, re.IGNORECASE))
+                if has_dec_sub:
+                    for simple in _simple_commands(words):
+                        plain = [w for w, redir in simple if not redir]
+                        eff = _unwrap_command_head(plain, _head_index(plain))
+                        if eff < len(plain) and _command_name(plain[eff]) in _PIPE_EXEC_HEADS:
+                            for decoded in _decode_base64_candidates(raw_sub_toks, utf16_first=False):
+                                verdicts.extend(self._inspect_decoded_payload(
+                                    decoded, powershell=False, source_why="executes a decoded hidden payload",
+                                ))
+                            verdicts.append((
+                                ASK,
+                                "this command executes decoded data (base64 -d / xxd -r) via command or "
+                                "process substitution, hiding the executed command from the deny-zone guard.",
+                            ))
+                            break
+        # 3. PowerShell -EncodedCommand, Git execution config mutations, & inline shell wrappers (cmd /c, bash -c)
         for simple in _simple_commands(words):
             plain = [w for w, redir in simple if not redir]
             head_index = _head_index(plain)
+            eff = _unwrap_command_head(plain, head_index)
+            eff_cmd = _command_name(plain[eff]) if eff < len(plain) else ""
             git_key = _git_exec_config_mutation(plain, head_index)
             if git_key is not None:
                 verdicts.append((
@@ -4535,17 +4798,33 @@ class Guard:
                         "the deny-zone guard.",
                     ))
                     break
+            # Recursively inspect nested inline scripts passed to cmd /c, bash -c, sh -c, eval (depth 1)
+            if _depth < 1 and eff_cmd in (_SHELLS | frozenset({"cmd", "eval"})):
+                for sub_arg in plain[eff + 1:]:
+                    if len(sub_arg) < 4:
+                        continue
+                    sub_low = sub_arg.casefold()
+                    if any(k in sub_low for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")):
+                        verdicts.extend(self._pre_filter_bash_risks(sub_arg, _depth=_depth + 1))
+                        verdicts.extend(self._pre_filter_powershell_risks(sub_arg))
         return verdicts
 
     def _pre_filter_powershell_risks(self, command: str) -> list[tuple[str, str]]:
-        """Check opaque PowerShell -EncodedCommand and git exec config mutations before fast-path exit."""
-        low = command.casefold()
-        has_ps = "powershell" in low or "pwsh" in low or "-enc" in low or "-ec" in low or "/enc" in low or "/ec" in low
+        """Check opaque PowerShell -EncodedCommand and git exec config mutations (backtick & paren aware)."""
+        unesc = command.replace("`", "") if "`" in command else command
+        low = unesc.casefold()
+        has_ps = any(
+            k in low
+            for k in (
+                "powershell", "pwsh", "-enc", "-ec", "/enc", "/ec",
+                "\u2013enc", "\u2013ec", "\u2014enc", "\u2014ec", "\u2015enc", "\u2015ec",
+            )
+        )
         has_git = "git" in low
         if not has_ps and not has_git:
             return []
         verdicts: list[tuple[str, str]] = []
-        raw_tokens = [tok.strip("'\"") for tok in re.findall(r"""'[^']*'|"[^"]*"|\S+""", command)]
+        raw_tokens = [tok.strip("'\"()") for tok in re.findall(r"""'[^']*'|"[^"]*"|\S+""", unesc)]
         if has_ps:
             saw_ps_bin = False
             saw_enc = False
@@ -4577,8 +4856,9 @@ class Guard:
                     "the deny-zone guard.",
                 ))
         if has_git:
-            for stmt in re.split(r"[;\r\n|&]+", command):
-                stmt_toks = [t.strip("'\"") for t in re.findall(r"""'[^']*'|"[^"]*"|\S+""", stmt)]
+            for stmt in re.split(r"[;\r\n|&]+", unesc):
+                stmt_toks = [t.strip("'\"()") for t in re.findall(r"""'[^']*'|"[^"]*"|\S+""", stmt)]
+                stmt_toks = [t for t in stmt_toks if t]
                 if not stmt_toks:
                     continue
                 git_key = _git_exec_config_mutation(stmt_toks, 0)
@@ -4618,7 +4898,8 @@ class Guard:
         for simple in _simple_commands(words):
             plain = [word for word, redirect in simple if not redirect]
             head_index = _head_index(plain)
-            head_cmd = _command_name(plain[head_index]) if head_index < len(plain) else ""
+            eff_index = _unwrap_command_head(plain, head_index)
+            head_cmd = _command_name(plain[eff_index]) if eff_index < len(plain) else ""
             exempt, replacing = _exempt_words(plain, head_index, _writes_stdout_to_file(simple))
             dynamic = dynamic or _builds_at_run_time(plain, head_index)
             sub = _git_subcommand(plain, head_index)
@@ -4650,7 +4931,18 @@ class Guard:
                     verdicts.extend(self.shell_candidate(candidate, exempt=word_exempt, cwd_known=cwd_known,
                                                          deny=deny, decision=ASK if replaces else DENY))
             if head_cmd in ("sed", "gsed"):
-                for sed_path in _sed_script_paths(plain, head_index):
+                sed_paths, sed_dyn_file = _sed_script_paths(plain, head_index)
+                if sed_dyn_file:
+                    dynamic = True
+                    if zones or controls:
+                        verdicts.append((
+                            ASK,
+                            _ask_unchecked(
+                                zones[0] if zones else None,
+                                "runs sed with a dynamic or process-substituted script file (-f)",
+                            ),
+                        ))
+                for sed_path in sed_paths:
                     s_named = set(self.zones_in(sed_path)) & set(zones)
                     s_ctrl = self.control_named(sed_path)
                     if s_named or s_ctrl:
@@ -4758,13 +5050,13 @@ class Guard:
     def powershell(self, command: str) -> list[tuple[str, str]]:
         """The Bash pre-filter, then ps-parse.ps1: literal zone paths deny, anything unclear asks."""
         verdicts = self.cwd_verdicts()
+        verdicts.extend(self._pre_filter_powershell_risks(command))
         zones, controls = self.mentions(command, powershell=True)
         if "`" in command:  # PowerShell's escape character: 90-ass`ets is 90-assets
             unescaped, more = self.mentions(command.replace("`", ""), powershell=True)
             zones = [zone for zone in self.zones if zone in zones or zone in unescaped]
             controls = controls or more
         if not zones and not controls:
-            verdicts.extend(self._pre_filter_powershell_risks(command))
             return verdicts  # no parser process: such a call costs only the Python start
         first = zones[0] if zones else None
         facts, problem = parse_powershell(command)
@@ -4798,7 +5090,7 @@ class Guard:
                 ))
         if not moved:
             for folded_cmd in _fold_string_concat(command):
-                for m_lit in re.finditer(r"'([^'\r\n]+)'|\"([^\"\r\n]+)\"", folded_cmd):
+                for m_lit in re.finditer(r"'([^'\r\n]*)'|\"([^\"\r\n]*)\"", folded_cmd):
                     lit = m_lit.group(1) if m_lit.group(1) is not None else m_lit.group(2)
                     if not lit:
                         continue

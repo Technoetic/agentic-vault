@@ -177,14 +177,20 @@ _UNRESTRICTED_TOOL_TOKENS = frozenset({
     "bash",
     "bash(*)",
     "bash(* *)",
+    "bash(*:*)",
     "bash(**)",
     "powershell",
     "powershell(*)",
+    "powershell(* *)",
+    "powershell(*:*)",
     "powershell(**)",
     "shell",
     "shell(*)",
+    "shell(* *)",
+    "shell(*:*)",
+    "shell(**)",
 })
-_MAX_FRONTMATTER_LINES = 200
+_MAX_FRONTMATTER_LINES = 2048
 
 
 def _is_reparse(st: os.stat_result) -> bool:
@@ -343,29 +349,118 @@ def _scan_log_to_leak(text: str) -> list[tuple[int, str]]:
     return hits
 
 
+def _strip_yaml_inline_comment(val: str) -> str:
+    """Strip an unquoted trailing YAML `# ...` comment while preserving `#` inside quotes."""
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(val)
+    while i < n:
+        ch = val[i]
+        if in_dq:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+            i += 1
+            continue
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and val[i + 1] == "'":
+                    i += 2
+                    continue
+                in_sq = False
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = True
+        elif ch == "'":
+            in_sq = True
+        elif ch == "#" and (i == 0 or val[i - 1] in (" ", "\t")):
+            return val[:i].strip()
+        i += 1
+    return val.strip()
+
+
+def _parse_yaml_mapping_kv(stripped: str) -> tuple[str, str] | None:
+    """Parse a YAML mapping key/value line supporting both bare and single/double-quoted keys."""
+    if not stripped:
+        return None
+    n = len(stripped)
+    if stripped[0] in ('"', "'"):
+        q = stripped[0]
+        i = 1
+        out: list[str] = []
+        while i < n:
+            ch = stripped[i]
+            if q == '"' and ch == "\\" and i + 1 < n:
+                out.append(stripped[i + 1])
+                i += 2
+                continue
+            if q == "'" and ch == "'" and i + 1 < n and stripped[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            if ch == q:
+                i += 1
+                break
+            out.append(ch)
+            i += 1
+        else:
+            return None
+        while i < n and stripped[i] in (" ", "\t"):
+            i += 1
+        if i >= n or stripped[i] != ":":
+            return None
+        return "".join(out), stripped[i + 1:].strip()
+    colon = stripped.find(":")
+    if colon <= 0:
+        return None
+    if colon + 1 < n and stripped[colon + 1] not in (" ", "\t"):
+        return None
+    return stripped[:colon].strip(), stripped[colon + 1:].strip()
+
+
 def _is_unrestricted_tool_entry(raw: str) -> bool:
-    s = raw.strip().strip("'\"").strip()
+    s = _strip_yaml_inline_comment(raw).strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        s = s[1:-1].strip()
     if not s:
         return False
     low = re.sub(r"\s+", " ", s).lower()
     if low in _UNRESTRICTED_TOOL_TOKENS:
         return True
-    if low.startswith(("bash(", "powershell(")) and low.endswith(")"):
+    if low.startswith(("bash(", "powershell(", "shell(")) and low.endswith(")"):
         inner = low[low.find("(") + 1:-1].strip()
-        if inner in ("*", "**") or inner.startswith("* "):
+        if inner in ("*", "**") or inner.startswith(("* ", "*:", "**")):
             return True
     return False
 
 
 def _split_yaml_inline_tools(raw_val: str) -> list[str]:
-    v = raw_val.strip()
+    v = _strip_yaml_inline_comment(raw_val).strip()
     if v.startswith("[") and v.endswith("]"):
         v = v[1:-1]
     parts: list[str] = []
     depth = 0
+    in_sq = False
+    in_dq = False
     start = 0
     for idx, ch in enumerate(v):
-        if ch == "(":
+        if in_dq:
+            if ch == '"' and (idx == 0 or v[idx - 1] != "\\"):
+                in_dq = False
+            continue
+        if in_sq:
+            if ch == "'":
+                in_sq = False
+            continue
+        if ch == '"':
+            in_dq = True
+        elif ch == "'":
+            in_sq = True
+        elif ch == "(":
             depth += 1
         elif ch == ")" and depth > 0:
             depth -= 1
@@ -376,18 +471,24 @@ def _split_yaml_inline_tools(raw_val: str) -> list[str]:
     return [p for p in parts if p]
 
 
-def _scan_frontmatter_risks(text: str) -> list[tuple[int, str, str]]:
-    """Scan YAML frontmatter of skills/agents/commands for hooks: and unrestricted allowed-tools."""
+def _scan_frontmatter_risks_ex(text: str) -> tuple[list[tuple[int, str, str]], bool]:
+    """Scan YAML frontmatter of skills/agents/commands for hooks: and unrestricted allowed-tools.
+
+    Returns ``(hits, frontmatter_truncated)`` so oversized frontmatter never drops out silently
+    without flipping ``completeness_ledger.complete`` to ``False``.
+    """
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
-        return []
+        return [], False
     end_idx: int | None = None
-    for idx in range(1, min(len(lines), _MAX_FRONTMATTER_LINES + 1)):
+    for idx in range(1, len(lines)):
         if lines[idx].strip() in ("---", "..."):
             end_idx = idx
             break
     if end_idx is None:
-        return []
+        return [], False
+    fm_truncated = end_idx > _MAX_FRONTMATTER_LINES
+    scan_end = min(end_idx, _MAX_FRONTMATTER_LINES + 1)
     hits: list[tuple[int, str, str]] = []
     in_hooks = False
     hooks_lineno = 0
@@ -395,24 +496,36 @@ def _scan_frontmatter_risks(text: str) -> list[tuple[int, str, str]]:
     in_tools = False
     tools_key = ""
     tools_flagged = False
-    for idx in range(1, end_idx):
+    for idx in range(1, scan_end):
         raw = lines[idx]
         lineno = idx + 1
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(raw) - len(raw.lstrip(" \t"))
+        is_seq_item = stripped == "-" or stripped.startswith(("- ", "-\t"))
+        # Zero-indented YAML block sequence items belong to the preceding top-level key.
+        if indent == 0 and is_seq_item and (in_hooks or in_tools):
+            item_raw = stripped[1:].strip()
+            item = _strip_yaml_inline_comment(item_raw)
+            if in_hooks and not hooks_flagged:
+                if item and item.lower() not in ("{}", "[]", "null", "~"):
+                    hooks_flagged = True
+                    hits.append((hooks_lineno, "frontmatter_hooks_declared", "hooks"))
+            elif in_tools and not tools_flagged:
+                if _is_unrestricted_tool_entry(item):
+                    tools_flagged = True
+                    hits.append((lineno, "unrestricted_allowed_tools", tools_key))
+            continue
         if indent == 0:
             in_hooks = False
             in_tools = False
-            if ":" not in stripped:
+            parsed = _parse_yaml_mapping_kv(stripped)
+            if parsed is None:
                 continue
-            raw_k, raw_v = stripped.split(":", 1)
+            raw_k, raw_v = parsed
             key = raw_k.strip().lower()
-            val = raw_v.strip()
-            # Strip unquoted trailing YAML comment
-            if val and not val.startswith(("'", '"')) and " #" in val:
-                val = val.split(" #", 1)[0].strip()
+            val = _strip_yaml_inline_comment(raw_v)
             if key == "hooks":
                 hooks_lineno = lineno
                 if val and val.lower() not in ("{}", "[]", "null", "~", "false"):
@@ -431,15 +544,21 @@ def _scan_frontmatter_risks(text: str) -> list[tuple[int, str, str]]:
                     in_tools = True
         else:
             if in_hooks and not hooks_flagged:
-                if stripped not in ("{}", "[]", "null", "~"):
+                item_val = _strip_yaml_inline_comment(stripped[1:].strip() if is_seq_item else stripped)
+                if item_val and item_val.lower() not in ("{}", "[]", "null", "~"):
                     hooks_flagged = True
                     hits.append((hooks_lineno, "frontmatter_hooks_declared", "hooks"))
             elif in_tools and not tools_flagged:
-                item = stripped[1:].strip() if stripped.startswith("-") else stripped
+                item = stripped[1:].strip() if is_seq_item else stripped
                 if _is_unrestricted_tool_entry(item):
                     tools_flagged = True
                     hits.append((lineno, "unrestricted_allowed_tools", tools_key))
-    return hits
+    return hits, fm_truncated
+
+
+def _scan_frontmatter_risks(text: str) -> list[tuple[int, str, str]]:
+    """Scan YAML frontmatter for hooks: and unrestricted allowed-tools (returns findings list)."""
+    return _scan_frontmatter_risks_ex(text)[0]
 
 
 def diagnose_instruction_hygiene(
@@ -663,7 +782,10 @@ def diagnose_instruction_hygiene(
                     })
 
         if is_skill or is_agent_or_cmd:
-            for lineno, fm_kind, fm_key in _scan_frontmatter_risks(text):
+            fm_hits, fm_truncated = _scan_frontmatter_risks_ex(text)
+            if fm_truncated:
+                _record_cap(rel, "frontmatter_line_limit_exceeded")
+            for lineno, fm_kind, fm_key in fm_hits:
                 _add_finding({
                     "kind": fm_kind,
                     "path": rel,
@@ -767,8 +889,16 @@ def diagnose_instruction_hygiene(
     if agents_state == "dir" and agents_top is not None:
         try:
             with os.scandir(_fs_str(agents_top)) as scan:
-                top_names = sorted(e.name for e in scan)
+                top_names: list[str] = []
+                for entry in scan:
+                    if entries_seen >= MAX_ENTRIES:
+                        _record_cap(".agents", "max_entries_exceeded")
+                        break
+                    entries_seen += 1
+                    top_names.append(entry.name)
+            top_names.sort()
         except (OSError, ValueError):
+            _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": ".agents", "reason": "unreadable"})
             top_names = []
         for name in top_names:
             if name.casefold().endswith(".md"):
@@ -789,6 +919,7 @@ def diagnose_instruction_hygiene(
             "max_depth": MAX_DEPTH,
             "max_entries": MAX_ENTRIES,
             "max_findings": MAX_FINDINGS,
+            "max_frontmatter_lines": _MAX_FRONTMATTER_LINES,
         },
     }
 

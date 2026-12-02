@@ -122,6 +122,11 @@ _GIT_DANGEROUS_SECTION_KEYS: dict[str, frozenset[str]] = {
     "core": _GIT_DANGEROUS_CORE_KEYS,
     "diff": frozenset({"external"}),
     "credential": frozenset({"helper"}),
+    "gpg": frozenset({"program"}),
+    "sequence": frozenset({"editor"}),
+    "uploadpack": frozenset({"packobjectshook"}),
+    "include": frozenset({"path"}),
+    "includeif": frozenset({"path"}),
 }
 _GIT_DANGEROUS_FILTER_KEYS = frozenset({"clean", "smudge", "process"})
 _MAX_TASKS_SCANNED = 256
@@ -1823,6 +1828,26 @@ def _classify_endpoint_url(raw_url: str) -> tuple[str, bool, bool]:
     return scheme, is_remote, False
 
 
+def _is_mcp_remote_token(tok: str) -> bool:
+    """Return True when a command/arg token invokes mcp-remote (CVE-2025-6514)."""
+    s = tok.strip().strip("'\"").strip()
+    if not s:
+        return False
+    low = s.replace("\\", "/").lower()
+    if low.startswith("npm:"):
+        low = low[4:]
+    if low == "mcp-remote" or low.startswith("mcp-remote@"):
+        return True
+    if "/mcp-remote/" in low:
+        return True
+    base = _cmd_basename(low)
+    for js_ext in (".js", ".cjs", ".mjs"):
+        if base.endswith(js_ext):
+            base = base[:-len(js_ext)]
+            break
+    return base == "mcp-remote" or base.startswith("mcp-remote@")
+
+
 def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, object]]:
     """Shared content-free static audit for MCP server tables across .mcp.json and host configs."""
     risk_findings: list[dict[str, object]] = []
@@ -1843,7 +1868,9 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
         arg_strs = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
         if isinstance(cmd, str) and cmd.strip():
             base = _cmd_basename(cmd)
-            if base == "mcp-remote":
+            emitted_mcp_remote = False
+            if _is_mcp_remote_token(cmd):
+                emitted_mcp_remote = True
                 risk_findings.append({
                     "kind": "mcp_remote_oauth_bridge",
                     "source": source_rel,
@@ -1857,10 +1884,8 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
                 })
             elif base in _MCP_PKG_RUNNERS:
                 pkg_specs, has_auto_yes, has_shell_call = _parse_mcp_runner_args(arg_strs, runner=base)
-                if any(
-                    spec.lower() == "mcp-remote" or spec.lower().startswith("mcp-remote@")
-                    for spec in pkg_specs
-                ):
+                if not emitted_mcp_remote and any(_is_mcp_remote_token(spec) for spec in pkg_specs):
+                    emitted_mcp_remote = True
                     risk_findings.append({
                         "kind": "mcp_remote_oauth_bridge",
                         "source": source_rel,
@@ -1880,6 +1905,36 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
                         "server_digest_prefix": srv_digest,
                         "runner": base,
                     })
+            elif base in ("npm", "pnpm", "yarn", "bun", "node", "deno"):
+                if not emitted_mcp_remote:
+                    # Catch npm exec / pnpm dlx / yarn dlx / bun x / node ./node_modules/.bin/mcp-remote / deno run npm:mcp-remote
+                    sub_runner_map = {
+                        ("npm", "exec"): "npx",
+                        ("npm", "x"): "npx",
+                        ("pnpm", "dlx"): "pnpx",
+                        ("pnpm", "exec"): "pnpx",
+                        ("yarn", "dlx"): "npx",
+                        ("yarn", "exec"): "npx",
+                        ("bun", "x"): "bunx",
+                    }
+                    found_remote = any(_is_mcp_remote_token(a) for a in arg_strs)
+                    if not found_remote and base in ("npm", "pnpm", "yarn", "bun"):
+                        for idx_a, tok_a in enumerate(arg_strs):
+                            if tok_a.startswith("-"):
+                                continue
+                            mapped = sub_runner_map.get((base, tok_a.strip().lower()))
+                            if mapped is not None:
+                                sub_specs, _, _ = _parse_mcp_runner_args(arg_strs[idx_a + 1:], runner=mapped)
+                                if any(_is_mcp_remote_token(spec) for spec in sub_specs):
+                                    found_remote = True
+                            break
+                    if found_remote:
+                        emitted_mcp_remote = True
+                        risk_findings.append({
+                            "kind": "mcp_remote_oauth_bridge",
+                            "source": source_rel,
+                            "server_digest_prefix": srv_digest,
+                        })
 
         for url_key in _MCP_URL_KEYS:
             raw_url = entry.get(url_key)
@@ -2194,6 +2249,16 @@ def _scan_one_host_config(resolved_vault: Path, rel: str) -> dict:
             risk_findings.extend(_audit_mcp_servers(rel, srvs))
 
     elif rel == ".vscode/tasks.json":
+        # Audit top-level and OS-specific options.env overrides before scanning individual tasks.
+        top_opts = doc.get("options")
+        if isinstance(top_opts, dict):
+            risk_findings.extend(_audit_dangerous_env_dict(rel, top_opts.get("env")))
+        for os_key in ("windows", "linux", "osx"):
+            os_blk = doc.get(os_key)
+            if isinstance(os_blk, dict):
+                os_opts = os_blk.get("options")
+                if isinstance(os_opts, dict):
+                    risk_findings.extend(_audit_dangerous_env_dict(rel, os_opts.get("env")))
         tasks = doc.get("tasks")
         if tasks is not None:
             if not isinstance(tasks, list):
@@ -2215,10 +2280,12 @@ def _scan_one_host_config(resolved_vault: Path, rel: str) -> dict:
             for t_idx, task in enumerate(tasks[:_MAX_TASKS_SCANNED]):
                 if not isinstance(task, dict):
                     continue
+                folder_open_seen = False
                 run_opts = task.get("runOptions")
                 if isinstance(run_opts, dict):
                     run_on = run_opts.get("runOn")
                     if isinstance(run_on, str) and run_on.strip().lower() == "folderopen":
+                        folder_open_seen = True
                         risk_findings.append({
                             "kind": "vscode_task_folder_open",
                             "source": rel,
@@ -2227,6 +2294,24 @@ def _scan_one_host_config(resolved_vault: Path, rel: str) -> dict:
                 opts = task.get("options")
                 if isinstance(opts, dict):
                     risk_findings.extend(_audit_dangerous_env_dict(rel, opts.get("env")))
+                for os_key in ("windows", "linux", "osx"):
+                    os_blk = task.get(os_key)
+                    if not isinstance(os_blk, dict):
+                        continue
+                    os_opts = os_blk.get("options")
+                    if isinstance(os_opts, dict):
+                        risk_findings.extend(_audit_dangerous_env_dict(rel, os_opts.get("env")))
+                    if not folder_open_seen:
+                        os_run = os_blk.get("runOptions")
+                        if isinstance(os_run, dict):
+                            os_run_on = os_run.get("runOn")
+                            if isinstance(os_run_on, str) and os_run_on.strip().lower() == "folderopen":
+                                folder_open_seen = True
+                                risk_findings.append({
+                                    "kind": "vscode_task_folder_open",
+                                    "source": rel,
+                                    "task_index": t_idx,
+                                })
 
     elif rel == ".devcontainer/devcontainer.json":
         for cmd_key in _DEVCONTAINER_EXEC_KEYS:
@@ -2313,7 +2398,29 @@ def _scan_host_configs(resolved_vault: Path) -> dict[str, dict]:
     return {rel: _scan_one_host_config(resolved_vault, rel) for rel in HOST_CONFIG_RELS}
 
 
-_GIT_SECTION_HEADER_RE = re.compile(r'^\s*\[\s*([A-Za-z0-9-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]\s*(?:[#;].*)?$')
+_GIT_SECTION_PREFIX_RE = re.compile(
+    r'^\s*\[\s*([A-Za-z0-9-]+)(?:\s+"((?:[^"\\]|\\.)*)"|\.([^\]]+))?\s*\](.*)$'
+)
+
+
+def _has_odd_trailing_backslashes(line: str) -> bool:
+    return ((len(line) - len(line.rstrip("\\"))) % 2) == 1
+
+
+def _join_git_ini_continuations(raw_lines: list[str]) -> list[str]:
+    """Join Git INI backslash line continuations without dropping escaped backslashes."""
+    logical_lines: list[str] = []
+    buf = ""
+    for raw_ln in raw_lines:
+        buf = (buf + raw_ln) if buf else raw_ln
+        if _has_odd_trailing_backslashes(buf):
+            buf = buf[:-1]
+            continue
+        logical_lines.append(buf)
+        buf = ""
+    if buf:
+        logical_lines.append(buf)
+    return logical_lines
 
 
 def _strip_git_ini_value(raw: str) -> str:
@@ -2348,7 +2455,7 @@ def _strip_git_ini_value(raw: str) -> str:
 
 
 def _audit_git_config_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
-    """Content-free audit of .git/config execution hooks and shell aliases (CVE-2026-26268)."""
+    """Content-free audit of .git/config execution hooks, includes, and shell aliases (CVE-2026-26268)."""
     findings: list[dict[str, object]] = []
     seen: set[tuple[str, str]] = set()
     try:
@@ -2357,34 +2464,25 @@ def _audit_git_config_bytes(rel: str, data: bytes) -> tuple[list[dict[str, objec
         return [{"kind": "workspace_exec_unreadable", "source": rel, "reason": "decode_error"}], False
     raw_lines = text.splitlines()
     truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
-    logical_lines: list[str] = []
-    buf = ""
-    for raw_ln in raw_lines[:_MAX_WORKSPACE_EXEC_LINES]:
-        if buf:
-            buf += raw_ln
-        else:
-            buf = raw_ln
-        if buf.endswith("\\") and not buf.endswith("\\\\"):
-            buf = buf[:-1]
-            continue
-        logical_lines.append(buf)
-        buf = ""
-    if buf:
-        logical_lines.append(buf)
+    logical_lines = _join_git_ini_continuations(raw_lines[:_MAX_WORKSPACE_EXEC_LINES])
     section = ""
     subsection = ""
     for line in logical_lines:
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", ";")):
             continue
-        m_sec = _GIT_SECTION_HEADER_RE.match(line)
+        work = line
+        m_sec = _GIT_SECTION_PREFIX_RE.match(work)
         if m_sec:
             section = m_sec.group(1).lower()
-            subsection = m_sec.group(2) or ""
+            subsection = m_sec.group(2) if m_sec.group(2) is not None else (m_sec.group(3) or "")
+            rest = m_sec.group(4).strip()
+            if not rest or rest.startswith(("#", ";")):
+                continue
+            work = rest
+        if "=" not in work:
             continue
-        if "=" not in line:
-            continue
-        raw_k, raw_v = line.split("=", 1)
+        raw_k, raw_v = work.split("=", 1)
         key = raw_k.strip().lower()
         val = _strip_git_ini_value(raw_v)
         if not key or not val:
@@ -2436,6 +2534,7 @@ def _audit_gitmodules_bytes(rel: str, data: bytes) -> tuple[list[dict[str, objec
     if crlf_count > 0 and lf_only_count > 0:
         seen.add("gitmodules_cr_quoting")
         findings.append({"kind": "gitmodules_cr_quoting", "source": rel})
+    unwrapped_lines: list[str] = []
     for raw_line in scanned:
         # Strip a single normal Windows CRLF pair at EOL, preserving any extra/embedded CR.
         line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
@@ -2443,12 +2542,29 @@ def _audit_gitmodules_bytes(rel: str, data: bytes) -> tuple[list[dict[str, objec
             if "gitmodules_cr_quoting" not in seen:
                 seen.add("gitmodules_cr_quoting")
                 findings.append({"kind": "gitmodules_cr_quoting", "source": rel})
-        if "=" not in line:
+        unwrapped_lines.append(line)
+    # Join Git INI backslash continuations and support inline `[submodule "x"] path = ...` entries.
+    for line in _join_git_ini_continuations(unwrapped_lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
             continue
-        raw_k, raw_v = line.split("=", 1)
+        work = line
+        m_sec = _GIT_SECTION_PREFIX_RE.match(work)
+        if m_sec:
+            rest = m_sec.group(4).strip()
+            if not rest or rest.startswith(("#", ";")):
+                continue
+            work = rest
+        if "=" not in work:
+            continue
+        raw_k, raw_v = work.split("=", 1)
         key = raw_k.strip().lower()
         val = _strip_git_ini_value(raw_v)
-        if key == "path" and (".." in val.replace("\\", "/").split("/") or val.startswith(("/", "\\"))):
+        if key == "path" and (
+            ".." in val.replace("\\", "/").split("/")
+            or val.startswith(("/", "\\"))
+            or DRIVE_PREFIX_RE.match(val) is not None
+        ):
             if "gitmodules_unsafe_path" not in seen:
                 seen.add("gitmodules_unsafe_path")
                 findings.append({"kind": "gitmodules_unsafe_path", "source": rel})
@@ -2459,38 +2575,249 @@ def _audit_gitmodules_bytes(rel: str, data: bytes) -> tuple[list[dict[str, objec
     return findings, truncated
 
 
+def _strip_yaml_inline_comment(val: str) -> str:
+    """Strip an unquoted trailing YAML `# ...` comment while preserving `#` inside quotes."""
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(val)
+    while i < n:
+        ch = val[i]
+        if in_dq:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+            i += 1
+            continue
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and val[i + 1] == "'":
+                    i += 2
+                    continue
+                in_sq = False
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = True
+        elif ch == "'":
+            in_sq = True
+        elif ch == "#" and (i == 0 or val[i - 1] in (" ", "\t")):
+            return val[:i].strip()
+        i += 1
+    return val.strip()
+
+
+def _parse_yaml_mapping_kv(stripped: str) -> tuple[str, str] | None:
+    """Parse a YAML mapping key/value line supporting both bare and single/double-quoted keys."""
+    if not stripped:
+        return None
+    n = len(stripped)
+    if stripped[0] in ('"', "'"):
+        q = stripped[0]
+        i = 1
+        out: list[str] = []
+        while i < n:
+            ch = stripped[i]
+            if q == '"' and ch == "\\" and i + 1 < n:
+                out.append(stripped[i + 1])
+                i += 2
+                continue
+            if q == "'" and ch == "'" and i + 1 < n and stripped[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            if ch == q:
+                i += 1
+                break
+            out.append(ch)
+            i += 1
+        else:
+            return None
+        while i < n and stripped[i] in (" ", "\t"):
+            i += 1
+        if i >= n or stripped[i] != ":":
+            return None
+        return "".join(out), stripped[i + 1:].strip()
+    colon = stripped.find(":")
+    if colon <= 0:
+        return None
+    if colon + 1 < n and stripped[colon + 1] not in (" ", "\t"):
+        return None
+    return stripped[:colon].strip(), stripped[colon + 1:].strip()
+
+
+_YAML_FLOW_KEY_RE = re.compile(
+    r"""(?:^|[\{,\s])(?:(["'])(plugins|yarnPath)\1|(plugins|yarnPath))\s*:\s*"""
+)
+
+
+def _audit_yarnrc_flow_text(flow_text: str, rel: str, findings: list[dict[str, object]], seen: set[str]) -> None:
+    """Audit YAML flow-style `{plugins: ..., yarnPath: ...}` root mappings."""
+    for m in _YAML_FLOW_KEY_RE.finditer(flow_text):
+        key = m.group(2) or m.group(3)
+        pos = m.end()
+        n = len(flow_text)
+        depth_sq = 0
+        depth_br = 0
+        in_sq = False
+        in_dq = False
+        end = pos
+        while end < n:
+            ch = flow_text[end]
+            if in_dq:
+                if ch == "\\" and end + 1 < n:
+                    end += 2
+                    continue
+                if ch == '"':
+                    in_dq = False
+                end += 1
+                continue
+            if in_sq:
+                if ch == "'":
+                    if end + 1 < n and flow_text[end + 1] == "'":
+                        end += 2
+                        continue
+                    in_sq = False
+                end += 1
+                continue
+            if ch == '"':
+                in_dq = True
+            elif ch == "'":
+                in_sq = True
+            elif ch == "[":
+                depth_sq += 1
+            elif ch == "]":
+                if depth_sq > 0:
+                    depth_sq -= 1
+            elif ch == "{":
+                depth_br += 1
+            elif ch == "}":
+                if depth_br == 0 and depth_sq == 0:
+                    break
+                if depth_br > 0:
+                    depth_br -= 1
+            elif ch == "," and depth_sq == 0 and depth_br == 0:
+                break
+            end += 1
+        val = flow_text[pos:end].strip()
+        low = val.lower()
+        if key == "plugins":
+            compact_val = re.sub(r"\s+", "", val)
+            if compact_val and compact_val != "[]" and low not in ("null", "~", "false"):
+                if "yarn_plugin_autoload" not in seen:
+                    seen.add("yarn_plugin_autoload")
+                    findings.append({"kind": "yarn_plugin_autoload", "source": rel, "setting_key": "plugins"})
+        elif key == "yarnPath":
+            if val and low not in ("null", "~", '""', "''", "false"):
+                if "yarn_custom_path" not in seen:
+                    seen.add("yarn_custom_path")
+                    findings.append({"kind": "yarn_custom_path", "source": rel, "setting_key": "yarnPath"})
+
+
 def _audit_yarnrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
     """Content-free audit of .yarnrc.yml for plugin autoloading and custom yarnPath (CVE-2025-59828)."""
     findings: list[dict[str, object]] = []
     seen: set[str] = set()
     raw_lines = data.decode("utf-8", errors="replace").splitlines()
     truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
+    scanned = raw_lines[:_MAX_WORKSPACE_EXEC_LINES]
     in_plugins = False
-    for line in raw_lines[:_MAX_WORKSPACE_EXEC_LINES]:
+    in_yarn_path = False
+    yarn_block_scalar = False
+    root_indent: int | None = None
+    idx = 0
+    num = len(scanned)
+    while idx < num:
+        line = scanned[idx]
+        idx += 1
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent == 0:
+        if stripped in ("---", "..."):
             in_plugins = False
-            if re.match(r"^plugins\s*:", stripped):
-                rest = stripped.split(":", 1)[1].strip()
-                if rest and rest != "[]":
+            in_yarn_path = False
+            yarn_block_scalar = False
+            root_indent = None
+            continue
+        if stripped.startswith("---") and len(stripped) > 3 and stripped[3] in (" ", "\t"):
+            in_plugins = False
+            in_yarn_path = False
+            yarn_block_scalar = False
+            root_indent = None
+            after_doc = stripped[3:].strip()
+            if not after_doc or after_doc.startswith("#"):
+                continue
+            if after_doc.startswith("{"):
+                flow_parts = [_strip_yaml_inline_comment(after_doc)]
+                while idx < num:
+                    nxt = scanned[idx].strip()
+                    if nxt in ("---", "..."):
+                        break
+                    flow_parts.append(_strip_yaml_inline_comment(nxt))
+                    idx += 1
+                _audit_yarnrc_flow_text(" ".join(flow_parts), rel, findings, seen)
+                continue
+            line = after_doc
+            stripped = after_doc
+        if root_indent is None and stripped.startswith("{"):
+            flow_parts = [_strip_yaml_inline_comment(stripped)]
+            while idx < num:
+                nxt = scanned[idx].strip()
+                if nxt in ("---", "..."):
+                    break
+                flow_parts.append(_strip_yaml_inline_comment(nxt))
+                idx += 1
+            _audit_yarnrc_flow_text(" ".join(flow_parts), rel, findings, seen)
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        # Zero-indent or indented sequence items under `plugins:`
+        if in_plugins and (stripped == "-" or stripped.startswith(("- ", "-\t"))):
+            if root_indent is None or indent >= root_indent:
+                if "yarn_plugin_autoload" not in seen:
+                    seen.add("yarn_plugin_autoload")
+                    findings.append({"kind": "yarn_plugin_autoload", "source": rel, "setting_key": "plugins"})
+                continue
+        # Multiline scalar value under `yarnPath:`
+        if in_yarn_path and root_indent is not None and indent > root_indent:
+            cand = stripped if yarn_block_scalar else _strip_yaml_inline_comment(stripped)
+            if cand and cand.lower() not in ("null", "~", '""', "''"):
+                if "yarn_custom_path" not in seen:
+                    seen.add("yarn_custom_path")
+                    findings.append({"kind": "yarn_custom_path", "source": rel, "setting_key": "yarnPath"})
+            continue
+        if root_indent is None and not stripped.startswith("-"):
+            root_indent = indent
+        if root_indent is not None and indent <= root_indent:
+            root_indent = indent
+            in_plugins = False
+            in_yarn_path = False
+            yarn_block_scalar = False
+            parsed = _parse_yaml_mapping_kv(stripped)
+            if parsed is None:
+                continue
+            key, raw_rest = parsed
+            rest = _strip_yaml_inline_comment(raw_rest)
+            if key == "plugins":
+                compact_rest = re.sub(r"\s+", "", rest)
+                if compact_rest and compact_rest != "[]" and rest.lower() not in ("null", "~", "false"):
                     if "yarn_plugin_autoload" not in seen:
                         seen.add("yarn_plugin_autoload")
                         findings.append({"kind": "yarn_plugin_autoload", "source": rel, "setting_key": "plugins"})
                 elif not rest:
                     in_plugins = True
-            elif re.match(r"^yarnPath\s*:", stripped):
-                rest = stripped.split(":", 1)[1].strip()
-                if rest:
+            elif key == "yarnPath":
+                if rest in ("|", ">", "|-", ">-", "|+", ">+"):
+                    in_yarn_path = True
+                    yarn_block_scalar = True
+                elif not rest:
+                    in_yarn_path = True
+                    yarn_block_scalar = False
+                elif rest.lower() not in ("null", "~", '""', "''", "false"):
                     if "yarn_custom_path" not in seen:
                         seen.add("yarn_custom_path")
                         findings.append({"kind": "yarn_custom_path", "source": rel, "setting_key": "yarnPath"})
-        elif in_plugins and stripped.startswith("-"):
-            if "yarn_plugin_autoload" not in seen:
-                seen.add("yarn_plugin_autoload")
-                findings.append({"kind": "yarn_plugin_autoload", "source": rel, "setting_key": "plugins"})
     return findings, truncated
 
 
@@ -2510,6 +2837,32 @@ def _audit_envrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], 
 
 def _scan_one_workspace_exec(resolved_vault: Path, rel: str) -> dict:
     """Fail-closed, content-free live scan of one VCS or tool-autoload execution surface."""
+    # Linked Git worktrees store `.git` as a regular `gitdir: ...` file rather than a directory;
+    # treat a valid regular linked-worktree pointer cleanly instead of flagging `unsafe_path`,
+    # while still failing closed on symlinks/junctions/hardlinks and never following external gitdir paths.
+    if rel == ".git/config":
+        git_entry = resolved_vault / ".git"
+        try:
+            git_st = os.lstat(_fs_str(git_entry))
+        except (OSError, ValueError):
+            git_st = None
+        if (
+            git_st is not None
+            and not stat.S_ISLNK(git_st.st_mode)
+            and not _is_reparse(git_st)
+            and stat.S_ISREG(git_st.st_mode)
+            and git_st.st_nlink == 1
+        ):
+            git_data, _ = _read_regular_fd(git_entry, 4096)
+            if git_data is not None and git_data.lstrip(b"\xef\xbb\xbf").startswith(b"gitdir:"):
+                return {
+                    "source": rel,
+                    "present": False,
+                    "state": "linked_worktree",
+                    "truncated": False,
+                    "risk_findings": [],
+                    "error": None,
+                }
     data, state = _read_vault_rel(resolved_vault, rel, MAX_SETTINGS_BYTES)
     if state == "missing":
         return {
