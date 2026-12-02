@@ -383,8 +383,58 @@ def _strip_yaml_inline_comment(val: str) -> str:
     return val.strip()
 
 
+def _decode_yaml_dq_escape(s: str, pos: int) -> tuple[str, int]:
+    """Decode one YAML 1.2 double-quoted escape starting at `pos` (index of `\\`)."""
+    n = len(s)
+    if pos + 1 >= n:
+        return "\\", pos + 1
+    nxt = s[pos + 1]
+    simple = {"n": "\n", "r": "\r", "t": "\t", "0": "\x00", "\\": "\\", '"': '"', "/": "/"}
+    if nxt in simple:
+        return simple[nxt], pos + 2
+    if nxt == "x" and pos + 4 <= n:
+        try:
+            return chr(int(s[pos + 2 : pos + 4], 16)), pos + 4
+        except ValueError:
+            pass
+    if nxt == "u" and pos + 6 <= n:
+        try:
+            cp = int(s[pos + 2 : pos + 6], 16)
+            if not (0xD800 <= cp <= 0xDFFF):
+                return chr(cp), pos + 6
+        except ValueError:
+            pass
+    if nxt == "U" and pos + 10 <= n:
+        try:
+            cp = int(s[pos + 2 : pos + 10], 16)
+            if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
+                return chr(cp), pos + 10
+        except ValueError:
+            pass
+    return nxt, pos + 2
+
+
+def _unquote_yaml_scalar(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        out: list[str] = []
+        i = 1
+        end = len(s) - 1
+        while i < end:
+            if s[i] == "\\":
+                ch, i = _decode_yaml_dq_escape(s, i)
+                out.append(ch)
+            else:
+                out.append(s[i])
+                i += 1
+        return "".join(out)
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    return s
+
+
 def _parse_yaml_mapping_kv(stripped: str) -> tuple[str, str] | None:
-    """Parse a YAML mapping key/value line supporting both bare and single/double-quoted keys."""
+    """Parse a YAML mapping key/value line supporting bare and YAML 1.2 single/double-quoted keys."""
     if not stripped:
         return None
     n = len(stripped)
@@ -395,8 +445,8 @@ def _parse_yaml_mapping_kv(stripped: str) -> tuple[str, str] | None:
         while i < n:
             ch = stripped[i]
             if q == '"' and ch == "\\" and i + 1 < n:
-                out.append(stripped[i + 1])
-                i += 2
+                dec, i = _decode_yaml_dq_escape(stripped, i)
+                out.append(dec)
                 continue
             if q == "'" and ch == "'" and i + 1 < n and stripped[i + 1] == "'":
                 out.append("'")
@@ -423,9 +473,7 @@ def _parse_yaml_mapping_kv(stripped: str) -> tuple[str, str] | None:
 
 
 def _is_unrestricted_tool_entry(raw: str) -> bool:
-    s = _strip_yaml_inline_comment(raw).strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
-        s = s[1:-1].strip()
+    s = _unquote_yaml_scalar(_strip_yaml_inline_comment(raw)).strip()
     if not s:
         return False
     low = re.sub(r"\s+", " ", s).lower()
@@ -440,8 +488,10 @@ def _is_unrestricted_tool_entry(raw: str) -> bool:
 
 def _split_yaml_inline_tools(raw_val: str) -> list[str]:
     v = _strip_yaml_inline_comment(raw_val).strip()
-    if v.startswith("[") and v.endswith("]"):
-        v = v[1:-1]
+    if v.startswith("["):
+        v = v[1:]
+    if v.endswith("]"):
+        v = v[:-1]
     parts: list[str] = []
     depth = 0
     in_sq = False
@@ -494,18 +544,30 @@ def _scan_frontmatter_risks_ex(text: str) -> tuple[list[tuple[int, str, str]], b
     hooks_lineno = 0
     hooks_flagged = False
     in_tools = False
+    in_tools_flow = False
     tools_key = ""
     tools_flagged = False
+    root_indent: int | None = None
     for idx in range(1, scan_end):
         raw = lines[idx]
         lineno = idx + 1
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        if in_tools_flow:
+            clean_flow = _strip_yaml_inline_comment(stripped)
+            if not tools_flagged and any(_is_unrestricted_tool_entry(item) for item in _split_yaml_inline_tools(clean_flow)):
+                tools_flagged = True
+                hits.append((lineno, "unrestricted_allowed_tools", tools_key))
+            if "]" in clean_flow:
+                in_tools_flow = False
+            continue
         indent = len(raw) - len(raw.lstrip(" \t"))
         is_seq_item = stripped == "-" or stripped.startswith(("- ", "-\t"))
-        # Zero-indented YAML block sequence items belong to the preceding top-level key.
-        if indent == 0 and is_seq_item and (in_hooks or in_tools):
+        if root_indent is None and not is_seq_item:
+            root_indent = indent
+        # Zero-indented (same indent as root key) YAML block sequence items belong to the preceding key.
+        if root_indent is not None and indent == root_indent and is_seq_item and (in_hooks or in_tools):
             item_raw = stripped[1:].strip()
             item = _strip_yaml_inline_comment(item_raw)
             if in_hooks and not hooks_flagged:
@@ -513,11 +575,12 @@ def _scan_frontmatter_risks_ex(text: str) -> tuple[list[tuple[int, str, str]], b
                     hooks_flagged = True
                     hits.append((hooks_lineno, "frontmatter_hooks_declared", "hooks"))
             elif in_tools and not tools_flagged:
-                if _is_unrestricted_tool_entry(item):
+                if any(_is_unrestricted_tool_entry(tok) for tok in _split_yaml_inline_tools(item)):
                     tools_flagged = True
                     hits.append((lineno, "unrestricted_allowed_tools", tools_key))
             continue
-        if indent == 0:
+        if root_indent is not None and indent <= root_indent:
+            root_indent = indent
             in_hooks = False
             in_tools = False
             parsed = _parse_yaml_mapping_kv(stripped)
@@ -540,6 +603,8 @@ def _scan_frontmatter_risks_ex(text: str) -> tuple[list[tuple[int, str, str]], b
                     if not tools_flagged and any(_is_unrestricted_tool_entry(item) for item in _split_yaml_inline_tools(val)):
                         tools_flagged = True
                         hits.append((lineno, "unrestricted_allowed_tools", tools_key))
+                    if val.startswith("[") and "]" not in val:
+                        in_tools_flow = True
                 else:
                     in_tools = True
         else:
@@ -550,7 +615,7 @@ def _scan_frontmatter_risks_ex(text: str) -> tuple[list[tuple[int, str, str]], b
                     hits.append((hooks_lineno, "frontmatter_hooks_declared", "hooks"))
             elif in_tools and not tools_flagged:
                 item = stripped[1:].strip() if is_seq_item else stripped
-                if _is_unrestricted_tool_entry(item):
+                if any(_is_unrestricted_tool_entry(tok) for tok in _split_yaml_inline_tools(item)):
                     tools_flagged = True
                     hits.append((lineno, "unrestricted_allowed_tools", tools_key))
     return hits, fm_truncated

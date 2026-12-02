@@ -1132,11 +1132,27 @@ def _strip_cmd_carets(text: str) -> str:
     return "".join(out)
 
 
+_PS_JOIN_SEP_RE = re.compile(
+    r"""(?:::join\s*\(\s*(?:'([^'\r\n]{0,8})'|"([^"\r\n]{0,8})")\s*,|-join\s+(?:'([^'\r\n]{0,8})'|"([^"\r\n]{0,8})"))""",
+    re.IGNORECASE,
+)
+
+
 def _fold_string_concat(text: str) -> list[str]:
     """Collapse adjacent quoted literals (including parenthesized) joined by '+' or PowerShell -join/::Concat/::Join."""
     out: list[str] = []
-    if "+" in text and ("'" in text or '"' in text):
-        folded = text
+    unwrapped = text
+    if "(" in unwrapped and ("'" in unwrapped or '"' in unwrapped):
+        for _ in range(16):
+            step_u = _PAREN_SINGLE_LIT_RE.sub(
+                lambda m: "'" + (m.group(1) if m.group(1) is not None else m.group(2)) + "'",
+                unwrapped,
+            )
+            if step_u == unwrapped:
+                break
+            unwrapped = step_u
+    if "+" in unwrapped and ("'" in unwrapped or '"' in unwrapped):
+        folded = unwrapped
         for _ in range(16):
             step = _STR_CONCAT_RE.sub("", folded)
             step = _PAREN_SINGLE_LIT_RE.sub(
@@ -1148,15 +1164,21 @@ def _fold_string_concat(text: str) -> list[str]:
             folded = step
         if folded != text:
             out.append(folded)
-    if "," in text and ("'" in text or '"' in text) and _PS_JOIN_HINT_RE.search(text):
-        joined = text
-        for _ in range(16):
-            nxt = _PS_COMMA_JOIN_RE.sub("", joined)
-            if nxt == joined:
-                break
-            joined = nxt
-        if joined != text and joined not in out:
-            out.append(joined)
+    if "," in unwrapped and ("'" in unwrapped or '"' in unwrapped) and _PS_JOIN_HINT_RE.search(unwrapped):
+        seps: list[str] = [""]
+        for m_sep in _PS_JOIN_SEP_RE.finditer(unwrapped):
+            sep_val = next((g for g in m_sep.groups() if g is not None), "")
+            if sep_val not in seps and len(seps) < 6:
+                seps.append(sep_val)
+        for sep_val in seps:
+            joined = unwrapped
+            for _ in range(16):
+                nxt = _PS_COMMA_JOIN_RE.sub(lambda _m, _s=sep_val: _s, joined)
+                if nxt == joined:
+                    break
+                joined = nxt
+            if joined != text and joined not in out:
+                out.append(joined)
     return out
 
 
@@ -1250,17 +1272,25 @@ def _parse_sed_script_paths(script: str) -> list[str]:
         if pos >= n:
             return pos
         ch = script[pos]
-        if ch.isdigit():
+        if ch.isdigit() or (ch in ("+", "~") and pos + 1 < n and script[pos + 1].isdigit()):
+            if ch in ("+", "~"):
+                pos += 1
             while pos < n and (script[pos].isdigit() or script[pos] in "~+"):
                 pos += 1
             return pos
         if ch == "$":
             return pos + 1
         if ch == "/":
-            return _skip_regex(pos + 1, "/")
+            pos = _skip_regex(pos + 1, "/")
+            while pos < n and script[pos] in "IMm":
+                pos += 1
+            return pos
         if ch == "\\" and pos + 1 < n and script[pos + 1] != "\n":
             delim = script[pos + 1]
-            return _skip_regex(pos + 2, delim)
+            pos = _skip_regex(pos + 2, delim)
+            while pos < n and script[pos] in "IMm":
+                pos += 1
+            return pos
         return pos
 
     while i < n:
@@ -1297,6 +1327,18 @@ def _parse_sed_script_paths(script: str) -> list[str]:
             cand = script[i:end].strip()
             if cand:
                 paths.append(cand)
+            i = end
+            continue
+        if cmd == "e":
+            while i < n and script[i] in " \t":
+                i += 1
+            nl = script.find("\n", i)
+            end = n if nl < 0 else nl
+            cand_cmd = script[i:end].strip()
+            if cand_cmd:
+                for piece in re.split(r"[\s'\"();|&<>]+", cand_cmd):
+                    if piece:
+                        paths.append(piece)
             i = end
             continue
         if cmd == "s" and i < n and script[i] not in ("\r", "\n"):
@@ -1447,6 +1489,8 @@ def _is_dangerous_git_config_key(key: str, value: str | None) -> bool:
     if len(parts) >= 3 and parts[0] == "filter" and parts[-1] in ("clean", "smudge", "process"):
         return True
     if len(parts) >= 3 and parts[0] == "credential" and parts[-1] == "helper":
+        return True
+    if len(parts) >= 2 and parts[0] == "gpg" and parts[-1] == "program":
         return True
     if len(parts) >= 2 and parts[0] == "includeif" and parts[-1] == "path":
         return True
@@ -4692,7 +4736,7 @@ class Guard:
     def _pre_filter_bash_risks(self, normalized: str, *, _depth: int = 0) -> list[tuple[str, str]]:
         """Detect opaque decode-to-shell pipes/substs, PowerShell -EncodedCommand, and git exec config mutations."""
         low = normalized.casefold()
-        unquoted_low = re.sub(r"[\"'\\`]", "", normalized).casefold()
+        unquoted_low = re.sub(r"[\"'\\`^]", "", normalized).casefold()
         has_trigger = any(
             k in low or k in unquoted_low
             for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")
@@ -4738,16 +4782,29 @@ class Guard:
                     "this command pipes decoded data (base64 -d / xxd -r) into a shell, hiding the "
                     "executed command from the deny-zone guard.",
                 ))
-        # 2. Decode-inside-substitution fed to shell/eval (e.g. eval "$(echo ... | base64 -d)", sh <(echo ... | base64 -d))
+        # 2. Decode-inside-substitution fed to shell/eval/sed -f (e.g. eval "$(echo ... | base64 -d)", sed -f <(... | base64 -d))
         if _depth == 0 and any(k in unquoted_low for k in ("base64", "openssl", "xxd")):
             if "$(" in stripped or "`" in stripped or "<(" in stripped:
                 raw_sub_toks = [t for t in re.split(r"[\s'\"()$|<>;`&]+", stripped) if t]
-                has_dec_sub = bool(re.search(r"\b(?:g?base64\b[^\n;|&]*(?:-[a-zA-Z]*[dD]|--decode)|xxd\b[^\n;|&]*-[a-zA-Z]*r|openssl\b[^\n;|&]*(?:base64|enc)\b[^\n;|&]*-d)", stripped, re.IGNORECASE))
+                stripped_deq = re.sub(r"[\"'\\]", "", stripped)
+                has_dec_sub = bool(re.search(
+                    r"\b(?:g?base64\b[^\n;|&]*(?:-[a-zA-Z]*[dD]|--decode)|xxd\b[^\n;|&]*-[a-zA-Z]*r|openssl\b[^\n;|&]*(?:base64|enc)\b[^\n;|&]*-d)",
+                    stripped_deq,
+                    re.IGNORECASE,
+                ))
                 if has_dec_sub:
                     for simple in _simple_commands(words):
                         plain = [w for w, redir in simple if not redir]
                         eff = _unwrap_command_head(plain, _head_index(plain))
-                        if eff < len(plain) and _command_name(plain[eff]) in _PIPE_EXEC_HEADS:
+                        if eff >= len(plain):
+                            continue
+                        ecmd = _command_name(plain[eff])
+                        is_sed_f_procsub = (
+                            ecmd in ("sed", "gsed")
+                            and "<(" in stripped
+                            and any(w in ("-f", "--file") or w.startswith(("--file=", "-f")) for w in plain[eff + 1:])
+                        )
+                        if ecmd in _PIPE_EXEC_HEADS or is_sed_f_procsub:
                             for decoded in _decode_base64_candidates(raw_sub_toks, utf16_first=False):
                                 verdicts.extend(self._inspect_decoded_payload(
                                     decoded, powershell=False, source_why="executes a decoded hidden payload",
@@ -4758,7 +4815,7 @@ class Guard:
                                 "process substitution, hiding the executed command from the deny-zone guard.",
                             ))
                             break
-        # 3. PowerShell -EncodedCommand, Git execution config mutations, & inline shell wrappers (cmd /c, bash -c)
+        # 3. PowerShell -EncodedCommand, Git execution config mutations, & inline shell wrappers (cmd /c, bash -c, eval)
         for simple in _simple_commands(words):
             plain = [w for w, redir in simple if not redir]
             head_index = _head_index(plain)
@@ -4798,20 +4855,40 @@ class Guard:
                         "the deny-zone guard.",
                     ))
                     break
-            # Recursively inspect nested inline scripts passed to cmd /c, bash -c, sh -c, eval (depth 1)
-            if _depth < 1 and eff_cmd in (_SHELLS | frozenset({"cmd", "eval"})):
-                for sub_arg in plain[eff + 1:]:
-                    if len(sub_arg) < 4:
+            # Recursively inspect nested inline scripts passed to cmd /c, bash -c, sh -c, eval (depth up to 3)
+            if _depth < 3 and eff_cmd in (_SHELLS | frozenset({"cmd", "eval"})):
+                tail_args = plain[eff + 1:]
+                sub_candidates: list[str] = []
+                for sa in tail_args:
+                    if len(sa) >= 4:
+                        sub_candidates.append(_strip_cmd_carets(sa) if eff_cmd == "cmd" else sa)
+                # Also inspect joined multi-token tail after /c, /k, -c, -lc, -- (e.g. `cmd /c git config ...`, `eval git config ...`)
+                t_start = 0
+                while t_start < len(tail_args) and tail_args[t_start].casefold() in (
+                    "/c", "/k", "/d", "/s", "/q", "/u", "/a", "-c", "-lc", "-e", "--",
+                ):
+                    t_start += 1
+                if t_start < len(tail_args) and len(tail_args) - t_start >= 2:
+                    joined_tail = " ".join(tail_args[t_start:])
+                    if eff_cmd == "cmd":
+                        joined_tail = _strip_cmd_carets(joined_tail)
+                    sub_candidates.append(joined_tail)
+                seen_subs: set[str] = set()
+                for sub_cand in sub_candidates:
+                    if sub_cand in seen_subs or sub_cand == normalized:
                         continue
-                    sub_low = sub_arg.casefold()
-                    if any(k in sub_low for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")):
-                        verdicts.extend(self._pre_filter_bash_risks(sub_arg, _depth=_depth + 1))
-                        verdicts.extend(self._pre_filter_powershell_risks(sub_arg))
+                    seen_subs.add(sub_cand)
+                    sub_norm = re.sub(r"[\"'\\`^]", "", sub_cand).casefold()
+                    if any(k in sub_norm for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")):
+                        verdicts.extend(self._pre_filter_bash_risks(sub_cand, _depth=_depth + 1))
+                        verdicts.extend(self._pre_filter_powershell_risks(sub_cand))
         return verdicts
 
     def _pre_filter_powershell_risks(self, command: str) -> list[tuple[str, str]]:
-        """Check opaque PowerShell -EncodedCommand and git exec config mutations (backtick & paren aware)."""
+        """Check opaque PowerShell -EncodedCommand and git exec config mutations (backtick, paren & block aware)."""
         unesc = command.replace("`", "") if "`" in command else command
+        if "^" in unesc and "cmd" in unesc.casefold():
+            unesc = _strip_cmd_carets(unesc)
         low = unesc.casefold()
         has_ps = any(
             k in low
@@ -4824,7 +4901,7 @@ class Guard:
         if not has_ps and not has_git:
             return []
         verdicts: list[tuple[str, str]] = []
-        raw_tokens = [tok.strip("'\"()") for tok in re.findall(r"""'[^']*'|"[^"]*"|\S+""", unesc)]
+        raw_tokens = [tok.strip("'\"(){}$") for tok in re.findall(r"""'[^']*'|"[^"]*"|\S+""", unesc)]
         if has_ps:
             saw_ps_bin = False
             saw_enc = False
@@ -4857,17 +4934,21 @@ class Guard:
                 ))
         if has_git:
             for stmt in re.split(r"[;\r\n|&]+", unesc):
-                stmt_toks = [t.strip("'\"()") for t in re.findall(r"""'[^']*'|"[^"]*"|\S+""", stmt)]
+                stmt_toks = [t.strip("'\"(){}$") for t in re.findall(r"""'[^']*'|"[^"]*"|\S+""", stmt)]
                 stmt_toks = [t for t in stmt_toks if t]
                 if not stmt_toks:
                     continue
-                git_key = _git_exec_config_mutation(stmt_toks, 0)
-                if git_key is not None:
-                    verdicts.append((
-                        ASK,
-                        f"this command sets the Git execution config '{_label(git_key)}', which can run "
-                        "arbitrary commands outside the deny-zone guard.",
-                    ))
+                for g_idx, g_tok in enumerate(stmt_toks):
+                    if _command_name(g_tok) != "git":
+                        continue
+                    git_key = _git_exec_config_mutation(stmt_toks, g_idx)
+                    if git_key is not None:
+                        verdicts.append((
+                            ASK,
+                            f"this command sets the Git execution config '{_label(git_key)}', which can run "
+                            "arbitrary commands outside the deny-zone guard.",
+                        ))
+                        break
         return verdicts
 
     def bash(self, command: str) -> list[tuple[str, str]]:

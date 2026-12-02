@@ -1867,9 +1867,29 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
         args = entry.get("args")
         arg_strs = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
         if isinstance(cmd, str) and cmd.strip():
-            base = _cmd_basename(cmd)
+            # Unwrap `env [flags] [VAR=VAL ...] <real_cmd> ...` wrapper so `env FOO=1 npx mcp-remote` is audited.
+            eff_cmd = cmd
+            eff_args = list(arg_strs)
+            if _cmd_basename(eff_cmd) == "env" and eff_args:
+                ei = 0
+                while ei < len(eff_args):
+                    tok_e = eff_args[ei].strip()
+                    if tok_e == "--":
+                        ei += 1
+                        break
+                    if tok_e in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+                        ei += 2
+                        continue
+                    if tok_e.startswith("-") or ("=" in tok_e and not tok_e.startswith("=")):
+                        ei += 1
+                        continue
+                    break
+                if ei < len(eff_args):
+                    eff_cmd = eff_args[ei]
+                    eff_args = eff_args[ei + 1:]
+            base = _cmd_basename(eff_cmd)
             emitted_mcp_remote = False
-            if _is_mcp_remote_token(cmd):
+            if _is_mcp_remote_token(eff_cmd):
                 emitted_mcp_remote = True
                 risk_findings.append({
                     "kind": "mcp_remote_oauth_bridge",
@@ -1883,7 +1903,7 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
                     "server_digest_prefix": srv_digest,
                 })
             elif base in _MCP_PKG_RUNNERS:
-                pkg_specs, has_auto_yes, has_shell_call = _parse_mcp_runner_args(arg_strs, runner=base)
+                pkg_specs, has_auto_yes, has_shell_call = _parse_mcp_runner_args(eff_args, runner=base)
                 if not emitted_mcp_remote and any(_is_mcp_remote_token(spec) for spec in pkg_specs):
                     emitted_mcp_remote = True
                     risk_findings.append({
@@ -1907,7 +1927,7 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
                     })
             elif base in ("npm", "pnpm", "yarn", "bun", "node", "deno"):
                 if not emitted_mcp_remote:
-                    # Catch npm exec / pnpm dlx / yarn dlx / bun x / node ./node_modules/.bin/mcp-remote / deno run npm:mcp-remote
+                    # Catch npm [--prefix ...] exec / pnpm dlx / yarn dlx / bun x / node .bin/mcp-remote / deno run
                     sub_runner_map = {
                         ("npm", "exec"): "npx",
                         ("npm", "x"): "npx",
@@ -1917,17 +1937,22 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
                         ("yarn", "exec"): "npx",
                         ("bun", "x"): "bunx",
                     }
-                    found_remote = any(_is_mcp_remote_token(a) for a in arg_strs)
+                    found_remote = any(
+                        _is_mcp_remote_token(a)
+                        or (
+                            a.startswith(("--package=", "-p="))
+                            and _is_mcp_remote_token(a.split("=", 1)[1])
+                        )
+                        for a in eff_args
+                    )
                     if not found_remote and base in ("npm", "pnpm", "yarn", "bun"):
-                        for idx_a, tok_a in enumerate(arg_strs):
-                            if tok_a.startswith("-"):
-                                continue
+                        for idx_a, tok_a in enumerate(eff_args):
                             mapped = sub_runner_map.get((base, tok_a.strip().lower()))
                             if mapped is not None:
-                                sub_specs, _, _ = _parse_mcp_runner_args(arg_strs[idx_a + 1:], runner=mapped)
+                                sub_specs, _, _ = _parse_mcp_runner_args(eff_args[idx_a + 1:], runner=mapped)
                                 if any(_is_mcp_remote_token(spec) for spec in sub_specs):
                                     found_remote = True
-                            break
+                                    break
                     if found_remote:
                         emitted_mcp_remote = True
                         risk_findings.append({
@@ -2472,15 +2497,18 @@ def _audit_git_config_bytes(rel: str, data: bytes) -> tuple[list[dict[str, objec
         if not stripped or stripped.startswith(("#", ";")):
             continue
         work = line
-        m_sec = _GIT_SECTION_PREFIX_RE.match(work)
-        if m_sec:
+        while True:
+            m_sec = _GIT_SECTION_PREFIX_RE.match(work)
+            if not m_sec:
+                break
             section = m_sec.group(1).lower()
             subsection = m_sec.group(2) if m_sec.group(2) is not None else (m_sec.group(3) or "")
             rest = m_sec.group(4).strip()
             if not rest or rest.startswith(("#", ";")):
-                continue
+                work = ""
+                break
             work = rest
-        if "=" not in work:
+        if not work or "=" not in work:
             continue
         raw_k, raw_v = work.split("=", 1)
         key = raw_k.strip().lower()
@@ -2549,13 +2577,16 @@ def _audit_gitmodules_bytes(rel: str, data: bytes) -> tuple[list[dict[str, objec
         if not stripped or stripped.startswith(("#", ";")):
             continue
         work = line
-        m_sec = _GIT_SECTION_PREFIX_RE.match(work)
-        if m_sec:
+        while True:
+            m_sec = _GIT_SECTION_PREFIX_RE.match(work)
+            if not m_sec:
+                break
             rest = m_sec.group(4).strip()
             if not rest or rest.startswith(("#", ";")):
-                continue
+                work = ""
+                break
             work = rest
-        if "=" not in work:
+        if not work or "=" not in work:
             continue
         raw_k, raw_v = work.split("=", 1)
         key = raw_k.strip().lower()
@@ -2609,8 +2640,59 @@ def _strip_yaml_inline_comment(val: str) -> str:
     return val.strip()
 
 
+def _decode_yaml_dq_escape(s: str, pos: int) -> tuple[str, int]:
+    """Decode one YAML 1.2 double-quoted escape starting at `pos` (index of `\\`)."""
+    n = len(s)
+    if pos + 1 >= n:
+        return "\\", pos + 1
+    nxt = s[pos + 1]
+    simple = {"n": "\n", "r": "\r", "t": "\t", "0": "\x00", "\\": "\\", '"': '"', "/": "/"}
+    if nxt in simple:
+        return simple[nxt], pos + 2
+    if nxt == "x" and pos + 4 <= n:
+        try:
+            return chr(int(s[pos + 2 : pos + 4], 16)), pos + 4
+        except ValueError:
+            pass
+    if nxt == "u" and pos + 6 <= n:
+        try:
+            cp = int(s[pos + 2 : pos + 6], 16)
+            if not (0xD800 <= cp <= 0xDFFF):
+                return chr(cp), pos + 6
+        except ValueError:
+            pass
+    if nxt == "U" and pos + 10 <= n:
+        try:
+            cp = int(s[pos + 2 : pos + 10], 16)
+            if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
+                return chr(cp), pos + 10
+        except ValueError:
+            pass
+    return nxt, pos + 2
+
+
+def _unquote_yaml_scalar(raw: str) -> str:
+    """Decode a single- or double-quoted YAML 1.2 scalar (including \\xNN / \\uNNNN escapes)."""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        out: list[str] = []
+        i = 1
+        end = len(s) - 1
+        while i < end:
+            if s[i] == "\\":
+                ch, i = _decode_yaml_dq_escape(s, i)
+                out.append(ch)
+            else:
+                out.append(s[i])
+                i += 1
+        return "".join(out)
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    return s
+
+
 def _parse_yaml_mapping_kv(stripped: str) -> tuple[str, str] | None:
-    """Parse a YAML mapping key/value line supporting both bare and single/double-quoted keys."""
+    """Parse a YAML mapping key/value line supporting bare and YAML 1.2 single/double-quoted keys."""
     if not stripped:
         return None
     n = len(stripped)
@@ -2621,8 +2703,8 @@ def _parse_yaml_mapping_kv(stripped: str) -> tuple[str, str] | None:
         while i < n:
             ch = stripped[i]
             if q == '"' and ch == "\\" and i + 1 < n:
-                out.append(stripped[i + 1])
-                i += 2
+                dec, i = _decode_yaml_dq_escape(stripped, i)
+                out.append(dec)
                 continue
             if q == "'" and ch == "'" and i + 1 < n and stripped[i + 1] == "'":
                 out.append("'")
@@ -2648,15 +2730,17 @@ def _parse_yaml_mapping_kv(stripped: str) -> tuple[str, str] | None:
     return stripped[:colon].strip(), stripped[colon + 1:].strip()
 
 
-_YAML_FLOW_KEY_RE = re.compile(
-    r"""(?:^|[\{,\s])(?:(["'])(plugins|yarnPath)\1|(plugins|yarnPath))\s*:\s*"""
+_YAML_FLOW_ANY_KEY_RE = re.compile(
+    r"""(?:^|[\{,\s])("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_-]*)\s*:\s*"""
 )
 
 
 def _audit_yarnrc_flow_text(flow_text: str, rel: str, findings: list[dict[str, object]], seen: set[str]) -> None:
-    """Audit YAML flow-style `{plugins: ..., yarnPath: ...}` root mappings."""
-    for m in _YAML_FLOW_KEY_RE.finditer(flow_text):
-        key = m.group(2) or m.group(3)
+    """Audit YAML flow-style `{plugins: ..., yarnPath: ...}` root mappings (including \\xNN/\\uNNNN keys)."""
+    for m in _YAML_FLOW_ANY_KEY_RE.finditer(flow_text):
+        key = _unquote_yaml_scalar(m.group(1))
+        if key not in ("plugins", "yarnPath"):
+            continue
         pos = m.end()
         n = len(flow_text)
         depth_sq = 0
@@ -2791,6 +2875,33 @@ def _audit_yarnrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]],
             root_indent = indent
         if root_indent is not None and indent <= root_indent:
             root_indent = indent
+            # Support YAML explicit key indicator (`? plugins` followed by `: [...]` or block value)
+            if stripped.startswith(("? ", "?\t")):
+                exp_key = _unquote_yaml_scalar(_strip_yaml_inline_comment(stripped[2:].strip()))
+                in_plugins = exp_key == "plugins"
+                in_yarn_path = exp_key == "yarnPath"
+                yarn_block_scalar = False
+                continue
+            if (in_plugins or in_yarn_path) and (stripped == ":" or stripped.startswith((": ", ":\t"))):
+                rest = _strip_yaml_inline_comment(stripped[1:].strip())
+                if in_plugins:
+                    compact_rest = re.sub(r"\s+", "", rest)
+                    if compact_rest and compact_rest != "[]" and rest.lower() not in ("null", "~", "false"):
+                        if "yarn_plugin_autoload" not in seen:
+                            seen.add("yarn_plugin_autoload")
+                            findings.append({"kind": "yarn_plugin_autoload", "source": rel, "setting_key": "plugins"})
+                        in_plugins = False
+                    elif compact_rest == "[]":
+                        in_plugins = False
+                elif in_yarn_path:
+                    if rest in ("|", ">", "|-", ">-", "|+", ">+"):
+                        yarn_block_scalar = True
+                    elif rest and rest.lower() not in ("null", "~", '""', "''", "false"):
+                        if "yarn_custom_path" not in seen:
+                            seen.add("yarn_custom_path")
+                            findings.append({"kind": "yarn_custom_path", "source": rel, "setting_key": "yarnPath"})
+                        in_yarn_path = False
+                continue
             in_plugins = False
             in_yarn_path = False
             yarn_block_scalar = False
