@@ -1,4 +1,4 @@
-# agentic-vault:adapter deny-guard engine=0.64.0
+# agentic-vault:adapter deny-guard engine=0.65.0
 """deny-guard.py - opt-in deny-zone guard for Claude Code PreToolUse hooks.
 
 ASCII only, Python 3.10+ standard library only. The plugin ships this file in
@@ -1019,34 +1019,225 @@ _WRAPPER_COMMANDS = frozenset({
 })
 
 
-def _unwrap_command_head(plain: list[str], start: int) -> int:
-    """Advance past common POSIX/GNU wrapper commands (env, command, timeout, nice, nohup, sudo)."""
+_ENV_MAX_SPLIT_LEN = 8192
+_ENV_MAX_SPLIT_TOKENS = 256
+_ENV_OPT_WITH_ARG = frozenset({"-a", "--argv0", "-u", "--unset", "-C", "--chdir", "-P"})
+_ENV_SHORT_ARG_RE = re.compile(r"^-[0iv]*[auCP](.*)$", re.DOTALL)
+_ENV_SHORT_SPLIT_RE = re.compile(r"^-[0iv]*S(.*)$", re.DOTALL)
+_ENV_SPLIT_ESCAPES = {
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "#": "#",
+    "$": "$",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+
+def _split_env_string(text: str) -> tuple[list[tuple[str, bool]] | None, bool]:
+    """Split a GNU env -S / --split-string payload into (word, expands) tokens.
+
+    Follows GNU coreutils env -S quoting and escape rules (single quotes keep
+    text literally except \\\\ and \\'; double quotes and bare text accept the
+    coreutils escapes; \\_ separates fields outside quotes and is a space inside
+    them; \\c ends the string outside quotes; # starting a field begins a
+    comment; ${NAME} marks runtime expansion). Returns (None, True) on
+    malformed or oversized input so callers fail closed.
+    """
+    if len(text) > _ENV_MAX_SPLIT_LEN:
+        return None, True
+    fields: list[tuple[str, bool]] = []
+    field: str | None = None
+    expands = False
+    quote: str | None = None
+    n = len(text)
+    i = 0
+
+    def _flush() -> bool:
+        nonlocal field, expands
+        if field is not None:
+            if len(fields) >= _ENV_MAX_SPLIT_TOKENS:
+                return False
+            fields.append((field, expands))
+            field = None
+            expands = False
+        return True
+
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+                i += 1
+            elif ch == "\\" and i + 1 < n and text[i + 1] in ("\\", "'"):
+                field = (field or "") + text[i + 1]
+                i += 2
+            else:
+                field = (field or "") + ch
+                i += 1
+            continue
+        if ch == "\\":
+            if i + 1 >= n:
+                return None, True
+            esc = text[i + 1]
+            i += 2
+            if esc == "c":
+                if quote is not None:
+                    return None, True
+                break
+            if esc == "_":
+                if quote is None:
+                    if not _flush():
+                        return None, True
+                else:
+                    field = (field or "") + " "
+                continue
+            mapped = _ENV_SPLIT_ESCAPES.get(esc)
+            if mapped is None:
+                return None, True
+            field = (field or "") + mapped
+            continue
+        if ch == "$" and i + 1 < n and text[i + 1] == "{":
+            expands = True
+        if quote == '"':
+            if ch == '"':
+                quote = None
+            else:
+                field = (field or "") + ch
+            i += 1
+            continue
+        if ch in (" ", "\t"):
+            if not _flush():
+                return None, True
+            i += 1
+        elif ch == "#" and field is None:
+            break
+        elif ch in ("'", '"'):
+            quote = ch
+            if field is None:
+                field = ""
+            i += 1
+        else:
+            field = (field or "") + ch
+            i += 1
+    if quote is not None:
+        return None, True
+    if not _flush():
+        return None, True
+    return fields, False
+
+
+def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
+    """Unwrap GNU env options, assignments, and -S/--split-string payloads.
+
+    Returns (remaining_tokens, used_split_string, has_dynamic_expansion, is_malformed).
+    """
+    queue: list[tuple[str, bool]] = [(tok, False) for tok in args]
+    used_split = False
+    dynamic_exp = False
+    options = True
+    split_depth = 0
+    while queue:
+        field, expands = queue.pop(0)
+        if not options:
+            if "=" in field and not field.startswith("="):
+                continue
+            rem = [field] + [w for w, _ in queue]
+            if expands or any(e for _, e in queue):
+                dynamic_exp = True
+            return rem, used_split, dynamic_exp, False
+        if field == "--":
+            options = False
+            continue
+        short_arg = _ENV_SHORT_ARG_RE.match(field)
+        if field in _ENV_OPT_WITH_ARG or short_arg is not None:
+            if short_arg is None or short_arg.group(1) == "":
+                if not queue:
+                    return [], used_split, dynamic_exp, True
+                queue.pop(0)
+            continue
+        short_split = _ENV_SHORT_SPLIT_RE.match(field)
+        attached: str | None = None
+        if short_split is not None:
+            attached = short_split.group(1)
+            if attached == "":
+                if not queue:
+                    return [], True, dynamic_exp, True
+                attached, _ = queue.pop(0)
+        elif field == "--split-string":
+            if not queue:
+                return [], True, dynamic_exp, True
+            attached, _ = queue.pop(0)
+        elif field.startswith("--split-string="):
+            attached = field[len("--split-string="):]
+        if attached is not None:
+            used_split = True
+            split_depth += 1
+            if split_depth > 8:
+                return [], True, dynamic_exp, True
+            split_fields, bad = _split_env_string(attached)
+            if bad or split_fields is None:
+                return [], True, dynamic_exp, True
+            if len(split_fields) + len(queue) > _ENV_MAX_SPLIT_TOKENS:
+                return [], True, dynamic_exp, True
+            queue = split_fields + queue
+            continue
+        if field.startswith("-"):
+            continue
+        if "=" in field and not field.startswith("="):
+            options = False
+            continue
+        rem = [field] + [w for w, _ in queue]
+        if expands or any(e for _, e in queue):
+            dynamic_exp = True
+        return rem, used_split, dynamic_exp, False
+    return [], used_split, dynamic_exp, False
+
+
+def _unwrap_command_with_env_split(
+    plain: list[str],
+    start: int,
+) -> tuple[list[str], int, bool, bool, bool]:
+    """Advance past POSIX/GNU wrappers, expanding GNU env -S/--split-string payloads.
+
+    Returns (eff_plain, eff_index, used_env_split, env_dynamic, env_malformed).
+    """
+    cur_plain = plain
     idx = start
+    used_split = False
+    env_dynamic = False
+    env_malformed = False
     for _ in range(8):
-        while idx < len(plain) and (_ASSIGNMENT_RE.match(plain[idx]) or plain[idx] in _KEYWORDS):
+        while idx < len(cur_plain) and (_ASSIGNMENT_RE.match(cur_plain[idx]) or cur_plain[idx] in _KEYWORDS):
             idx += 1
-        if idx >= len(plain):
-            return idx
-        head = _command_name(plain[idx])
+        if idx >= len(cur_plain):
+            return cur_plain, idx, used_split, env_dynamic, env_malformed
+        head = _command_name(cur_plain[idx])
         if head not in _WRAPPER_COMMANDS:
-            return idx
+            return cur_plain, idx, used_split, env_dynamic, env_malformed
         nxt = idx + 1
         if head == "env":
-            while nxt < len(plain):
-                w = plain[nxt]
-                if w == "--":
-                    nxt += 1
-                    break
-                if w in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
-                    nxt += 2
-                    continue
-                if w.startswith("-") or _ASSIGNMENT_RE.match(w):
-                    nxt += 1
-                    continue
-                break
+            rem, sp, dyn, bad = _unwrap_env_args(cur_plain[nxt:])
+            used_split = used_split or sp
+            env_dynamic = env_dynamic or dyn
+            env_malformed = env_malformed or bad
+            if bad:
+                return [], 0, used_split, env_dynamic, True
+            if sp:
+                cur_plain = rem
+                idx = 0
+                continue
+            if not rem:
+                return cur_plain, len(cur_plain), used_split, env_dynamic, env_malformed
+            idx = len(cur_plain) - len(rem)
+            continue
         elif head == "timeout":
-            while nxt < len(plain):
-                w = plain[nxt]
+            while nxt < len(cur_plain):
+                w = cur_plain[nxt]
                 if w == "--":
                     nxt += 1
                     break
@@ -1060,8 +1251,8 @@ def _unwrap_command_head(plain: list[str], start: int) -> int:
                 nxt += 1
                 break
         elif head == "nice":
-            while nxt < len(plain):
-                w = plain[nxt]
+            while nxt < len(cur_plain):
+                w = cur_plain[nxt]
                 if w == "--":
                     nxt += 1
                     break
@@ -1073,8 +1264,8 @@ def _unwrap_command_head(plain: list[str], start: int) -> int:
                     continue
                 break
         elif head == "stdbuf":
-            while nxt < len(plain):
-                w = plain[nxt]
+            while nxt < len(cur_plain):
+                w = cur_plain[nxt]
                 if w == "--":
                     nxt += 1
                     break
@@ -1086,8 +1277,8 @@ def _unwrap_command_head(plain: list[str], start: int) -> int:
                     continue
                 break
         elif head in ("sudo", "doas"):
-            while nxt < len(plain):
-                w = plain[nxt]
+            while nxt < len(cur_plain):
+                w = cur_plain[nxt]
                 if w == "--":
                     nxt += 1
                     break
@@ -1099,8 +1290,8 @@ def _unwrap_command_head(plain: list[str], start: int) -> int:
                     continue
                 break
         else:
-            while nxt < len(plain):
-                w = plain[nxt]
+            while nxt < len(cur_plain):
+                w = cur_plain[nxt]
                 if w == "--":
                     nxt += 1
                     break
@@ -1111,7 +1302,19 @@ def _unwrap_command_head(plain: list[str], start: int) -> int:
         if nxt == idx:
             break
         idx = nxt
-    return idx
+    return cur_plain, idx, used_split, env_dynamic, env_malformed
+
+
+def _unwrap_command_head(plain: list[str], start: int) -> int:
+    """Advance past common POSIX/GNU wrapper commands (env, command, timeout, nice, nohup, sudo)."""
+    eff_plain, eff_idx, used_split, _, bad = _unwrap_command_with_env_split(plain, start)
+    if bad:
+        return len(plain)
+    if used_split:
+        return len(plain)
+    if eff_plain is plain:
+        return eff_idx
+    return len(plain)
 
 
 def _strip_cmd_carets(text: str) -> str:
@@ -1585,12 +1788,12 @@ def _git_exec_config_mutation(plain: list[str], head_index: int) -> str | None:
 
 
 def _stage_is_decoder(plain: list[str], head_index: int) -> bool:
-    eff = _unwrap_command_head(plain, head_index)
-    if eff >= len(plain):
+    eff_plain, eff, _, _, bad = _unwrap_command_with_env_split(plain, head_index)
+    if bad or eff >= len(eff_plain):
         return False
-    head = _command_name(plain[eff])
-    args = plain[eff + 1:]
-    raw_name = re.split(r"[\\/]", plain[eff])[-1].casefold()
+    head = _command_name(eff_plain[eff])
+    args = eff_plain[eff + 1:]
+    raw_name = re.split(r"[\\/]", eff_plain[eff])[-1].casefold()
     if raw_name.endswith(".exe"):
         raw_name = raw_name[:-4]
     if raw_name in ("base64", "gbase64"):
@@ -4740,7 +4943,7 @@ class Guard:
         unquoted_low = re.sub(r"[\"'\\`^]", "", normalized).casefold()
         has_trigger = any(
             k in low or k in unquoted_low
-            for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")
+            for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh", "env")
         )
         if not has_trigger:
             return []
@@ -4764,8 +4967,11 @@ class Guard:
                 continue
             has_exec_sink = False
             for st_words, _hs in stages[decoder_idx + 1:]:
-                hi = _unwrap_command_head(st_words, _head_index(st_words))
-                if hi < len(st_words) and _command_name(st_words[hi]) in _PIPE_EXEC_HEADS:
+                st_eff_plain, hi, _, st_dyn, st_bad = _unwrap_command_with_env_split(st_words, _head_index(st_words))
+                if st_bad or st_dyn:
+                    has_exec_sink = True
+                    break
+                if hi < len(st_eff_plain) and _command_name(st_eff_plain[hi]) in _PIPE_EXEC_HEADS:
                     has_exec_sink = True
                     break
             if has_exec_sink:
@@ -4796,14 +5002,25 @@ class Guard:
                 if has_dec_sub:
                     for simple in _simple_commands(words):
                         plain = [w for w, redir in simple if not redir]
-                        eff = _unwrap_command_head(plain, _head_index(plain))
-                        if eff >= len(plain):
+                        eff_plain, eff, _, eff_dyn, eff_bad = _unwrap_command_with_env_split(plain, _head_index(plain))
+                        if eff_bad or eff_dyn:
+                            for decoded in _decode_base64_candidates(raw_sub_toks, utf16_first=False):
+                                verdicts.extend(self._inspect_decoded_payload(
+                                    decoded, powershell=False, source_why="executes a decoded hidden payload",
+                                ))
+                            verdicts.append((
+                                ASK,
+                                "this command executes decoded data (base64 -d / xxd -r) via command or "
+                                "process substitution, hiding the executed command from the deny-zone guard.",
+                            ))
+                            break
+                        if eff >= len(eff_plain):
                             continue
-                        ecmd = _command_name(plain[eff])
+                        ecmd = _command_name(eff_plain[eff])
                         is_sed_f_procsub = (
                             ecmd in ("sed", "gsed")
                             and "<(" in stripped
-                            and any(w in ("-f", "--file") or w.startswith(("--file=", "-f")) for w in plain[eff + 1:])
+                            and any(w in ("-f", "--file") or w.startswith(("--file=", "-f")) for w in eff_plain[eff + 1:])
                         )
                         if ecmd in _PIPE_EXEC_HEADS or is_sed_f_procsub:
                             for decoded in _decode_base64_candidates(raw_sub_toks, utf16_first=False):
@@ -4816,12 +5033,33 @@ class Guard:
                                 "process substitution, hiding the executed command from the deny-zone guard.",
                             ))
                             break
-        # 3. PowerShell -EncodedCommand, Git execution config mutations, & inline shell wrappers (cmd /c, bash -c, eval)
+        # 3. PowerShell -EncodedCommand, Git execution config mutations, env -S expansion & inline shell wrappers
         for simple in _simple_commands(words):
             plain = [w for w, redir in simple if not redir]
             head_index = _head_index(plain)
-            eff = _unwrap_command_head(plain, head_index)
-            eff_cmd = _command_name(plain[eff]) if eff < len(plain) else ""
+            eff_plain, eff, used_env_split, env_dynamic, env_malformed = _unwrap_command_with_env_split(
+                plain, head_index,
+            )
+            eff_cmd = _command_name(eff_plain[eff]) if eff < len(eff_plain) else ""
+            if used_env_split:
+                if env_malformed or env_dynamic:
+                    verdicts.append((
+                        ASK,
+                        "this command uses env -S / --split-string with dynamic variable expansion or "
+                        "malformed syntax that hides the executed command from the deny-zone guard.",
+                    ))
+                if _depth < 3 and eff < len(eff_plain):
+                    inner_tokens = eff_plain[eff:]
+                    expanded_cmd = " ".join(shlex.quote(t) for t in inner_tokens)
+                    if expanded_cmd and expanded_cmd != normalized:
+                        verdicts.extend(self._pre_filter_bash_risks(expanded_cmd, _depth=_depth + 1))
+                        verdicts.extend(self._pre_filter_powershell_risks(expanded_cmd))
+                        ez, ec = self.mentions(expanded_cmd)
+                        if not ez and not ec and "^" in expanded_cmd and "cmd" in expanded_cmd.casefold():
+                            ez, ec = self.mentions(_strip_cmd_carets(expanded_cmd))
+                        if ez or ec:
+                            verdicts.extend(self.bash(expanded_cmd, _depth=_depth + 1))
+                continue
             git_key = _git_exec_config_mutation(plain, head_index)
             if git_key is not None:
                 verdicts.append((
@@ -4880,7 +5118,7 @@ class Guard:
                         continue
                     seen_subs.add(sub_cand)
                     sub_norm = re.sub(r"[\"'\\`^]", "", sub_cand).casefold()
-                    if any(k in sub_norm for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")):
+                    if any(k in sub_norm for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh", "env")):
                         verdicts.extend(self._pre_filter_bash_risks(sub_cand, _depth=_depth + 1))
                         verdicts.extend(self._pre_filter_powershell_risks(sub_cand))
         return verdicts
@@ -4952,10 +5190,10 @@ class Guard:
                         break
         return verdicts
 
-    def bash(self, command: str) -> list[tuple[str, str]]:
-        verdicts = self.cwd_verdicts()
+    def bash(self, command: str, *, _depth: int = 0) -> list[tuple[str, str]]:
+        verdicts = self.cwd_verdicts() if _depth == 0 else []
         normalized = _normalize_bash_lex(command)
-        verdicts.extend(self._pre_filter_bash_risks(normalized))
+        verdicts.extend(self._pre_filter_bash_risks(normalized, _depth=_depth))
         zones, controls = self.mentions(command)
         if not zones and not controls:
             return verdicts

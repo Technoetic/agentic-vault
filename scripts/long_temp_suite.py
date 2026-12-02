@@ -52,6 +52,8 @@ NAME_PREFIX = "av-long-temp-"
 MAX_NAME = 255  # one path component
 EXIT_USAGE = 2
 EXIT_NOT_EFFECTIVE = 3
+EXIT_RESIDUE = 4
+MAX_LEAKED_PATHS = 20
 INTERRUPTED = 0xC000013A if os.name == "nt" else 130  # what an interrupted console program returns
 INTERRUPT_GRACE = 30  # seconds the suite gets to end by itself after Ctrl+C
 PROBE = (
@@ -122,6 +124,21 @@ def _extended(path: Path) -> str:
     return text
 
 
+def list_residue(folder: Path, *, limit: int = MAX_LEAKED_PATHS) -> tuple[int, list[str]]:
+    """Count top-level entries left inside the isolated temporary folder after the suite exits."""
+    target = _extended(folder)
+    names: list[str] = []
+    try:
+        with os.scandir(target) as scan:
+            for entry in scan:
+                suffix = "/" if entry.is_dir(follow_symlinks=False) else ""
+                names.append(entry.name + suffix)
+    except OSError:
+        return 0, []
+    names.sort()
+    return len(names), names[:limit]
+
+
 def remove_folder(folder: Path) -> bool:
     """Remove the folder with everything in it; True when nothing is left."""
     target = _extended(folder)
@@ -175,9 +192,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="folder the temporary folder is created in (default: the current temporary folder)")
     parser.add_argument("--keep", action="store_true", help="keep the temporary folder afterwards")
     parser.add_argument("--summary", type=Path, metavar="OUT", help="also write the JSON summary to OUT")
+    parser.add_argument("--check-residue", action="store_true",
+                        help="report leftover entries inside the isolated temporary folder in the JSON summary")
+    parser.add_argument("--fail-on-residue", action="store_true",
+                        help="implies --check-residue; exit 4 when a passing suite leaves temporary entries behind")
     parser.add_argument("arguments", nargs="*", metavar="ARG",
                         help="arguments for python -m unittest, after -- (default: discover -s tests)")
     options = parser.parse_args(argv)
+    check_residue = bool(options.check_residue or options.fail_on_residue)
     arguments = list(options.arguments) or list(DEFAULT_ARGUMENTS)
     try:
         parent = (options.parent or Path(tempfile.gettempdir())).resolve()
@@ -206,6 +228,18 @@ def main(argv: list[str] | None = None) -> int:
         summary["tempfile_uses_temp"] = tempfile_uses(folder, environment)
         if summary["tempfile_uses_temp"]:
             summary["returncode"] = run_suite(arguments, environment)
+            if check_residue:
+                leaked_count, leaked_paths = list_residue(folder)
+                summary["leaked_entries"] = leaked_count
+                summary["leaked_paths"] = leaked_paths
+                if leaked_count > 0:
+                    print(
+                        f"long_temp_suite: {leaked_count} leftover temporary entry(ies) remained: "
+                        + ", ".join(leaked_paths),
+                        file=sys.stderr,
+                    )
+                    if options.fail_on_residue and summary["returncode"] == 0:
+                        summary["returncode"] = EXIT_RESIDUE
         else:
             print("long_temp_suite: tempfile does not use the folder of "
                   f"{options.length} characters; nothing was run", file=sys.stderr)

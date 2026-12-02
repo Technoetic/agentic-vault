@@ -346,9 +346,10 @@ class V0640DenyGuardHardeningTests(unittest.TestCase):
         return None if res is None else res[0]
 
     def test_pure_ascii_and_engine_0640_stamps(self) -> None:
+        manifest_ver = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
         for path, prefix in (
-            (GUARD_PATH, "# agentic-vault:adapter deny-guard engine=0.64.0"),
-            (PS_PARSE_PATH, "# agentic-vault:adapter ps-parse engine=0.64.0"),
+            (GUARD_PATH, f"# agentic-vault:adapter deny-guard engine={manifest_ver}"),
+            (PS_PARSE_PATH, f"# agentic-vault:adapter ps-parse engine={manifest_ver}"),
         ):
             raw = path.read_bytes()
             text = raw.decode("ascii")
