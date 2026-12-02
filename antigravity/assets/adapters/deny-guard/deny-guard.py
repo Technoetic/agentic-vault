@@ -4724,7 +4724,8 @@ class Guard:
                 if not tok:
                     continue
                 for cand in self.word_candidates(tok, powershell=powershell):
-                    zone, control_path, resolved = self.path_hit(_native(cand))
+                    cand_norm = cand.replace("\\", "/") if (powershell or "\\" in cand) else cand
+                    zone, control_path, resolved = self.path_hit(_native(cand_norm))
                     if resolved and zone is not None:
                         verdicts.append((DENY, deny_fn(zone)))
                     elif resolved and control_path is not None:
@@ -5042,14 +5043,15 @@ class Guard:
                     for piece in re.split(r"[\s&|<>()\"']+", unesc):
                         if not piece:
                             continue
-                        c_named = set(self.zones_in(piece)) & set(zones)
-                        c_ctrl = self.control_named(piece)
+                        piece_norm = piece.replace("\\", "/")
+                        c_named = set(self.zones_in(piece_norm)) & set(zones)
+                        c_ctrl = self.control_named(piece_norm)
                         if c_named or c_ctrl:
                             seen.update(c_named)
                             live.update(c_named)
                             control_seen = control_seen or c_ctrl
                             control_live = control_live or c_ctrl
-                            for candidate in self.word_candidates(piece):
+                            for candidate in self.word_candidates(piece_norm):
                                 verdicts.extend(self.shell_candidate(
                                     candidate, exempt=False, cwd_known=cwd_known, deny=_deny_shell, decision=DENY,
                                 ))
@@ -5140,8 +5142,32 @@ class Guard:
         if not zones and not controls:
             return verdicts  # no parser process: such a call costs only the Python start
         first = zones[0] if zones else None
+
+        def _folded_ps_verdicts() -> list[tuple[str, str]]:
+            out_v: list[tuple[str, str]] = []
+            for folded_cmd in _fold_string_concat(command):
+                for m_lit in re.finditer(r"'([^'\r\n]*)'|\"([^\"\r\n]*)\"", folded_cmd):
+                    lit = m_lit.group(1) if m_lit.group(1) is not None else m_lit.group(2)
+                    if not lit:
+                        continue
+                    path_lit = _ps_file_path(lit)
+                    if path_lit is None:
+                        continue
+                    path_norm = path_lit.replace("\\", "/")
+                    for cand in self.word_candidates(path_norm, powershell=True):
+                        out_v.extend(self.shell_candidate(
+                            cand, exempt=False, cwd_known=True, deny=_deny_powershell, powershell=True,
+                        ))
+            return out_v
+
         facts, problem = parse_powershell(command)
         if facts is None:
+            has_loc_cmd = any(
+                _command_name(tok.strip("'\"(){}$")) in _PS_LOCATION_COMMANDS
+                for tok in re.findall(r"[A-Za-z0-9_.-]+", command)
+            )
+            if not has_loc_cmd:
+                verdicts.extend(_folded_ps_verdicts())
             return verdicts + [(ASK, _ask_unchecked(first, f"the PowerShell parser {problem}"))]
         names = [name for name in facts["commands"] if name]
         moved = any(_command_name(name) in _PS_LOCATION_COMMANDS for name in names)
@@ -5170,18 +5196,7 @@ class Guard:
                     decoded, powershell=True, source_why="uses PowerShell -EncodedCommand",
                 ))
         if not moved:
-            for folded_cmd in _fold_string_concat(command):
-                for m_lit in re.finditer(r"'([^'\r\n]*)'|\"([^\"\r\n]*)\"", folded_cmd):
-                    lit = m_lit.group(1) if m_lit.group(1) is not None else m_lit.group(2)
-                    if not lit:
-                        continue
-                    path_lit = _ps_file_path(lit)
-                    if path_lit is None:
-                        continue
-                    for cand in self.word_candidates(path_lit, powershell=True):
-                        verdicts.extend(self.shell_candidate(
-                            cand, exempt=False, cwd_known=True, deny=_deny_powershell, powershell=True,
-                        ))
+            verdicts.extend(_folded_ps_verdicts())
         if facts["errors"]:
             verdicts.append((ASK, _ask_unchecked(first, "does not parse as Windows PowerShell 5.1")))
         run_time = _ps_run_time(facts, names)
