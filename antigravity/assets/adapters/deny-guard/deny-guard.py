@@ -1,4 +1,4 @@
-# agentic-vault:adapter deny-guard engine=0.63.0
+# agentic-vault:adapter deny-guard engine=0.64.0
 """deny-guard.py - opt-in deny-zone guard for Claude Code PreToolUse hooks.
 
 ASCII only, Python 3.10+ standard library only. The plugin ships this file in
@@ -73,6 +73,7 @@ hook matcher leaves out.
 """
 from __future__ import annotations
 
+import base64
 import fnmatch
 import functools
 import json
@@ -986,6 +987,659 @@ def _builds_at_run_time(plain: list[str], head_index: int) -> bool:
             if lowered in _INLINE_FLAGS or (name in _SHELLS and _SHELL_FLAG_RE.fullmatch(lowered)):
                 return True
     return False
+
+
+# -- v0.64.0 shell/PowerShell obfuscation, sed, piped-decode & git-exec closures --
+
+_STR_CONCAT_RE = re.compile(r"""['"][ \t\r\n`]*\+[ \t\r\n`]*['"]""")
+_PAREN_SINGLE_LIT_RE = re.compile(r"""\(\s*(?:'([^'\r\n]*)'|"([^"\r\n]*)")\s*\)""")
+_PS_JOIN_HINT_RE = re.compile(r"(?:-join\b|::(?:concat|join)\b)", re.IGNORECASE)
+_PS_COMMA_JOIN_RE = re.compile(r"""['"][ \t\r\n`]*,[ \t\r\n`]*['"]""")
+_B64_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/_-]{8,65536}={0,2}$")
+_GIT_EXEC_CONFIG_KEYS = frozenset({
+    "core.fsmonitor", "core.hookspath", "core.sshcommand", "core.pager",
+    "core.editor", "core.gitproxy", "core.askpass", "diff.external",
+    "credential.helper", "sequence.editor", "gpg.program",
+    "uploadpack.packobjectshook", "include.path",
+})
+_GIT_CONFIG_READONLY_FLAGS = frozenset({
+    "--get", "--get-all", "--get-regexp", "--get-urlmatch",
+    "--list", "-l", "--unset", "--unset-all", "--remove-section",
+    "--rename-section", "--show-origin", "--show-scope", "--name-only",
+})
+_GIT_CONFIG_READONLY_SUBS = frozenset({"get", "list", "unset"})
+_GIT_CONFIG_VALUE_FLAGS = frozenset({
+    "-f", "--file", "--blob", "--type", "--default", "-C", "--git-dir", "--work-tree",
+})
+_PS_BIN_NAMES = frozenset({"powershell", "pwsh"})
+_PS_FLAG_PREFIXES = ("-", "/", "\u2013", "\u2014", "\u2015")
+_PIPE_EXEC_HEADS = _SHELLS | _INTERPRETERS | _SOURCE_COMMANDS | frozenset({"xargs"})
+_WRAPPER_COMMANDS = frozenset({
+    "env", "command", "builtin", "exec", "nohup", "nice", "stdbuf", "timeout", "sudo", "doas", "time",
+})
+
+
+def _unwrap_command_head(plain: list[str], start: int) -> int:
+    """Advance past common POSIX/GNU wrapper commands (env, command, timeout, nice, nohup, sudo)."""
+    idx = start
+    for _ in range(8):
+        while idx < len(plain) and (_ASSIGNMENT_RE.match(plain[idx]) or plain[idx] in _KEYWORDS):
+            idx += 1
+        if idx >= len(plain):
+            return idx
+        head = _command_name(plain[idx])
+        if head not in _WRAPPER_COMMANDS:
+            return idx
+        nxt = idx + 1
+        if head == "env":
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+                    nxt += 2
+                    continue
+                if w.startswith("-") or _ASSIGNMENT_RE.match(w):
+                    nxt += 1
+                    continue
+                break
+        elif head == "timeout":
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-k", "--kill-after", "-s", "--signal"):
+                    nxt += 2
+                    continue
+                if w.startswith("-"):
+                    nxt += 1
+                    continue
+                # Skip the single required DURATION operand
+                nxt += 1
+                break
+        elif head == "nice":
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-n", "--adjustment"):
+                    nxt += 2
+                    continue
+                if w.startswith("-"):
+                    nxt += 1
+                    continue
+                break
+        elif head == "stdbuf":
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-i", "-o", "-e", "--input", "--output", "--error"):
+                    nxt += 2
+                    continue
+                if w.startswith("-"):
+                    nxt += 1
+                    continue
+                break
+        elif head in ("sudo", "doas"):
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w in ("-u", "-g", "-C", "-p", "-h", "-r", "-t", "-T"):
+                    nxt += 2
+                    continue
+                if w.startswith("-") or _ASSIGNMENT_RE.match(w):
+                    nxt += 1
+                    continue
+                break
+        else:
+            while nxt < len(plain):
+                w = plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w.startswith("-"):
+                    nxt += 1
+                    continue
+                break
+        if nxt == idx:
+            break
+        idx = nxt
+    return idx
+
+
+def _strip_cmd_carets(text: str) -> str:
+    """Decode Windows cmd.exe caret (^) escape sequences in O(N) time."""
+    if "^" not in text:
+        return text
+    out: list[str] = []
+    i = 0
+    size = len(text)
+    while i < size:
+        ch = text[i]
+        if ch == "^" and i + 1 < size and text[i + 1] not in ("\r", "\n"):
+            out.append(text[i + 1])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+_PS_JOIN_SEP_RE = re.compile(
+    r"""(?:::join\s*\(\s*(?:'([^'\r\n]{0,8})'|"([^"\r\n]{0,8})")\s*,|-join\s+(?:'([^'\r\n]{0,8})'|"([^"\r\n]{0,8})"))""",
+    re.IGNORECASE,
+)
+
+
+def _fold_string_concat(text: str) -> list[str]:
+    """Collapse adjacent quoted literals (including parenthesized) joined by '+' or PowerShell -join/::Concat/::Join."""
+    out: list[str] = []
+    unwrapped = text
+    if "(" in unwrapped and ("'" in unwrapped or '"' in unwrapped):
+        for _ in range(16):
+            step_u = _PAREN_SINGLE_LIT_RE.sub(
+                lambda m: "'" + (m.group(1) if m.group(1) is not None else m.group(2)) + "'",
+                unwrapped,
+            )
+            if step_u == unwrapped:
+                break
+            unwrapped = step_u
+    if "+" in unwrapped and ("'" in unwrapped or '"' in unwrapped):
+        folded = unwrapped
+        for _ in range(16):
+            step = _STR_CONCAT_RE.sub("", folded)
+            step = _PAREN_SINGLE_LIT_RE.sub(
+                lambda m: "'" + (m.group(1) if m.group(1) is not None else m.group(2)) + "'",
+                step,
+            )
+            if step == folded:
+                break
+            folded = step
+        if folded != text:
+            out.append(folded)
+    if "," in unwrapped and ("'" in unwrapped or '"' in unwrapped) and _PS_JOIN_HINT_RE.search(unwrapped):
+        seps: list[str] = [""]
+        for m_sep in _PS_JOIN_SEP_RE.finditer(unwrapped):
+            sep_val = next((g for g in m_sep.groups() if g is not None), "")
+            if sep_val not in seps and len(seps) < 6:
+                seps.append(sep_val)
+        for sep_val in seps:
+            joined = unwrapped
+            for _ in range(16):
+                nxt = _PS_COMMA_JOIN_RE.sub(lambda _m, _s=sep_val: _s, joined)
+                if nxt == joined:
+                    break
+                joined = nxt
+            if joined != text and joined not in out:
+                out.append(joined)
+    return out
+
+
+def _is_ps_encoded_flag(flag: str) -> tuple[bool, str | None]:
+    """Return (True, attached_value_or_None) for PowerShell -EncodedCommand/-enc/-ec/-e (incl. Unicode dashes)."""
+    if not flag or flag[0] not in _PS_FLAG_PREFIXES:
+        return False, None
+    body = flag[1:]
+    if ":" in body:
+        name, val = body.split(":", 1)
+    elif "=" in body:
+        name, val = body.split("=", 1)
+    else:
+        name, val = body, None
+    low = name.casefold()
+    if not low:
+        return False, None
+    if low == "ec" or "encodedcommand".startswith(low):
+        return True, val
+    return False, None
+
+
+def _decode_base64_candidates(tokens: Sequence[str], *, utf16_first: bool = False) -> list[str]:
+    """Bounded stdlib Base64 decode of literal payload tokens."""
+    decoded_list: list[str] = []
+    for raw in tokens[:32]:
+        cleaned = re.sub(r"\s+", "", raw.strip("'\"()"))
+        if not cleaned or not _B64_TOKEN_RE.fullmatch(cleaned):
+            continue
+        padded = cleaned + ("=" * ((4 - len(cleaned) % 4) % 4))
+        raw_bytes: bytes | None = None
+        for altchars in (None, b"-_"):
+            try:
+                raw_bytes = base64.b64decode(padded, altchars=altchars, validate=False)
+                break
+            except (ValueError, TypeError):
+                continue
+        if not raw_bytes or len(raw_bytes) > 65536:
+            continue
+        encodings = ("utf-16-le", "utf-8") if utf16_first else ("utf-8", "utf-16-le")
+        for enc in encodings:
+            try:
+                text = raw_bytes.decode(enc)
+            except UnicodeError:
+                continue
+            if not text or "\x00" in text:
+                continue
+            printable = sum(1 for ch in text if ch.isprintable() or ch in "\r\n\t")
+            if printable >= max(1, (len(text) * 3) // 4):
+                if text not in decoded_list:
+                    decoded_list.append(text)
+                break
+    return decoded_list
+
+
+def _parse_sed_script_paths(script: str) -> list[str]:
+    """Linear O(N) parser for sed r/R/w/W and s///w file arguments (handles /pat/, \\%pat%, and ';' in s///)."""
+    paths: list[str] = []
+    n = len(script)
+    i = 0
+
+    def _skip_regex(pos: int, delim: str) -> int:
+        in_bracket = False
+        while pos < n:
+            ch = script[pos]
+            if ch == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if ch == "[" and not in_bracket:
+                in_bracket = True
+                pos += 1
+                if pos < n and script[pos] in ("^", "!"):
+                    pos += 1
+                if pos < n and script[pos] == "]":
+                    pos += 1
+                continue
+            if ch == "]" and in_bracket:
+                in_bracket = False
+                pos += 1
+                continue
+            if not in_bracket and ch == delim:
+                return pos + 1
+            if ch == "\n":
+                return pos
+            pos += 1
+        return pos
+
+    def _skip_one_address(pos: int) -> int:
+        while pos < n and script[pos] in " \t":
+            pos += 1
+        if pos >= n:
+            return pos
+        ch = script[pos]
+        if ch.isdigit() or (ch in ("+", "~") and pos + 1 < n and script[pos + 1].isdigit()):
+            if ch in ("+", "~"):
+                pos += 1
+            while pos < n and (script[pos].isdigit() or script[pos] in "~+"):
+                pos += 1
+            return pos
+        if ch == "$":
+            return pos + 1
+        if ch == "/":
+            pos = _skip_regex(pos + 1, "/")
+            while pos < n and script[pos] in "IMm":
+                pos += 1
+            return pos
+        if ch == "\\" and pos + 1 < n and script[pos + 1] != "\n":
+            delim = script[pos + 1]
+            pos = _skip_regex(pos + 2, delim)
+            while pos < n and script[pos] in "IMm":
+                pos += 1
+            return pos
+        return pos
+
+    while i < n:
+        while i < n and script[i] in " \t\r\n;{}":
+            i += 1
+        if i >= n:
+            break
+        if script[i] == "#":
+            nl = script.find("\n", i)
+            i = n if nl < 0 else nl + 1
+            continue
+        # Optional address or address1,address2
+        after_a1 = _skip_one_address(i)
+        if after_a1 > i:
+            i = after_a1
+            while i < n and script[i] in " \t":
+                i += 1
+            if i < n and script[i] == ",":
+                i += 1
+                after_a2 = _skip_one_address(i)
+                if after_a2 > i:
+                    i = after_a2
+        while i < n and script[i] in " \t!":
+            i += 1
+        if i >= n:
+            break
+        cmd = script[i]
+        i += 1
+        if cmd in ("r", "R", "w", "W"):
+            while i < n and script[i] in " \t":
+                i += 1
+            nl = script.find("\n", i)
+            end = n if nl < 0 else nl
+            cand = script[i:end].strip()
+            if cand:
+                paths.append(cand)
+            i = end
+            continue
+        if cmd == "e":
+            while i < n and script[i] in " \t":
+                i += 1
+            nl = script.find("\n", i)
+            end = n if nl < 0 else nl
+            cand_cmd = script[i:end].strip()
+            if cand_cmd:
+                for piece in re.split(r"[\s'\"();|&<>]+", cand_cmd):
+                    if piece:
+                        paths.append(piece)
+            i = end
+            continue
+        if cmd == "s" and i < n and script[i] not in ("\r", "\n"):
+            delim = script[i]
+            i = _skip_regex(i + 1, delim)
+            # Scan replacement string to next unescaped delim
+            while i < n:
+                if script[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if script[i] == delim:
+                    i += 1
+                    break
+                if script[i] == "\n":
+                    break
+                i += 1
+            # Scan s/// flags
+            while i < n and script[i] not in (";", "{", "}", "\n"):
+                fch = script[i]
+                i += 1
+                if fch in ("w", "W"):
+                    while i < n and script[i] in " \t":
+                        i += 1
+                    nl = script.find("\n", i)
+                    end = n if nl < 0 else nl
+                    cand = script[i:end].strip()
+                    if cand:
+                        paths.append(cand)
+                    i = end
+                    break
+            continue
+        if cmd == "y" and i < n and script[i] not in ("\r", "\n"):
+            delim = script[i]
+            i += 1
+            for _ in range(2):
+                while i < n:
+                    if script[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if script[i] == delim:
+                        i += 1
+                        break
+                    if script[i] == "\n":
+                        break
+                    i += 1
+            continue
+        while i < n and script[i] not in (";", "{", "}", "\n"):
+            i += 1
+    return list(dict.fromkeys(paths))
+
+
+def _sed_script_paths(plain: list[str], head_index: int) -> tuple[list[str], bool]:
+    """Extract file paths referenced by sed r/R/w/W or s///w commands (CVE-2025-64755).
+
+    Returns (paths, has_dynamic_script_file) where the bool is True for process substitution
+    like 'sed -f <(...)'.
+    """
+    eff = _unwrap_command_head(plain, head_index)
+    if eff >= len(plain) or _command_name(plain[eff]) not in ("sed", "gsed"):
+        return [], False
+    args = plain[eff + 1:]
+    scripts: list[str] = []
+    has_explicit_script = False
+    has_dynamic_file = False
+    first_positional: str | None = None
+    expect_script = False
+    expect_file = False
+    expect_val = False
+    options_done = False
+    for word in args:
+        if expect_script:
+            scripts.append(word)
+            expect_script = False
+            continue
+        if expect_file:
+            if word.startswith("<("):
+                has_dynamic_file = True
+            expect_file = False
+            continue
+        if expect_val:
+            expect_val = False
+            continue
+        if not options_done and word == "--":
+            options_done = True
+            continue
+        if not options_done and word.startswith("--"):
+            if word == "--expression":
+                has_explicit_script = True
+                expect_script = True
+            elif word.startswith("--expression="):
+                has_explicit_script = True
+                scripts.append(word.split("=", 1)[1])
+            elif word == "--file":
+                has_explicit_script = True
+                expect_file = True
+            elif word.startswith("--file="):
+                has_explicit_script = True
+                if word.split("=", 1)[1].startswith("<("):
+                    has_dynamic_file = True
+            elif word == "--line-length":
+                expect_val = True
+            continue
+        if not options_done and word.startswith("-") and len(word) > 1:
+            idx = 1
+            while idx < len(word):
+                ch = word[idx]
+                if ch == "e":
+                    has_explicit_script = True
+                    if idx + 1 < len(word):
+                        scripts.append(word[idx + 1:])
+                    else:
+                        expect_script = True
+                    break
+                if ch == "f":
+                    has_explicit_script = True
+                    if idx + 1 == len(word):
+                        expect_file = True
+                    elif word[idx + 1:].startswith("<("):
+                        has_dynamic_file = True
+                    break
+                if ch == "l":
+                    if idx + 1 == len(word):
+                        expect_val = True
+                    break
+                if ch == "i":
+                    break
+                idx += 1
+            continue
+        if first_positional is None:
+            first_positional = word
+    if expect_file:
+        has_dynamic_file = True
+    if not has_explicit_script and first_positional is not None:
+        scripts.append(first_positional)
+    paths: list[str] = []
+    for script in scripts:
+        paths.extend(_parse_sed_script_paths(script))
+    return list(dict.fromkeys(paths)), has_dynamic_file
+
+
+def _is_dangerous_git_config_key(key: str, value: str | None) -> bool:
+    k = key.strip().lower()
+    if not k:
+        return False
+    if k in _GIT_EXEC_CONFIG_KEYS:
+        return True
+    parts = k.split(".")
+    if len(parts) >= 3 and parts[0] == "filter" and parts[-1] in ("clean", "smudge", "process"):
+        return True
+    if len(parts) >= 3 and parts[0] == "credential" and parts[-1] == "helper":
+        return True
+    if len(parts) >= 2 and parts[0] == "gpg" and parts[-1] == "program":
+        return True
+    if len(parts) >= 2 and parts[0] == "includeif" and parts[-1] == "path":
+        return True
+    if len(parts) >= 2 and parts[0] == "alias" and value is not None and value.lstrip().startswith("!"):
+        return True
+    return False
+
+
+def _git_exec_config_mutation(plain: list[str], head_index: int) -> str | None:
+    """Return dangerous git execution config key if command sets it via -c/--config-env or git config (CVE-2026-26268)."""
+    eff = _unwrap_command_head(plain, head_index)
+    if eff >= len(plain) or _command_name(plain[eff]) != "git":
+        return None
+    # 1. Check inline git -c key=value / --config-env[=]key=ENV before subcommand
+    idx = eff + 1
+    sub_idx: int | None = None
+    while idx < len(plain):
+        w = plain[idx]
+        if w == "-c" and idx + 1 < len(plain):
+            kv = plain[idx + 1]
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                if _is_dangerous_git_config_key(k, v):
+                    return k.strip()
+            idx += 2
+            continue
+        if w.startswith("-c") and len(w) > 2 and "=" in w[2:]:
+            k, v = w[2:].split("=", 1)
+            if _is_dangerous_git_config_key(k, v):
+                return k.strip()
+            idx += 1
+            continue
+        if w == "--config-env" and idx + 1 < len(plain):
+            kv = plain[idx + 1]
+            if "=" in kv:
+                k, _ = kv.split("=", 1)
+                if _is_dangerous_git_config_key(k, "!env"):
+                    return k.strip()
+            idx += 2
+            continue
+        if w.startswith("--config-env=") and "=" in w[len("--config-env="):]:
+            k, _ = w[len("--config-env="):].split("=", 1)
+            if _is_dangerous_git_config_key(k, "!env"):
+                return k.strip()
+            idx += 1
+            continue
+        if w in ("-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"):
+            idx += 2
+            continue
+        if w.startswith("-"):
+            idx += 1
+            continue
+        sub_idx = idx
+        break
+    if sub_idx is None or plain[sub_idx].casefold() != "config":
+        return None
+    # 2. Check git config [set] [options] <key> <value>
+    readonly = False
+    mutating = False
+    operands: list[str] = []
+    skip_next = False
+    opts_done = False
+    for w in plain[sub_idx + 1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if not opts_done and w == "--":
+            opts_done = True
+            continue
+        if not opts_done and w.startswith("-"):
+            low = w.casefold()
+            if low in ("--add", "--replace-all"):
+                mutating = True
+            elif low in _GIT_CONFIG_READONLY_FLAGS:
+                readonly = True
+            elif w in _GIT_CONFIG_VALUE_FLAGS:
+                skip_next = True
+            continue
+        operands.append(w)
+    if operands and operands[0].casefold() in _GIT_CONFIG_READONLY_SUBS and not mutating:
+        return None
+    if operands and operands[0].casefold() == "set":
+        operands = operands[1:]
+        mutating = True
+    if readonly and not mutating:
+        return None
+    if len(operands) >= 2:
+        key, val = operands[0], operands[1]
+        if _is_dangerous_git_config_key(key, val):
+            return key.strip()
+    return None
+
+
+def _stage_is_decoder(plain: list[str], head_index: int) -> bool:
+    eff = _unwrap_command_head(plain, head_index)
+    if eff >= len(plain):
+        return False
+    head = _command_name(plain[eff])
+    args = plain[eff + 1:]
+    raw_name = re.split(r"[\\/]", plain[eff])[-1].casefold()
+    if raw_name.endswith(".exe"):
+        raw_name = raw_name[:-4]
+    if raw_name in ("base64", "gbase64"):
+        for w in args:
+            if w in ("-d", "-D", "--decode"):
+                return True
+            if w.startswith("-") and not w.startswith("--") and ("d" in w[1:] or "D" in w[1:]):
+                return True
+    elif head == "openssl":
+        has_enc = any(w.casefold() in ("base64", "enc") for w in args)
+        has_dec = any(w in ("-d", "-decode") for w in args)
+        return has_enc and has_dec
+    elif head == "xxd":
+        return any(w == "-r" or (w.startswith("-") and not w.startswith("--") and "r" in w[1:]) for w in args)
+    return False
+
+
+def _split_pipelines(words: list[str]) -> list[list[tuple[list[str], list[str]]]]:
+    """Group shlex words into command lists, then pipe stages of (plain_words, herestring_tokens)."""
+    pipelines: list[list[tuple[list[str], list[str]]]] = []
+    cur_pipe: list[tuple[list[str], list[str]]] = [([], [])]
+    redirect = ""
+    for w in words:
+        if _is_operator(w):
+            if w in _REDIRECTS:
+                redirect = w
+            elif w in ("|", "|&"):
+                if cur_pipe[-1][0]:
+                    cur_pipe.append(([], []))
+                redirect = ""
+            else:
+                stages = [st for st in cur_pipe if st[0]]
+                if stages:
+                    pipelines.append(stages)
+                cur_pipe = [([], [])]
+                redirect = ""
+            continue
+        if w.endswith(_IO_MARK) and w[:-1].isdigit():
+            continue
+        if redirect:
+            if redirect == "<<<":
+                cur_pipe[-1][1].append(w)
+            redirect = ""
+            continue
+        cur_pipe[-1][0].append(w)
+    stages = [st for st in cur_pipe if st[0]]
+    if stages:
+        pipelines.append(stages)
+    return pipelines
 
 
 def _candidates(word: str) -> list[str]:
@@ -3775,6 +4429,16 @@ class Guard:
                         dest.append(bs_free)
 
         variants = [base, unescape.sub("", base), fold_path_part(unescape.sub("", text))]
+        if "^" in text:
+            caret_free = _strip_cmd_carets(text)
+            if caret_free != text:
+                cf_base = fold_path_part(caret_free)
+                variants.extend((cf_base, unescape.sub("", cf_base), fold_path_part(unescape.sub("", caret_free))))
+                _add_wild_variants(caret_free, variants)
+        for folded_concat in _fold_string_concat(text):
+            fc_base = fold_path_part(folded_concat)
+            variants.extend((fc_base, unescape.sub("", fc_base), fold_path_part(unescape.sub("", folded_concat))))
+            _add_wild_variants(folded_concat, variants)
         _add_wild_variants(text, variants)
         if not powershell and "#" in text:
             no_cmt = _strip_comments(text)
@@ -3783,6 +4447,10 @@ class Guard:
         if norm != text:
             norm_base = fold_path_part(norm)
             variants.extend((norm_base, unescape.sub("", norm_base), fold_path_part(unescape.sub("", norm))))
+            for folded_concat in _fold_string_concat(norm):
+                fc_base = fold_path_part(folded_concat)
+                variants.extend((fc_base, unescape.sub("", fc_base), fold_path_part(unescape.sub("", folded_concat))))
+                _add_wild_variants(folded_concat, variants)
             _add_wild_variants(norm, variants)
         if (
             desynced
@@ -4041,9 +4709,253 @@ class Guard:
                                      "inside $(...), backticks or after a here-document (<<), where the "
                                      "shell may run it as code"))]
 
+    def _inspect_decoded_payload(self, decoded: str, *, powershell: bool, source_why: str) -> list[tuple[str, str]]:
+        """Check a decoded Base64/obfuscated command payload for deny-zone paths or controls."""
+        verdicts: list[tuple[str, str]] = []
+        d_zones, d_ctrl = self.mentions(decoded, powershell=powershell)
+        if not d_zones and not d_ctrl:
+            return verdicts
+        deny_fn = _deny_powershell if powershell else _deny_shell
+        scan_sources = [decoded, *_fold_string_concat(decoded)]
+        if "^" in decoded:
+            scan_sources.append(_strip_cmd_carets(decoded))
+        for src in scan_sources:
+            for tok in re.split(r"[\s'\"();|&<>]+", src):
+                if not tok:
+                    continue
+                for cand in self.word_candidates(tok, powershell=powershell):
+                    cand_norm = cand.replace("\\", "/") if (powershell or "\\" in cand) else cand
+                    zone, control_path, resolved = self.path_hit(_native(cand_norm))
+                    if resolved and zone is not None:
+                        verdicts.append((DENY, deny_fn(zone)))
+                    elif resolved and control_path is not None:
+                        verdicts.append((ASK, _ask_control("this command names", control_path)))
+        if not verdicts:
+            verdicts.append((ASK, _ask_unchecked(d_zones[0] if d_zones else None, source_why)))
+        return verdicts
+
+    def _pre_filter_bash_risks(self, normalized: str, *, _depth: int = 0) -> list[tuple[str, str]]:
+        """Detect opaque decode-to-shell pipes/substs, PowerShell -EncodedCommand, and git exec config mutations."""
+        low = normalized.casefold()
+        unquoted_low = re.sub(r"[\"'\\`^]", "", normalized).casefold()
+        has_trigger = any(
+            k in low or k in unquoted_low
+            for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")
+        )
+        if not has_trigger:
+            return []
+        stripped = _strip_comments(normalized)
+        try:
+            words = _words(_mark_io_numbers(stripped))
+        except ValueError:
+            words = re.findall(r"""'[^']*'|"[^"]*"|\S+""", stripped)
+        verdicts: list[tuple[str, str]] = []
+        # 1. Piped decode-to-shell (e.g. echo ... | base64 -d | sh, base64 -d <<< <b64> | sh)
+        for stages in _split_pipelines(words):
+            if len(stages) < 2:
+                continue
+            decoder_idx: int | None = None
+            for s_idx, (st_words, _hs) in enumerate(stages):
+                hi = _head_index(st_words)
+                if _stage_is_decoder(st_words, hi):
+                    decoder_idx = s_idx
+                    break
+            if decoder_idx is None:
+                continue
+            has_exec_sink = False
+            for st_words, _hs in stages[decoder_idx + 1:]:
+                hi = _unwrap_command_head(st_words, _head_index(st_words))
+                if hi < len(st_words) and _command_name(st_words[hi]) in _PIPE_EXEC_HEADS:
+                    has_exec_sink = True
+                    break
+            if has_exec_sink:
+                upstream_tokens = [
+                    tok
+                    for st_words, hs_toks in stages[:decoder_idx + 1]
+                    for tok in (*st_words, *hs_toks)
+                ]
+                for decoded in _decode_base64_candidates(upstream_tokens, utf16_first=False):
+                    verdicts.extend(self._inspect_decoded_payload(
+                        decoded, powershell=False, source_why="decodes and pipes a hidden payload into a shell",
+                    ))
+                verdicts.append((
+                    ASK,
+                    "this command pipes decoded data (base64 -d / xxd -r) into a shell, hiding the "
+                    "executed command from the deny-zone guard.",
+                ))
+        # 2. Decode-inside-substitution fed to shell/eval/sed -f (e.g. eval "$(echo ... | base64 -d)", sed -f <(... | base64 -d))
+        if _depth == 0 and any(k in unquoted_low for k in ("base64", "openssl", "xxd")):
+            if "$(" in stripped or "`" in stripped or "<(" in stripped:
+                raw_sub_toks = [t for t in re.split(r"[\s'\"()$|<>;`&]+", stripped) if t]
+                stripped_deq = re.sub(r"[\"'\\]", "", stripped)
+                has_dec_sub = bool(re.search(
+                    r"\b(?:g?base64\b[^\n;|&]*(?:-[a-zA-Z]*[dD]|--decode)|xxd\b[^\n;|&]*-[a-zA-Z]*r|openssl\b[^\n;|&]*(?:base64|enc)\b[^\n;|&]*-d)",
+                    stripped_deq,
+                    re.IGNORECASE,
+                ))
+                if has_dec_sub:
+                    for simple in _simple_commands(words):
+                        plain = [w for w, redir in simple if not redir]
+                        eff = _unwrap_command_head(plain, _head_index(plain))
+                        if eff >= len(plain):
+                            continue
+                        ecmd = _command_name(plain[eff])
+                        is_sed_f_procsub = (
+                            ecmd in ("sed", "gsed")
+                            and "<(" in stripped
+                            and any(w in ("-f", "--file") or w.startswith(("--file=", "-f")) for w in plain[eff + 1:])
+                        )
+                        if ecmd in _PIPE_EXEC_HEADS or is_sed_f_procsub:
+                            for decoded in _decode_base64_candidates(raw_sub_toks, utf16_first=False):
+                                verdicts.extend(self._inspect_decoded_payload(
+                                    decoded, powershell=False, source_why="executes a decoded hidden payload",
+                                ))
+                            verdicts.append((
+                                ASK,
+                                "this command executes decoded data (base64 -d / xxd -r) via command or "
+                                "process substitution, hiding the executed command from the deny-zone guard.",
+                            ))
+                            break
+        # 3. PowerShell -EncodedCommand, Git execution config mutations, & inline shell wrappers (cmd /c, bash -c, eval)
+        for simple in _simple_commands(words):
+            plain = [w for w, redir in simple if not redir]
+            head_index = _head_index(plain)
+            eff = _unwrap_command_head(plain, head_index)
+            eff_cmd = _command_name(plain[eff]) if eff < len(plain) else ""
+            git_key = _git_exec_config_mutation(plain, head_index)
+            if git_key is not None:
+                verdicts.append((
+                    ASK,
+                    f"this command sets the Git execution config '{_label(git_key)}', which can run "
+                    "arbitrary commands outside the deny-zone guard.",
+                ))
+            for pos, w in enumerate(plain):
+                if _command_name(w) not in _PS_BIN_NAMES:
+                    continue
+                payloads: list[str] = []
+                saw_enc = False
+                p_idx = pos + 1
+                while p_idx < len(plain):
+                    is_enc, attached = _is_ps_encoded_flag(plain[p_idx])
+                    if is_enc:
+                        saw_enc = True
+                        if attached:
+                            payloads.append(attached)
+                        elif p_idx + 1 < len(plain):
+                            payloads.append(plain[p_idx + 1])
+                            p_idx += 1
+                    p_idx += 1
+                if saw_enc:
+                    for decoded in _decode_base64_candidates(payloads, utf16_first=True):
+                        verdicts.extend(self._inspect_decoded_payload(
+                            decoded, powershell=True, source_why="uses PowerShell -EncodedCommand",
+                        ))
+                    verdicts.append((
+                        ASK,
+                        "this command uses PowerShell -EncodedCommand, which hides its payload from "
+                        "the deny-zone guard.",
+                    ))
+                    break
+            # Recursively inspect nested inline scripts passed to cmd /c, bash -c, sh -c, eval (depth up to 3)
+            if _depth < 3 and eff_cmd in (_SHELLS | frozenset({"cmd", "eval"})):
+                tail_args = plain[eff + 1:]
+                sub_candidates: list[str] = []
+                for sa in tail_args:
+                    if len(sa) >= 4:
+                        sub_candidates.append(_strip_cmd_carets(sa) if eff_cmd == "cmd" else sa)
+                # Also inspect joined multi-token tail after /c, /k, -c, -lc, -- (e.g. `cmd /c git config ...`, `eval git config ...`)
+                t_start = 0
+                while t_start < len(tail_args) and tail_args[t_start].casefold() in (
+                    "/c", "/k", "/d", "/s", "/q", "/u", "/a", "-c", "-lc", "-e", "--",
+                ):
+                    t_start += 1
+                if t_start < len(tail_args) and len(tail_args) - t_start >= 2:
+                    joined_tail = " ".join(tail_args[t_start:])
+                    if eff_cmd == "cmd":
+                        joined_tail = _strip_cmd_carets(joined_tail)
+                    sub_candidates.append(joined_tail)
+                seen_subs: set[str] = set()
+                for sub_cand in sub_candidates:
+                    if sub_cand in seen_subs or sub_cand == normalized:
+                        continue
+                    seen_subs.add(sub_cand)
+                    sub_norm = re.sub(r"[\"'\\`^]", "", sub_cand).casefold()
+                    if any(k in sub_norm for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh")):
+                        verdicts.extend(self._pre_filter_bash_risks(sub_cand, _depth=_depth + 1))
+                        verdicts.extend(self._pre_filter_powershell_risks(sub_cand))
+        return verdicts
+
+    def _pre_filter_powershell_risks(self, command: str) -> list[tuple[str, str]]:
+        """Check opaque PowerShell -EncodedCommand and git exec config mutations (backtick, paren & block aware)."""
+        unesc = command.replace("`", "") if "`" in command else command
+        if "^" in unesc and "cmd" in unesc.casefold():
+            unesc = _strip_cmd_carets(unesc)
+        low = unesc.casefold()
+        has_ps = any(
+            k in low
+            for k in (
+                "powershell", "pwsh", "-enc", "-ec", "/enc", "/ec",
+                "\u2013enc", "\u2013ec", "\u2014enc", "\u2014ec", "\u2015enc", "\u2015ec",
+            )
+        )
+        has_git = "git" in low
+        if not has_ps and not has_git:
+            return []
+        verdicts: list[tuple[str, str]] = []
+        raw_tokens = [tok.strip("'\"(){}$") for tok in re.findall(r"""'[^']*'|"[^"]*"|\S+""", unesc)]
+        if has_ps:
+            saw_ps_bin = False
+            saw_enc = False
+            payloads: list[str] = []
+            idx = 0
+            while idx < len(raw_tokens):
+                tok = raw_tokens[idx]
+                if _command_name(tok) in _PS_BIN_NAMES:
+                    saw_ps_bin = True
+                is_enc, attached = _is_ps_encoded_flag(tok)
+                if is_enc:
+                    body_name = tok[1:].split(":", 1)[0].split("=", 1)[0].casefold()
+                    if saw_ps_bin or body_name == "ec" or len(body_name) >= 3:
+                        saw_enc = True
+                        if attached:
+                            payloads.append(attached)
+                        elif idx + 1 < len(raw_tokens):
+                            payloads.append(raw_tokens[idx + 1])
+                            idx += 1
+                idx += 1
+            if saw_enc:
+                for decoded in _decode_base64_candidates(payloads, utf16_first=True):
+                    verdicts.extend(self._inspect_decoded_payload(
+                        decoded, powershell=True, source_why="uses PowerShell -EncodedCommand",
+                    ))
+                verdicts.append((
+                    ASK,
+                    "this command uses PowerShell -EncodedCommand, which hides its payload from "
+                    "the deny-zone guard.",
+                ))
+        if has_git:
+            for stmt in re.split(r"[;\r\n|&]+", unesc):
+                stmt_toks = [t.strip("'\"(){}$") for t in re.findall(r"""'[^']*'|"[^"]*"|\S+""", stmt)]
+                stmt_toks = [t for t in stmt_toks if t]
+                if not stmt_toks:
+                    continue
+                for g_idx, g_tok in enumerate(stmt_toks):
+                    if _command_name(g_tok) != "git":
+                        continue
+                    git_key = _git_exec_config_mutation(stmt_toks, g_idx)
+                    if git_key is not None:
+                        verdicts.append((
+                            ASK,
+                            f"this command sets the Git execution config '{_label(git_key)}', which can run "
+                            "arbitrary commands outside the deny-zone guard.",
+                        ))
+                        break
+        return verdicts
+
     def bash(self, command: str) -> list[tuple[str, str]]:
         verdicts = self.cwd_verdicts()
         normalized = _normalize_bash_lex(command)
+        verdicts.extend(self._pre_filter_bash_risks(normalized))
         zones, controls = self.mentions(command)
         if not zones and not controls:
             return verdicts
@@ -4068,6 +4980,8 @@ class Guard:
         for simple in _simple_commands(words):
             plain = [word for word, redirect in simple if not redirect]
             head_index = _head_index(plain)
+            eff_index = _unwrap_command_head(plain, head_index)
+            head_cmd = _command_name(plain[eff_index]) if eff_index < len(plain) else ""
             exempt, replacing = _exempt_words(plain, head_index, _writes_stdout_to_file(simple))
             dynamic = dynamic or _builds_at_run_time(plain, head_index)
             sub = _git_subcommand(plain, head_index)
@@ -4098,6 +5012,49 @@ class Guard:
                 for candidate in self.word_candidates(word):
                     verdicts.extend(self.shell_candidate(candidate, exempt=word_exempt, cwd_known=cwd_known,
                                                          deny=deny, decision=ASK if replaces else DENY))
+            if head_cmd in ("sed", "gsed"):
+                sed_paths, sed_dyn_file = _sed_script_paths(plain, head_index)
+                if sed_dyn_file:
+                    dynamic = True
+                    if zones or controls:
+                        verdicts.append((
+                            ASK,
+                            _ask_unchecked(
+                                zones[0] if zones else None,
+                                "runs sed with a dynamic or process-substituted script file (-f)",
+                            ),
+                        ))
+                for sed_path in sed_paths:
+                    s_named = set(self.zones_in(sed_path)) & set(zones)
+                    s_ctrl = self.control_named(sed_path)
+                    if s_named or s_ctrl:
+                        seen.update(s_named)
+                        live.update(s_named)
+                        control_seen = control_seen or s_ctrl
+                        control_live = control_live or s_ctrl
+                        for candidate in self.word_candidates(sed_path):
+                            verdicts.extend(self.shell_candidate(
+                                candidate, exempt=False, cwd_known=cwd_known, deny=_deny_shell, decision=DENY,
+                            ))
+            elif head_cmd == "cmd":
+                cmd_sources = list(plain[head_index + 1:]) + [stripped]
+                for arg in cmd_sources:
+                    unesc = _strip_cmd_carets(arg)
+                    for piece in re.split(r"[\s&|<>()\"']+", unesc):
+                        if not piece:
+                            continue
+                        piece_norm = piece.replace("\\", "/")
+                        c_named = set(self.zones_in(piece_norm)) & set(zones)
+                        c_ctrl = self.control_named(piece_norm)
+                        if c_named or c_ctrl:
+                            seen.update(c_named)
+                            live.update(c_named)
+                            control_seen = control_seen or c_ctrl
+                            control_live = control_live or c_ctrl
+                            for candidate in self.word_candidates(piece_norm):
+                                verdicts.extend(self.shell_candidate(
+                                    candidate, exempt=False, cwd_known=cwd_known, deny=_deny_shell, decision=DENY,
+                                ))
             if head_index < len(plain) and _command_name(plain[head_index]) in _CD_COMMANDS:
                 cwd_known = False
         # Pass 2: re-inspect non-exempt wildcard/brace/extglob words on the quote-masked command so
@@ -4176,6 +5133,7 @@ class Guard:
     def powershell(self, command: str) -> list[tuple[str, str]]:
         """The Bash pre-filter, then ps-parse.ps1: literal zone paths deny, anything unclear asks."""
         verdicts = self.cwd_verdicts()
+        verdicts.extend(self._pre_filter_powershell_risks(command))
         zones, controls = self.mentions(command, powershell=True)
         if "`" in command:  # PowerShell's escape character: 90-ass`ets is 90-assets
             unescaped, more = self.mentions(command.replace("`", ""), powershell=True)
@@ -4184,8 +5142,32 @@ class Guard:
         if not zones and not controls:
             return verdicts  # no parser process: such a call costs only the Python start
         first = zones[0] if zones else None
+
+        def _folded_ps_verdicts() -> list[tuple[str, str]]:
+            out_v: list[tuple[str, str]] = []
+            for folded_cmd in _fold_string_concat(command):
+                for m_lit in re.finditer(r"'([^'\r\n]*)'|\"([^\"\r\n]*)\"", folded_cmd):
+                    lit = m_lit.group(1) if m_lit.group(1) is not None else m_lit.group(2)
+                    if not lit:
+                        continue
+                    path_lit = _ps_file_path(lit)
+                    if path_lit is None:
+                        continue
+                    path_norm = path_lit.replace("\\", "/")
+                    for cand in self.word_candidates(path_norm, powershell=True):
+                        out_v.extend(self.shell_candidate(
+                            cand, exempt=False, cwd_known=True, deny=_deny_powershell, powershell=True,
+                        ))
+            return out_v
+
         facts, problem = parse_powershell(command)
         if facts is None:
+            has_loc_cmd = any(
+                _command_name(tok.strip("'\"(){}$")) in _PS_LOCATION_COMMANDS
+                for tok in re.findall(r"[A-Za-z0-9_.-]+", command)
+            )
+            if not has_loc_cmd:
+                verdicts.extend(_folded_ps_verdicts())
             return verdicts + [(ASK, _ask_unchecked(first, f"the PowerShell parser {problem}"))]
         names = [name for name in facts["commands"] if name]
         moved = any(_command_name(name) in _PS_LOCATION_COMMANDS for name in names)
@@ -4208,6 +5190,13 @@ class Guard:
                     continue
                 verdicts.extend(self.shell_candidate(candidate, exempt=False, cwd_known=True,
                                                      deny=_deny_powershell, powershell=True))
+        if "encoded_command" in facts["flags"]:
+            for decoded in _decode_base64_candidates(facts["strings"], utf16_first=True):
+                verdicts.extend(self._inspect_decoded_payload(
+                    decoded, powershell=True, source_why="uses PowerShell -EncodedCommand",
+                ))
+        if not moved:
+            verdicts.extend(_folded_ps_verdicts())
         if facts["errors"]:
             verdicts.append((ASK, _ask_unchecked(first, "does not parse as Windows PowerShell 5.1")))
         run_time = _ps_run_time(facts, names)

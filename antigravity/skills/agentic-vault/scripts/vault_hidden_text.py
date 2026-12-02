@@ -37,6 +37,14 @@ _FENCE_CLOSE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 _DANGEROUS_INVISIBLE_RE = re.compile(
     r"[\u00ad\u034f\u061c\u115f\u1160\u180e\u200e\u200f\u202a-\u202e\u2061-\u2064\u2066-\u2069\u3164\ufe00-\ufe0e\uffa0\U000e0000-\U000e007f\U000e0100-\U000e01ef]+"
 )
+# Non-whitespace C0 terminal-spoofing controls (NUL..BS, VT, FF, SO..SUB, FS..US, DEL);
+# preserves TAB (\x09), LF (\x0a), and CR (\x0d) for CommonMark line-ending compatibility.
+_C0_SPOOF_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]+")
+_BARE_CR_RE = re.compile(r"\r(?!\n)")
+_C1_CTRL_CHARS = ("\x90", "\x98", "\x9b", "\x9d", "\x9e", "\x9f")
+_CM_BS_UNESCAPE_RE = re.compile(r"\\([!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])")
+_EXTERNAL_URL_SCHEMES = ("http://", "https://", "//")
+_DANGEROUS_URI_SCHEMES = ("javascript:", "vbscript:", "data:")
 _SAFE_ANCHOR_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z")
 _ALWAYS_HIDDEN_TAGS = frozenset({"script", "style", "template", "noscript"})
 _SVG_HIDDEN_META_TAGS = frozenset({"desc", "title", "metadata"})
@@ -266,11 +274,169 @@ _DELIM_RE = re.compile(r"[<`\\\%\]]")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
+def _strip_terminal_escapes(text: str) -> tuple[str, int]:
+    """Strip ANSI CSI/OSC/DCS/APC/PM/SOS/ESC escapes, SGR-8 concealed spans, bare CR, and C0 spoof controls in O(N) time.
+
+    Grounded in CVE-2025-58160 (ANSI escape terminal/log poisoning). Preserves ``\\t``, ``\\n``,
+    and Windows CRLF ``\\r\\n`` while normalizing bare ``\\r`` terminal overwrites to ``\\n`` so
+    line counts stay aligned.
+    """
+    if not text:
+        return text, 0
+    has_bare_cr = ("\r" in text) and (_BARE_CR_RE.search(text) is not None)
+    if (
+        "\x1b" not in text
+        and not any(c1 in text for c1 in _C1_CTRL_CHARS)
+        and not has_bare_cr
+        and not _C0_SPOOF_RE.search(text)
+    ):
+        return text, 0
+
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    runs = 0
+    concealed = False
+
+    def _sgr_updates_conceal(params: str, current: bool) -> bool:
+        if not params:
+            return False
+        state = current
+        toks = params.split(";")
+        k = 0
+        m_len = len(toks)
+        while k < m_len:
+            raw_tok = toks[k]
+            if ":" in raw_tok:
+                head = raw_tok.split(":", 1)[0].lstrip("0") or "0"
+                if head in ("38", "48", "58"):
+                    k += 1
+                    continue
+                code = head
+            else:
+                code = raw_tok.lstrip("0") or "0"
+                if code in ("38", "48", "58"):
+                    if k + 1 < m_len:
+                        mode = toks[k + 1].lstrip("0") or "0"
+                        if mode == "5":
+                            k += 3
+                            continue
+                        if mode == "2":
+                            k += 5
+                            continue
+                    k += 1
+                    continue
+            if code in ("0", "28"):
+                state = False
+            elif code == "8":
+                state = True
+            k += 1
+        return state
+
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            out.append("\n")
+            i += 1
+            continue
+        if ch == "\r":
+            if i + 1 < n and text[i + 1] == "\n":
+                out.append("\r\n")
+                i += 2
+            else:
+                runs += 1
+                out.append("\n")
+                i += 1
+            continue
+
+        # 7-bit ESC or 8-bit C1 CSI (\x9b), OSC (\x9d), DCS/SOS/PM/APC (\x90/\x98/\x9e/\x9f)
+        if ch == "\x1b" or ch in _C1_CTRL_CHARS:
+            runs += 1
+            if ch == "\x9b" or (ch == "\x1b" and i + 1 < n and text[i + 1] == "["):
+                j = i + (1 if ch == "\x9b" else 2)
+                p_start = j
+                while j < n and 0x30 <= ord(text[j]) <= 0x3F:
+                    j += 1
+                params = text[p_start:j]
+                while j < n and 0x20 <= ord(text[j]) <= 0x2F:
+                    j += 1
+                if j < n and 0x40 <= ord(text[j]) <= 0x7E:
+                    final_ch = text[j]
+                    j += 1
+                    if final_ch == "m":
+                        concealed = _sgr_updates_conceal(params, concealed)
+                i = j
+                continue
+            if ch == "\x9d" or (ch == "\x1b" and i + 1 < n and text[i + 1] == "]"):
+                j = i + (1 if ch == "\x9d" else 2)
+                while j < n and text[j] not in ("\x07", "\x9c", "\r", "\n"):
+                    if text[j] == "\x1b" and j + 1 < n and text[j + 1] == "\\":
+                        j += 2
+                        break
+                    j += 1
+                else:
+                    if j < n and text[j] in ("\x07", "\x9c"):
+                        j += 1
+                i = j
+                continue
+            if ch in ("\x90", "\x98", "\x9e", "\x9f") or (
+                ch == "\x1b" and i + 1 < n and text[i + 1] in ("P", "X", "^", "_")
+            ):
+                j = i + (1 if ch != "\x1b" else 2)
+                while j < n and text[j] not in ("\x9c", "\r", "\n"):
+                    if text[j] == "\x1b" and j + 1 < n and text[j + 1] == "\\":
+                        j += 2
+                        break
+                    j += 1
+                else:
+                    if j < n and text[j] == "\x9c":
+                        j += 1
+                i = j
+                continue
+            if ch == "\x1b" and i + 1 < n and 0x40 <= ord(text[i + 1]) <= 0x5F:
+                i += 2
+                continue
+            i += 1
+            continue
+
+        o = ord(ch)
+        if (o < 32 and ch not in ("\t", "\n", "\r")) or o == 127:
+            runs += 1
+            i += 1
+            continue
+
+        if not concealed:
+            out.append(ch)
+        i += 1
+
+    return "".join(out), runs
+
+
+def _classify_uri_dest(raw_dest: str) -> str:
+    """Classify a decoded URI destination as 'dangerous', 'external', or 'safe'."""
+    if not raw_dest:
+        return "safe"
+    trimmed = raw_dest.strip()
+    if len(trimmed) >= 2 and trimmed[0] == "<" and trimmed[-1] == ">":
+        trimmed = trimmed[1:-1].strip()
+    unesc = _CM_BS_UNESCAPE_RE.sub(r"\1", trimmed)
+    cleaned = html.unescape(unesc).strip()
+    # Strip ASCII control/whitespace before checking scheme to defeat tab/newline splits.
+    compact = "".join(ch for ch in cleaned if ord(ch) > 0x20).lower()
+    if compact.startswith(_DANGEROUS_URI_SCHEMES):
+        return "dangerous"
+    if compact.startswith(_EXTERNAL_URL_SCHEMES):
+        return "external"
+    return "safe"
+
+
 def _strip_invisible_smuggling(text: str) -> str:
-    """Remove invisible smuggling and bidi-override characters; leave benign text as the same object."""
-    if not text or not _DANGEROUS_INVISIBLE_RE.search(text):
+    """Remove invisible smuggling, bidi-override, and ANSI/C0 terminal escape sequences; leave benign text as the same object."""
+    if not text:
         return text
-    return _DANGEROUS_INVISIBLE_RE.sub("", text)
+    out = _DANGEROUS_INVISIBLE_RE.sub("", text) if _DANGEROUS_INVISIBLE_RE.search(text) else text
+    out, _ = _strip_terminal_escapes(out)
+    return out
 
 
 def _unescape_css(value: str) -> str:
@@ -1527,25 +1693,60 @@ def _iter_html_attrs(attrs: str):
             yield name, "", False
 
 
-def _is_hidden_open_tag(tag_name: str, attrs: str) -> bool:
+def _classify_hidden_open_tag(tag_name: str, attrs: str) -> tuple[bool, bool, bool]:
+    """Return ``(is_hidden, is_external_img, is_dangerous_uri)`` for an HTML open tag."""
     if tag_name in _ALWAYS_HIDDEN_TAGS:
-        return True
+        return True, False, False
     stripped_attrs = attrs.rstrip(" \t\n\r\f")
     if not stripped_attrs:
-        return False
+        return False, False, False
+    is_hidden = False
+    is_ext_img = False
+    is_dangerous_uri = False
     for attr_name, val, unquoted_at_end in _iter_html_attrs(stripped_attrs):
         if attr_name == "hidden":
-            return True
-        if attr_name == "style":
+            is_hidden = True
+        elif attr_name == "style":
             style_val = val.rstrip("/") if unquoted_at_end else val
             if _style_hides_element(style_val, tag_name=tag_name):
-                return True
-        if tag_name == "svg" and attr_name in ("width", "height"):
+                is_hidden = True
+        elif tag_name in ("svg", "img") and attr_name in ("width", "height"):
             dim_val = val.rstrip("/") if unquoted_at_end else val
             cleaned_dim = "".join(html.unescape(dim_val).lower().split())
             if cleaned_dim and _css_is_zero_length(cleaned_dim):
-                return True
-    return False
+                is_hidden = True
+                if tag_name == "img":
+                    is_ext_img = True
+        elif tag_name in ("a", "area", "link", "form", "button") and attr_name in ("href", "action", "formaction"):
+            href_val = val.rstrip("/") if unquoted_at_end else val
+            if _classify_uri_dest(href_val) == "dangerous":
+                is_hidden = True
+                is_dangerous_uri = True
+        elif tag_name == "img" and attr_name in ("src", "srcset"):
+            src_val = val.rstrip("/") if unquoted_at_end else val
+            if attr_name == "src":
+                cls = _classify_uri_dest(src_val)
+                if cls == "external":
+                    is_hidden = True
+                    is_ext_img = True
+                elif cls == "dangerous":
+                    is_hidden = True
+                    is_dangerous_uri = True
+            else:
+                for cand in src_val.split(","):
+                    tok = cand.strip().split()[0] if cand.strip() else ""
+                    cls = _classify_uri_dest(tok)
+                    if cls == "external":
+                        is_hidden = True
+                        is_ext_img = True
+                    elif cls == "dangerous":
+                        is_hidden = True
+                        is_dangerous_uri = True
+    return is_hidden, is_ext_img, is_dangerous_uri
+
+
+def _is_hidden_open_tag(tag_name: str, attrs: str) -> bool:
+    return _classify_hidden_open_tag(tag_name, attrs)[0]
 
 
 def _line_end(text: str, pos: int) -> tuple[int, int]:
@@ -1680,6 +1881,7 @@ def _parse_inline_link_paren(
     open_p: int,
     dead_dest_runs: set[int],
     cursors: list[int],
+    dead_title_starts: dict[str, int] | None = None,
 ) -> int:
     """Parse a CommonMark §6.3 inline link '(dest [title])' starting at open_p; return index of ')' or -1.
 
@@ -1764,37 +1966,43 @@ def _parse_inline_link_paren(
                 p += 1
         if p < n and text[p] in ('"', "'", "("):
             delim = ")" if text[p] == "(" else text[p]
-            p += 1
-            while p < n and text[p] != delim:
-                if text[p] == "\\" and p + 1 < n:
-                    p += 2
-                    continue
-                if text[p] in ("\n", "\r"):
-                    nxt_ln = p + 2 if (text[p] == "\r" and p + 1 < n and text[p + 1] == "\n") else p + 1
-                    q = nxt_ln
-                    while q < n and text[q] in (" ", "\t"):
-                        q += 1
-                    if q < n and text[q] in ("\n", "\r"):
+            title_open = p
+            if dead_title_starts is not None and title_open >= dead_title_starts.get(delim, n):
+                ok = False
+            else:
+                p += 1
+                while p < n and text[p] != delim:
+                    if text[p] == "\\" and p + 1 < n:
+                        p += 2
+                        continue
+                    if text[p] in ("\n", "\r"):
+                        nxt_ln = p + 2 if (text[p] == "\r" and p + 1 < n and text[p + 1] == "\n") else p + 1
+                        q = nxt_ln
+                        while q < n and text[q] in (" ", "\t"):
+                            q += 1
+                        if q < n and text[q] in ("\n", "\r"):
+                            ok = False
+                            break
+                        p = nxt_ln
+                        continue
+                    if delim == ")" and text[p] == "(":
                         ok = False
                         break
-                    p = nxt_ln
-                    continue
-                if delim == ")" and text[p] == "(":
-                    ok = False
-                    break
-                p += 1
-            if ok and p < n and text[p] == delim:
-                p += 1
-                while p < n and text[p] in (" ", "\t"):
                     p += 1
-                if p < n and text[p] == "\r":
-                    p += 1
-                if p < n and text[p] == "\n":
+                if ok and p < n and text[p] == delim:
                     p += 1
                     while p < n and text[p] in (" ", "\t"):
                         p += 1
-            else:
-                ok = False
+                    if p < n and text[p] == "\r":
+                        p += 1
+                    if p < n and text[p] == "\n":
+                        p += 1
+                        while p < n and text[p] in (" ", "\t"):
+                            p += 1
+                else:
+                    if dead_title_starts is not None and p >= n:
+                        dead_title_starts[delim] = min(dead_title_starts.get(delim, n), title_open)
+                    ok = False
         if ok and p < n and text[p] == ")":
             return p
     if hit_eof_unclosed or p >= n:
@@ -2549,21 +2757,18 @@ def _index_line_backticks(text: str, start: int, end: int) -> dict[int, deque[in
     return runs
 
 
-def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
-    """Strip non-rendered HTML/Obsidian comments, hidden Markdown link-ref comments, and hidden HTML/SVG elements.
-
-    Runs in guaranteed O(N) time and never mutates files on disk. When
-    ``preserve_lines=True``, stripped spans emit one ``\\n`` per removed newline
-    and emptied lines keep their line break so 1-based line numbers remain aligned
-    with the source note (used for ``vault_recall.py`` / ``vault_retrieval.py``
-    source-line attribution).
-    """
+def _strip_hidden_markup_once_ex(
+    text: str, *, preserve_lines: bool = False
+) -> tuple[str, bool, bool]:
+    """Single O(N) HTML/Obsidian/ref-comment hidden-markup pass returning (cleaned, html_ext_img, html_dangerous_uri)."""
     text = _strip_yaml_frontmatter_comments(text, preserve_lines=preserve_lines)
     if not text or ("<!--" not in text and "]:" not in text and "<" not in text and "%%" not in text):
-        return text
+        return text, False, False
 
     n = len(text)
     out: list[str] = []
+    html_ext_img = False
+    html_dangerous_uri = False
     line_buf: list[str] = []
     line_had_strip = False
     line_orig_nonempty = False
@@ -3079,11 +3284,16 @@ def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
                     is_html_self_closing_title = (
                         not in_raw_foreign and tname == "title" and _is_html_self_closing(attrs)
                     )
+                    is_tag_hidden, tag_ext_img, tag_dangerous_uri = _classify_hidden_open_tag(tname, attrs)
                     if (
-                        _is_hidden_open_tag(tname, attrs)
+                        is_tag_hidden
                         or (top_kind == "svg" and tname in _SVG_HIDDEN_META_TAGS)
                         or is_html_self_closing_title
                     ):
+                        if tag_ext_img:
+                            html_ext_img = True
+                        if tag_dangerous_uri:
+                            html_dangerous_uri = True
                         changed = True
                         line_had_strip = True
                         line_orig_nonempty = True
@@ -3171,11 +3381,485 @@ def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
     if line_buf or line_had_strip:
         _flush_line("")
 
-    return "".join(out) if changed else text
+    base = "".join(out) if changed else text
+    return base, html_ext_img, html_dangerous_uri
+
+
+_MD_REF_PREFIX_PAT = r"(?:[ \t]{0,3}(?:>|[-+*]|\d{1,9}[.)])[ \t]?)*[ \t]{0,3}"
+_MD_REF_LABEL_PAT = r"(?:[^\[\]\\\r\n]|\\.){1,999}"
+_MD_REF_DEF_LINE_RE = re.compile(
+    rf"^(?P<prefix>{_MD_REF_PREFIX_PAT})\[(?P<label>{_MD_REF_LABEL_PAT})\]:[ \t]*(?P<dest><[^>\r\n]+>|[^\s\r\n]+)(?:[ \t]+(?:\"[^\r\n]*\"|'[^\r\n]*'|\([^\r\n]*\)))?[ \t]*$"
+)
+_MD_REF_DEF_HEAD_ONLY_RE = re.compile(
+    rf"^(?P<prefix>{_MD_REF_PREFIX_PAT})\[(?P<label>{_MD_REF_LABEL_PAT})\]:[ \t]*$"
+)
+_MD_REF_DEF_LABEL_OPEN_RE = re.compile(
+    rf"^(?P<prefix>{_MD_REF_PREFIX_PAT})\[(?P<label1>(?:[^\[\]\\\r\n]|\\.){{1,500}})$"
+)
+_MD_REF_DEF_LABEL_CLOSE_LINE_RE = re.compile(
+    rf"^(?P<prefix>{_MD_REF_PREFIX_PAT})(?P<label2>(?:[^\[\]\\\r\n]|\\.){{0,500}})\]:[ \t]*(?P<dest><[^>\r\n]+>|[^\s\r\n]+)(?:[ \t]+(?:\"[^\r\n]*\"|'[^\r\n]*'|\([^\r\n]*\)))?[ \t]*$"
+)
+_MD_REF_DEF_NEXT_DEST_RE = re.compile(
+    rf"^(?P<prefix>{_MD_REF_PREFIX_PAT})(?P<dest><[^>\r\n]+>|[^\s\r\n]+)(?:[ \t]+(?:\"[^\r\n]*\"|'[^\r\n]*'|\([^\r\n]*\)))?[ \t]*$"
+)
+
+
+def _norm_md_label(label: str) -> str:
+    return " ".join(label.strip().split()).casefold()
+
+
+def _strip_bq_prefix_with_depth(body: str) -> tuple[int, str]:
+    """Strip CommonMark §5.1 blockquote '>' markers, expanding tabs to 4-column stops (§2.2)."""
+    depth = 0
+    col = 0
+    i = 0
+    n = len(body)
+    while i < n:
+        scan_i = i
+        scan_col = col
+        while scan_i < n and body[scan_i] in (" ", "\t"):
+            if body[scan_i] == " ":
+                scan_col += 1
+            else:
+                scan_col += 4 - (scan_col % 4)
+            scan_i += 1
+        if scan_col - col <= 3 and scan_i < n and body[scan_i] == ">":
+            depth += 1
+            scan_i += 1
+            scan_col += 1
+            if scan_i < n and body[scan_i] == " ":
+                scan_i += 1
+                scan_col += 1
+            i = scan_i
+            col = scan_col
+        else:
+            break
+    return depth, body[i:]
+
+
+def _extract_inline_paren_dest(chunk: str, open_p: int, close_p: int) -> str:
+    """Extract the destination substring from a validated CommonMark inline link chunk[open_p:close_p+1]."""
+    p = open_p + 1
+    while p < close_p and chunk[p] in (" ", "\t", "\r", "\n"):
+        p += 1
+    if p >= close_p:
+        return ""
+    if chunk[p] == "<":
+        end_ang = chunk.find(">", p + 1, close_p)
+        return chunk[p : end_ang + 1] if end_ang != -1 else ""
+    dest_start = p
+    depth = 0
+    while p < close_p and chunk[p] not in (" ", "\t", "\r", "\n"):
+        if chunk[p] == "\\" and p + 1 < close_p:
+            p += 2
+            continue
+        if chunk[p] == "(":
+            depth += 1
+        elif chunk[p] == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        p += 1
+    return chunk[dest_start:p]
+
+
+def _neutralize_markdown_exfil_and_uris(
+    text: str,
+    *,
+    preserve_lines: bool = False,
+) -> tuple[str, bool, bool]:
+    """Neutralize EchoLeak external Markdown images/ref-images and dangerous URI schemes in O(N) time.
+
+    Grounded in CVE-2025-32711 / arXiv:2509.10540 (EchoLeak). Strictly skips fenced code blocks
+    (respecting CommonMark §5.1 blockquote boundaries) and inline code spans, supports multiline
+    ref defs, multiline inline images/links, nested image alt brackets, and backslash/entity
+    escapes, while preserving local relative images, Obsidian ``![[...]]`` embeds, and normal
+    external ``[text](https://...)`` hyperlinks.
+
+    Returns ``(sanitized_text, found_external_image, found_dangerous_uri)``.
+    """
+    if not text:
+        return text, False, False
+    if "![" not in text and "](" not in text and "]:" not in text and "<" not in text:
+        return text, False, False
+
+    lines = _CM_LINE_SPLIT_RE.findall(text)
+    if not lines:
+        return text, False, False
+
+    # Pass 1: Identify fenced code lines (blockquote-bounded) and collect external/dangerous ref defs
+    # (including CommonMark §4.7 two-line '[label]:\n dest' definitions).
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_bq_depth = 0
+    line_in_fence: list[bool] = []
+    line_bq_depths: list[int] = []
+    line_bodies: list[str] = []
+    line_eols: list[str] = []
+
+    for raw_line in lines:
+        eol = raw_line[len(raw_line.rstrip("\r\n")) :]
+        body = raw_line[: len(raw_line) - len(eol)]
+        line_bodies.append(body)
+        line_eols.append(eol)
+        bq_depth, stripped_bq = _strip_bq_prefix_with_depth(body)
+        line_bq_depths.append(bq_depth)
+        if in_fence and bq_depth < fence_bq_depth:
+            in_fence = False
+            fence_char = ""
+            fence_len = 0
+            fence_bq_depth = 0
+        if in_fence:
+            line_in_fence.append(True)
+            m_cl = _FENCE_CLOSE.fullmatch(stripped_bq)
+            if m_cl and m_cl.group(1)[0] == fence_char and len(m_cl.group(1)) >= fence_len:
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+                fence_bq_depth = 0
+            continue
+        m_op = _FENCE_OPEN.fullmatch(stripped_bq)
+        if m_op:
+            tok = m_op.group(1) or m_op.group(2)
+            in_fence = True
+            fence_char = tok[0]
+            fence_len = len(tok)
+            fence_bq_depth = bq_depth
+            line_in_fence.append(True)
+            continue
+        line_in_fence.append(False)
+
+    ref_defs: dict[str, str] = {}
+    ref_def_lines: dict[int, tuple[str, str]] = {}
+    num_lines = len(lines)
+    idx = 0
+    while idx < num_lines:
+        if line_in_fence[idx]:
+            idx += 1
+            continue
+        body = line_bodies[idx]
+        m_ref = _MD_REF_DEF_LINE_RE.match(body)
+        if m_ref:
+            cls = _classify_uri_dest(m_ref.group("dest"))
+            if cls in ("external", "dangerous"):
+                norm_lbl = _norm_md_label(m_ref.group("label"))
+                if norm_lbl:
+                    ref_defs.setdefault(norm_lbl, cls)
+                    ref_def_lines[idx] = (norm_lbl, cls)
+            idx += 1
+            continue
+        m_head = _MD_REF_DEF_HEAD_ONLY_RE.match(body)
+        if m_head and idx + 1 < num_lines and not line_in_fence[idx + 1] and line_bq_depths[idx + 1] == line_bq_depths[idx]:
+            m_next = _MD_REF_DEF_NEXT_DEST_RE.match(line_bodies[idx + 1])
+            if m_next:
+                cls = _classify_uri_dest(m_next.group("dest"))
+                if cls in ("external", "dangerous"):
+                    norm_lbl = _norm_md_label(m_head.group("label"))
+                    if norm_lbl:
+                        ref_defs.setdefault(norm_lbl, cls)
+                        ref_def_lines[idx] = (norm_lbl, cls)
+                        ref_def_lines[idx + 1] = (norm_lbl, cls)
+                idx += 2
+                continue
+        m_open_lbl = _MD_REF_DEF_LABEL_OPEN_RE.match(body)
+        if m_open_lbl and idx + 1 < num_lines and not line_in_fence[idx + 1] and line_bq_depths[idx + 1] == line_bq_depths[idx]:
+            m_close_lbl = _MD_REF_DEF_LABEL_CLOSE_LINE_RE.match(line_bodies[idx + 1])
+            if m_close_lbl:
+                cls = _classify_uri_dest(m_close_lbl.group("dest"))
+                if cls in ("external", "dangerous"):
+                    norm_lbl = _norm_md_label(f"{m_open_lbl.group('label1')} {m_close_lbl.group('label2')}")
+                    if norm_lbl:
+                        ref_defs.setdefault(norm_lbl, cls)
+                        ref_def_lines[idx] = (norm_lbl, cls)
+                        ref_def_lines[idx + 1] = (norm_lbl, cls)
+                idx += 2
+                continue
+        idx += 1
+
+    # Pass 2: Scan maximal non-fenced text spans in guaranteed O(N) time (supports multiline inline
+    # images/links, nested brackets, CommonMark autolinks, and arbitrary-depth '!'*K reassembly).
+    referenced_img_labels: set[str] = set()
+    found_ext_img = False
+    found_dangerous_uri = False
+    changed = False
+
+    def _scan_inline_chunk(chunk: str) -> str:
+        nonlocal found_ext_img, found_dangerous_uri, changed
+        if "![" not in chunk and "](" not in chunk and "<" not in chunk:
+            return chunk
+        n = len(chunk)
+        bt_runs = _index_line_backticks(chunk, 0, n)
+        dead_dest_runs: set[int] = set()
+        dead_title_starts: dict[str, int] = {}
+        cursors = [chunk.find(">"), chunk.find("\n"), chunk.find("\r")]
+        # Precompute matching '[' -> ']' pairs in a single linear O(N) pass (skipping backslash
+        # escapes, inline backtick code spans, and blank-line paragraph breaks) so bracket
+        # lookup is strictly O(1) even on adversarial nested inputs like '!['*2000 + ']'*2000.
+        matching_close: dict[int, int] = {}
+        has_nested_open: set[int] = set()
+        br_stack: list[tuple[int, bool]] = []
+        p_bt_runs = {k: deque(v) for k, v in bt_runs.items()}
+        p_idx = 0
+        while p_idx < n:
+            pc = chunk[p_idx]
+            if pc == "\\" and p_idx + 1 < n:
+                p_idx += 2
+                continue
+            if pc == "`":
+                pj = p_idx + 1
+                while pj < n and chunk[pj] == "`":
+                    pj += 1
+                rlen = pj - p_idx
+                pq = p_bt_runs.get(rlen)
+                pclose = -1
+                if pq:
+                    while pq and pq[0] < pj:
+                        pq.popleft()
+                    if pq:
+                        pclose = pq.popleft()
+                p_idx = (pclose + rlen) if pclose != -1 else pj
+                continue
+            if (pc == "\n" and p_idx + 1 < n and chunk[p_idx + 1] == "\n") or (
+                pc == "\r" and p_idx + 3 < n and chunk[p_idx : p_idx + 4] == "\r\n\r\n"
+            ):
+                br_stack.clear()
+                p_idx += 2 if pc == "\n" else 4
+                continue
+            if pc == "[":
+                if br_stack:
+                    br_stack[-1] = (br_stack[-1][0], True)
+                br_stack.append((p_idx, False))
+            elif pc == "]" and br_stack:
+                o_pos, nested = br_stack.pop()
+                matching_close[o_pos] = p_idx
+                if nested:
+                    has_nested_open.add(o_pos)
+                    if br_stack:
+                        br_stack[-1] = (br_stack[-1][0], True)
+            p_idx += 1
+
+        i = 0
+        out_parts: list[str] = []
+        chunk_changed = False
+
+        while i < n:
+            ch = chunk[i]
+            if ch == "\\" and i + 1 < n:
+                out_parts.append(chunk[i : i + 2])
+                i += 2
+                continue
+            if ch == "`":
+                j = i + 1
+                while j < n and chunk[j] == "`":
+                    j += 1
+                run_len = j - i
+                q = bt_runs.get(run_len)
+                close_start = -1
+                if q:
+                    while q and q[0] < j:
+                        q.popleft()
+                    if q:
+                        close_start = q.popleft()
+                if close_start != -1:
+                    close_end = close_start + run_len
+                    out_parts.append(chunk[i:close_end])
+                    i = close_end
+                    continue
+                out_parts.append(chunk[i:j])
+                i = j
+                continue
+
+            if ch == "<":
+                # CommonMark §6.5 autolink check (e.g. <javascript:alert(1)>, <data:text/html,...>)
+                lim = min(n, i + 512)
+                gt_pos = -1
+                for k_al in range(i + 1, lim):
+                    ck = chunk[k_al]
+                    if ck == ">":
+                        gt_pos = k_al
+                        break
+                    if ck in ("<", " ", "\t", "\r", "\n"):
+                        break
+                if gt_pos != -1 and _classify_uri_dest(chunk[i : gt_pos + 1]) == "dangerous":
+                    found_dangerous_uri = True
+                    chunk_changed = True
+                    changed = True
+                    i = gt_pos + 1
+                    continue
+
+            fused_bang = False
+            is_img = ch == "!" and i + 1 < n and chunk[i + 1] == "["
+            if not is_img and ch == "[" and out_parts and out_parts[-1] == "!":
+                # Defeat arbitrary-depth '!'*K + '[a](https://...)'*K reassembly in one O(N) pass:
+                # stripping the prior image fused an already-emitted '!' with the current '['.
+                fused_bang = True
+                is_img = True
+            if is_img or ch == "[":
+                open_br = i if (fused_bang or not is_img) else (i + 1)
+                close_br = matching_close.get(open_br, -1)
+                # Preserve Obsidian [[wikilink]] and ![[embed]] unless immediately followed by '(' or '['
+                if (
+                    not fused_bang
+                    and open_br + 1 < n
+                    and chunk[open_br + 1] == "["
+                    and not (close_br != -1 and close_br + 1 < n and chunk[close_br + 1] in ("(", "["))
+                ):
+                    out_parts.append(chunk[i : open_br + 2])
+                    i = open_br + 2
+                    continue
+                if close_br != -1:
+                    label_text = chunk[open_br + 1 : close_br]
+                    after = close_br + 1
+                    # Case 1: Inline destination (...) via proven O(N) CommonMark parser
+                    if after < n and chunk[after] == "(":
+                        close_paren = _parse_inline_link_paren(
+                            chunk, after, dead_dest_runs, cursors, dead_title_starts
+                        )
+                        if close_paren != -1:
+                            raw_dest = _extract_inline_paren_dest(chunk, after, close_paren)
+                            cls = _classify_uri_dest(raw_dest)
+                            if is_img and cls in ("external", "dangerous"):
+                                if fused_bang:
+                                    out_parts.pop()
+                                if cls == "external":
+                                    found_ext_img = True
+                                else:
+                                    found_dangerous_uri = True
+                                chunk_changed = True
+                                changed = True
+                                if preserve_lines:
+                                    nl_cnt = _count_line_breaks(chunk, i, close_paren + 1)
+                                    if nl_cnt:
+                                        out_parts.append("\n" * nl_cnt)
+                                i = close_paren + 1
+                                continue
+                            if (not is_img or fused_bang) and cls == "dangerous":
+                                found_dangerous_uri = True
+                                chunk_changed = True
+                                changed = True
+                                out_parts.append(f"[{label_text}]")
+                                if preserve_lines:
+                                    nl_cnt = _count_line_breaks(chunk, after, close_paren + 1)
+                                    if nl_cnt:
+                                        out_parts.append("\n" * nl_cnt)
+                                i = close_paren + 1
+                                continue
+                    # Case 2: Reference-style image ![alt][ref], ![ref][], or shortcut ![ref]
+                    if is_img and ref_defs:
+                        ref_end = after
+                        ref_key = ""
+                        if after < n and chunk[after] == "[":
+                            r_close = matching_close.get(after, -1)
+                            if r_close != -1 and after not in has_nested_open:
+                                inner = chunk[after + 1 : r_close]
+                                ref_key = _norm_md_label(inner if inner.strip() else label_text)
+                                ref_end = r_close + 1
+                        elif after >= n or chunk[after] not in ("(", "["):
+                            ref_key = _norm_md_label(label_text)
+                            ref_end = after
+                        if ref_key and ref_key in ref_defs:
+                            if fused_bang:
+                                out_parts.pop()
+                            cls = ref_defs[ref_key]
+                            referenced_img_labels.add(ref_key)
+                            if cls == "external":
+                                found_ext_img = True
+                            else:
+                                found_dangerous_uri = True
+                            chunk_changed = True
+                            changed = True
+                            if preserve_lines:
+                                nl_cnt = _count_line_breaks(chunk, i, ref_end)
+                                if nl_cnt:
+                                    out_parts.append("\n" * nl_cnt)
+                            i = ref_end
+                            continue
+            out_parts.append(ch)
+            i += 1
+        return "".join(out_parts) if chunk_changed else chunk
+
+    # Pass 2: Group contiguous non-fenced lines (excluding ref-def lines) and scan once.
+    blocks: list[tuple[str, int, str, str]] = []
+    pos = 0
+    while pos < num_lines:
+        if pos in ref_def_lines:
+            blocks.append(("ref", pos, lines[pos], lines[pos]))
+            pos += 1
+            continue
+        if line_in_fence[pos]:
+            blocks.append(("fence", pos, lines[pos], lines[pos]))
+            pos += 1
+            continue
+        start_pos = pos
+        while pos < num_lines and not line_in_fence[pos] and pos not in ref_def_lines:
+            pos += 1
+        span_raw = "".join(lines[start_pos:pos])
+        span_new = _scan_inline_chunk(span_raw)
+        blocks.append(("text", start_pos, span_raw, span_new))
+
+    # Pass 3: Strip dangerous ref-def lines and external ref-def lines referenced by images.
+    final_blocks: list[str] = []
+    for kind, idx_b, span_raw, span_new in blocks:
+        if kind == "ref":
+            norm_lbl, cls = ref_def_lines[idx_b]
+            if cls == "dangerous" or norm_lbl in referenced_img_labels:
+                if cls == "dangerous":
+                    found_dangerous_uri = True
+                else:
+                    found_ext_img = True
+                changed = True
+                if preserve_lines:
+                    final_blocks.append(line_eols[idx_b])
+                continue
+            final_blocks.append(span_raw)
+            continue
+        if kind == "fence" or span_new == span_raw:
+            final_blocks.append(span_raw)
+            continue
+        if preserve_lines:
+            final_blocks.append(span_new)
+        else:
+            for ln in _CM_LINE_SPLIT_RE.findall(span_new):
+                if ln.strip() or not span_raw.strip():
+                    final_blocks.append(ln)
+
+    return ("".join(final_blocks) if changed else text), found_ext_img, found_dangerous_uri
+
+
+def _strip_hidden_markup_ex(
+    text: str, *, preserve_lines: bool = False
+) -> tuple[str, bool, bool]:
+    """Iterate HTML hidden-markup stripping + EchoLeak/URI neutralization to fixed point (bounded O(N)).
+
+    Defeats single-pass reassembly payloads (e.g. ``!![a](https://a)[b](https://b)``,
+    ``<i![a](https://a)mg src="https://b">``, ``[x](jav![a](https://a)ascript:1)``) and
+    returns exact ``(cleaned_text, found_external_image, found_dangerous_uri)``.
+    """
+    if not text:
+        return text, False, False
+    cur = text
+    any_ext_img = False
+    any_dangerous_uri = False
+    for _ in range(16):
+        prev = cur
+        cur, h_ext, h_uri = _strip_hidden_markup_once_ex(cur, preserve_lines=preserve_lines)
+        cur, m_ext, m_uri = _neutralize_markdown_exfil_and_uris(cur, preserve_lines=preserve_lines)
+        any_ext_img = any_ext_img or h_ext or m_ext
+        any_dangerous_uri = any_dangerous_uri or h_uri or m_uri
+        if cur == prev:
+            break
+    return cur, any_ext_img, any_dangerous_uri
+
+
+def _strip_hidden_markup(text: str, *, preserve_lines: bool = False) -> str:
+    """Strip non-rendered HTML/Obsidian comments, hidden Markdown link-ref comments, hidden HTML/SVG, and EchoLeak images/URIs in O(N) time."""
+    cleaned, _, _ = _strip_hidden_markup_ex(text, preserve_lines=preserve_lines)
+    return cleaned
 
 
 def sanitize_hidden_text(text: str, *, preserve_lines: bool = False) -> str:
-    """Strip invisible smuggling characters and non-rendered hidden markup in O(N) time."""
+    """Strip invisible smuggling, ANSI/C0 escapes, non-rendered hidden markup, and EchoLeak external images in O(N) time."""
     if not text:
         return text
     cleaned = _strip_invisible_smuggling(text)
@@ -3183,7 +3867,7 @@ def sanitize_hidden_text(text: str, *, preserve_lines: bool = False) -> str:
 
 
 def sanitize_markdown_body(text: str, *, preserve_lines: bool = True) -> str:
-    """Sanitize invisible smuggling and hidden non-rendered markup across the whole note in O(N) time.
+    """Sanitize invisible smuggling, ANSI/C0 escapes, hidden markup, and EchoLeak external images across the whole note in O(N) time.
 
     Applies line-preserving hidden-markup sanitization consistently across both YAML
     frontmatter and Markdown body (matching ``hooks/session_start.py`` and
@@ -3197,18 +3881,27 @@ def sanitize_markdown_body(text: str, *, preserve_lines: bool = True) -> str:
 
 
 def detect_hidden_text(text: str) -> dict[str, object]:
-    """Content-free check for invisible smuggling characters or hidden non-rendered markup."""
+    """Content-free check for invisible smuggling, ANSI/C0 escapes, hidden markup, external images, or dangerous URIs."""
     if not text:
         return {
             "has_invisible_smuggling": False,
             "has_hidden_markup": False,
             "invisible_runs": 0,
+            "has_ansi_escapes": False,
+            "has_external_image_exfil": False,
+            "has_dangerous_uri": False,
         }
     inv_runs = len(_DANGEROUS_INVISIBLE_RE.findall(text))
-    stripped_inv = _strip_invisible_smuggling(text)
-    stripped_mk = _strip_hidden_markup(stripped_inv, preserve_lines=True)
+    no_inv = _DANGEROUS_INVISIBLE_RE.sub("", text) if inv_runs else text
+    stripped_inv, ansi_runs = _strip_terminal_escapes(no_inv)
+    stripped_final, ext_img, dangerous_uri = _strip_hidden_markup_ex(
+        stripped_inv, preserve_lines=True
+    )
     return {
-        "has_invisible_smuggling": inv_runs > 0,
-        "has_hidden_markup": stripped_mk != stripped_inv,
-        "invisible_runs": inv_runs,
+        "has_invisible_smuggling": (inv_runs > 0) or (ansi_runs > 0),
+        "has_hidden_markup": stripped_final != stripped_inv,
+        "invisible_runs": inv_runs + ansi_runs,
+        "has_ansi_escapes": ansi_runs > 0,
+        "has_external_image_exfil": ext_img,
+        "has_dangerous_uri": dangerous_uri,
     }

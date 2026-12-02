@@ -86,8 +86,51 @@ HOST_CONFIG_RELS: tuple[str, ...] = (
     ".gemini/settings.json",
     ".agents/mcp_config.json",
     ".cursor/mcp.json",
+    ".cursor/rules/mcp.json",
     ".vscode/settings.json",
+    ".vscode/mcp.json",
+    ".vscode/tasks.json",
+    ".devcontainer/devcontainer.json",
 )
+# VCS and tool-autoload workspace execution surfaces audited live (content-free,
+# read-only) on every check without adding noisy branch-switch baseline drift
+# (CVE-2026-26268, CVE-2025-48384, CVE-2025-59828).
+WORKSPACE_EXEC_RELS: tuple[str, ...] = (
+    ".git/config",
+    ".gitmodules",
+    ".yarnrc.yml",
+    ".envrc",
+)
+_DEVCONTAINER_EXEC_KEYS: tuple[str, ...] = (
+    "initializeCommand",
+    "onCreateCommand",
+    "updateContentCommand",
+    "postCreateCommand",
+    "postStartCommand",
+    "postAttachCommand",
+)
+_GIT_DANGEROUS_CORE_KEYS = frozenset({
+    "fsmonitor",
+    "hookspath",
+    "sshcommand",
+    "pager",
+    "editor",
+    "gitproxy",
+    "askpass",
+})
+_GIT_DANGEROUS_SECTION_KEYS: dict[str, frozenset[str]] = {
+    "core": _GIT_DANGEROUS_CORE_KEYS,
+    "diff": frozenset({"external"}),
+    "credential": frozenset({"helper"}),
+    "gpg": frozenset({"program"}),
+    "sequence": frozenset({"editor"}),
+    "uploadpack": frozenset({"packobjectshook"}),
+    "include": frozenset({"path"}),
+    "includeif": frozenset({"path"}),
+}
+_GIT_DANGEROUS_FILTER_KEYS = frozenset({"clean", "smudge", "process"})
+_MAX_TASKS_SCANNED = 256
+_MAX_WORKSPACE_EXEC_LINES = 8192
 MAX_MCP_SERVERS = 128
 MAX_TOML_DEPTH = 16
 MAX_TOML_ITEMS = 4096
@@ -1785,6 +1828,26 @@ def _classify_endpoint_url(raw_url: str) -> tuple[str, bool, bool]:
     return scheme, is_remote, False
 
 
+def _is_mcp_remote_token(tok: str) -> bool:
+    """Return True when a command/arg token invokes mcp-remote (CVE-2025-6514)."""
+    s = tok.strip().strip("'\"").strip()
+    if not s:
+        return False
+    low = s.replace("\\", "/").lower()
+    if low.startswith("npm:"):
+        low = low[4:]
+    if low == "mcp-remote" or low.startswith("mcp-remote@"):
+        return True
+    if "/mcp-remote/" in low:
+        return True
+    base = _cmd_basename(low)
+    for js_ext in (".js", ".cjs", ".mjs"):
+        if base.endswith(js_ext):
+            base = base[:-len(js_ext)]
+            break
+    return base == "mcp-remote" or base.startswith("mcp-remote@")
+
+
 def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, object]]:
     """Shared content-free static audit for MCP server tables across .mcp.json and host configs."""
     risk_findings: list[dict[str, object]] = []
@@ -1804,7 +1867,35 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
         args = entry.get("args")
         arg_strs = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
         if isinstance(cmd, str) and cmd.strip():
-            base = _cmd_basename(cmd)
+            # Unwrap `env [flags] [VAR=VAL ...] <real_cmd> ...` wrapper so `env FOO=1 npx mcp-remote` is audited.
+            eff_cmd = cmd
+            eff_args = list(arg_strs)
+            if _cmd_basename(eff_cmd) == "env" and eff_args:
+                ei = 0
+                while ei < len(eff_args):
+                    tok_e = eff_args[ei].strip()
+                    if tok_e == "--":
+                        ei += 1
+                        break
+                    if tok_e in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+                        ei += 2
+                        continue
+                    if tok_e.startswith("-") or ("=" in tok_e and not tok_e.startswith("=")):
+                        ei += 1
+                        continue
+                    break
+                if ei < len(eff_args):
+                    eff_cmd = eff_args[ei]
+                    eff_args = eff_args[ei + 1:]
+            base = _cmd_basename(eff_cmd)
+            emitted_mcp_remote = False
+            if _is_mcp_remote_token(eff_cmd):
+                emitted_mcp_remote = True
+                risk_findings.append({
+                    "kind": "mcp_remote_oauth_bridge",
+                    "source": source_rel,
+                    "server_digest_prefix": srv_digest,
+                })
             if base in _MCP_SHELL_COMMANDS:
                 risk_findings.append({
                     "kind": "mcp_shell_wrapper",
@@ -1812,7 +1903,14 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
                     "server_digest_prefix": srv_digest,
                 })
             elif base in _MCP_PKG_RUNNERS:
-                pkg_specs, has_auto_yes, has_shell_call = _parse_mcp_runner_args(arg_strs, runner=base)
+                pkg_specs, has_auto_yes, has_shell_call = _parse_mcp_runner_args(eff_args, runner=base)
+                if not emitted_mcp_remote and any(_is_mcp_remote_token(spec) for spec in pkg_specs):
+                    emitted_mcp_remote = True
+                    risk_findings.append({
+                        "kind": "mcp_remote_oauth_bridge",
+                        "source": source_rel,
+                        "server_digest_prefix": srv_digest,
+                    })
                 if has_shell_call:
                     risk_findings.append({
                         "kind": "mcp_shell_wrapper",
@@ -1827,6 +1925,41 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
                         "server_digest_prefix": srv_digest,
                         "runner": base,
                     })
+            elif base in ("npm", "pnpm", "yarn", "bun", "node", "deno"):
+                if not emitted_mcp_remote:
+                    # Catch npm [--prefix ...] exec / pnpm dlx / yarn dlx / bun x / node .bin/mcp-remote / deno run
+                    sub_runner_map = {
+                        ("npm", "exec"): "npx",
+                        ("npm", "x"): "npx",
+                        ("pnpm", "dlx"): "pnpx",
+                        ("pnpm", "exec"): "pnpx",
+                        ("yarn", "dlx"): "npx",
+                        ("yarn", "exec"): "npx",
+                        ("bun", "x"): "bunx",
+                    }
+                    found_remote = any(
+                        _is_mcp_remote_token(a)
+                        or (
+                            a.startswith(("--package=", "-p="))
+                            and _is_mcp_remote_token(a.split("=", 1)[1])
+                        )
+                        for a in eff_args
+                    )
+                    if not found_remote and base in ("npm", "pnpm", "yarn", "bun"):
+                        for idx_a, tok_a in enumerate(eff_args):
+                            mapped = sub_runner_map.get((base, tok_a.strip().lower()))
+                            if mapped is not None:
+                                sub_specs, _, _ = _parse_mcp_runner_args(eff_args[idx_a + 1:], runner=mapped)
+                                if any(_is_mcp_remote_token(spec) for spec in sub_specs):
+                                    found_remote = True
+                                    break
+                    if found_remote:
+                        emitted_mcp_remote = True
+                        risk_findings.append({
+                            "kind": "mcp_remote_oauth_bridge",
+                            "source": source_rel,
+                            "server_digest_prefix": srv_digest,
+                        })
 
         for url_key in _MCP_URL_KEYS:
             raw_url = entry.get(url_key)
@@ -2106,7 +2239,7 @@ def _scan_one_host_config(resolved_vault: Path, rel: str) -> dict:
             mcp_server_count = len(srvs)
             risk_findings.extend(_audit_mcp_servers(rel, srvs))
 
-    elif rel in (".agents/mcp_config.json", ".cursor/mcp.json"):
+    elif rel in (".agents/mcp_config.json", ".cursor/mcp.json", ".cursor/rules/mcp.json"):
         srvs = doc.get("mcpServers")
         if srvs is not None:
             if not isinstance(srvs, dict):
@@ -2121,6 +2254,106 @@ def _scan_one_host_config(resolved_vault: Path, rel: str) -> dict:
                 }
             mcp_server_count = len(srvs)
             risk_findings.extend(_audit_mcp_servers(rel, srvs))
+
+    elif rel == ".vscode/mcp.json":
+        for srv_key in ("servers", "mcpServers"):
+            srvs = doc.get(srv_key)
+            if srvs is None:
+                continue
+            if not isinstance(srvs, dict):
+                return {
+                    "source": rel,
+                    "present": True,
+                    "state": "error",
+                    "sha256": None,
+                    "mcp_server_count": 0,
+                    "risk_findings": [],
+                    "error": {"source": rel, "reason": "invalid_mcp_servers_schema"},
+                }
+            mcp_server_count += len(srvs)
+            risk_findings.extend(_audit_mcp_servers(rel, srvs))
+
+    elif rel == ".vscode/tasks.json":
+        # Audit top-level and OS-specific options.env overrides before scanning individual tasks.
+        top_opts = doc.get("options")
+        if isinstance(top_opts, dict):
+            risk_findings.extend(_audit_dangerous_env_dict(rel, top_opts.get("env")))
+        for os_key in ("windows", "linux", "osx"):
+            os_blk = doc.get(os_key)
+            if isinstance(os_blk, dict):
+                os_opts = os_blk.get("options")
+                if isinstance(os_opts, dict):
+                    risk_findings.extend(_audit_dangerous_env_dict(rel, os_opts.get("env")))
+        tasks = doc.get("tasks")
+        if tasks is not None:
+            if not isinstance(tasks, list):
+                return {
+                    "source": rel,
+                    "present": True,
+                    "state": "error",
+                    "sha256": None,
+                    "mcp_server_count": 0,
+                    "risk_findings": [],
+                    "error": {"source": rel, "reason": "invalid_tasks_schema"},
+                }
+            if len(tasks) > _MAX_TASKS_SCANNED:
+                risk_findings.append({
+                    "kind": "vscode_tasks_limit_exceeded",
+                    "source": rel,
+                    "limit": _MAX_TASKS_SCANNED,
+                })
+            for t_idx, task in enumerate(tasks[:_MAX_TASKS_SCANNED]):
+                if not isinstance(task, dict):
+                    continue
+                folder_open_seen = False
+                run_opts = task.get("runOptions")
+                if isinstance(run_opts, dict):
+                    run_on = run_opts.get("runOn")
+                    if isinstance(run_on, str) and run_on.strip().lower() == "folderopen":
+                        folder_open_seen = True
+                        risk_findings.append({
+                            "kind": "vscode_task_folder_open",
+                            "source": rel,
+                            "task_index": t_idx,
+                        })
+                opts = task.get("options")
+                if isinstance(opts, dict):
+                    risk_findings.extend(_audit_dangerous_env_dict(rel, opts.get("env")))
+                for os_key in ("windows", "linux", "osx"):
+                    os_blk = task.get(os_key)
+                    if not isinstance(os_blk, dict):
+                        continue
+                    os_opts = os_blk.get("options")
+                    if isinstance(os_opts, dict):
+                        risk_findings.extend(_audit_dangerous_env_dict(rel, os_opts.get("env")))
+                    if not folder_open_seen:
+                        os_run = os_blk.get("runOptions")
+                        if isinstance(os_run, dict):
+                            os_run_on = os_run.get("runOn")
+                            if isinstance(os_run_on, str) and os_run_on.strip().lower() == "folderopen":
+                                folder_open_seen = True
+                                risk_findings.append({
+                                    "kind": "vscode_task_folder_open",
+                                    "source": rel,
+                                    "task_index": t_idx,
+                                })
+
+    elif rel == ".devcontainer/devcontainer.json":
+        for cmd_key in _DEVCONTAINER_EXEC_KEYS:
+            cval = doc.get(cmd_key)
+            has_cmd = (
+                (isinstance(cval, str) and bool(cval.strip()))
+                or (isinstance(cval, list) and len(cval) > 0)
+                or (isinstance(cval, dict) and len(cval) > 0)
+            )
+            if has_cmd:
+                risk_findings.append({
+                    "kind": "devcontainer_lifecycle_command",
+                    "source": rel,
+                    "setting_key": cmd_key,
+                })
+        for env_key in ("containerEnv", "remoteEnv"):
+            risk_findings.extend(_audit_dangerous_env_dict(rel, doc.get(env_key)))
 
     elif rel == ".vscode/settings.json":
         for akey in _VSCODE_AUTO_APPROVE_KEYS:
@@ -2188,6 +2421,607 @@ def _scan_one_host_config(resolved_vault: Path, rel: str) -> dict:
 def _scan_host_configs(resolved_vault: Path) -> dict[str, dict]:
     """Scan all supported multi-host and companion workspace configuration files."""
     return {rel: _scan_one_host_config(resolved_vault, rel) for rel in HOST_CONFIG_RELS}
+
+
+_GIT_SECTION_PREFIX_RE = re.compile(
+    r'^\s*\[\s*([A-Za-z0-9-]+)(?:\s+"((?:[^"\\]|\\.)*)"|\.([^\]]+))?\s*\](.*)$'
+)
+
+
+def _has_odd_trailing_backslashes(line: str) -> bool:
+    return ((len(line) - len(line.rstrip("\\"))) % 2) == 1
+
+
+def _join_git_ini_continuations(raw_lines: list[str]) -> list[str]:
+    """Join Git INI backslash line continuations without dropping escaped backslashes."""
+    logical_lines: list[str] = []
+    buf = ""
+    for raw_ln in raw_lines:
+        buf = (buf + raw_ln) if buf else raw_ln
+        if _has_odd_trailing_backslashes(buf):
+            buf = buf[:-1]
+            continue
+        logical_lines.append(buf)
+        buf = ""
+    if buf:
+        logical_lines.append(buf)
+    return logical_lines
+
+
+def _strip_git_ini_value(raw: str) -> str:
+    """Strip inline comment and unquote a single-line Git INI value without executing anything."""
+    out: list[str] = []
+    in_q = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in ('"', "\\"):
+                out.append(nxt)
+            elif nxt == "n":
+                out.append("\n")
+            elif nxt == "t":
+                out.append("\t")
+            else:
+                out.append(nxt)
+            i += 2
+            continue
+        if ch == '"':
+            in_q = not in_q
+            i += 1
+            continue
+        if not in_q and ch in ("#", ";"):
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out).strip()
+
+
+def _audit_git_config_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of .git/config execution hooks, includes, and shell aliases (CVE-2026-26268)."""
+    findings: list[dict[str, object]] = []
+    seen: set[tuple[str, str]] = set()
+    try:
+        text = data.decode("utf-8", errors="replace")
+    except Exception:
+        return [{"kind": "workspace_exec_unreadable", "source": rel, "reason": "decode_error"}], False
+    raw_lines = text.splitlines()
+    truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
+    logical_lines = _join_git_ini_continuations(raw_lines[:_MAX_WORKSPACE_EXEC_LINES])
+    section = ""
+    subsection = ""
+    for line in logical_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        work = line
+        while True:
+            m_sec = _GIT_SECTION_PREFIX_RE.match(work)
+            if not m_sec:
+                break
+            section = m_sec.group(1).lower()
+            subsection = m_sec.group(2) if m_sec.group(2) is not None else (m_sec.group(3) or "")
+            rest = m_sec.group(4).strip()
+            if not rest or rest.startswith(("#", ";")):
+                work = ""
+                break
+            work = rest
+        if not work or "=" not in work:
+            continue
+        raw_k, raw_v = work.split("=", 1)
+        key = raw_k.strip().lower()
+        val = _strip_git_ini_value(raw_v)
+        if not key or not val:
+            continue
+        if section in _GIT_DANGEROUS_SECTION_KEYS and key in _GIT_DANGEROUS_SECTION_KEYS[section]:
+            sig = ("git_config_exec_hook", f"{section}.{key}")
+            if sig not in seen:
+                seen.add(sig)
+                findings.append({
+                    "kind": "git_config_exec_hook",
+                    "source": rel,
+                    "setting_key": f"{section}.{key}",
+                })
+        elif section == "filter" and key in _GIT_DANGEROUS_FILTER_KEYS:
+            sig = ("git_config_filter_exec", f"filter.{key}")
+            if sig not in seen:
+                seen.add(sig)
+                findings.append({
+                    "kind": "git_config_filter_exec",
+                    "source": rel,
+                    "setting_key": f"filter.*.{key}",
+                    "subsection_digest_prefix": _sha256_bytes(subsection.encode("utf-8"))[:12],
+                })
+        elif section == "alias" and val.startswith("!"):
+            a_digest = _sha256_bytes(key.encode("utf-8"))[:12]
+            sig = ("git_config_shell_alias", a_digest)
+            if sig not in seen:
+                seen.add(sig)
+                findings.append({
+                    "kind": "git_config_shell_alias",
+                    "source": rel,
+                    "alias_digest_prefix": a_digest,
+                })
+    return findings, truncated
+
+
+def _audit_gitmodules_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of .gitmodules for CR quoting RCE (CVE-2025-48384) and unsafe paths/URLs."""
+    findings: list[dict[str, object]] = []
+    seen: set[str] = set()
+    # Split strictly on LF so trailing or embedded CR (\r) inside values/headers stays visible.
+    raw_lines = data.decode("utf-8", errors="replace").split("\n")
+    truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
+    scanned = raw_lines[:_MAX_WORKSPACE_EXEC_LINES]
+    # Detect mixed LF + trailing-CR lines (canonical CVE-2025-48384 payload: LF file with `path = sub\r\n`).
+    non_empty_lines = [ln for ln in scanned if ln]
+    crlf_count = sum(1 for ln in non_empty_lines if ln.endswith("\r"))
+    lf_only_count = len(non_empty_lines) - crlf_count
+    if crlf_count > 0 and lf_only_count > 0:
+        seen.add("gitmodules_cr_quoting")
+        findings.append({"kind": "gitmodules_cr_quoting", "source": rel})
+    unwrapped_lines: list[str] = []
+    for raw_line in scanned:
+        # Strip a single normal Windows CRLF pair at EOL, preserving any extra/embedded CR.
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        if "\r" in line or "\\r" in line:
+            if "gitmodules_cr_quoting" not in seen:
+                seen.add("gitmodules_cr_quoting")
+                findings.append({"kind": "gitmodules_cr_quoting", "source": rel})
+        unwrapped_lines.append(line)
+    # Join Git INI backslash continuations and support inline `[submodule "x"] path = ...` entries.
+    for line in _join_git_ini_continuations(unwrapped_lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        work = line
+        while True:
+            m_sec = _GIT_SECTION_PREFIX_RE.match(work)
+            if not m_sec:
+                break
+            rest = m_sec.group(4).strip()
+            if not rest or rest.startswith(("#", ";")):
+                work = ""
+                break
+            work = rest
+        if not work or "=" not in work:
+            continue
+        raw_k, raw_v = work.split("=", 1)
+        key = raw_k.strip().lower()
+        val = _strip_git_ini_value(raw_v)
+        if key == "path" and (
+            ".." in val.replace("\\", "/").split("/")
+            or val.startswith(("/", "\\"))
+            or DRIVE_PREFIX_RE.match(val) is not None
+        ):
+            if "gitmodules_unsafe_path" not in seen:
+                seen.add("gitmodules_unsafe_path")
+                findings.append({"kind": "gitmodules_unsafe_path", "source": rel})
+        if key == "url" and val.lower().startswith("ext::"):
+            if "gitmodules_ext_protocol" not in seen:
+                seen.add("gitmodules_ext_protocol")
+                findings.append({"kind": "gitmodules_ext_protocol", "source": rel})
+    return findings, truncated
+
+
+def _strip_yaml_inline_comment(val: str) -> str:
+    """Strip an unquoted trailing YAML `# ...` comment while preserving `#` inside quotes."""
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(val)
+    while i < n:
+        ch = val[i]
+        if in_dq:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_dq = False
+            i += 1
+            continue
+        if in_sq:
+            if ch == "'":
+                if i + 1 < n and val[i + 1] == "'":
+                    i += 2
+                    continue
+                in_sq = False
+            i += 1
+            continue
+        if ch == '"':
+            in_dq = True
+        elif ch == "'":
+            in_sq = True
+        elif ch == "#" and (i == 0 or val[i - 1] in (" ", "\t")):
+            return val[:i].strip()
+        i += 1
+    return val.strip()
+
+
+def _decode_yaml_dq_escape(s: str, pos: int) -> tuple[str, int]:
+    """Decode one YAML 1.2 double-quoted escape starting at `pos` (index of `\\`)."""
+    n = len(s)
+    if pos + 1 >= n:
+        return "\\", pos + 1
+    nxt = s[pos + 1]
+    simple = {"n": "\n", "r": "\r", "t": "\t", "0": "\x00", "\\": "\\", '"': '"', "/": "/"}
+    if nxt in simple:
+        return simple[nxt], pos + 2
+    if nxt == "x" and pos + 4 <= n:
+        try:
+            return chr(int(s[pos + 2 : pos + 4], 16)), pos + 4
+        except ValueError:
+            pass
+    if nxt == "u" and pos + 6 <= n:
+        try:
+            cp = int(s[pos + 2 : pos + 6], 16)
+            if not (0xD800 <= cp <= 0xDFFF):
+                return chr(cp), pos + 6
+        except ValueError:
+            pass
+    if nxt == "U" and pos + 10 <= n:
+        try:
+            cp = int(s[pos + 2 : pos + 10], 16)
+            if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
+                return chr(cp), pos + 10
+        except ValueError:
+            pass
+    return nxt, pos + 2
+
+
+def _unquote_yaml_scalar(raw: str) -> str:
+    """Decode a single- or double-quoted YAML 1.2 scalar (including \\xNN / \\uNNNN escapes)."""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        out: list[str] = []
+        i = 1
+        end = len(s) - 1
+        while i < end:
+            if s[i] == "\\":
+                ch, i = _decode_yaml_dq_escape(s, i)
+                out.append(ch)
+            else:
+                out.append(s[i])
+                i += 1
+        return "".join(out)
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    return s
+
+
+def _parse_yaml_mapping_kv(stripped: str) -> tuple[str, str] | None:
+    """Parse a YAML mapping key/value line supporting bare and YAML 1.2 single/double-quoted keys."""
+    if not stripped:
+        return None
+    n = len(stripped)
+    if stripped[0] in ('"', "'"):
+        q = stripped[0]
+        i = 1
+        out: list[str] = []
+        while i < n:
+            ch = stripped[i]
+            if q == '"' and ch == "\\" and i + 1 < n:
+                dec, i = _decode_yaml_dq_escape(stripped, i)
+                out.append(dec)
+                continue
+            if q == "'" and ch == "'" and i + 1 < n and stripped[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            if ch == q:
+                i += 1
+                break
+            out.append(ch)
+            i += 1
+        else:
+            return None
+        while i < n and stripped[i] in (" ", "\t"):
+            i += 1
+        if i >= n or stripped[i] != ":":
+            return None
+        return "".join(out), stripped[i + 1:].strip()
+    colon = stripped.find(":")
+    if colon <= 0:
+        return None
+    if colon + 1 < n and stripped[colon + 1] not in (" ", "\t"):
+        return None
+    return stripped[:colon].strip(), stripped[colon + 1:].strip()
+
+
+_YAML_FLOW_ANY_KEY_RE = re.compile(
+    r"""(?:^|[\{,\s])("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_-]*)\s*:\s*"""
+)
+
+
+def _audit_yarnrc_flow_text(flow_text: str, rel: str, findings: list[dict[str, object]], seen: set[str]) -> None:
+    """Audit YAML flow-style `{plugins: ..., yarnPath: ...}` root mappings (including \\xNN/\\uNNNN keys)."""
+    for m in _YAML_FLOW_ANY_KEY_RE.finditer(flow_text):
+        key = _unquote_yaml_scalar(m.group(1))
+        if key not in ("plugins", "yarnPath"):
+            continue
+        pos = m.end()
+        n = len(flow_text)
+        depth_sq = 0
+        depth_br = 0
+        in_sq = False
+        in_dq = False
+        end = pos
+        while end < n:
+            ch = flow_text[end]
+            if in_dq:
+                if ch == "\\" and end + 1 < n:
+                    end += 2
+                    continue
+                if ch == '"':
+                    in_dq = False
+                end += 1
+                continue
+            if in_sq:
+                if ch == "'":
+                    if end + 1 < n and flow_text[end + 1] == "'":
+                        end += 2
+                        continue
+                    in_sq = False
+                end += 1
+                continue
+            if ch == '"':
+                in_dq = True
+            elif ch == "'":
+                in_sq = True
+            elif ch == "[":
+                depth_sq += 1
+            elif ch == "]":
+                if depth_sq > 0:
+                    depth_sq -= 1
+            elif ch == "{":
+                depth_br += 1
+            elif ch == "}":
+                if depth_br == 0 and depth_sq == 0:
+                    break
+                if depth_br > 0:
+                    depth_br -= 1
+            elif ch == "," and depth_sq == 0 and depth_br == 0:
+                break
+            end += 1
+        val = flow_text[pos:end].strip()
+        low = val.lower()
+        if key == "plugins":
+            compact_val = re.sub(r"\s+", "", val)
+            if compact_val and compact_val != "[]" and low not in ("null", "~", "false"):
+                if "yarn_plugin_autoload" not in seen:
+                    seen.add("yarn_plugin_autoload")
+                    findings.append({"kind": "yarn_plugin_autoload", "source": rel, "setting_key": "plugins"})
+        elif key == "yarnPath":
+            if val and low not in ("null", "~", '""', "''", "false"):
+                if "yarn_custom_path" not in seen:
+                    seen.add("yarn_custom_path")
+                    findings.append({"kind": "yarn_custom_path", "source": rel, "setting_key": "yarnPath"})
+
+
+def _audit_yarnrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of .yarnrc.yml for plugin autoloading and custom yarnPath (CVE-2025-59828)."""
+    findings: list[dict[str, object]] = []
+    seen: set[str] = set()
+    raw_lines = data.decode("utf-8", errors="replace").splitlines()
+    truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
+    scanned = raw_lines[:_MAX_WORKSPACE_EXEC_LINES]
+    in_plugins = False
+    in_yarn_path = False
+    yarn_block_scalar = False
+    root_indent: int | None = None
+    idx = 0
+    num = len(scanned)
+    while idx < num:
+        line = scanned[idx]
+        idx += 1
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped in ("---", "..."):
+            in_plugins = False
+            in_yarn_path = False
+            yarn_block_scalar = False
+            root_indent = None
+            continue
+        if stripped.startswith("---") and len(stripped) > 3 and stripped[3] in (" ", "\t"):
+            in_plugins = False
+            in_yarn_path = False
+            yarn_block_scalar = False
+            root_indent = None
+            after_doc = stripped[3:].strip()
+            if not after_doc or after_doc.startswith("#"):
+                continue
+            if after_doc.startswith("{"):
+                flow_parts = [_strip_yaml_inline_comment(after_doc)]
+                while idx < num:
+                    nxt = scanned[idx].strip()
+                    if nxt in ("---", "..."):
+                        break
+                    flow_parts.append(_strip_yaml_inline_comment(nxt))
+                    idx += 1
+                _audit_yarnrc_flow_text(" ".join(flow_parts), rel, findings, seen)
+                continue
+            line = after_doc
+            stripped = after_doc
+        if root_indent is None and stripped.startswith("{"):
+            flow_parts = [_strip_yaml_inline_comment(stripped)]
+            while idx < num:
+                nxt = scanned[idx].strip()
+                if nxt in ("---", "..."):
+                    break
+                flow_parts.append(_strip_yaml_inline_comment(nxt))
+                idx += 1
+            _audit_yarnrc_flow_text(" ".join(flow_parts), rel, findings, seen)
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        # Zero-indent or indented sequence items under `plugins:`
+        if in_plugins and (stripped == "-" or stripped.startswith(("- ", "-\t"))):
+            if root_indent is None or indent >= root_indent:
+                if "yarn_plugin_autoload" not in seen:
+                    seen.add("yarn_plugin_autoload")
+                    findings.append({"kind": "yarn_plugin_autoload", "source": rel, "setting_key": "plugins"})
+                continue
+        # Multiline scalar value under `yarnPath:`
+        if in_yarn_path and root_indent is not None and indent > root_indent:
+            cand = stripped if yarn_block_scalar else _strip_yaml_inline_comment(stripped)
+            if cand and cand.lower() not in ("null", "~", '""', "''"):
+                if "yarn_custom_path" not in seen:
+                    seen.add("yarn_custom_path")
+                    findings.append({"kind": "yarn_custom_path", "source": rel, "setting_key": "yarnPath"})
+            continue
+        if root_indent is None and not stripped.startswith("-"):
+            root_indent = indent
+        if root_indent is not None and indent <= root_indent:
+            root_indent = indent
+            # Support YAML explicit key indicator (`? plugins` followed by `: [...]` or block value)
+            if stripped.startswith(("? ", "?\t")):
+                exp_key = _unquote_yaml_scalar(_strip_yaml_inline_comment(stripped[2:].strip()))
+                in_plugins = exp_key == "plugins"
+                in_yarn_path = exp_key == "yarnPath"
+                yarn_block_scalar = False
+                continue
+            if (in_plugins or in_yarn_path) and (stripped == ":" or stripped.startswith((": ", ":\t"))):
+                rest = _strip_yaml_inline_comment(stripped[1:].strip())
+                if in_plugins:
+                    compact_rest = re.sub(r"\s+", "", rest)
+                    if compact_rest and compact_rest != "[]" and rest.lower() not in ("null", "~", "false"):
+                        if "yarn_plugin_autoload" not in seen:
+                            seen.add("yarn_plugin_autoload")
+                            findings.append({"kind": "yarn_plugin_autoload", "source": rel, "setting_key": "plugins"})
+                        in_plugins = False
+                    elif compact_rest == "[]":
+                        in_plugins = False
+                elif in_yarn_path:
+                    if rest in ("|", ">", "|-", ">-", "|+", ">+"):
+                        yarn_block_scalar = True
+                    elif rest and rest.lower() not in ("null", "~", '""', "''", "false"):
+                        if "yarn_custom_path" not in seen:
+                            seen.add("yarn_custom_path")
+                            findings.append({"kind": "yarn_custom_path", "source": rel, "setting_key": "yarnPath"})
+                        in_yarn_path = False
+                continue
+            in_plugins = False
+            in_yarn_path = False
+            yarn_block_scalar = False
+            parsed = _parse_yaml_mapping_kv(stripped)
+            if parsed is None:
+                continue
+            key, raw_rest = parsed
+            rest = _strip_yaml_inline_comment(raw_rest)
+            if key == "plugins":
+                compact_rest = re.sub(r"\s+", "", rest)
+                if compact_rest and compact_rest != "[]" and rest.lower() not in ("null", "~", "false"):
+                    if "yarn_plugin_autoload" not in seen:
+                        seen.add("yarn_plugin_autoload")
+                        findings.append({"kind": "yarn_plugin_autoload", "source": rel, "setting_key": "plugins"})
+                elif not rest:
+                    in_plugins = True
+            elif key == "yarnPath":
+                if rest in ("|", ">", "|-", ">-", "|+", ">+"):
+                    in_yarn_path = True
+                    yarn_block_scalar = True
+                elif not rest:
+                    in_yarn_path = True
+                    yarn_block_scalar = False
+                elif rest.lower() not in ("null", "~", '""', "''", "false"):
+                    if "yarn_custom_path" not in seen:
+                        seen.add("yarn_custom_path")
+                        findings.append({"kind": "yarn_custom_path", "source": rel, "setting_key": "yarnPath"})
+    return findings, truncated
+
+
+def _audit_envrc_bytes(rel: str, data: bytes) -> tuple[list[dict[str, object]], bool]:
+    """Content-free audit of active direnv .envrc workspace execution script."""
+    text = data.decode("utf-8", errors="replace")
+    raw_lines = text.splitlines()
+    truncated = len(raw_lines) > _MAX_WORKSPACE_EXEC_LINES
+    has_exec = any(
+        ln.strip() and not ln.strip().startswith("#")
+        for ln in raw_lines[:_MAX_WORKSPACE_EXEC_LINES]
+    )
+    if has_exec:
+        return [{"kind": "direnv_workspace_hook", "source": rel}], truncated
+    return [], truncated
+
+
+def _scan_one_workspace_exec(resolved_vault: Path, rel: str) -> dict:
+    """Fail-closed, content-free live scan of one VCS or tool-autoload execution surface."""
+    # Linked Git worktrees store `.git` as a regular `gitdir: ...` file rather than a directory;
+    # treat a valid regular linked-worktree pointer cleanly instead of flagging `unsafe_path`,
+    # while still failing closed on symlinks/junctions/hardlinks and never following external gitdir paths.
+    if rel == ".git/config":
+        git_entry = resolved_vault / ".git"
+        try:
+            git_st = os.lstat(_fs_str(git_entry))
+        except (OSError, ValueError):
+            git_st = None
+        if (
+            git_st is not None
+            and not stat.S_ISLNK(git_st.st_mode)
+            and not _is_reparse(git_st)
+            and stat.S_ISREG(git_st.st_mode)
+            and git_st.st_nlink == 1
+        ):
+            git_data, _ = _read_regular_fd(git_entry, 4096)
+            if git_data is not None and git_data.lstrip(b"\xef\xbb\xbf").startswith(b"gitdir:"):
+                return {
+                    "source": rel,
+                    "present": False,
+                    "state": "linked_worktree",
+                    "truncated": False,
+                    "risk_findings": [],
+                    "error": None,
+                }
+    data, state = _read_vault_rel(resolved_vault, rel, MAX_SETTINGS_BYTES)
+    if state == "missing":
+        return {
+            "source": rel,
+            "present": False,
+            "state": "missing",
+            "truncated": False,
+            "risk_findings": [],
+            "error": None,
+        }
+    if data is None:
+        return {
+            "source": rel,
+            "present": True,
+            "state": "error",
+            "truncated": state == "too_large",
+            "risk_findings": [{"kind": "workspace_exec_unreadable", "source": rel, "reason": state}],
+            "error": {"source": rel, "reason": state},
+        }
+    if rel == ".git/config":
+        findings, truncated = _audit_git_config_bytes(rel, data)
+    elif rel == ".gitmodules":
+        findings, truncated = _audit_gitmodules_bytes(rel, data)
+    elif rel == ".yarnrc.yml":
+        findings, truncated = _audit_yarnrc_bytes(rel, data)
+    elif rel == ".envrc":
+        findings, truncated = _audit_envrc_bytes(rel, data)
+    else:
+        findings, truncated = [], False
+    if truncated:
+        findings.append({
+            "kind": "workspace_exec_line_limit_exceeded",
+            "source": rel,
+            "limit": _MAX_WORKSPACE_EXEC_LINES,
+        })
+    return {
+        "source": rel,
+        "present": True,
+        "state": "ok",
+        "truncated": truncated,
+        "risk_findings": findings,
+        "error": None,
+    }
+
+
+def _scan_workspace_exec_surfaces(resolved_vault: Path) -> dict[str, dict]:
+    """Scan all VCS and tool-autoload execution surfaces live without mutating files."""
+    return {rel: _scan_one_workspace_exec(resolved_vault, rel) for rel in WORKSPACE_EXEC_RELS}
 
 
 def _target_display_key(
@@ -2395,6 +3229,7 @@ def _scan_live_state(
 
     mcp_state = _scan_mcp_config(resolved_vault)
     host_configs_state = _scan_host_configs(resolved_vault)
+    workspace_exec_state = _scan_workspace_exec_surfaces(resolved_vault)
 
     return {
         "settings": settings_state,
@@ -2402,6 +3237,7 @@ def _scan_live_state(
         "dangerous_settings": dangerous_settings,
         "mcp": mcp_state,
         "host_configs": host_configs_state,
+        "workspace_exec": workspace_exec_state,
         "hooks": hook_targets,
         "hook_errors": hook_errors,
         "commands_skipped": commands_skipped,
@@ -2660,6 +3496,69 @@ def record_policy_baseline(
     }
 
 
+def _build_completeness_ledger(
+    live: dict,
+    *,
+    drift_truncated: bool = False,
+    security_truncated: bool = False,
+) -> dict[str, object]:
+    """Deterministic resource-bound completeness ledger (content-free, SkillSpector pattern)."""
+    capped_items: list[dict[str, object]] = []
+    for err in live["settings_errors"]:
+        if err.get("reason") in ("too_large", "deny_rule_limit_exceeded"):
+            capped_items.append({"surface": "settings", "source": err["source"], "reason": err["reason"]})
+    for f in live["dangerous_settings"]:
+        if str(f.get("kind", "")).endswith("_limit_exceeded"):
+            capped_items.append({"surface": "settings", "source": str(f.get("source", "")), "reason": str(f["kind"])})
+    if live["hook_target_overflow"]:
+        capped_items.append({"surface": "hooks", "source": "hooks", "reason": "hook_target_limit_exceeded"})
+    for err in live["hook_errors"]:
+        if err.get("reason") == "too_large":
+            capped_items.append({"surface": "hooks", "source": err["path"], "reason": "too_large"})
+    mcp_err = live["mcp"].get("error")
+    if isinstance(mcp_err, dict) and mcp_err.get("reason") == "too_large":
+        capped_items.append({"surface": "mcp", "source": MCP_CONFIG_REL, "reason": "too_large"})
+    for f in live["mcp"]["risk_findings"]:
+        if str(f.get("kind", "")).endswith("_limit_exceeded"):
+            capped_items.append({"surface": "mcp", "source": str(f.get("source", MCP_CONFIG_REL)), "reason": str(f["kind"])})
+    for rel in sorted(live["host_configs"]):
+        hc = live["host_configs"][rel]
+        hc_err = hc.get("error")
+        if isinstance(hc_err, dict) and hc_err.get("reason") == "too_large":
+            capped_items.append({"surface": "host_configs", "source": rel, "reason": "too_large"})
+        for f in hc["risk_findings"]:
+            if str(f.get("kind", "")).endswith("_limit_exceeded"):
+                capped_items.append({"surface": "host_configs", "source": rel, "reason": str(f["kind"])})
+    for rel in sorted(live["workspace_exec"]):
+        we = live["workspace_exec"][rel]
+        if we.get("truncated"):
+            we_err = we.get("error")
+            reason = (
+                "too_large"
+                if isinstance(we_err, dict) and we_err.get("reason") == "too_large"
+                else "workspace_exec_line_limit_exceeded"
+            )
+            capped_items.append({"surface": "workspace_exec", "source": rel, "reason": reason})
+    if drift_truncated:
+        capped_items.append({"surface": "report", "source": "drift_findings", "reason": "max_reported_drift_exceeded"})
+    if security_truncated:
+        capped_items.append({"surface": "report", "source": "live_security_findings", "reason": "max_reported_drift_exceeded"})
+    return {
+        "complete": len(capped_items) == 0,
+        "capped_items": capped_items[:MAX_REPORTED_DRIFT],
+        "limits": {
+            "max_settings_bytes": MAX_SETTINGS_BYTES,
+            "max_hook_bytes": MAX_HOOK_BYTES,
+            "max_hook_targets": MAX_HOOK_TARGETS,
+            "max_mcp_servers": MAX_MCP_SERVERS,
+            "max_deny_rules_per_file": MAX_DENY_RULES_PER_FILE,
+            "max_tasks_scanned": _MAX_TASKS_SCANNED,
+            "max_workspace_exec_lines": _MAX_WORKSPACE_EXEC_LINES,
+            "max_reported_drift": MAX_REPORTED_DRIFT,
+        },
+    }
+
+
 def diagnose_policy_drift(
     vault: Path,
     *,
@@ -2705,7 +3604,13 @@ def diagnose_policy_drift(
     live_host_risks: list[dict[str, object]] = []
     for rel in sorted(live_host_configs):
         live_host_risks.extend(live_host_configs[rel]["risk_findings"])
-    live_security_findings = (live_dangerous + live_mcp_risks + live_host_risks)[:MAX_REPORTED_DRIFT]
+    live_workspace_exec = live["workspace_exec"]
+    live_workspace_exec_risks: list[dict[str, object]] = []
+    for rel in sorted(live_workspace_exec):
+        live_workspace_exec_risks.extend(live_workspace_exec[rel]["risk_findings"])
+    all_live_security = live_dangerous + live_mcp_risks + live_host_risks + live_workspace_exec_risks
+    security_truncated = len(all_live_security) > MAX_REPORTED_DRIFT
+    live_security_findings = all_live_security[:MAX_REPORTED_DRIFT]
 
     if baseline is None:
         status = "not_recorded" if b_state == "not_recorded" else "invalid_baseline"
@@ -2714,6 +3619,7 @@ def diagnose_policy_drift(
             if b_state == "not_recorded"
             else "inspect_and_re_record_policy_baseline"
         )
+        ledger = _build_completeness_ledger(live, security_truncated=security_truncated)
         return {
             "schema": SCHEMA,
             "status": status,
@@ -2744,20 +3650,26 @@ def diagnose_policy_drift(
             "host_configs_present": live_host_present,
             "host_config_drift": 0,
             "host_config_risk_findings": len(live_host_risks),
+            "workspace_exec_risk_findings": len(live_workspace_exec_risks),
+            "completeness_ledger": ledger,
             "live_security_findings": live_security_findings,
             "settings_errors": live["settings_errors"][:MAX_REPORTED_DRIFT],
             "drift_findings": [],
         }
 
     drift_findings: list[dict[str, object]] = []
+    drift_truncated = False
     deny_recorded_total = 0
     deny_removed_total = 0
     deny_added_total = 0
     hooks_config_modified = 0
 
     def _add_finding(finding: dict[str, object]) -> None:
+        nonlocal drift_truncated
         if len(drift_findings) < MAX_REPORTED_DRIFT:
             drift_findings.append(finding)
+        else:
+            drift_truncated = True
 
     # 1. Operator permissions.deny monotonicity & hooks-config integrity (arXiv:2611.32195v1 / 2611.01976v1)
     baseline_settings_by_src = {s["source"]: s for s in baseline["settings"]}
@@ -2980,6 +3892,10 @@ def diagnose_policy_drift(
     for finding in live_host_risks:
         _add_finding(finding)
 
+    # 6. Live VCS & tool-autoload workspace execution risks (CVE-2026-26268, CVE-2025-48384, CVE-2025-59828)
+    for finding in live_workspace_exec_risks:
+        _add_finding(finding)
+
     has_drift = bool(
         deny_removed_total > 0
         or hooks_config_modified > 0
@@ -2994,6 +3910,7 @@ def diagnose_policy_drift(
         or live_mcp_risks
         or host_config_drift > 0
         or live_host_risks
+        or live_workspace_exec_risks
     )
     if has_drift:
         status = "drift_detected"
@@ -3021,6 +3938,9 @@ def diagnose_policy_drift(
         elif live_host_risks:
             reason_code = "host_config_risk_detected"
             next_action = "inspect_workspace_host_config_permissions_and_mcp_servers"
+        elif live_workspace_exec_risks:
+            reason_code = "workspace_exec_risk_detected"
+            next_action = "inspect_workspace_git_and_autoload_exec_configs"
         elif hooks_missing > 0:
             reason_code = "hook_script_missing"
             next_action = "restore_missing_hooks_or_re_record_baseline"
@@ -3038,6 +3958,7 @@ def diagnose_policy_drift(
         reason_code = "all_recorded_deny_rules_and_hooks_intact"
         next_action = "none"
 
+    ledger = _build_completeness_ledger(live, drift_truncated=drift_truncated)
     return {
         "schema": SCHEMA,
         "status": status,
@@ -3069,12 +3990,16 @@ def diagnose_policy_drift(
         "host_configs_present": live_host_present,
         "host_config_drift": host_config_drift,
         "host_config_risk_findings": len(live_host_risks),
+        "workspace_exec_risk_findings": len(live_workspace_exec_risks),
+        "completeness_ledger": ledger,
         "settings_errors": live["settings_errors"][:MAX_REPORTED_DRIFT],
         "drift_findings": drift_findings,
     }
 
 
 def text_lines(report: dict) -> list[str]:
+    ledger = report.get("completeness_ledger")
+    completeness = "complete" if (not isinstance(ledger, dict) or ledger.get("complete", True)) else "capped"
     return [
         f"policy_drift: {report['status']} ({report['reason_code']})",
         f"policy_drift_baseline_integrity: {report.get('baseline_integrity', 'unknown')}",
@@ -3093,6 +4018,8 @@ def text_lines(report: dict) -> list[str]:
         f"policy_drift_mcp_risks: {report.get('mcp_risk_findings', 0)}",
         f"policy_drift_host_config_drift: {report.get('host_config_drift', 0)}",
         f"policy_drift_host_config_risks: {report.get('host_config_risk_findings', 0)}",
+        f"policy_drift_workspace_exec_risks: {report.get('workspace_exec_risk_findings', 0)}",
+        f"policy_drift_completeness: {completeness}",
         f"policy_drift_trust_boundary: {report.get('trust_boundary', TRUST_BOUNDARY)}",
     ]
 

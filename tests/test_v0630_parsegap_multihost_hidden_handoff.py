@@ -87,7 +87,7 @@ class ParseGapDenyGuardTests(unittest.TestCase):
         raw = GUARD_PATH.read_bytes()
         raw.decode("ascii")
         first_line = raw.decode("ascii").splitlines()[0]
-        self.assertEqual(first_line, "# agentic-vault:adapter deny-guard engine=0.63.0")
+        self.assertTrue(first_line.startswith("# agentic-vault:adapter deny-guard engine="), first_line)
 
     def test_blocks_ansi_c_quoting_hex_octal_unicode_and_combined(self) -> None:
         evasions = [
