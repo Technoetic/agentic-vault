@@ -561,6 +561,28 @@ class V0660EvalIntegrityAndScaleTests(unittest.TestCase):
             self.assertEqual(proc.stderr.strip(), "eval_integrity_error:duplicate_json_key")
             self.assertNotIn(str(dup_file), proc.stderr)
 
+        # V0660-R2-F1: oversized arbitrary-precision integers fail closed as IntegrityError('invalid_input')
+        for huge in (10**400, -10**400):
+            with self.subTest(huge=huge):
+                bad_rec = {
+                    "group_id": "g",
+                    "seed": 0,
+                    "checkpoint_policy": "final_current",
+                    "precision_tier": "full_precision",
+                    "metrics": {"query_accuracy": huge},
+                    "final_epoch": 10,
+                }
+                with self.assertRaises(ei.IntegrityError) as ctx_huge:
+                    ei.aggregate_seeded_runs({
+                        "schema_version": 1,
+                        "primary_metric": "query_accuracy",
+                        "records": [bad_rec],
+                    })
+                self.assertEqual(str(ctx_huge.exception), "invalid_input")
+                with self.assertRaises(ei.IntegrityError) as ctx_sel:
+                    ei.select_authoritative_observations([bad_rec])
+                self.assertEqual(str(ctx_sel.exception), "invalid_input")
+
     def test_scale_extrapolation_sweep_and_option_bounds(self) -> None:
         report = ei.evaluate_scale_extrapolation(note_counts=(4, 16, 48), max_tokens=1500, backend="hybrid")
         self.assertEqual(report["schema"], ei.SCALE_SWEEP_SCHEMA)

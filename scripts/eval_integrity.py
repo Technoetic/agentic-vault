@@ -110,9 +110,10 @@ def _strict_int(value: Any, *, minimum: int = 0, maximum: int = 10**9, code: str
 
 
 def _finite_number(value: Any, *, code: str = "invalid_input") -> float:
-    if type(value) not in (int, float) or not math.isfinite(value) or not (-10**12 <= value <= 10**12):
+    if type(value) not in (int, float) or not (-10**12 <= value <= 10**12) or not math.isfinite(value):
         _fail(code)
-    return float(value)
+    out = float(value)
+    return 0.0 if out == 0.0 else out
 
 
 def _bounded_tree(value: Any) -> None:
@@ -144,7 +145,7 @@ def _bounded_tree(value: Any) -> None:
         elif item is None or type(item) is bool:
             pass
         elif type(item) in (int, float):
-            if not math.isfinite(item) or not (-10**12 <= item <= 10**12):
+            if not (-10**12 <= item <= 10**12) or not math.isfinite(item):
                 _fail("invalid_input")
         else:
             _fail("invalid_input")
