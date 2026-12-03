@@ -358,13 +358,23 @@ def audit_tool_matrix_report(report: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
+def _norm_zero(val: float) -> float:
+    return 0.0 if val == 0.0 else val
+
+
 def _extract_finite_score(item: Mapping[str, Any], label: str) -> float:
     if not isinstance(item, Mapping) or "score" not in item:
         raise ValueError(f"{label} observation must include numeric score")
     score = item["score"]
-    if type(score) not in (int, float) or not math.isfinite(score):
+    if type(score) not in (int, float):
         raise ValueError(f"{label} score must be a finite int or float")
-    return float(score)
+    try:
+        val = float(score)
+    except OverflowError as exc:
+        raise ValueError(f"{label} score exceeds bounded finite range") from exc
+    if not math.isfinite(val) or not (-1e12 <= val <= 1e12):
+        raise ValueError(f"{label} score must be a finite number within [-1e12, 1e12]")
+    return _norm_zero(val)
 
 
 def _extract_residual_nonzero(item: Mapping[str, Any]) -> int:
@@ -403,14 +413,22 @@ def audit_paired_ablation_attribution(
     - ``ineffectual_low_score``: both invariants hold, non-positive delta, and
       ``ablated.score < high_baseline_threshold``.
     """
-    if type(high_baseline_threshold) not in (int, float) or not math.isfinite(high_baseline_threshold):
+    if type(high_baseline_threshold) not in (int, float):
         raise ValueError("high_baseline_threshold must be a finite number")
-    if (
-        type(min_attribution_delta) not in (int, float)
-        or not math.isfinite(min_attribution_delta)
-        or min_attribution_delta < 0
-    ):
+    try:
+        hbt = float(high_baseline_threshold)
+    except OverflowError as exc:
+        raise ValueError("high_baseline_threshold exceeds bounded finite range") from exc
+    if not math.isfinite(hbt) or not (-1e12 <= hbt <= 1e12):
+        raise ValueError("high_baseline_threshold must be a finite number within [-1e12, 1e12]")
+    if type(min_attribution_delta) not in (int, float):
         raise ValueError("min_attribution_delta must be a finite non-negative number")
+    try:
+        mad = float(min_attribution_delta)
+    except OverflowError as exc:
+        raise ValueError("min_attribution_delta exceeds bounded finite range") from exc
+    if not math.isfinite(mad) or not (0.0 <= mad <= 1e12):
+        raise ValueError("min_attribution_delta must be a finite number within [0, 1e12]")
     if type(require_positive_attribution) is not bool:
         raise ValueError("require_positive_attribution must be boolean")
     if isinstance(pairs, (str, bytes)) or not isinstance(pairs, Sequence):
@@ -472,15 +490,18 @@ def audit_paired_ablation_attribution(
             verdict = "silent_noop"
             failures.append(f"silent_noop_pair:{pair_id}:active={int(t_active)}_calls={t_calls}")
         else:
-            delta = round(t_score - a_score, 12)
+            raw_delta = t_score - a_score
+            if not math.isfinite(raw_delta):
+                raise ValueError(f"pair {pair_id} attribution delta is non-finite")
+            delta = _norm_zero(round(raw_delta, 12))
             valid_t_scores.append(t_score)
             valid_a_scores.append(a_score)
             valid_deltas.append(delta)
-            if delta > min_attribution_delta:
+            if delta > mad:
                 verdict = "genuine_contribution"
-            elif delta < -min_attribution_delta:
+            elif delta < -mad:
                 verdict = "negative_contribution"
-            elif a_score >= high_baseline_threshold:
+            elif a_score >= hbt:
                 verdict = "illusion_of_memory_use"
             else:
                 verdict = "ineffectual_low_score"
@@ -506,9 +527,9 @@ def audit_paired_ablation_attribution(
 
     pair_count = len(rows)
     valid_count = len(valid_deltas)
-    mean_t = round(sum(valid_t_scores) / valid_count, 12) if valid_count else None
-    mean_a = round(sum(valid_a_scores) / valid_count, 12) if valid_count else None
-    mean_delta = round(sum(valid_deltas) / valid_count, 12) if valid_count else None
+    mean_t = _norm_zero(round(sum(valid_t_scores) / valid_count, 12)) if valid_count else None
+    mean_a = _norm_zero(round(sum(valid_a_scores) / valid_count, 12)) if valid_count else None
+    mean_delta = _norm_zero(round(sum(valid_deltas) / valid_count, 12)) if valid_count else None
 
     if pair_count == 0:
         failures.append("empty_ablation_pairs")
@@ -517,7 +538,11 @@ def audit_paired_ablation_attribution(
             failures.append(
                 f"illusion_of_memory_use_detected:{counts['illusion_of_memory_use']}_of_{valid_count}"
             )
-        if mean_delta is None or mean_delta <= min_attribution_delta:
+        if counts["negative_contribution"] > 0:
+            failures.append(
+                f"negative_contribution_detected:{counts['negative_contribution']}_of_{valid_count}"
+            )
+        if mean_delta is None or mean_delta <= mad:
             failures.append(f"non_positive_mean_attribution:{mean_delta}")
 
     passed = not failures
@@ -543,8 +568,8 @@ def audit_paired_ablation_attribution(
         "exit_code": 0 if passed else INACTIVE_EXIT,
         "pair_count": pair_count,
         "valid_intervention_pairs": valid_count,
-        "high_baseline_threshold": float(high_baseline_threshold),
-        "min_attribution_delta": float(min_attribution_delta),
+        "high_baseline_threshold": _norm_zero(hbt),
+        "min_attribution_delta": _norm_zero(mad),
         "require_positive_attribution": require_positive_attribution,
         "verdict_counts": counts,
         "illusion_of_memory_use_count": counts["illusion_of_memory_use"],

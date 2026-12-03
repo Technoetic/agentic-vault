@@ -76,6 +76,7 @@ ALLOWED_ERROR_CODES = frozenset(
         "cherry_picked_endpoint",
         "invalid_precision_tier",
         "invalid_scale_options",
+        "scale_probe_failed",
     }
 )
 
@@ -430,10 +431,19 @@ def aggregate_seeded_runs(pack: Mapping[str, Any], *, require_complete: bool = F
                 complete_seeds.append(seed)
 
         n_valid = len(valid_values)
-        mean_val = round(sum(valid_values) / n_valid, 12) if n_valid >= 1 else None
+        if n_valid >= 1:
+            raw_mean = sum(valid_values) / n_valid
+            mean_val: float | None = round(raw_mean, 12)
+            if mean_val == 0.0:
+                mean_val = 0.0
+        else:
+            raw_mean = 0.0
+            mean_val = None
         if n_valid >= 2:
-            variance = sum((v - mean_val) ** 2 for v in valid_values) / (n_valid - 1)
-            std_val: float | None = round(math.sqrt(variance), 12)
+            variance = sum((v - raw_mean) ** 2 for v in valid_values) / (n_valid - 1)
+            std_val: float | None = round(math.sqrt(max(0.0, variance)), 12)
+            if std_val == 0.0:
+                std_val = 0.0
             ddof_val: int | None = 1
             uncertainty_valid = True
         else:
@@ -518,34 +528,40 @@ def aggregate_seeded_runs(pack: Mapping[str, Any], *, require_complete: bool = F
 def _snapshot_dir_sha256(root: Path) -> str:
     entries: list[list[Any]] = []
     stack = [Path(".")]
-    while stack:
-        rel_dir = stack.pop()
-        cur = root if rel_dir == Path(".") else root / rel_dir
-        meta = cur.lstat()
-        if (
-            not stat.S_ISDIR(meta.st_mode)
-            or cur.is_symlink()
-            or (getattr(meta, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
-        ):
-            _fail("unsafe_input_path")
-        for child in sorted(cur.iterdir(), key=lambda p: p.name):
-            rel = child.name if rel_dir == Path(".") else (rel_dir / child.name).as_posix()
-            cmeta = child.lstat()
+    try:
+        while stack:
+            rel_dir = stack.pop()
+            cur = root if rel_dir == Path(".") else root / rel_dir
+            meta = cur.lstat()
             if (
-                child.is_symlink()
-                or (getattr(cmeta, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+                not stat.S_ISDIR(meta.st_mode)
+                or stat.S_ISLNK(meta.st_mode)
+                or (getattr(meta, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
             ):
                 _fail("unsafe_input_path")
-            if stat.S_ISDIR(cmeta.st_mode):
-                stack.append(Path(rel))
-            elif stat.S_ISREG(cmeta.st_mode):
-                if cmeta.st_nlink != 1:
+            for child in sorted(cur.iterdir(), key=lambda p: p.name):
+                rel = child.name if rel_dir == Path(".") else (rel_dir / child.name).as_posix()
+                cmeta = child.lstat()
+                if (
+                    stat.S_ISLNK(cmeta.st_mode)
+                    or (getattr(cmeta, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+                ):
                     _fail("unsafe_input_path")
-                raw = child.read_bytes()
-                entries.append([rel, len(raw), hashlib.sha256(raw).hexdigest()])
-            else:
-                _fail("unsafe_input_path")
-    entries.sort(key=lambda row: row[0])
+                if stat.S_ISDIR(cmeta.st_mode):
+                    entries.append(["dir", rel])
+                    stack.append(Path(rel))
+                elif stat.S_ISREG(cmeta.st_mode):
+                    if cmeta.st_nlink != 1:
+                        _fail("unsafe_input_path")
+                    raw = child.read_bytes()
+                    entries.append(["file", rel, len(raw), hashlib.sha256(raw).hexdigest()])
+                else:
+                    _fail("unsafe_input_path")
+    except IntegrityError:
+        raise
+    except OSError:
+        _fail("scale_probe_failed")
+    entries.sort(key=lambda row: (row[1], row[0]))
     return _digest(entries)
 
 
@@ -577,66 +593,71 @@ def evaluate_scale_extrapolation(
     query_ko = "코발트 731일 보존기간 정책"
 
     tiers: list[dict[str, Any]] = []
-    for count in counts:
-        with tempfile.TemporaryDirectory(prefix="vault-scale-") as tmpdir:
-            vault = Path(tmpdir).resolve()
-            (vault / "00-meta").mkdir(parents=True, exist_ok=True)
-            (vault / "20-knowledge").mkdir(parents=True, exist_ok=True)
-            (vault / "00-meta" / "vault-config.json").write_text(
-                json.dumps({"deny_zones": ["private"], "exclude_dirs": [".git"]}, sort_keys=True),
-                encoding="utf-8",
-            )
-            (vault / target_rel).write_text(
-                "---\n"
-                'title: "Archive Specification"\n'
-                "type: knowledge\n"
-                "---\n"
-                "# Archive Specification\n\n"
-                f"Cobalt 731 retention policy authoritative rule: {needle_en}.\n"
-                f"코발트 731일 보존기간 정책 공식 기준: {needle_ko}.\n",
-                encoding="utf-8",
-            )
-            for idx in range(1, count):
-                distractor_rel = f"20-knowledge/distractor-{idx:03d}.md"
-                (vault / distractor_rel).write_text(
-                    "---\n"
-                    f'title: "General Retention Note {idx:03d}"\n'
-                    "type: knowledge\n"
-                    "---\n"
-                    f"# General Retention Note {idx:03d}\n\n"
-                    f"Standard review note {idx:03d} discussing archive retention policy lifecycle and verification.\n"
-                    f"일반 보존 정책 검토 메모 {idx:03d}: 백업 주기와 검증 절차를 정리한다.\n",
+    try:
+        for count in counts:
+            with tempfile.TemporaryDirectory(prefix="vault-scale-") as tmpdir:
+                vault = Path(tmpdir).resolve()
+                (vault / "00-meta").mkdir(parents=True, exist_ok=True)
+                (vault / "20-knowledge").mkdir(parents=True, exist_ok=True)
+                (vault / "00-meta" / "vault-config.json").write_text(
+                    json.dumps({"deny_zones": ["private"], "exclude_dirs": [".git"]}, sort_keys=True),
                     encoding="utf-8",
                 )
-            anchor_before = _snapshot_dir_sha256(vault)
+                (vault / target_rel).write_text(
+                    "---\n"
+                    'title: "Archive Specification"\n'
+                    "type: knowledge\n"
+                    "---\n"
+                    "# Archive Specification\n\n"
+                    f"Cobalt 731 retention policy authoritative rule: {needle_en}.\n"
+                    f"코발트 731일 보존기간 정책 공식 기준: {needle_ko}.\n",
+                    encoding="utf-8",
+                )
+                for idx in range(1, count):
+                    distractor_rel = f"20-knowledge/distractor-{idx:03d}.md"
+                    (vault / distractor_rel).write_text(
+                        "---\n"
+                        f'title: "General Retention Note {idx:03d}"\n'
+                        "type: knowledge\n"
+                        "---\n"
+                        f"# General Retention Note {idx:03d}\n\n"
+                        f"Standard review note {idx:03d} discussing archive retention policy lifecycle and verification.\n"
+                        f"일반 보존 정책 검토 메모 {idx:03d}: 백업 주기와 검증 절차를 정리한다.\n",
+                        encoding="utf-8",
+                    )
+                anchor_before = _snapshot_dir_sha256(vault)
 
-            probes: dict[str, dict[str, Any]] = {}
-            for lang, query, needle in (("en", query_en, needle_en), ("ko", query_ko, needle_ko)):
-                t0 = time.perf_counter()
-                res = retrieve(vault, query, limit=10, max_tokens=max_tokens, backend=backend)
-                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-                matched_paths = [item["path"] for item in res["matches"]]
-                rank = matched_paths.index(target_rel) + 1 if target_rel in matched_paths else None
-                in_context = needle in res["context"]
-                probes[lang] = {
-                    "target_rank": rank,
-                    "target_in_top_k": rank is not None,
-                    "target_in_context": in_context,
-                    "match_count": len(matched_paths),
-                    "context_tokens": estimate_tokens(res["context"]),
-                    "elapsed_ms": elapsed_ms,
-                }
+                probes: dict[str, dict[str, Any]] = {}
+                for lang, query, needle in (("en", query_en, needle_en), ("ko", query_ko, needle_ko)):
+                    t0 = time.perf_counter()
+                    res = retrieve(vault, query, limit=10, max_tokens=max_tokens, backend=backend)
+                    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+                    matched_paths = [item["path"] for item in res["matches"]]
+                    rank = matched_paths.index(target_rel) + 1 if target_rel in matched_paths else None
+                    in_context = needle in res["context"]
+                    probes[lang] = {
+                        "target_rank": rank,
+                        "target_in_top_k": rank is not None,
+                        "target_in_context": in_context,
+                        "match_count": len(matched_paths),
+                        "context_tokens": estimate_tokens(res["context"]),
+                        "elapsed_ms": elapsed_ms,
+                    }
 
-            anchor_after = _snapshot_dir_sha256(vault)
-            tiers.append(
-                {
-                    "note_count": count,
-                    "anchor_before_sha256": anchor_before,
-                    "anchor_after_sha256": anchor_after,
-                    "vault_unchanged": anchor_before == anchor_after,
-                    "probes": probes,
-                }
-            )
+                anchor_after = _snapshot_dir_sha256(vault)
+                tiers.append(
+                    {
+                        "note_count": count,
+                        "anchor_before_sha256": anchor_before,
+                        "anchor_after_sha256": anchor_after,
+                        "vault_unchanged": anchor_before == anchor_after,
+                        "probes": probes,
+                    }
+                )
+    except IntegrityError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        _fail("scale_probe_failed")
 
     def _rank_drift(lang: str) -> int | None:
         ranks = [t["probes"][lang]["target_rank"] for t in tiers]

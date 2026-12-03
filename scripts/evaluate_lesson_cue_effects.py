@@ -560,11 +560,13 @@ class _Parser(argparse.ArgumentParser):
 def audit_lesson_cue_attribution(report, *, high_baseline_threshold=0.5, min_attribution_delta=0.0):
     """Run paired ablation attribution audit over a scored lesson-cue report.
 
-    Compares each eligible cue-active condition (``hint`` / ``guard``) against
-    its matched zero-cue ``baseline`` arm on binary outcome metrics
-    (``first_action_correct`` for ``before_first_decision`` timing, and
-    ``final_task_correct`` across valid cue timings) using
-    ``eval_activation.audit_paired_ablation_attribution``.
+    Strictly stratifies results by provenance (``scripted`` vs
+    ``caller_reported_actual_host``) so fictional demonstrations and supplied
+    host observations are never pooled. Compares each eligible cue-active
+    condition (``hint`` / ``guard``) against its matched zero-cue ``baseline``
+    arm on binary outcome metrics (``first_action_correct`` for
+    ``before_first_decision`` timing, and ``final_task_correct`` across valid
+    cue timings) using ``eval_activation.audit_paired_ablation_attribution``.
     """
     scripts_dir = str(Path(__file__).resolve().parent)
     if scripts_dir not in sys.path:
@@ -575,61 +577,88 @@ def audit_lesson_cue_attribution(report, *, high_baseline_threshold=0.5, min_att
         _fail("invalid_input")
     trials_by_pair = {}
     for row in report["trials"]:
-        if type(row) is dict and row.get("pair_id") is not None and row.get("condition") in CONDITIONS:
-            trials_by_pair.setdefault(row["pair_id"], {}).setdefault(row["condition"], []).append(row)
+        if type(row) is not dict:
+            _fail("invalid_input")
+        pair_id = row.get("pair_id")
+        if pair_id is not None:
+            _identifier(pair_id)
+        cond = row.get("condition")
+        if pair_id is not None and cond in CONDITIONS:
+            trials_by_pair.setdefault(pair_id, {}).setdefault(cond, []).append(row)
 
-    results = {}
-    for condition in ("hint", "guard"):
-        condition_out = {}
-        for metric in ("first_action_correct", "final_task_correct"):
-            ablation_pairs = []
-            for pair in report["pairs"]:
-                if type(pair) is not dict or pair.get("status") not in ("eligible", "missing_observations"):
-                    continue
-                comp = (pair.get("comparisons") or {}).get(condition) or {}
-                timing = comp.get("timing")
-                if metric == "first_action_correct" and timing != "before_first_decision":
-                    continue
-                if metric == "final_task_correct" and timing not in ("before_first_decision", "later_decision"):
-                    continue
-                members = trials_by_pair.get(pair["pair_id"], {})
-                base_list = members.get("baseline", [])
-                cond_list = members.get(condition, [])
-                if len(base_list) != 1 or len(cond_list) != 1:
-                    continue
-                base_row, cond_row = base_list[0], cond_list[0]
-                b_val = (base_row.get("metrics") or {}).get(metric)
-                c_val = (cond_row.get("metrics") or {}).get(metric)
-                if type(b_val) is not bool or type(c_val) is not bool:
-                    continue
-                cue_fired = cond_row.get("timing") in ("before_first_decision", "later_decision")
-                base_clean = base_row.get("timing") == "no_cue"
-                ablation_pairs.append(
-                    {
-                        "pair_id": pair["pair_id"],
-                        "treatment": {
-                            "active": cue_fired,
-                            "calls": 1 if cue_fired else 0,
-                            "score": 1.0 if c_val else 0.0,
-                        },
-                        "ablated": {
-                            "active": not base_clean,
-                            "calls": 0 if base_clean else 1,
-                            "residual_nonzero": 0 if base_clean else 1,
-                            "score": 1.0 if b_val else 0.0,
-                        },
-                    }
-                )
-            condition_out[metric] = eval_activation.audit_paired_ablation_attribution(
-                ablation_pairs,
-                high_baseline_threshold=high_baseline_threshold,
-                min_attribution_delta=min_attribution_delta,
-                require_positive_attribution=False,
-            )
-        results[condition] = condition_out
+    by_provenance = {}
+    for provenance in PROVENANCES:
+        prov_out = {}
+        for condition in ("hint", "guard"):
+            condition_out = {}
+            for metric in ("first_action_correct", "final_task_correct"):
+                ablation_pairs = []
+                for pair in report["pairs"]:
+                    if type(pair) is not dict:
+                        _fail("invalid_input")
+                    if pair.get("provenance") != provenance:
+                        continue
+                    if pair.get("status") not in ("eligible", "missing_observations"):
+                        continue
+                    pair_id = pair.get("pair_id")
+                    _identifier(pair_id)
+                    comparisons = pair.get("comparisons")
+                    if type(comparisons) is not dict:
+                        _fail("invalid_input")
+                    comp = comparisons.get(condition)
+                    if type(comp) is not dict:
+                        _fail("invalid_input")
+                    timing = comp.get("timing")
+                    if metric == "first_action_correct" and timing != "before_first_decision":
+                        continue
+                    if metric == "final_task_correct" and timing not in ("before_first_decision", "later_decision"):
+                        continue
+                    members = trials_by_pair.get(pair_id, {})
+                    base_list = members.get("baseline", [])
+                    cond_list = members.get(condition, [])
+                    if len(base_list) != 1 or len(cond_list) != 1:
+                        continue
+                    base_row, cond_row = base_list[0], cond_list[0]
+                    b_metrics = base_row.get("metrics")
+                    c_metrics = cond_row.get("metrics")
+                    if type(b_metrics) is not dict or type(c_metrics) is not dict:
+                        _fail("invalid_input")
+                    b_val = b_metrics.get(metric)
+                    c_val = c_metrics.get(metric)
+                    if type(b_val) is not bool or type(c_val) is not bool:
+                        continue
+                    cue_fired = cond_row.get("timing") in ("before_first_decision", "later_decision")
+                    base_clean = base_row.get("timing") == "no_cue"
+                    ablation_pairs.append(
+                        {
+                            "pair_id": pair_id,
+                            "treatment": {
+                                "active": cue_fired,
+                                "calls": 1 if cue_fired else 0,
+                                "score": 1.0 if c_val else 0.0,
+                            },
+                            "ablated": {
+                                "active": not base_clean,
+                                "calls": 0 if base_clean else 1,
+                                "residual_nonzero": 0 if base_clean else 1,
+                                "score": 1.0 if b_val else 0.0,
+                            },
+                        }
+                    )
+                try:
+                    condition_out[metric] = eval_activation.audit_paired_ablation_attribution(
+                        ablation_pairs,
+                        high_baseline_threshold=high_baseline_threshold,
+                        min_attribution_delta=min_attribution_delta,
+                        require_positive_attribution=False,
+                    )
+                except ValueError:
+                    _fail("invalid_input")
+            prov_out[condition] = condition_out
+        by_provenance[provenance] = prov_out
     return {
         "schema": eval_activation.ATTRIBUTION_SCHEMA,
-        "by_condition": results,
+        "by_provenance": by_provenance,
     }
 
 
@@ -657,11 +686,14 @@ def main(argv=None):
             print("Pair states:", _json(report["pair_status_counts"]))
             if args.ablation_audit:
                 illusions = {
-                    cond: {
-                        m: report["ablation_attribution"]["by_condition"][cond][m]["illusion_of_memory_use_count"]
-                        for m in ("first_action_correct", "final_task_correct")
+                    prov: {
+                        cond: {
+                            m: report["ablation_attribution"]["by_provenance"][prov][cond][m]["illusion_of_memory_use_count"]
+                            for m in ("first_action_correct", "final_task_correct")
+                        }
+                        for cond in ("hint", "guard")
                     }
-                    for cond in ("hint", "guard")
+                    for prov in PROVENANCES
                 }
                 print("Ablation illusion counts:", _json(illusions))
             print("Use --json for per-metric sample sizes, timing strata and unknown values.")

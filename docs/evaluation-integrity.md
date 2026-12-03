@@ -25,12 +25,21 @@ cue path:
   `active == False`, `calls == 0`, and `residual_nonzero == 0`. Otherwise the
   pair fails closed with `verdict: "intervention_failed"` and exit code `70`
   (`INACTIVE_EXIT`).
-- **Six per-pair verdicts:** `genuine_contribution`, `illusion_of_memory_use`
-  (active path fired, delta `<= min_attribution_delta`, and `ablated.score >=
-  high_baseline_threshold`), `ineffectual_low_score`, `negative_contribution`,
-  `silent_noop`, and `intervention_failed`.
-- Duplicate `pair_id`, booleans supplied as numeric scores, non-finite floats,
-  and empty pair sequences fail closed.
+- **Six per-pair verdicts:** `genuine_contribution` (`delta > min_attribution_delta`),
+  `negative_contribution` (`delta < -min_attribution_delta`),
+  `illusion_of_memory_use` (active path fired, `delta` within
+  `[-min_attribution_delta, min_attribution_delta]`, and `ablated.score >=
+  high_baseline_threshold`), `ineffectual_low_score` (active path fired,
+  `delta` within `[-min_attribution_delta, min_attribution_delta]`, and
+  `ablated.score < high_baseline_threshold`), `silent_noop`, and
+  `intervention_failed`. Under `require_positive_attribution=True`, any
+  `illusion_of_memory_use`, `negative_contribution`, or non-positive mean delta
+  fails closed with exit code `70`.
+- Duplicate `pair_id`, booleans supplied as numeric scores, out-of-range
+  (`|score| > 1e12`) or non-finite floats, and empty pair sequences fail closed.
+- `audit_lesson_cue_attribution()` stratifies results strictly by provenance
+  (`by_provenance["scripted"]` vs `by_provenance["caller_reported_actual_host"]`)
+  so scripted demonstrations are never pooled with caller-reported host runs.
 
 Opt-in CLI integration on `scripts/evaluate_lesson_cue_effects.py`:
 

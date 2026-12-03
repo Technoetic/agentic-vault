@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import stat
 import subprocess
 import sys
@@ -103,7 +102,7 @@ def _read(vault, relative):
     return stable_read(lambda: _path(vault, relative), 512 * 1024, contents=True)[2]
 
 
-def _write(vault, relative, text):
+def _write_bytes(vault, relative, data):
     path = _path(vault, relative)
     path.parent.mkdir(parents=True, exist_ok=True)
     _path(vault, relative)
@@ -111,12 +110,16 @@ def _write(vault, relative, text):
     try:
         with tempfile.NamedTemporaryFile(dir=str(path.parent), prefix='.lifecycle-', delete=False) as stream:
             temporary = Path(stream.name)
-            stream.write(text.encode('utf-8'))
+            stream.write(data)
         _path(vault, relative)
         os.replace(temporary, path)
     finally:
         if temporary is not None and temporary.exists():
             temporary.unlink()
+
+
+def _write(vault, relative, text):
+    _write_bytes(vault, relative, text.encode('utf-8'))
 
 
 def _save(vault, relative, data):
@@ -400,16 +403,21 @@ def _environment():
     return env
 
 
-def _run(root, nonce, role, case, control, max_tokens):
-    request = dict(root=str(root), nonce=nonce, role=role, case=case,
-                   control=control, max_tokens=max_tokens)
-    completed = subprocess.run([sys.executable, *WORKER_FLAGS, str(Path(__file__).resolve()), '--_lifecycle-worker'],
+def _spawn_worker(worker_flag, request):
+    """Launch an isolated subprocess worker using the single centralized WORKER_FLAGS invocation."""
+    completed = subprocess.run([sys.executable, *WORKER_FLAGS, str(Path(__file__).resolve()), worker_flag],
                                input=_json(request).encode('utf-8'), stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, env=_environment(), cwd=str(ROOT),
                                timeout=30, check=False)
-    if (completed.returncode != 0 or completed.stderr or len(completed.stdout) > MAX_RESPONSE_BYTES):
+    if completed.returncode != 0 or completed.stderr or len(completed.stdout) > MAX_RESPONSE_BYTES:
         raise ValueError('worker_failed')
-    result = _decode(completed.stdout)
+    return _decode(completed.stdout)
+
+
+def _run(root, nonce, role, case, control, max_tokens):
+    request = dict(root=str(root), nonce=nonce, role=role, case=case,
+                   control=control, max_tokens=max_tokens)
+    result = _spawn_worker('--_lifecycle-worker', request)
     if (not isinstance(result, dict) or set(result) != {'role', 'pid', 'process_token', 'arms'}
             or result['role'] != role or type(result['pid']) is not int
             or result['pid'] == os.getpid() or set(result['arms']) != set(ARMS)):
@@ -470,39 +478,85 @@ def evaluate_lifecycle(*, control='bounded', max_tokens=1500):
                 metrics=metrics, scenarios=scenarios)
 
 
+def _is_link_or_reparse(path):
+    """Return True if path is a symlink or Windows reparse point (including dangling links/junctions)."""
+    try:
+        meta = path.lstat()
+    except FileNotFoundError:
+        return False
+    return bool(
+        stat.S_ISLNK(meta.st_mode)
+        or (getattr(meta, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
+    )
+
+
+def _rmtree_no_links(directory):
+    """Remove a disposable directory bottom-up while refusing symlinks, reparse points, and hardlinks."""
+    try:
+        meta = directory.lstat()
+    except FileNotFoundError:
+        return
+    if (not stat.S_ISDIR(meta.st_mode) or stat.S_ISLNK(meta.st_mode)
+            or (getattr(meta, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))):
+        raise ValueError('invalid_temp_child')
+    dirs_to_remove = []
+    stack = [directory]
+    while stack:
+        cur = stack.pop()
+        if _is_link_or_reparse(cur):
+            raise ValueError('invalid_temp_child')
+        dirs_to_remove.append(cur)
+        for child in sorted(cur.iterdir(), key=lambda p: p.name):
+            cmeta = child.lstat()
+            if (stat.S_ISLNK(cmeta.st_mode)
+                    or (getattr(cmeta, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))):
+                raise ValueError('invalid_temp_child')
+            if stat.S_ISDIR(cmeta.st_mode):
+                stack.append(child)
+            elif stat.S_ISREG(cmeta.st_mode):
+                if cmeta.st_nlink != 1:
+                    raise ValueError('invalid_temp_child')
+                child.unlink()
+            else:
+                raise ValueError('invalid_temp_child')
+    for d in reversed(dirs_to_remove):
+        d.rmdir()
+
+
 def _snapshot_vault_tree(vault):
-    """Return deterministic SHA-256 over all regular files under vault; fail-closed on links."""
+    """Return deterministic SHA-256 over all directories and regular files under vault; fail-closed on links."""
     entries = []
     stack = [Path('.')]
     while stack:
         rel_dir = stack.pop()
         target_dir = vault if rel_dir == Path('.') else _path(vault, rel_dir.as_posix())
-        if not target_dir.exists():
+        try:
+            meta = target_dir.lstat()
+        except FileNotFoundError:
             continue
-        meta = target_dir.lstat()
-        if (not stat.S_ISDIR(meta.st_mode) or target_dir.is_symlink()
-                or getattr(meta, 'st_file_attributes', 0)
-                & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)):
+        if (not stat.S_ISDIR(meta.st_mode) or stat.S_ISLNK(meta.st_mode)
+                or (getattr(meta, 'st_file_attributes', 0)
+                    & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))):
             raise ValueError('invalid_temp_path')
         for child in sorted(target_dir.iterdir(), key=lambda p: p.name):
             rel = child.name if rel_dir == Path('.') else (rel_dir / child.name).as_posix()
             checked = _path(vault, rel)
             cmeta = checked.lstat()
             if stat.S_ISDIR(cmeta.st_mode):
+                entries.append(['dir', rel])
                 stack.append(Path(rel))
             elif stat.S_ISREG(cmeta.st_mode):
                 raw = _read(vault, rel)
-                entries.append([rel, len(raw), _sha(raw)])
+                entries.append(['file', rel, len(raw), _sha(raw)])
             else:
                 raise ValueError('invalid_temp_path')
-    entries.sort(key=lambda row: row[0])
+    entries.sort(key=lambda row: (row[1], row[0]))
     return _sha(_json(entries).encode('utf-8'))
 
 
 def _clone_vault_anchor(src_vault, dst_vault):
     """Clone src_vault byte-for-byte into dst_vault with strict link checks and hash parity."""
-    if dst_vault.exists():
-        shutil.rmtree(dst_vault)
+    _rmtree_no_links(dst_vault)
     dst_vault.mkdir(parents=True, exist_ok=False)
     src_hash = _snapshot_vault_tree(src_vault)
     stack = [Path('.')]
@@ -514,10 +568,12 @@ def _clone_vault_anchor(src_vault, dst_vault):
             checked = _path(src_vault, rel)
             cmeta = checked.lstat()
             if stat.S_ISDIR(cmeta.st_mode):
+                dst_sub = _path(dst_vault, rel)
+                dst_sub.mkdir(parents=True, exist_ok=True)
                 stack.append(Path(rel))
             elif stat.S_ISREG(cmeta.st_mode):
                 raw = _read(src_vault, rel)
-                _write(dst_vault, rel, raw.decode('utf-8'))
+                _write_bytes(dst_vault, rel, raw)
             else:
                 raise ValueError('invalid_temp_path')
     dst_hash = _snapshot_vault_tree(dst_vault)
@@ -590,8 +646,7 @@ def _probe_anchor_isolated(live_vault, probe_dir, max_tokens):
         probe_result = _probe_transfer_tasks(probe_dir, max_tokens)
         clone_after = _snapshot_vault_tree(probe_dir)
     finally:
-        if probe_dir.exists():
-            shutil.rmtree(probe_dir)
+        _rmtree_no_links(probe_dir)
     anchor_after = _snapshot_vault_tree(live_vault)
     return dict(
         **probe_result,
@@ -617,20 +672,25 @@ def _transfer_worker(request):
             or not isinstance(request['root'], str) or len(request['root']) > 1024):
         raise ValueError('invalid_request')
     root = Path(request['root'])
-    if (not root.is_absolute() or root.is_symlink() or root.resolve() != root
+    if (not root.is_absolute() or _is_link_or_reparse(root) or root.resolve() != root
             or root.parent != Path(tempfile.gettempdir()).resolve()
             or not re.fullmatch(r'vault-xfer-[a-zA-Z0-9_-]+', root.name)):
         raise ValueError('invalid_temp_root')
     marker = root / '.xfer-marker.json'
-    if (not marker.is_file() or marker.is_symlink() or marker.stat().st_nlink != 1
+    if (not marker.is_file() or _is_link_or_reparse(marker) or marker.stat().st_nlink != 1
             or marker.stat().st_size > 1024
             or _load(root, '.xfer-marker.json') != {'schema_version': 1, 'nonce': request['nonce']}):
         raise ValueError('invalid_temp_marker')
     live = root / 'live'
     probe_dir = root / 'p'
     for candidate in (live, probe_dir):
-        if candidate.exists() and (candidate.is_symlink() or candidate.resolve().parent != root):
+        if _is_link_or_reparse(candidate):
             raise ValueError('invalid_temp_child')
+        if candidate.exists() and candidate.resolve().parent != root:
+            raise ValueError('invalid_temp_child')
+    if live.exists():
+        for relative in (*TRANSFER_MEMORY_PATHS, CONFIG):
+            _path(live, relative)
     label = 'Sequential transfer' if request['case'] == 'ascii' else '순차 전이 검증'
     role = request['role']
     control = request['control']
@@ -668,13 +728,7 @@ def _transfer_worker(request):
 def _run_transfer(root, nonce, role, case, control, max_tokens):
     request = dict(root=str(root), nonce=nonce, role=role, case=case,
                    control=control, max_tokens=max_tokens)
-    completed = subprocess.run([sys.executable, *WORKER_FLAGS, str(Path(__file__).resolve()), '--_transfer-worker'],
-                               input=_json(request).encode('utf-8'), stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, env=_environment(), cwd=str(ROOT),
-                               timeout=30, check=False)
-    if completed.returncode != 0 or completed.stderr or len(completed.stdout) > MAX_RESPONSE_BYTES:
-        raise ValueError('worker_failed')
-    result = _decode(completed.stdout)
+    result = _spawn_worker('--_transfer-worker', request)
     if (not isinstance(result, dict) or set(result) != {'role', 'pid', 'process_token', 'result'}
             or result['role'] != role or type(result['pid']) is not int
             or result['pid'] == os.getpid() or not isinstance(result['result'], dict)):
