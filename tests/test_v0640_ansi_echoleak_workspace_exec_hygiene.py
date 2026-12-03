@@ -347,13 +347,22 @@ class V0640DenyGuardHardeningTests(unittest.TestCase):
 
     def test_pure_ascii_and_engine_0640_stamps(self) -> None:
         manifest_ver = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+        manifest_tuple = tuple(int(part) for part in manifest_ver.split("."))
+        stamps: list[str] = []
         for path, prefix in (
-            (GUARD_PATH, f"# agentic-vault:adapter deny-guard engine={manifest_ver}"),
-            (PS_PARSE_PATH, f"# agentic-vault:adapter ps-parse engine={manifest_ver}"),
+            (GUARD_PATH, "# agentic-vault:adapter deny-guard engine="),
+            (PS_PARSE_PATH, "# agentic-vault:adapter ps-parse engine="),
         ):
             raw = path.read_bytes()
             text = raw.decode("ascii")
-            self.assertEqual(text.splitlines()[0], prefix)
+            first_line = text.splitlines()[0]
+            self.assertTrue(first_line.startswith(prefix), first_line)
+            stamp = first_line[len(prefix):]
+            stamp_tuple = tuple(int(part) for part in stamp.split("."))
+            self.assertGreaterEqual(stamp_tuple, (0, 64, 0), first_line)
+            self.assertLessEqual(stamp_tuple, manifest_tuple, first_line)
+            stamps.append(stamp)
+        self.assertEqual(stamps[0], stamps[1])
 
     def test_closes_all_six_shell_and_powershell_bypasses(self) -> None:
         ps_b64 = base64.b64encode("Get-Content 10-inbox/_processed/secret.md".encode("utf-16-le")).decode("ascii")

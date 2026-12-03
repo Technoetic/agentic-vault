@@ -17,9 +17,11 @@ runners:
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping, Sequence
 
 SCHEMA = "agentic-vault/activation-audit/v1"
+ATTRIBUTION_SCHEMA = "agentic-vault/ablation-attribution/v1"
 INACTIVE_EXIT = 70
 
 
@@ -354,3 +356,226 @@ def audit_tool_matrix_report(report: Mapping[str, Any]) -> dict[str, Any]:
         control_arms=control,
         require_all_runs=True,
     )
+
+
+def _norm_zero(val: float) -> float:
+    return 0.0 if val == 0.0 else val
+
+
+def _extract_finite_score(item: Mapping[str, Any], label: str) -> float:
+    if not isinstance(item, Mapping) or "score" not in item:
+        raise ValueError(f"{label} observation must include numeric score")
+    score = item["score"]
+    if type(score) not in (int, float):
+        raise ValueError(f"{label} score must be a finite int or float")
+    try:
+        val = float(score)
+    except OverflowError as exc:
+        raise ValueError(f"{label} score exceeds bounded finite range") from exc
+    if not math.isfinite(val) or not (-1e12 <= val <= 1e12):
+        raise ValueError(f"{label} score must be a finite number within [-1e12, 1e12]")
+    return _norm_zero(val)
+
+
+def _extract_residual_nonzero(item: Mapping[str, Any]) -> int:
+    residual = item.get("residual_nonzero", 0)
+    if type(residual) is not int or residual < 0:
+        raise ValueError("ablated residual_nonzero must be a non-negative integer")
+    return residual
+
+
+def audit_paired_ablation_attribution(
+    pairs: Sequence[Mapping[str, Any]],
+    *,
+    high_baseline_threshold: float = 0.5,
+    min_attribution_delta: float = 0.0,
+    require_positive_attribution: bool = False,
+) -> dict[str, Any]:
+    """Audit paired treatment-vs-ablated observations for genuine memory attribution.
+
+    Independently engineered in Python standard library from the inference-time
+    paired ablation and post-intervention zero-assertion methodology described in
+    Regan et al., "Differentiable Plastic Recurrent Neural Networks: A Systematic
+    Evaluation" (TMLR, SakanaAI/plastic-rnns; zero upstream code copied).
+
+    Distinguishes six outcomes per pair:
+    - ``silent_noop``: treatment arm did not actually activate (active=False or calls==0).
+    - ``intervention_failed``: ablated arm failed post-intervention zero assertion
+      (active=True, calls>0, or residual_nonzero>0).
+    - ``genuine_contribution``: both intervention invariants hold and
+      ``treatment.score - ablated.score > min_attribution_delta``.
+    - ``negative_contribution``: both invariants hold and
+      ``treatment.score - ablated.score < -min_attribution_delta``.
+    - ``illusion_of_memory_use``: both invariants hold, contribution delta is
+      non-positive (within ``[-min_attribution_delta, min_attribution_delta]``),
+      and ``ablated.score >= high_baseline_threshold`` (high headline score
+      achieved without relying on the active memory/cue path).
+    - ``ineffectual_low_score``: both invariants hold, non-positive delta, and
+      ``ablated.score < high_baseline_threshold``.
+    """
+    if type(high_baseline_threshold) not in (int, float):
+        raise ValueError("high_baseline_threshold must be a finite number")
+    try:
+        hbt = float(high_baseline_threshold)
+    except OverflowError as exc:
+        raise ValueError("high_baseline_threshold exceeds bounded finite range") from exc
+    if not math.isfinite(hbt) or not (-1e12 <= hbt <= 1e12):
+        raise ValueError("high_baseline_threshold must be a finite number within [-1e12, 1e12]")
+    if type(min_attribution_delta) not in (int, float):
+        raise ValueError("min_attribution_delta must be a finite non-negative number")
+    try:
+        mad = float(min_attribution_delta)
+    except OverflowError as exc:
+        raise ValueError("min_attribution_delta exceeds bounded finite range") from exc
+    if not math.isfinite(mad) or not (0.0 <= mad <= 1e12):
+        raise ValueError("min_attribution_delta must be a finite number within [0, 1e12]")
+    if type(require_positive_attribution) is not bool:
+        raise ValueError("require_positive_attribution must be boolean")
+    if isinstance(pairs, (str, bytes)) or not isinstance(pairs, Sequence):
+        raise ValueError("pairs must be a sequence of mappings")
+
+    seen_ids: set[str] = set()
+    rows: list[dict[str, Any]] = []
+    failures: list[str] = []
+
+    counts = {
+        "genuine_contribution": 0,
+        "illusion_of_memory_use": 0,
+        "negative_contribution": 0,
+        "ineffectual_low_score": 0,
+        "silent_noop": 0,
+        "intervention_failed": 0,
+    }
+    valid_t_scores: list[float] = []
+    valid_a_scores: list[float] = []
+    valid_deltas: list[float] = []
+
+    for idx, pair in enumerate(pairs):
+        if not isinstance(pair, Mapping):
+            raise ValueError(f"pair at index {idx} must be a mapping")
+        pair_id = pair.get("pair_id")
+        if (
+            type(pair_id) is not str
+            or not pair_id.strip()
+            or len(pair_id) > 128
+            or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in pair_id)
+        ):
+            raise ValueError(f"pair at index {idx} has invalid pair_id")
+        if pair_id in seen_ids:
+            raise ValueError(f"duplicate pair_id: {pair_id}")
+        seen_ids.add(pair_id)
+
+        treatment = pair.get("treatment")
+        ablated = pair.get("ablated")
+        if not isinstance(treatment, Mapping) or not isinstance(ablated, Mapping):
+            raise ValueError(f"pair {pair_id} must contain treatment and ablated mappings")
+
+        t_active, t_calls, t_fallbacks = _extract_observation(treatment)
+        a_active, a_calls, a_fallbacks = _extract_observation(ablated)
+        a_residual = _extract_residual_nonzero(ablated)
+        t_score = _extract_finite_score(treatment, "treatment")
+        a_score = _extract_finite_score(ablated, "ablated")
+
+        treatment_fired = t_active and t_calls > 0
+        ablation_zero_ok = (not a_active) and (a_calls == 0) and (a_residual == 0)
+
+        delta: float | None = None
+        if not ablation_zero_ok:
+            verdict = "intervention_failed"
+            failures.append(
+                f"ablation_intervention_incomplete:{pair_id}:"
+                f"active={int(a_active)}_calls={a_calls}_residual={a_residual}"
+            )
+        elif not treatment_fired:
+            verdict = "silent_noop"
+            failures.append(f"silent_noop_pair:{pair_id}:active={int(t_active)}_calls={t_calls}")
+        else:
+            raw_delta = t_score - a_score
+            if not math.isfinite(raw_delta):
+                raise ValueError(f"pair {pair_id} attribution delta is non-finite")
+            delta = _norm_zero(round(raw_delta, 12))
+            valid_t_scores.append(t_score)
+            valid_a_scores.append(a_score)
+            valid_deltas.append(delta)
+            if delta > mad:
+                verdict = "genuine_contribution"
+            elif delta < -mad:
+                verdict = "negative_contribution"
+            elif a_score >= hbt:
+                verdict = "illusion_of_memory_use"
+            else:
+                verdict = "ineffectual_low_score"
+
+        counts[verdict] += 1
+        rows.append(
+            {
+                "pair_id": pair_id,
+                "treatment_active": treatment_fired,
+                "treatment_calls": t_calls,
+                "treatment_fallbacks": t_fallbacks,
+                "treatment_score": t_score,
+                "ablated_zero_verified": ablation_zero_ok,
+                "ablated_calls": a_calls,
+                "ablated_residual_nonzero": a_residual,
+                "ablated_fallbacks": a_fallbacks,
+                "ablated_score": a_score,
+                "attribution_delta": delta,
+                "verdict": verdict,
+                "illusion_of_memory_use": verdict == "illusion_of_memory_use",
+            }
+        )
+
+    pair_count = len(rows)
+    valid_count = len(valid_deltas)
+    mean_t = _norm_zero(round(sum(valid_t_scores) / valid_count, 12)) if valid_count else None
+    mean_a = _norm_zero(round(sum(valid_a_scores) / valid_count, 12)) if valid_count else None
+    mean_delta = _norm_zero(round(sum(valid_deltas) / valid_count, 12)) if valid_count else None
+
+    if pair_count == 0:
+        failures.append("empty_ablation_pairs")
+    if require_positive_attribution and pair_count > 0 and not failures:
+        if counts["illusion_of_memory_use"] > 0:
+            failures.append(
+                f"illusion_of_memory_use_detected:{counts['illusion_of_memory_use']}_of_{valid_count}"
+            )
+        if counts["negative_contribution"] > 0:
+            failures.append(
+                f"negative_contribution_detected:{counts['negative_contribution']}_of_{valid_count}"
+            )
+        if mean_delta is None or mean_delta <= mad:
+            failures.append(f"non_positive_mean_attribution:{mean_delta}")
+
+    passed = not failures
+    if pair_count == 0:
+        status = "empty_pairs"
+    elif counts["intervention_failed"] > 0 and counts["silent_noop"] > 0:
+        status = "both_intervention_and_noop_failed"
+    elif counts["intervention_failed"] > 0:
+        status = "intervention_failed"
+    elif counts["silent_noop"] > 0:
+        status = "silent_noop"
+    elif not passed:
+        status = "attribution_not_established"
+    elif counts["illusion_of_memory_use"] > 0:
+        status = "passed_with_illusion_warnings"
+    else:
+        status = "passed"
+
+    return {
+        "schema": ATTRIBUTION_SCHEMA,
+        "passed": passed,
+        "status": status,
+        "exit_code": 0 if passed else INACTIVE_EXIT,
+        "pair_count": pair_count,
+        "valid_intervention_pairs": valid_count,
+        "high_baseline_threshold": _norm_zero(hbt),
+        "min_attribution_delta": _norm_zero(mad),
+        "require_positive_attribution": require_positive_attribution,
+        "verdict_counts": counts,
+        "illusion_of_memory_use_count": counts["illusion_of_memory_use"],
+        "mean_treatment_score": mean_t,
+        "mean_ablated_score": mean_a,
+        "mean_attribution_delta": mean_delta,
+        "pairs": rows,
+        "failures": failures,
+    }

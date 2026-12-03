@@ -56,6 +56,7 @@ CORE_CLI_SCRIPTS: tuple[str, ...] = (
     "skills/agentic-vault/scripts/vault_judge.py",
     "scripts/verify_release_claims.py",
     "scripts/verify_doc_code_parity.py",
+    "scripts/eval_integrity.py",
 )
 
 REQUIRED_SECURITY_SURFACES: tuple[tuple[str, str], ...] = (
