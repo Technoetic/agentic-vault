@@ -557,13 +557,96 @@ class _Parser(argparse.ArgumentParser):
         _fail("invalid_arguments")
 
 
+def audit_lesson_cue_attribution(report, *, high_baseline_threshold=0.5, min_attribution_delta=0.0):
+    """Run paired ablation attribution audit over a scored lesson-cue report.
+
+    Compares each eligible cue-active condition (``hint`` / ``guard``) against
+    its matched zero-cue ``baseline`` arm on binary outcome metrics
+    (``first_action_correct`` for ``before_first_decision`` timing, and
+    ``final_task_correct`` across valid cue timings) using
+    ``eval_activation.audit_paired_ablation_attribution``.
+    """
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import eval_activation
+
+    if type(report) is not dict or type(report.get("trials")) is not list or type(report.get("pairs")) is not list:
+        _fail("invalid_input")
+    trials_by_pair = {}
+    for row in report["trials"]:
+        if type(row) is dict and row.get("pair_id") is not None and row.get("condition") in CONDITIONS:
+            trials_by_pair.setdefault(row["pair_id"], {}).setdefault(row["condition"], []).append(row)
+
+    results = {}
+    for condition in ("hint", "guard"):
+        condition_out = {}
+        for metric in ("first_action_correct", "final_task_correct"):
+            ablation_pairs = []
+            for pair in report["pairs"]:
+                if type(pair) is not dict or pair.get("status") not in ("eligible", "missing_observations"):
+                    continue
+                comp = (pair.get("comparisons") or {}).get(condition) or {}
+                timing = comp.get("timing")
+                if metric == "first_action_correct" and timing != "before_first_decision":
+                    continue
+                if metric == "final_task_correct" and timing not in ("before_first_decision", "later_decision"):
+                    continue
+                members = trials_by_pair.get(pair["pair_id"], {})
+                base_list = members.get("baseline", [])
+                cond_list = members.get(condition, [])
+                if len(base_list) != 1 or len(cond_list) != 1:
+                    continue
+                base_row, cond_row = base_list[0], cond_list[0]
+                b_val = (base_row.get("metrics") or {}).get(metric)
+                c_val = (cond_row.get("metrics") or {}).get(metric)
+                if type(b_val) is not bool or type(c_val) is not bool:
+                    continue
+                cue_fired = cond_row.get("timing") in ("before_first_decision", "later_decision")
+                base_clean = base_row.get("timing") == "no_cue"
+                ablation_pairs.append(
+                    {
+                        "pair_id": pair["pair_id"],
+                        "treatment": {
+                            "active": cue_fired,
+                            "calls": 1 if cue_fired else 0,
+                            "score": 1.0 if c_val else 0.0,
+                        },
+                        "ablated": {
+                            "active": not base_clean,
+                            "calls": 0 if base_clean else 1,
+                            "residual_nonzero": 0 if base_clean else 1,
+                            "score": 1.0 if b_val else 0.0,
+                        },
+                    }
+                )
+            condition_out[metric] = eval_activation.audit_paired_ablation_attribution(
+                ablation_pairs,
+                high_baseline_threshold=high_baseline_threshold,
+                min_attribution_delta=min_attribution_delta,
+                require_positive_attribution=False,
+            )
+        results[condition] = condition_out
+    return {
+        "schema": eval_activation.ATTRIBUTION_SCHEMA,
+        "by_condition": results,
+    }
+
+
 def main(argv=None):
     parser = _Parser(description=__doc__)
     parser.add_argument("--input", help="explicit local observation JSON; default is scripted demo")
     parser.add_argument("--json", action="store_true", help="emit full deterministic report")
+    parser.add_argument(
+        "--ablation-audit",
+        action="store_true",
+        help="opt-in paired ablation attribution audit flagging illusion_of_memory_use",
+    )
     try:
         args = parser.parse_args(argv)
         report = evaluate_trials(load_trials(args.input) if args.input is not None else demo_pack())
+        if args.ablation_audit:
+            report["ablation_attribution"] = audit_lesson_cue_attribution(report)
         if args.json:
             print(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
         else:
@@ -572,6 +655,15 @@ def main(argv=None):
             print("Caller-reported actual-host trials (unauthenticated):",
                   report["provenance_counts"]["caller_reported_actual_host"])
             print("Pair states:", _json(report["pair_status_counts"]))
+            if args.ablation_audit:
+                illusions = {
+                    cond: {
+                        m: report["ablation_attribution"]["by_condition"][cond][m]["illusion_of_memory_use_count"]
+                        for m in ("first_action_correct", "final_task_correct")
+                    }
+                    for cond in ("hint", "guard")
+                }
+                print("Ablation illusion counts:", _json(illusions))
             print("Use --json for per-metric sample sizes, timing strata and unknown values.")
             print("Observed deltas do not establish causal efficacy.")
         return 0

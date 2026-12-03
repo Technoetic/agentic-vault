@@ -12,8 +12,18 @@ python -B scripts/evaluate_memory_lifecycle.py
 python -B scripts/evaluate_memory_lifecycle.py --control vulnerable
 python -B scripts/evaluate_memory_lifecycle.py --control wipe-all
 python -B scripts/evaluate_memory_lifecycle.py --max-tokens 0
+python -B scripts/evaluate_memory_lifecycle.py --transfer-audit --transfer-control bounded
+python -B scripts/evaluate_memory_lifecycle.py --transfer-audit --transfer-control budget-crowd
 python -B -m unittest discover -s tests -p test_memory_lifecycle.py -v
 ```
+
+`--transfer-audit` and `--transfer-control` (`bounded`, `wipe-all`,
+`budget-crowd`, v0.66.0 opt-in) run `evaluate_sequential_transfer()` to measure
+sequential Task A -> Task B forward/backward transfer (`FWT`, `BWT`) while
+executing every query phase inside a byte-cloned anchor vault to verify
+`anchor_unchanged` and `probe_side_effect_free`; see
+[evaluation-integrity.md](evaluation-integrity.md). Default `evaluate_lifecycle()`
+output is unchanged.
 
 The public API is `evaluate_lifecycle(control='bounded', max_tokens=1500)`.
 Controls are `bounded`, `vulnerable` and `wipe-all`; budgets are integers0–4096

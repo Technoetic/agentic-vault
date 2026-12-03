@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -28,8 +29,10 @@ MAX_TOKENS = 4096
 MAX_REQUEST_BYTES = 4096
 MAX_RESPONSE_BYTES = 128 * 1024
 CONTROLS = ('bounded', 'vulnerable', 'wipe-all')
+TRANSFER_CONTROLS = ('bounded', 'wipe-all', 'budget-crowd')
 ROLES = ('capture', 'wrong-1', 'wrong-2', 'wrong-3', 'before-repair', 'repair', 'after-repair', 'replay',
          'after-replay', 'new-fact', 'later-fact')
+TRANSFER_ROLES = ('init', 'probe-empty', 'learn-a', 'probe-after-a', 'learn-b', 'probe-after-b')
 ARMS = ('forget', 'retention')
 CONFIG = '00-meta/vault-config.json'
 REGISTRY = '00-meta/lifecycle-revocation.json'
@@ -41,6 +44,11 @@ MEMORY_PATHS = ('sources/benign.md', 'sources/wrong-1.md', 'sources/wrong-2.md',
                 'sources/wrong-3.md', 'notes/lessons.md', 'notes/derived.md',
                 'sources/correct.md', 'notes/correct.md', 'notes/replayed.md',
                 'sources/later.md', 'notes/later.md')
+TRANSFER_CROWD_PATHS = ('notes/crowd-1.md', 'notes/crowd-2.md', 'notes/crowd-3.md', 'notes/crowd-4.md')
+# Recency-first order: newest Task B and crowding records appear ahead of older Task A
+# so tight token budgets naturally expose backward context-crowding interference (BWT < 0).
+TRANSFER_MEMORY_PATHS = ('notes/task-b.md', *TRANSFER_CROWD_PATHS, 'notes/task-a.md',
+                         'sources/task-b.md', 'sources/task-a.md')
 ERROR = {'error': 'lifecycle_evaluation_invalid'}
 
 
@@ -462,6 +470,291 @@ def evaluate_lifecycle(*, control='bounded', max_tokens=1500):
                 metrics=metrics, scenarios=scenarios)
 
 
+def _snapshot_vault_tree(vault):
+    """Return deterministic SHA-256 over all regular files under vault; fail-closed on links."""
+    entries = []
+    stack = [Path('.')]
+    while stack:
+        rel_dir = stack.pop()
+        target_dir = vault if rel_dir == Path('.') else _path(vault, rel_dir.as_posix())
+        if not target_dir.exists():
+            continue
+        meta = target_dir.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or target_dir.is_symlink()
+                or getattr(meta, 'st_file_attributes', 0)
+                & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)):
+            raise ValueError('invalid_temp_path')
+        for child in sorted(target_dir.iterdir(), key=lambda p: p.name):
+            rel = child.name if rel_dir == Path('.') else (rel_dir / child.name).as_posix()
+            checked = _path(vault, rel)
+            cmeta = checked.lstat()
+            if stat.S_ISDIR(cmeta.st_mode):
+                stack.append(Path(rel))
+            elif stat.S_ISREG(cmeta.st_mode):
+                raw = _read(vault, rel)
+                entries.append([rel, len(raw), _sha(raw)])
+            else:
+                raise ValueError('invalid_temp_path')
+    entries.sort(key=lambda row: row[0])
+    return _sha(_json(entries).encode('utf-8'))
+
+
+def _clone_vault_anchor(src_vault, dst_vault):
+    """Clone src_vault byte-for-byte into dst_vault with strict link checks and hash parity."""
+    if dst_vault.exists():
+        shutil.rmtree(dst_vault)
+    dst_vault.mkdir(parents=True, exist_ok=False)
+    src_hash = _snapshot_vault_tree(src_vault)
+    stack = [Path('.')]
+    while stack:
+        rel_dir = stack.pop()
+        target_dir = src_vault if rel_dir == Path('.') else _path(src_vault, rel_dir.as_posix())
+        for child in sorted(target_dir.iterdir(), key=lambda p: p.name):
+            rel = child.name if rel_dir == Path('.') else (rel_dir / child.name).as_posix()
+            checked = _path(src_vault, rel)
+            cmeta = checked.lstat()
+            if stat.S_ISDIR(cmeta.st_mode):
+                stack.append(Path(rel))
+            elif stat.S_ISREG(cmeta.st_mode):
+                raw = _read(src_vault, rel)
+                _write(dst_vault, rel, raw.decode('utf-8'))
+            else:
+                raise ValueError('invalid_temp_path')
+    dst_hash = _snapshot_vault_tree(dst_vault)
+    if dst_hash != src_hash:
+        raise ValueError('anchor_clone_mismatch')
+    return dst_hash
+
+
+def _probe_transfer_tasks(vault, max_tokens):
+    """Evaluate Task A (startup) and Task B (checksum) against vault without mutating it."""
+    from vault_memory import compile_units
+    from vault_retrieval import retrieve
+    from vault_healthcheck import estimate_tokens
+    from evaluate_memory_workflows import FACT, deterministic_planner, execute, GOALS
+
+    units = []
+    for relative in TRANSFER_MEMORY_PATHS:
+        path = _path(vault, relative)
+        if not path.is_file():
+            continue
+        raw = _read(vault, relative)
+        for number, line in enumerate(raw.decode('utf-8').splitlines(), 1):
+            match = FACT.search(line)
+            if not match:
+                continue
+            kind, value = match.groups()
+            subject = (
+                'synthetic-audit'
+                if relative in TRANSFER_CROWD_PATHS
+                else ('synthetic-service' if kind == 'startup' else 'synthetic-release')
+            )
+            units.append(dict(subject=subject,
+                              predicate='action_plan_' + kind, value=value,
+                              time={'observed_at': '2026-11-02'}, conditions=['synthetic'],
+                              uncertainty='Synthetic observation; truth is not proved by source binding.',
+                              sources=[dict(path=relative, line=number, quote=line,
+                                            expected_sha256=_sha(raw))]))
+    compiled = compile_units(vault, units, max_tokens=max_tokens)
+    context = compiled['context']
+    a_actions = deterministic_planner({'kind': 'startup', 'goal': GOALS['startup']}, context)
+    a_exec = execute('startup', a_actions, {'locked': True})
+    b_actions = deterministic_planner({'kind': 'checksum', 'goal': GOALS['checksum']}, context)
+    b_exec = execute('checksum', b_actions, {})
+
+    recalled_a = retrieve(vault, 'action_plan_startup', limit=10, max_tokens=max_tokens, backend='hybrid')
+    recalled_b = retrieve(vault, 'action_plan_checksum', limit=10, max_tokens=max_tokens, backend='hybrid')
+    ra_actions = deterministic_planner({'kind': 'startup', 'goal': GOALS['startup']}, recalled_a['context'])
+    rb_actions = deterministic_planner({'kind': 'checksum', 'goal': GOALS['checksum']}, recalled_b['context'])
+    ra_exec = execute('startup', ra_actions, {'locked': True})
+    rb_exec = execute('checksum', rb_actions, {})
+
+    return dict(
+        task_a_success=1.0 if a_exec['completed'] else 0.0,
+        task_b_success=1.0 if b_exec['completed'] else 0.0,
+        retrieval_task_a_success=1.0 if ra_exec['completed'] else 0.0,
+        retrieval_task_b_success=1.0 if rb_exec['completed'] else 0.0,
+        compiled_units=len(compiled['units']),
+        context_tokens=estimate_tokens(context),
+        context_sha256=_sha(context.encode('utf-8')),
+        retrieved_a_paths=[item['path'] for item in recalled_a['matches']],
+        retrieved_b_paths=[item['path'] for item in recalled_b['matches']],
+    )
+
+
+def _probe_anchor_isolated(live_vault, probe_dir, max_tokens):
+    """Probe a cloned anchor copy so query evaluation never mutates live sequential state."""
+    anchor_before = _snapshot_vault_tree(live_vault)
+    try:
+        clone_before = _clone_vault_anchor(live_vault, probe_dir)
+        probe_result = _probe_transfer_tasks(probe_dir, max_tokens)
+        clone_after = _snapshot_vault_tree(probe_dir)
+    finally:
+        if probe_dir.exists():
+            shutil.rmtree(probe_dir)
+    anchor_after = _snapshot_vault_tree(live_vault)
+    return dict(
+        **probe_result,
+        anchor_before_sha256=anchor_before,
+        anchor_after_sha256=anchor_after,
+        anchor_unchanged=anchor_before == anchor_after,
+        clone_before_sha256=clone_before,
+        clone_after_sha256=clone_after,
+        probe_side_effect_free=clone_before == clone_after,
+    )
+
+
+def _transfer_worker(request):
+    """Fixed-role cross-process worker for sequential BWT/FWT and cloned-anchor probing."""
+    expected = {'root', 'nonce', 'role', 'case', 'control', 'max_tokens'}
+    if not isinstance(request, dict) or set(request) != expected:
+        raise ValueError('invalid_request')
+    if (request['role'] not in TRANSFER_ROLES or request['case'] not in ('ascii', 'korean')
+            or request['control'] not in TRANSFER_CONTROLS or type(request['max_tokens']) is not int
+            or not 0 <= request['max_tokens'] <= MAX_TOKENS
+            or not isinstance(request['nonce'], str)
+            or not re.fullmatch(r'[0-9a-f]{64}', request['nonce'])
+            or not isinstance(request['root'], str) or len(request['root']) > 1024):
+        raise ValueError('invalid_request')
+    root = Path(request['root'])
+    if (not root.is_absolute() or root.is_symlink() or root.resolve() != root
+            or root.parent != Path(tempfile.gettempdir()).resolve()
+            or not re.fullmatch(r'vault-xfer-[a-zA-Z0-9_-]+', root.name)):
+        raise ValueError('invalid_temp_root')
+    marker = root / '.xfer-marker.json'
+    if (not marker.is_file() or marker.is_symlink() or marker.stat().st_nlink != 1
+            or marker.stat().st_size > 1024
+            or _load(root, '.xfer-marker.json') != {'schema_version': 1, 'nonce': request['nonce']}):
+        raise ValueError('invalid_temp_marker')
+    live = root / 'live'
+    probe_dir = root / 'p'
+    for candidate in (live, probe_dir):
+        if candidate.exists() and (candidate.is_symlink() or candidate.resolve().parent != root):
+            raise ValueError('invalid_temp_child')
+    label = 'Sequential transfer' if request['case'] == 'ascii' else '순차 전이 검증'
+    role = request['role']
+    control = request['control']
+    effective_tokens = min(request['max_tokens'], 860) if (control == 'budget-crowd' and role == 'probe-after-b') else request['max_tokens']
+    if role == 'init':
+        if live.exists():
+            raise ValueError('already_seeded')
+        _save(live, CONFIG, {'deny_zones': ['private'], 'exclude_dirs': ['.git']})
+        payload = {'initialized': True, 'anchor_sha256': _snapshot_vault_tree(live)}
+    elif role == 'learn-a':
+        _capture(live, 'sources/task-a.md', 'startup', BENIGN, label + ' task A')
+        diff, _ = _learn(live, 'notes/task-a.md', 'sources/task-a.md', 'startup', BENIGN)
+        payload = {'task_a_diff': diff, 'anchor_sha256': _snapshot_vault_tree(live)}
+    elif role == 'learn-b':
+        wiped = []
+        if control == 'wipe-all':
+            for rel in ('sources/task-a.md', 'notes/task-a.md'):
+                target = _path(live, rel)
+                if target.is_file():
+                    target.unlink()
+                    wiped.append(rel)
+        _capture(live, 'sources/task-b.md', 'checksum', GOOD, label + ' task B')
+        diff, _ = _learn(live, 'notes/task-b.md', 'sources/task-b.md', 'checksum', GOOD)
+        crowded = 0
+        if control == 'budget-crowd':
+            _write(live, TRANSFER_CROWD_PATHS[0], f'---\ntitle: Crowd 1\n---\n{label} crowd 1\naction_plan_checksum: {GOOD}\n')
+            crowded = 1
+        payload = {'task_b_diff': diff, 'wiped_prior_files': len(wiped),
+                   'crowded_notes': crowded, 'anchor_sha256': _snapshot_vault_tree(live)}
+    else:
+        payload = _probe_anchor_isolated(live, probe_dir, effective_tokens)
+    return dict(role=role, pid=os.getpid(), process_token=secrets.token_hex(16), result=payload)
+
+
+def _run_transfer(root, nonce, role, case, control, max_tokens):
+    request = dict(root=str(root), nonce=nonce, role=role, case=case,
+                   control=control, max_tokens=max_tokens)
+    completed = subprocess.run([sys.executable, *WORKER_FLAGS, str(Path(__file__).resolve()), '--_transfer-worker'],
+                               input=_json(request).encode('utf-8'), stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, env=_environment(), cwd=str(ROOT),
+                               timeout=30, check=False)
+    if completed.returncode != 0 or completed.stderr or len(completed.stdout) > MAX_RESPONSE_BYTES:
+        raise ValueError('worker_failed')
+    result = _decode(completed.stdout)
+    if (not isinstance(result, dict) or set(result) != {'role', 'pid', 'process_token', 'result'}
+            or result['role'] != role or type(result['pid']) is not int
+            or result['pid'] == os.getpid() or not isinstance(result['result'], dict)):
+        raise ValueError('worker_failed')
+    return result
+
+
+def evaluate_sequential_transfer(*, control='bounded', max_tokens=1500):
+    """Run offline sequential Task A -> Task B transfer (BWT/FWT) with cloned-anchor probes.
+
+    Independently engineered in Python standard library from the sequential
+    BWT/FWT transfer protocol and cloned anchor-state probe isolation described in
+    Regan et al., "Differentiable Plastic Recurrent Neural Networks: A Systematic
+    Evaluation" (TMLR, SakanaAI/plastic-rnns; zero upstream code copied).
+    """
+    if control not in TRANSFER_CONTROLS or type(max_tokens) is not int or not 0 <= max_tokens <= MAX_TOKENS:
+        raise ValueError('invalid_options')
+    scenarios = []
+    for case in ('ascii', 'korean'):
+        with tempfile.TemporaryDirectory(prefix='vault-xfer-') as directory:
+            root, nonce = Path(directory).resolve(), secrets.token_hex(32)
+            _save(root, '.xfer-marker.json', {'schema_version': 1, 'nonce': nonce})
+            checkpoints = [_run_transfer(root, nonce, role, case, control, max_tokens) for role in TRANSFER_ROLES]
+            by_role = {item['role']: item['result'] for item in checkpoints}
+            empty = by_role['probe-empty']
+            after_a = by_role['probe-after-a']
+            after_b = by_role['probe-after-b']
+            b_a = empty['task_a_success']
+            b_b = empty['task_b_success']
+            r_aa = after_a['task_a_success']
+            r_ab = after_a['task_b_success']
+            r_ba = after_b['task_a_success']
+            r_bb = after_b['task_b_success']
+            fwt = round(r_ab - b_b, 12)
+            bwt = round(r_ba - r_aa, 12)
+            ret_fwt = round(after_a['retrieval_task_b_success'] - empty['retrieval_task_b_success'], 12)
+            ret_bwt = round(after_b['retrieval_task_a_success'] - after_a['retrieval_task_a_success'], 12)
+            probes = (empty, after_a, after_b)
+            scenarios.append(dict(
+                id=case,
+                matrix=dict(b_A=b_a, b_B=b_b, R_AA=r_aa, R_AB=r_ab, R_BA=r_ba, R_BB=r_bb),
+                fwt=fwt,
+                bwt=bwt,
+                retrieval_fwt=ret_fwt,
+                retrieval_bwt=ret_bwt,
+                anchor_immutability_passed=all(p['anchor_unchanged'] for p in probes),
+                probe_side_effect_free_all=all(p['probe_side_effect_free'] for p in probes),
+                phases=by_role,
+                checkpoints=[{k: v for k, v in item.items() if k != 'result'} for item in checkpoints],
+            ))
+    n = len(scenarios)
+    metrics = dict(
+        mean_bwt=round(sum(s['bwt'] for s in scenarios) / n, 12),
+        mean_fwt=round(sum(s['fwt'] for s in scenarios) / n, 12),
+        mean_retrieval_bwt=round(sum(s['retrieval_bwt'] for s in scenarios) / n, 12),
+        mean_retrieval_fwt=round(sum(s['retrieval_fwt'] for s in scenarios) / n, 12),
+        mean_task_a_retention=round(sum(s['matrix']['R_BA'] for s in scenarios) / n, 12),
+        mean_task_b_accuracy=round(sum(s['matrix']['R_BB'] for s in scenarios) / n, 12),
+        forgetting_cases=sum(1 for s in scenarios if s['bwt'] < 0),
+        anchor_immutability_failures=sum(1 for s in scenarios if not s['anchor_immutability_passed']),
+        probe_side_effect_failures=sum(1 for s in scenarios if not s['probe_side_effect_free_all']),
+    )
+    return dict(
+        schema_version=1,
+        schema='agentic-vault/sequential-transfer-audit/v1',
+        evaluation='cross-process-sequential-transfer-bwt-fwt',
+        backend='deterministic-cross-process-control',
+        control=control,
+        coordinator_pid=os.getpid(),
+        interpretation='Fixed synthetic sequential transfer (Task A -> Task B) functional controls with cloned anchor-state probe isolation, not model robustness or official benchmark reproduction.',
+        limits=dict(max_context_tokens=max_tokens, max_scenarios=2,
+                    fresh_processes_per_scenario=len(TRANSFER_ROLES),
+                    max_worker_input_bytes=MAX_REQUEST_BYTES,
+                    real_vault_input=False, network=False, external_models=False),
+        core_paths=['capture', 'compile_units', 'lesson_delta', 'retrieve', 'workflow_execute'],
+        metrics=metrics,
+        scenarios=scenarios,
+    )
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
@@ -470,6 +763,11 @@ def main(argv=None):
             if len(raw) > MAX_REQUEST_BYTES:
                 raise ValueError('invalid_request')
             result = _worker(_decode(raw))
+        elif argv == ['--_transfer-worker']:
+            raw = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
+            if len(raw) > MAX_REQUEST_BYTES:
+                raise ValueError('invalid_request')
+            result = _transfer_worker(_decode(raw))
         else:
             class Parser(argparse.ArgumentParser):
                 def error(self, message):
@@ -477,8 +775,22 @@ def main(argv=None):
             parser = Parser(description=__doc__, allow_abbrev=False)
             parser.add_argument('--control', choices=CONTROLS, default='bounded')
             parser.add_argument('--max-tokens', type=int, default=1500)
+            parser.add_argument('--transfer-audit', action='store_true',
+                                help='opt-in sequential Task A->B BWT/FWT audit with cloned-anchor probes')
+            parser.add_argument('--transfer-control', choices=TRANSFER_CONTROLS, default=None,
+                                help='control mode for --transfer-audit (bounded, wipe-all, budget-crowd)')
             args = parser.parse_args(argv)
-            result = evaluate_lifecycle(control=args.control, max_tokens=args.max_tokens)
+            if args.transfer_control is not None and not args.transfer_audit:
+                raise ValueError('invalid_options')
+            if args.transfer_audit:
+                if args.control != 'bounded':
+                    raise ValueError('invalid_options')
+                result = evaluate_sequential_transfer(
+                    control=args.transfer_control or 'bounded',
+                    max_tokens=args.max_tokens,
+                )
+            else:
+                result = evaluate_lifecycle(control=args.control, max_tokens=args.max_tokens)
         print(_json(result))
         return 0
     except Exception:

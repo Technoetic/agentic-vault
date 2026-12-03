@@ -22,15 +22,15 @@ HEALTHCHECK_SCRIPT = (
     REPO_ROOT / "skills" / "agentic-vault" / "scripts" / "vault_healthcheck.py"
 )
 
-EXPECTED = "0.65.0"
-EXPECTED_PUBLIC_REF = "0.65.0"
+EXPECTED = "0.66.0"
+EXPECTED_PUBLIC_REF = "0.66.0"
 EXPECTED_BADGE_LINE = (
-    "[![Version](https://img.shields.io/badge/v0.65.0-10B981?style=for-the-badge)]"
-    "(docs/releases/v0.65.0.md)"
+    "[![Version](https://img.shields.io/badge/v0.66.0-10B981?style=for-the-badge)]"
+    "(docs/releases/v0.66.0.md)"
 )
 EXPECTED_TREE_LINE = (
     "├── .claude-plugin/                    "
-    "← plugin.json · marketplace.json (v0.65.0 · MIT)"
+    "← plugin.json · marketplace.json (v0.66.0 · MIT)"
 )
 EXPECTED_HISTORICAL_ORIGINS = (
     "그래서 v0.8.0부터 healthcheck 섹션 11",
@@ -2874,8 +2874,6 @@ class V0480ReleaseMetadataTests(unittest.TestCase):
     # Files under assets/, hooks/ and skills/ that carry the active release engine stamp in their first five lines.
     DECLARED_STAMPS = {
         "skills/agentic-vault/scripts/vault_healthcheck.py",
-        "assets/adapters/deny-guard/deny-guard.py",
-        "assets/adapters/deny-guard/ps-parse.ps1",
     }
 
     def test_v0480_release_note_sections_and_install_ref(self) -> None:
@@ -3234,7 +3232,8 @@ class V0480SharedSurfaceTests(unittest.TestCase):
         self.assertIn("## v0.50.0 — superseded pull-request CI runs and linked-worktree HEADs", headings)
         self.assertIn("## v0.51.0 — independent-evaluation fixes and opt-in BizRouter Decisions adapter", headings)
         self.assertIn(V0520ReleaseMetadataTests.ENGLISH, headings)
-        self.assertEqual(headings[:17], [V0650ReleaseMetadataTests.CODEX_EN,
+        self.assertEqual(headings[:18], [V0660ReleaseMetadataTests.CODEX_EN,
+                                         V0650ReleaseMetadataTests.CODEX_EN,
                                          V0640ReleaseMetadataTests.CODEX_EN,
                                          V0630ReleaseMetadataTests.CODEX_EN,
                                          V0620ReleaseMetadataTests.CODEX_EN,
@@ -3259,7 +3258,7 @@ class V0480SharedSurfaceTests(unittest.TestCase):
         index = (REPO_ROOT / "docs/README.md").read_text(encoding="utf-8")
         row = next(line for line in index.splitlines() if line.startswith("| [releases/](releases/) |"))
         self.assertIn(f"최신 소스는 [v{EXPECTED}](releases/v{EXPECTED}.md); [검증 기록](verification/v{EXPECTED}.md).", row)
-        self.assertIn("이전 [v0.64.0](releases/v0.64.0.md) / [v0.63.0](releases/v0.63.0.md)", row)
+        self.assertIn("이전 [v0.65.0](releases/v0.65.0.md) / [v0.64.0](releases/v0.64.0.md)", row)
         guide = next(line for line in index.splitlines() if line.startswith("| [antigravity.md](antigravity.md) |"))
         self.assertIn("(v0.48.0)", guide)
 
@@ -3291,7 +3290,7 @@ class V0480SharedSurfaceTests(unittest.TestCase):
 
     def test_security_states_the_antigravity_limits(self) -> None:
         security = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
-        self.assertIn(f"| 0.64.0 and earlier | No. Upgrade to {EXPECTED}.", security)
+        self.assertIn(f"| 0.65.0 and earlier | No. Upgrade to {EXPECTED}.", security)
         scope = _section(security, "## Scope")
         self.assertIn("- **Antigravity CLI package** (`antigravity/`", scope)
         self.assertIn("vulnerabilities in Claude Code, Codex, Antigravity CLI", _folded(scope))
@@ -3420,8 +3419,6 @@ class V0500ReleaseMetadataTests(unittest.TestCase):
     )
     DECLARED_STAMPS = {
         "skills/agentic-vault/scripts/vault_healthcheck.py",
-        "assets/adapters/deny-guard/deny-guard.py",
-        "assets/adapters/deny-guard/ps-parse.ps1",
     }
 
     def test_release_note_title_and_sections_are_in_order(self) -> None:
@@ -3832,7 +3829,7 @@ class V0520ReleaseMetadataTests(unittest.TestCase):
     def test_codex_guide_keeps_the_candidate_section_behind_the_release(self) -> None:
         codex = (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[16], self.ENGLISH)
+        self.assertEqual(headings[17], self.ENGLISH)
         section = _folded(_section(codex, self.ENGLISH))
         for literal in ("The v0.52.0 candidate, which was not published (see v0.52.1 above), adds",
                         "](releases/v0.52.0.md)", "](verification/v0.52.0.md)",
@@ -3927,8 +3924,6 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
     ENGLISH = "## v0.52.1 — same-number report, defused header lines and kept Jev answers on escalation"
     DECLARED_STAMPS = {
         "skills/agentic-vault/scripts/vault_healthcheck.py",
-        "assets/adapters/deny-guard/deny-guard.py",
-        "assets/adapters/deny-guard/ps-parse.ps1",
     }
 
     def test_release_note_title_and_sections_are_in_order(self) -> None:
@@ -4146,7 +4141,7 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
     def test_codex_guide_and_description_name_the_release(self) -> None:
         codex = (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[15], self.ENGLISH)
+        self.assertEqual(headings[16], self.ENGLISH)
         section = _folded(_section(codex, self.ENGLISH))
         for literal in ("v0.52.1 supersedes the unpublished v0.52.0 candidate", "](releases/v0.52.1.md)",
                         "](verification/v0.52.1.md)", "unchanged from v0.46.0 through v0.52.1",
@@ -4167,7 +4162,7 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
 
     def test_release_integrity_names_the_release_and_the_read_back(self) -> None:
         integrity = _folded((REPO_ROOT / "docs/release-integrity.md").read_text(encoding="utf-8"))
-        self.assertIn("현재 v0.65.0의 최종 소스·CI·ZIP/blob 대조와 재빌드 명세는 [릴리스 검증](verification/v0.65.0.md)",
+        self.assertIn("현재 v0.66.0의 최종 소스·CI·ZIP/blob 대조와 재빌드 명세는 [릴리스 검증](verification/v0.66.0.md)",
                       integrity)
         # The two settings applied for the candidate are read back for this release.
         self.assertIn("v0.52.1은 태그를 push하기 직전에 두 설정을 다시 읽어 그대로 켜져 있는지 확인한다"
@@ -4177,19 +4172,19 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
     def test_security_and_docs_index_name_the_release_and_the_candidate(self) -> None:
         security = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
         versions = _section(security, "## Supported versions")
-        self.assertIn("| 0.65.0 (latest) | Yes. Security fixes target the latest source version. |",
+        self.assertIn("| 0.66.0 (latest) | Yes. Security fixes target the latest source version. |",
                       versions.splitlines())
-        self.assertIn("| 0.64.0 and earlier | No. Upgrade to 0.65.0. From 0.55.0 to 0.65.0 the seven "
+        self.assertIn("| 0.65.0 and earlier | No. Upgrade to 0.66.0. From 0.55.0 to 0.66.0 the seven "
                       "certificate-bound checker files are unchanged", versions)
         self.assertIn("The unpublished v0.53.1, v0.52.0, v0.40.0,", versions)
         summary = next(line for line in security.splitlines() if line.startswith("- 보안 수정 대상은 최신"))
-        for literal in ("최신 0.65.0 소스다.", "0.64.0 이하는 0.65.0으로 갱신한다.", "0.55.0부터 0.65.0 사이는",
+        for literal in ("최신 0.66.0 소스다.", "0.65.0 이하는 0.66.0으로 갱신한다.", "0.55.0부터 0.66.0 사이는",
                         "0.52.0은", "게시하지 않은 후보다.", "태그는 그대로 있고 GitHub 릴리스는 없으며"):
             with self.subTest(summary=literal):
                 self.assertIn(literal, summary)
         index = (REPO_ROOT / "docs/README.md").read_text(encoding="utf-8")
         row = next(line for line in index.splitlines() if line.startswith("| [releases/](releases/) |"))
-        self.assertIn("최신 소스는 [v0.65.0](releases/v0.65.0.md); [검증 기록](verification/v0.65.0.md). "
+        self.assertIn("최신 소스는 [v0.66.0](releases/v0.66.0.md); [검증 기록](verification/v0.66.0.md). "
                       "[v0.52.0](releases/v0.52.0.md)은 긴 Windows TEMP 경로 시험 문제로 대체한 미공개 후보이며 "
                       "태그와 당시 기록을 보존한다.", row)
 
@@ -4276,7 +4271,7 @@ class V0532ReleaseMetadataTests(unittest.TestCase):
         antigravity = (REPO_ROOT / "docs" / "antigravity.md").read_text(encoding="utf-8")
         self.assertNotIn("Stop에 정수 `executionNum`이", antigravity)
         self.assertIn("원시 이벤트 SHA-256", antigravity)
-        self.assertIn("tree/v0.65.0/antigravity", antigravity)
+        self.assertIn("tree/v0.66.0/antigravity", antigravity)
         jarvis = _published_text("v0.53.2", "skills/agentic-vault/scripts/jarvis_bridge.py")
         self.assertNotIn("D:/NS", jarvis)
 
@@ -4290,7 +4285,7 @@ class V0532ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.53.2.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[13], self.CODEX_EN)
+        self.assertEqual(headings[14], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.53.2:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4348,7 +4343,7 @@ class V0540ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.54.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[12], self.CODEX_EN)
+        self.assertEqual(headings[13], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.54.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4409,7 +4404,7 @@ class V0541ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.54.1.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[11], self.CODEX_EN)
+        self.assertEqual(headings[12], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.54.1:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4467,7 +4462,7 @@ class V0550ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.55.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[10], self.CODEX_EN)
+        self.assertEqual(headings[11], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.55.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4527,7 +4522,7 @@ class V0560ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.56.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[9], self.CODEX_EN)
+        self.assertEqual(headings[10], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.56.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4598,7 +4593,7 @@ class V0570ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.57.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[8], self.CODEX_EN)
+        self.assertEqual(headings[9], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.57.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4678,7 +4673,7 @@ class V0580ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.58.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[7], self.CODEX_EN)
+        self.assertEqual(headings[8], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.58.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4747,7 +4742,7 @@ class V0590ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.59.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[6], self.CODEX_EN)
+        self.assertEqual(headings[7], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.59.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4822,7 +4817,7 @@ class V0600ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.60.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[5], self.CODEX_EN)
+        self.assertEqual(headings[6], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.60.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4907,7 +4902,7 @@ class V0610ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.61.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[4], self.CODEX_EN)
+        self.assertEqual(headings[5], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.61.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -4982,7 +4977,7 @@ class V0620ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.62.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[3], self.CODEX_EN)
+        self.assertEqual(headings[4], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.62.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -5063,7 +5058,7 @@ class V0630ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.63.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[2], self.CODEX_EN)
+        self.assertEqual(headings[3], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.63.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -5148,7 +5143,7 @@ class V0640ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.64.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[1], self.CODEX_EN)
+        self.assertEqual(headings[2], self.CODEX_EN)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.64.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -5214,9 +5209,9 @@ class V0650ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, folded)
 
     def test_v0650_guard_stamp_and_antigravity_package(self) -> None:
-        guard_first = (REPO_ROOT / "assets/adapters/deny-guard/deny-guard.py").read_text(encoding="utf-8").splitlines()[0]
+        guard_first = _published_text("v0.65.0", "assets/adapters/deny-guard/deny-guard.py").splitlines()[0]
         self.assertTrue(guard_first.endswith(" engine=0.65.0"), guard_first)
-        ps_first = (REPO_ROOT / "assets/adapters/deny-guard/ps-parse.ps1").read_text(encoding="utf-8-sig").splitlines()[0]
+        ps_first = _published_text("v0.65.0", "assets/adapters/deny-guard/ps-parse.ps1").splitlines()[0]
         self.assertTrue(ps_first.endswith(" engine=0.65.0"), ps_first)
         antigravity_skills = sorted(p.parent.name for p in (REPO_ROOT / "antigravity" / "skills").glob("*/SKILL.md"))
         self.assertEqual(len(antigravity_skills), 15)
@@ -5229,14 +5224,105 @@ class V0650ReleaseMetadataTests(unittest.TestCase):
             self.assertIn("](docs/verification/v0.65.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
-        self.assertEqual(headings[0], self.CODEX_EN)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(headings[1], self.CODEX_EN)
+        manifest = json.loads(subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "show", "v0.65.0:.codex-plugin/plugin.json"],
+            check=True, capture_output=True).stdout)
         description = manifest["interface"]["longDescription"]
         for literal in ("Release v0.65.0", "morluto/rea", "8aae53b5",
                         "mcp_env_split_opaque", "instruction_scan_incomplete",
                         "--check-residue", "--fail-on-residue",
                         "engine=0.65.0",
                         "byte-identical from v0.55.0 through v0.65.0",
+                        V0310_CODEX_UPGRADE_SENTENCE):
+            with self.subTest(description=literal):
+                self.assertIn(literal, description)
+
+
+class V0660ReleaseMetadataTests(unittest.TestCase):
+    RELEASE = REPO_ROOT / "docs" / "releases" / "v0.66.0.md"
+    VERIFICATION = REPO_ROOT / "docs" / "verification" / "v0.66.0.md"
+    README_KO = "## v0.66.0 — 쌍 어블레이션 기여도 감사, 복제 앵커 기반 `BWT/FWT` 순차 전이 및 평가 집계 무결성·규모 외삽 프로브"
+    README_EN = "## v0.66.0 — Paired ablation attribution, cloned-anchor `BWT/FWT` sequential transfer, and evaluation aggregation integrity & scale-extrapolation probes"
+    CODEX_EN = "## v0.66.0 — Paired ablation attribution, cloned-anchor `BWT/FWT` sequential transfer, and evaluation aggregation integrity & scale-extrapolation probes"
+
+    def test_release_note_uses_only_absolute_links_and_pins_unchanged_checker(self) -> None:
+        import re
+
+        text = self.RELEASE.read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[0], "# v0.66.0 — 쌍 어블레이션 기여도 감사, 복제 앵커 기반 `BWT/FWT` 순차 전이 및 평가 집계 무결성·규모 외삽 프로브")
+        headings = [line for line in text.splitlines() if line.startswith("## ")]
+        self.assertEqual(headings, ["## 변경", "## 기본 결과 변경", "## 하위호환·업그레이드", "## 검증", "## 알려진 경계"])
+        for literal in ("현재 설치 ref는 `v0.66.0`이다.", CHECKER_SHA256_V0550,
+                        "https://github.com/SakanaAI/plastic-rnns",
+                        "bbd20a0c",
+                        "https://arxiv.org/abs/2610.07907",
+                        "https://github.com/SakanaAI/continuous-memory-machines",
+                        "2bdb6a4d",
+                        "audit_paired_ablation_attribution",
+                        "illusion_of_memory_use",
+                        "--ablation-audit",
+                        "evaluate_sequential_transfer",
+                        "--transfer-audit",
+                        "--transfer-control",
+                        "eval_integrity.py",
+                        "aggregate_seeded_runs",
+                        "evaluate_scale_extrapolation",
+                        "engine=0.66.0",
+                        "engine=0.65.0"):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, text)
+        for target in re.findall(r"\]\(([^)\s]+)\)", text):
+            with self.subTest(link=target):
+                self.assertTrue(
+                    target.startswith("https://"),
+                    f"v0.66.0 release note must not contain relative links: {target}",
+                )
+
+    def test_verification_contract_pins_gates_and_v0660_features(self) -> None:
+        text = self.VERIFICATION.read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[0], "# v0.66.0 verification contract")
+        headings = [line for line in text.splitlines() if line.startswith("## ")]
+        self.assertEqual(headings, ["## Scope", "## Feature evidence", "## Default-result comparison",
+                                    "## Required release gates", "## Boundaries"])
+        folded = _folded(text)
+        for literal in ("audit_paired_ablation_attribution()", "illusion_of_memory_use",
+                        "--ablation-audit", "evaluate_sequential_transfer()",
+                        "--transfer-audit", "--transfer-control", "_clone_vault_anchor",
+                        "scripts/eval_integrity.py", "aggregate_seeded_runs()",
+                        "evaluate_scale_extrapolation()", "SakanaAI/plastic-rnns",
+                        "SakanaAI/continuous-memory-machines", "arXiv:2610.07907",
+                        "engine=0.66.0", "scripts/verify_release_claims.py",
+                        "BEFORE publishing the GitHub Release", CHECKER_SHA256_V0550):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, folded)
+
+    def test_v0660_stamps_and_antigravity_package(self) -> None:
+        hc_lines = HEALTHCHECK_SCRIPT.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(hc_lines[1].endswith(" engine=0.66.0"), hc_lines[1])
+        guard_first = (REPO_ROOT / "assets/adapters/deny-guard/deny-guard.py").read_text(encoding="utf-8").splitlines()[0]
+        self.assertTrue(guard_first.endswith(" engine=0.65.0"), guard_first)
+        ps_first = (REPO_ROOT / "assets/adapters/deny-guard/ps-parse.ps1").read_text(encoding="utf-8-sig").splitlines()[0]
+        self.assertTrue(ps_first.endswith(" engine=0.65.0"), ps_first)
+        antigravity_skills = sorted(p.parent.name for p in (REPO_ROOT / "antigravity" / "skills").glob("*/SKILL.md"))
+        self.assertEqual(len(antigravity_skills), 15)
+
+    def test_readme_codex_and_manifest_name_v0660(self) -> None:
+        readme = README.read_text(encoding="utf-8")
+        for heading in (self.README_KO, self.README_EN):
+            section = _section(readme, heading)
+            self.assertIn("](docs/releases/v0.66.0.md)", section)
+            self.assertIn("](docs/verification/v0.66.0.md)", section)
+        codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
+        headings = [line for line in codex.splitlines() if line.startswith("## ")]
+        self.assertEqual(headings[0], self.CODEX_EN)
+        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+        description = manifest["interface"]["longDescription"]
+        for literal in ("Release v0.66.0", "SakanaAI/plastic-rnns", "bbd20a0c",
+                        "arXiv:2610.07907", "SakanaAI/continuous-memory-machines", "2bdb6a4d",
+                        "audit_paired_ablation_attribution", "illusion_of_memory_use",
+                        "evaluate_sequential_transfer", "eval_integrity.py",
+                        "byte-identical from v0.55.0 through v0.66.0",
                         V0310_CODEX_UPGRADE_SENTENCE):
             with self.subTest(description=literal):
                 self.assertIn(literal, description)

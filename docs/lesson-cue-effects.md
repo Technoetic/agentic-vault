@@ -11,9 +11,17 @@ not change their delivery, defaults or permission behavior.
 ```text
 python scripts/evaluate_lesson_cue_effects.py
 python scripts/evaluate_lesson_cue_effects.py --json
+python scripts/evaluate_lesson_cue_effects.py --ablation-audit --json
 python scripts/evaluate_lesson_cue_effects.py --input local-observations.json --json
 python -m unittest discover -s tests -p test_lesson_cue_effects.py -v
 ```
+
+`--ablation-audit` (v0.66.0, opt-in) runs `audit_lesson_cue_attribution()` via
+`scripts/eval_activation.py` (`audit_paired_ablation_attribution()`) to verify
+zero-cue baseline post-intervention invariants and flag `illusion_of_memory_use`
+when an active cue achieves a high headline outcome without improving over its
+matched baseline; see [evaluation-integrity.md](evaluation-integrity.md). Default
+output without `--ablation-audit` is unchanged.
 
 The default is an original **scripted demonstration**: 16 fictional trial
 receipts in six groups showing a positive pattern, no effect, late delivery,
