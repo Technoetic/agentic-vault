@@ -39,10 +39,18 @@ except ImportError:  # pragma: no cover - standalone fallback
 
 
 SCHEMA = "agentic-vault/install-state/v1"
+PLUGIN_PIN_SCHEMA = "agentic-vault/plugin-sha-pins/v1"
 STATE_REL = "00-meta/.vault-install-state.json"
 MAX_STATE_BYTES = 1024 * 1024
 MAX_SURFACE_BYTES = 4 * 1024 * 1024
+MAX_PINNED_PLUGINS = 256
+MAX_GIT_META_BYTES = 64 * 1024
+MAX_PACKED_REFS_BYTES = 4 * 1024 * 1024
+MAX_SYMREF_HOPS = 4
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_SAFE_GIT_REF_RE = re.compile(r"^refs/[A-Za-z0-9._/@+-]+$")
+_WIN_DEVICE_PREFIXES = ("\\\\.\\", "//./", "\\\\?\\unc\\", "//?/unc/")
 
 # Canonical engine-managed surfaces and their stamp markers (aligned with
 # commands/vault-upgrade.md). Files at these paths without a matching stamp
@@ -85,6 +93,509 @@ class InstallStateError(RuntimeError):
 
 def _is_reparse(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & _REPARSE_ATTR)
+
+
+def _is_unsafe_raw_path(raw: str) -> bool:
+    if not raw or "\x00" in raw:
+        return True
+    low = raw.lower()
+    if any(low.startswith(pref) for pref in _WIN_DEVICE_PREFIXES):
+        return True
+    if raw.startswith(("\\\\?\\", "//?/")):
+        rest = raw[4:]
+        if not rest or rest.lower().startswith(("unc\\", "unc/")):
+            return True
+        if os.name == "nt" and not re.match(r"^[A-Za-z]:[\\/]", rest):
+            return True
+        return False
+    if raw.startswith(("\\\\", "//", "/\\", "\\/")):
+        return True
+    return False
+
+
+def _read_regular_file_direct(path: Path, limit: int) -> tuple[bytes | None, str]:
+    """Read a regular non-symlink, single-link file via O_NOFOLLOW without executing anything."""
+    raw_str = str(path)
+    if _is_unsafe_raw_path(raw_str):
+        return None, "unsafe_path"
+    try:
+        fs_target = _fs_path(path)
+        lst = os.lstat(fs_target)
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, ValueError):
+        return None, "unreadable"
+    if stat.S_ISLNK(lst.st_mode) or _is_reparse(lst) or not stat.S_ISREG(lst.st_mode) or lst.st_nlink != 1:
+        return None, "unsafe_path"
+    if lst.st_size > limit:
+        return None, "too_large"
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(fs_target, flags)
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, ValueError):
+        return None, "unreadable"
+    fd_owned = True
+    try:
+        fst = os.fstat(fd)
+        if (
+            not stat.S_ISREG(fst.st_mode)
+            or fst.st_nlink != 1
+            or _is_reparse(fst)
+            or (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino)
+        ):
+            return None, "unsafe_path"
+        if fst.st_size > limit:
+            return None, "too_large"
+        fd_owned = False
+        with os.fdopen(fd, "rb") as handle:
+            data = handle.read(limit + 1)
+    except OSError:
+        return None, "unreadable"
+    finally:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(data) > limit:
+        return None, "too_large"
+    return data, "ok"
+
+
+def _check_regular_dir_direct(path: Path) -> tuple[Path | None, str]:
+    """Verify a directory exists and is neither a symlink nor a reparse point."""
+    raw_str = str(path)
+    if _is_unsafe_raw_path(raw_str):
+        return None, "unsafe_path"
+    try:
+        st = os.lstat(_fs_path(path))
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, ValueError):
+        return None, "unreadable"
+    if stat.S_ISLNK(st.st_mode) or _is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+        return None, "unsafe_path"
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError):
+        return None, "unreadable"
+    if _is_unsafe_raw_path(str(resolved)):
+        return None, "unsafe_path"
+    return resolved, "dir"
+
+
+def _read_safe_rel_under_dir(base_dir: Path, rel_parts: tuple[str, ...], limit: int) -> tuple[bytes | None, str]:
+    """Walk rel_parts strictly inside base_dir rejecting symlinks/reparse points on every hop."""
+    if not rel_parts or any(p in ("", ".", "..") or "\\" in p or "/" in p or "\x00" in p for p in rel_parts):
+        return None, "unsafe_path"
+    cur = base_dir
+    for part in rel_parts[:-1]:
+        cur = cur / part
+        try:
+            st = os.lstat(_fs_path(cur))
+        except FileNotFoundError:
+            return None, "missing"
+        except (OSError, ValueError):
+            return None, "unreadable"
+        if stat.S_ISLNK(st.st_mode) or _is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+            return None, "unsafe_path"
+    target = cur / rel_parts[-1]
+    data, state = _read_regular_file_direct(target, limit)
+    if data is None:
+        return None, state
+    try:
+        target.resolve().relative_to(base_dir)
+    except (OSError, ValueError):
+        return None, "unsafe_path"
+    return data, "ok"
+
+
+def _resolve_git_dir(checkout_dir: Path) -> tuple[Path | None, Path | None, str]:
+    """Resolve (git_dir, common_dir, state) purely via filesystem reads (never executes git)."""
+    resolved_checkout, c_state = _check_regular_dir_direct(checkout_dir)
+    if c_state != "dir" or resolved_checkout is None:
+        return None, None, "missing_checkout" if c_state == "missing" else "unsafe_checkout"
+    dot_git = resolved_checkout / ".git"
+    try:
+        st = os.lstat(_fs_path(dot_git))
+    except FileNotFoundError:
+        return None, None, "not_a_git_checkout"
+    except (OSError, ValueError):
+        return None, None, "unreadable_git_meta"
+    if stat.S_ISLNK(st.st_mode) or _is_reparse(st):
+        return None, None, "unsafe_git_path"
+    if stat.S_ISDIR(st.st_mode):
+        git_dir = dot_git
+    elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+        raw_ptr, p_state = _read_regular_file_direct(dot_git, 4096)
+        if raw_ptr is None:
+            return None, None, "unsafe_git_path" if p_state == "unsafe_path" else "unreadable_git_meta"
+        first_line = raw_ptr.decode("utf-8", errors="strict").splitlines()
+        if not first_line or not first_line[0].startswith("gitdir:"):
+            return None, None, "unreadable_git_meta"
+        raw_target = first_line[0][len("gitdir:"):].strip()
+        if _is_unsafe_raw_path(raw_target):
+            return None, None, "unsafe_git_path"
+        cand = Path(raw_target)
+        if not cand.is_absolute():
+            cand = resolved_checkout / cand
+        git_dir, gd_state = _check_regular_dir_direct(cand)
+        if gd_state != "dir" or git_dir is None:
+            return None, None, "unsafe_git_path"
+    else:
+        return None, None, "unsafe_git_path"
+
+    common_dir = git_dir
+    cd_data, cd_state = _read_safe_rel_under_dir(git_dir, ("commondir",), 4096)
+    if cd_state == "ok" and cd_data is not None:
+        try:
+            cd_lines = cd_data.decode("utf-8", errors="strict").splitlines()
+        except UnicodeError:
+            return None, None, "unreadable_git_meta"
+        if cd_lines and cd_lines[0].strip():
+            raw_cd = cd_lines[0].strip()
+            if _is_unsafe_raw_path(raw_cd):
+                return None, None, "unsafe_git_path"
+            cd_cand = Path(raw_cd)
+            if not cd_cand.is_absolute():
+                cd_cand = git_dir / cd_cand
+            resolved_cd, rcd_state = _check_regular_dir_direct(cd_cand)
+            if rcd_state != "dir" or resolved_cd is None:
+                return None, None, "unsafe_git_path"
+            common_dir = resolved_cd
+    elif cd_state != "missing":
+        return None, None, "unsafe_git_path" if cd_state == "unsafe_path" else "unreadable_git_meta"
+    return git_dir, common_dir, "ok"
+
+
+def _lookup_packed_ref(base_dir: Path, ref_name: str) -> tuple[str | None, str]:
+    data, state = _read_safe_rel_under_dir(base_dir, ("packed-refs",), MAX_PACKED_REFS_BYTES)
+    if state == "missing":
+        return None, "missing"
+    if data is None:
+        return None, state
+    try:
+        text = data.decode("utf-8", errors="strict")
+    except UnicodeError:
+        return None, "unreadable_git_meta"
+    for line in text.splitlines():
+        if not line or line.startswith(("#", "^")):
+            continue
+        parts = line.split(" ", 1)
+        if len(parts) == 2 and parts[1].strip() == ref_name and GIT_SHA_RE.fullmatch(parts[0]):
+            return parts[0].lower(), "ok"
+    return None, "missing"
+
+
+def _resolve_git_head_sha(checkout_dir: Path) -> tuple[str | None, str]:
+    """Read-only pure-stdlib Git HEAD 40-char SHA resolution (CVE-2026-86063; zero subprocesses)."""
+    try:
+        git_dir, common_dir, gd_state = _resolve_git_dir(checkout_dir)
+    except UnicodeError:
+        return None, "unreadable_git_meta"
+    if gd_state != "ok" or git_dir is None or common_dir is None:
+        return None, gd_state
+
+    head_data, h_state = _read_safe_rel_under_dir(git_dir, ("HEAD",), MAX_GIT_META_BYTES)
+    if head_data is None:
+        return None, "unsafe_git_path" if h_state == "unsafe_path" else "unreadable_git_meta"
+    try:
+        cur_val = head_data.decode("utf-8", errors="strict").strip()
+    except UnicodeError:
+        return None, "unreadable_git_meta"
+
+    for _ in range(MAX_SYMREF_HOPS + 1):
+        if GIT_SHA_RE.fullmatch(cur_val):
+            return cur_val.lower(), "ok"
+        if not cur_val.startswith("ref:"):
+            return None, "head_ref_unresolved"
+        ref_name = cur_val[4:].strip()
+        if (
+            not _SAFE_GIT_REF_RE.fullmatch(ref_name)
+            or "//" in ref_name
+            or ".." in ref_name.split("/")
+            or ref_name.endswith("/")
+        ):
+            return None, "unsafe_git_path"
+        ref_parts = tuple(ref_name.split("/"))
+        ref_bytes: bytes | None = None
+        ref_state = "missing"
+        for root_dir in (git_dir, common_dir) if common_dir != git_dir else (git_dir,):
+            ref_bytes, ref_state = _read_safe_rel_under_dir(root_dir, ref_parts, MAX_GIT_META_BYTES)
+            if ref_state == "unsafe_path":
+                return None, "unsafe_git_path"
+            if ref_state not in ("missing", "ok"):
+                return None, "unreadable_git_meta"
+            if ref_state == "ok" and ref_bytes is not None:
+                break
+        if ref_bytes is not None:
+            try:
+                cur_val = ref_bytes.decode("utf-8", errors="strict").strip()
+            except UnicodeError:
+                return None, "unreadable_git_meta"
+            continue
+        for root_dir in (git_dir, common_dir) if common_dir != git_dir else (git_dir,):
+            packed_sha, p_state = _lookup_packed_ref(root_dir, ref_name)
+            if p_state == "unsafe_path":
+                return None, "unsafe_git_path"
+            if p_state not in ("missing", "ok"):
+                return None, "unreadable_git_meta"
+            if p_state == "ok" and packed_sha is not None:
+                return packed_sha, "ok"
+        return None, "head_ref_unresolved"
+    return None, "head_ref_unresolved"
+
+
+def _iter_pinned_plugin_records(doc: object) -> tuple[list[tuple[str, dict]], bool]:
+    """Extract (plugin_label, entry_dict) pairs across Claude Code v1/v2 installed_plugins.json shapes.
+
+    Returns (records, schema_ok); fails closed (schema_ok=False) on malformed containers or unknown top-level objects.
+    """
+    out: list[tuple[str, dict]] = []
+    if not isinstance(doc, dict):
+        return out, False
+    if "plugins" in doc:
+        plugins = doc["plugins"]
+        if isinstance(plugins, dict):
+            for name in sorted(plugins.keys(), key=str):
+                if not isinstance(name, str):
+                    return [], False
+                val = plugins[name]
+                if isinstance(val, dict):
+                    out.append((name, val))
+                elif isinstance(val, list):
+                    for idx, item in enumerate(val):
+                        if not isinstance(item, dict):
+                            return [], False
+                        label = f"{name}#{idx}" if len(val) > 1 else name
+                        out.append((label, item))
+                else:
+                    return [], False
+            return out, True
+        if isinstance(plugins, list):
+            for idx, item in enumerate(plugins):
+                if not isinstance(item, dict):
+                    return [], False
+                raw_name = item.get("name") or item.get("id") or f"plugin#{idx}"
+                out.append((str(raw_name), item))
+            return out, True
+        return [], False
+    if "installPath" in doc or "gitCommitSha" in doc:
+        raw_name = doc.get("name") or doc.get("id") or "plugin#0"
+        out.append((str(raw_name), doc))
+        return out, True
+    return [], False
+
+
+def verify_plugin_sha_pins(
+    manifest_path: Path,
+    *,
+    max_plugins: int = MAX_PINNED_PLUGINS,
+) -> dict:
+    """Read-only pure-stdlib verification of installed plugin Git HEAD against pinned 40-char SHA (CVE-2026-86063).
+
+    Never executes git or modifies files; never echoes raw host filesystem paths.
+    """
+    if type(max_plugins) is not int or max_plugins < 1:
+        return {
+            "schema": PLUGIN_PIN_SCHEMA,
+            "status": "error",
+            "reason_code": "invalid_options",
+            "findings": [],
+        }
+    data, read_state = _read_regular_file_direct(Path(manifest_path), MAX_STATE_BYTES)
+    if data is None:
+        return {
+            "schema": PLUGIN_PIN_SCHEMA,
+            "status": "not_found" if read_state == "missing" else "error",
+            "reason_code": read_state,
+            "plugins_checked": 0,
+            "verified_count": 0,
+            "non_git_count": 0,
+            "mismatch_count": 0,
+            "unverifiable_count": 0,
+            "truncated": False,
+            "findings": [],
+            "items": [],
+        }
+    try:
+        doc = json.loads(
+            data.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_json_keys,
+            parse_constant=_reject_nonfinite_json,
+        )
+    except (UnicodeError, ValueError, RecursionError):
+        return {
+            "schema": PLUGIN_PIN_SCHEMA,
+            "status": "error",
+            "reason_code": "invalid_json",
+            "plugins_checked": 0,
+            "verified_count": 0,
+            "non_git_count": 0,
+            "mismatch_count": 0,
+            "unverifiable_count": 0,
+            "truncated": False,
+            "findings": [],
+            "items": [],
+        }
+    if not isinstance(doc, dict):
+        return {
+            "schema": PLUGIN_PIN_SCHEMA,
+            "status": "error",
+            "reason_code": "invalid_schema",
+            "plugins_checked": 0,
+            "verified_count": 0,
+            "non_git_count": 0,
+            "mismatch_count": 0,
+            "unverifiable_count": 0,
+            "truncated": False,
+            "findings": [],
+            "items": [],
+        }
+
+    records, schema_ok = _iter_pinned_plugin_records(doc)
+    if not schema_ok:
+        return {
+            "schema": PLUGIN_PIN_SCHEMA,
+            "status": "error",
+            "reason_code": "invalid_schema",
+            "plugins_checked": 0,
+            "verified_count": 0,
+            "non_git_count": 0,
+            "mismatch_count": 0,
+            "unverifiable_count": 0,
+            "truncated": False,
+            "findings": [],
+            "items": [],
+        }
+    truncated = len(records) > max_plugins
+    records = records[:max_plugins]
+    findings: list[dict[str, object]] = []
+    items: list[dict[str, object]] = []
+    verified_count = 0
+    non_git_count = 0
+    mismatch_count = 0
+    unverifiable_count = 0
+
+    for label, entry in records:
+        if "gitCommitSha" not in entry:
+            continue
+        pinned_raw = entry["gitCommitSha"]
+        plugin_digest = _sha256_bytes(label.encode("utf-8"))[:12]
+        if not isinstance(pinned_raw, str) or not GIT_SHA_RE.fullmatch(pinned_raw.strip()):
+            unverifiable_count += 1
+            findings.append({
+                "kind": "plugin_sha_pin_invalid",
+                "plugin_digest_prefix": plugin_digest,
+                "reason": "invalid_40_char_sha",
+            })
+            items.append({
+                "plugin_digest_prefix": plugin_digest,
+                "state": "invalid_pinned_sha",
+                "pinned_sha_prefix": None,
+                "actual_sha_prefix": None,
+            })
+            continue
+        pinned_sha = pinned_raw.strip().lower()
+        install_raw = entry.get("installPath")
+        if not isinstance(install_raw, str) or not install_raw.strip() or _is_unsafe_raw_path(install_raw.strip()):
+            unverifiable_count += 1
+            findings.append({
+                "kind": "plugin_sha_pin_unverifiable",
+                "plugin_digest_prefix": plugin_digest,
+                "pinned_sha_prefix": pinned_sha[:12],
+                "reason": "unsafe_install_path",
+            })
+            items.append({
+                "plugin_digest_prefix": plugin_digest,
+                "state": "unsafe_checkout",
+                "pinned_sha_prefix": pinned_sha[:12],
+                "actual_sha_prefix": None,
+            })
+            continue
+        actual_sha, head_state = _resolve_git_head_sha(Path(install_raw.strip()))
+        if head_state == "not_a_git_checkout":
+            non_git_count += 1
+            items.append({
+                "plugin_digest_prefix": plugin_digest,
+                "state": "not_a_git_checkout",
+                "pinned_sha_prefix": pinned_sha[:12],
+                "actual_sha_prefix": None,
+            })
+            continue
+        if head_state != "ok" or actual_sha is None:
+            unverifiable_count += 1
+            findings.append({
+                "kind": "plugin_sha_pin_unverifiable",
+                "plugin_digest_prefix": plugin_digest,
+                "pinned_sha_prefix": pinned_sha[:12],
+                "reason": head_state,
+            })
+            items.append({
+                "plugin_digest_prefix": plugin_digest,
+                "state": head_state,
+                "pinned_sha_prefix": pinned_sha[:12],
+                "actual_sha_prefix": None,
+            })
+            continue
+        if actual_sha != pinned_sha:
+            mismatch_count += 1
+            findings.append({
+                "kind": "plugin_sha_pin_mismatch",
+                "plugin_digest_prefix": plugin_digest,
+                "pinned_sha_prefix": pinned_sha[:12],
+                "actual_sha_prefix": actual_sha[:12],
+            })
+            items.append({
+                "plugin_digest_prefix": plugin_digest,
+                "state": "mismatch",
+                "pinned_sha_prefix": pinned_sha[:12],
+                "actual_sha_prefix": actual_sha[:12],
+            })
+        else:
+            verified_count += 1
+            items.append({
+                "plugin_digest_prefix": plugin_digest,
+                "state": "verified",
+                "pinned_sha_prefix": pinned_sha[:12],
+                "actual_sha_prefix": actual_sha[:12],
+            })
+
+    if truncated:
+        findings.append({
+            "kind": "plugin_sha_pin_limit_exceeded",
+            "limit": max_plugins,
+        })
+
+    if mismatch_count > 0:
+        status = "mismatch"
+        reason_code = "plugin_sha_pin_mismatch"
+    elif unverifiable_count > 0 or truncated:
+        status = "unverifiable"
+        reason_code = "plugin_sha_pin_unverifiable"
+    else:
+        status = "verified"
+        reason_code = "all_git_plugin_pins_verified"
+    return {
+        "schema": PLUGIN_PIN_SCHEMA,
+        "status": status,
+        "reason_code": reason_code,
+        "plugins_checked": len(items),
+        "verified_count": verified_count,
+        "non_git_count": non_git_count,
+        "mismatch_count": mismatch_count,
+        "unverifiable_count": unverifiable_count,
+        "truncated": truncated,
+        "findings": findings,
+        "items": items,
+    }
 
 
 def _managed_stamp_pattern(rel: str) -> re.Pattern[str] | None:
@@ -397,12 +908,13 @@ def _load_manifest(vault: Path) -> tuple[dict | None, str, str]:
     return doc, "ok", "unsealed_legacy"
 
 
-def diagnose_install_state(vault: Path) -> dict:
+def diagnose_install_state(vault: Path, *, plugins_manifest: Path | None = None) -> dict:
     """Read-only comparison between recorded install-state and current vault files."""
     resolved = Path(vault).resolve()
     manifest, state, integrity = _load_manifest(resolved)
     discovered = _discover_surfaces(resolved)
     discovered_by_path = {item["path"]: item for item in discovered}
+    pin_audit = verify_plugin_sha_pins(plugins_manifest) if plugins_manifest is not None else None
 
     if manifest is None:
         untracked_managed = [
@@ -413,7 +925,7 @@ def diagnose_install_state(vault: Path) -> dict:
             near_misses.append({"path": STATE_REL, "mismatch": state})
         for path in untracked_managed:
             near_misses.append({"path": path, "mismatch": "untracked_managed"})
-        return {
+        result = {
             "schema": SCHEMA,
             "status": "not_recorded" if state == "not_recorded" else "invalid_state",
             "reason_code": state,
@@ -428,6 +940,12 @@ def diagnose_install_state(vault: Path) -> dict:
             "near_misses": near_misses,
             "items": [],
         }
+        if pin_audit is not None:
+            result["plugin_pin_audit"] = pin_audit
+            if pin_audit["status"] != "verified":
+                result["status"] = "drift_detected"
+                result["reason_code"] = "plugin_sha_pin_drift"
+        return result
 
     recorded_paths: set[str] = set()
     items: list[dict] = []
@@ -496,11 +1014,14 @@ def diagnose_install_state(vault: Path) -> dict:
     if managed_modified > 0 or managed_missing > 0 or untracked_managed:
         overall = "drift_detected"
         reason = "managed_surface_drift"
+    elif pin_audit is not None and pin_audit["status"] != "verified":
+        overall = "drift_detected"
+        reason = "plugin_sha_pin_drift"
     else:
         overall = "clean"
         reason = "all_recorded_managed_intact"
 
-    return {
+    out = {
         "schema": SCHEMA,
         "status": overall,
         "reason_code": reason,
@@ -515,6 +1036,9 @@ def diagnose_install_state(vault: Path) -> dict:
         "near_misses": near_misses,
         "items": items,
     }
+    if pin_audit is not None:
+        out["plugin_pin_audit"] = pin_audit
+    return out
 
 
 def uninstall_managed(vault: Path, *, apply: bool = False) -> dict:
@@ -663,12 +1187,17 @@ def main(argv: list[str] | None = None) -> int:
     p_rec = sub.add_parser("record", help="Record current managed and user-owned vault surfaces.")
     p_rec.add_argument("--vault", required=True, type=Path)
     p_rec.add_argument("--host", choices=("claude", "codex", "antigravity", "all"), default="all")
-    p_rec.add_argument("--engine-version", default="0.66.0")
+    p_rec.add_argument("--engine-version", default="0.67.0")
     p_rec.add_argument("--format", choices=("text", "json"), default="json")
 
     p_stat = sub.add_parser("status", help="Inspect drift between recorded install-state and disk.")
     p_stat.add_argument("--vault", required=True, type=Path)
+    p_stat.add_argument("--plugins-manifest", type=Path, default=None)
     p_stat.add_argument("--format", choices=("text", "json"), default="json")
+
+    p_pins = sub.add_parser("verify-pins", help="Verify installed git plugin HEADs match 40-char gitCommitSha pins.")
+    p_pins.add_argument("--plugins-manifest", required=True, type=Path)
+    p_pins.add_argument("--format", choices=("text", "json"), default="json")
 
     p_un = sub.add_parser("uninstall", help="Dry-run or apply ownership-guarded uninstall of managed files.")
     p_un.add_argument("--vault", required=True, type=Path)
@@ -683,8 +1212,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             rc = 0
         elif args.command == "status":
-            result = diagnose_install_state(args.vault)
+            result = diagnose_install_state(args.vault, plugins_manifest=args.plugins_manifest)
             rc = 0 if result["status"] in ("clean", "not_recorded") else 1
+        elif args.command == "verify-pins":
+            result = verify_plugin_sha_pins(args.plugins_manifest)
+            rc = 0 if result["status"] == "verified" else (1 if result["status"] in ("mismatch", "unverifiable") else 2)
         else:
             result = uninstall_managed(args.vault, apply=args.apply)
             rc = 0 if result["status"] in ("dry_run", "applied") else 2
@@ -697,6 +1229,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
     elif args.command == "status":
         print("\n".join(text_lines(result)))
+    elif args.command == "verify-pins":
+        print("\n".join([
+            f"plugin_sha_pins: {result['status']} ({result['reason_code']})",
+            f"plugin_sha_pins_checked: {result.get('plugins_checked', 0)}",
+            f"plugin_sha_pins_verified: {result.get('verified_count', 0)}",
+            f"plugin_sha_pins_mismatches: {result.get('mismatch_count', 0)}",
+            f"plugin_sha_pins_unverifiable: {result.get('unverifiable_count', 0)}",
+            f"plugin_sha_pins_non_git: {result.get('non_git_count', 0)}",
+        ]))
     else:
         print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
     return rc

@@ -81,6 +81,17 @@ SCHEMA = "agentic-vault/instruction-hygiene/v1"
 AUTHORITY = "instruction_hygiene_audit_only"
 TRUST_BOUNDARY = "static_instruction_and_skill_scan_only_runtime_host_unverified"
 ROOT_INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
+COMPANION_INSTRUCTION_FILES = (
+    "GEMINI.md",
+    ".github/copilot-instructions.md",
+    ".clinerules",
+    ".windsurfrules",
+)
+COMPANION_INSTRUCTION_DIRS = (
+    ".github/instructions",
+    ".windsurf/rules",
+    ".clinerules",
+)
 SKILL_ROOT_DIRS = (".claude/skills", ".agents/skills")
 AGENT_COMMAND_ROOT_DIRS = (
     ".claude/agents",
@@ -112,6 +123,14 @@ _BACKTICK_PATH_RE = re.compile(
 _MD_REL_LINK_RE = re.compile(
     r"\[[^\]]{1,120}\]\(([A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+\.(?:md|py|ps1|sh|js|cjs|mjs|ts|json|yml|yaml|toml|txt))(?:[#?][^)]*)?\)"
 )
+# Inline backtick spans (for extracting local script paths inside command invocations such as
+# `python 00-meta/scripts/foo.py --flag`, arXiv:2606.09090 Context Rot in AI Configuration Artifacts).
+_INLINE_BACKTICK_SPAN_RE = re.compile(r"`([^`\r\n]{3,320})`")
+_SCRIPT_PATH_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_./\\:~$-])((?:\.[\\/])?[A-Za-z0-9._-]+(?:[\\/][A-Za-z0-9._-]+)+\.(?:py|ps1|sh|js|cjs|mjs|ts|bat|cmd))(?=$|[\s\"'`,;:|&)])"
+)
+_SCRIPT_PLACEHOLDER_PREFIXES = ("example/", "examples/", "sample/", "path/to/", "your-", "tmp/")
+_DUAL_COMPANION = frozenset(COMPANION_INSTRUCTION_FILES) & frozenset(COMPANION_INSTRUCTION_DIRS)
 
 # High-precision DDIPE patterns in workspace SKILL.md files (arXiv:2604.03081).
 # Calibrated for zero false positives on legitimate documentation / agentic-vault skills.
@@ -372,6 +391,53 @@ def _extract_blind_rel_refs(text: str) -> list[tuple[int, str]]:
                     or "*" in cand
                     or "{" in cand
                     or "<" in cand
+                    or cand in seen
+                ):
+                    continue
+                seen.add(cand)
+                refs.append((lineno, cand))
+    return refs
+
+
+def _extract_script_refs(text: str) -> list[tuple[int, str]]:
+    """Extract explicit local relative script paths inside inline backtick spans outside code fences (arXiv:2606.09090)."""
+    refs: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    fence_char: str | None = None
+    fence_len = 0
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if fence_char is None:
+            m_open = _FENCE_OPEN_RE.fullmatch(line)
+            if m_open:
+                token = m_open.group(1) or m_open.group(2)
+                fence_char = token[0]
+                fence_len = len(token)
+                continue
+        else:
+            m_close = _FENCE_CLOSE_RE.fullmatch(line)
+            if m_close and m_close.group(1)[0] == fence_char and len(m_close.group(1)) >= fence_len:
+                fence_char = None
+                fence_len = 0
+            continue
+        for span_m in _INLINE_BACKTICK_SPAN_RE.finditer(line):
+            span = span_m.group(1)
+            if "://" in span:
+                continue
+            for tok_m in _SCRIPT_PATH_TOKEN_RE.finditer(span):
+                raw_cand = tok_m.group(1).strip().replace("\\", "/")
+                if raw_cand.startswith(("/", "../")):
+                    continue
+                cand = raw_cand
+                while cand.startswith("./"):
+                    cand = cand[2:]
+                low = cand.casefold()
+                if (
+                    not cand
+                    or "/" not in cand
+                    or cand.startswith(("/", "../"))
+                    or ".." in cand.split("/")
+                    or any(ch in cand for ch in ("*", "?", "{", "}", "<", ">", "$"))
+                    or low.startswith(_SCRIPT_PLACEHOLDER_PREFIXES)
                     or cand in seen
                 ):
                     continue
@@ -775,6 +841,7 @@ def diagnose_instruction_hygiene(
     seen_files: set[str] = set()
     skills_scanned: list[str] = []
     agents_and_commands_scanned: list[str] = []
+    companion_instructions_scanned: list[str] = []
     capped_items: list[dict[str, object]] = []
     capped_seen: set[tuple[str, str]] = set()
     total_bytes = 0
@@ -814,6 +881,7 @@ def diagnose_instruction_hygiene(
         is_root: bool = False,
         is_skill: bool = False,
         is_agent_or_cmd: bool = False,
+        is_companion: bool = False,
     ) -> None:
         nonlocal total_bytes
         if rel in seen_files:
@@ -865,6 +933,8 @@ def diagnose_instruction_hygiene(
             skills_scanned.append(rel)
         if is_agent_or_cmd:
             agents_and_commands_scanned.append(rel)
+        if is_companion:
+            companion_instructions_scanned.append(rel)
 
         hidden = detect_hidden_text(text)
         if (
@@ -885,6 +955,7 @@ def diagnose_instruction_hygiene(
                 "invisible_runs": hidden["invisible_runs"],
             })
 
+        reported_blind_refs: set[str] = set()
         if is_root:
             for lineno, ref in _extract_blind_rel_refs(text):
                 try:
@@ -895,6 +966,7 @@ def diagnose_instruction_hygiene(
                     continue
                 _, ref_state = _walk_components(resolved_vault, parts)
                 if ref_state == "missing":
+                    reported_blind_refs.add(ref)
                     _add_finding({
                         "kind": "blind_path_reference",
                         "path": rel,
@@ -902,7 +974,30 @@ def diagnose_instruction_hygiene(
                         "referenced_path": ref,
                     })
 
-        if is_skill or is_agent_or_cmd:
+        if is_root or is_skill or is_agent_or_cmd or is_companion:
+            for lineno, sref in _extract_script_refs(text):
+                if sref in reported_blind_refs:
+                    continue
+                try:
+                    parts = relative_parts(sref, "script_ref")
+                except ValueError:
+                    continue
+                if (
+                    _is_secret_parts(parts)
+                    or any(zone_matches(parts, z) for z in (*deny_zones, *exclude_dirs))
+                    or worktrees.denied(parts, (*deny_zones, *exclude_dirs))
+                ):
+                    continue
+                _, ref_state = _walk_components(resolved_vault, parts)
+                if ref_state == "missing":
+                    _add_finding({
+                        "kind": "stale_script_reference",
+                        "path": rel,
+                        "line": lineno,
+                        "referenced_path": sref,
+                    })
+
+        if is_skill or is_agent_or_cmd or is_companion:
             fm_hits, fm_truncated = _scan_frontmatter_risks_ex(text)
             if fm_truncated:
                 _record_cap(rel, "frontmatter_line_limit_exceeded")
@@ -944,6 +1039,7 @@ def diagnose_instruction_hygiene(
         *,
         is_skill_root: bool = False,
         is_agent_or_cmd_root: bool = False,
+        is_companion_root: bool = False,
         depth: int = 0,
     ) -> None:
         nonlocal entries_seen
@@ -985,6 +1081,7 @@ def diagnose_instruction_hygiene(
                     child_rel,
                     is_skill_root=is_skill_root,
                     is_agent_or_cmd_root=is_agent_or_cmd_root,
+                    is_companion_root=is_companion_root,
                     depth=depth + 1,
                 )
             elif child_state == "regular" and name.casefold().endswith(".md"):
@@ -995,8 +1092,22 @@ def diagnose_instruction_hygiene(
                         _inspect_instruction(child_rel, is_agent_or_cmd=True)
                 elif is_agent_or_cmd_root:
                     _inspect_instruction(child_rel, is_agent_or_cmd=True)
+                elif is_companion_root:
+                    _inspect_instruction(child_rel, is_companion=True)
                 else:
                     _inspect_instruction(child_rel, is_root=False)
+
+    # 1b. Companion multi-host instruction files & directories (Copilot, Gemini, Cline, Windsurf)
+    for comp_rel in COMPANION_INSTRUCTION_FILES:
+        _, comp_state = _resolve_entry(comp_rel)
+        if comp_state == "dir" and comp_rel in _DUAL_COMPANION:
+            continue  # .clinerules/ directory is walked below
+        _inspect_instruction(comp_rel, is_companion=True)
+    for cdir in COMPANION_INSTRUCTION_DIRS:
+        _, cdir_state = _resolve_entry(cdir)
+        if cdir in _DUAL_COMPANION and cdir_state != "dir":
+            continue  # .clinerules regular/missing/unsafe/unreadable already handled above
+        _walk_md(cdir, is_companion_root=True)
 
     rules_dirs = [".claude/rules"]
     cfg_rules = config.get("rules_dir")
@@ -1089,6 +1200,7 @@ def diagnose_instruction_hygiene(
         "files_scanned": len(scanned_files),
         "skills_scanned": len(skills_scanned),
         "agents_and_commands_scanned": len(agents_and_commands_scanned),
+        "companion_instructions_scanned": len(companion_instructions_scanned),
         "finding_counts": counts,
         "findings_count": len(findings),
         "truncated": truncated,
@@ -1107,9 +1219,11 @@ def text_lines(report: dict) -> list[str]:
         f"instruction_hygiene_files_scanned: {report.get('files_scanned', 0)}",
         f"instruction_hygiene_skills_scanned: {report.get('skills_scanned', 0)}",
         f"instruction_hygiene_agents_commands_scanned: {report.get('agents_and_commands_scanned', 0)}",
+        f"instruction_hygiene_companion_scanned: {report.get('companion_instructions_scanned', 0)}",
         f"instruction_hygiene_findings: {report.get('findings_count', 0)}",
         f"instruction_hygiene_hidden_markup: {counts.get('hidden_instruction_markup', 0)}",
         f"instruction_hygiene_blind_refs: {counts.get('blind_path_reference', 0)}",
+        f"instruction_hygiene_stale_scripts: {counts.get('stale_script_reference', 0)}",
         f"instruction_hygiene_skill_ddipe: {counts.get('skill_ddipe_risk', 0)}",
         f"instruction_hygiene_frontmatter_hooks: {counts.get('frontmatter_hooks_declared', 0)}",
         f"instruction_hygiene_unrestricted_tools: {counts.get('unrestricted_allowed_tools', 0)}",
