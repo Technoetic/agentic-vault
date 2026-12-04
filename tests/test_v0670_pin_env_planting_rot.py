@@ -720,5 +720,71 @@ class V0670Round2AuditRemediationTests(unittest.TestCase):
             self.assertFalse(hasattr(vault_install_state, "_WIN_DRIVE_ABS_RE"))
 
 
+class V0670Round3PathCanonRemediationTests(unittest.TestCase):
+    """Regression witnesses for Round 3 POSIX leading-backslash and Windows drive-root fixes."""
+
+    def test_r3_f1_posix_leading_backslash_and_r3_f2_windows_driveless_root(self) -> None:
+        import ntpath
+        import posixpath
+        from unittest import mock
+
+        # V0670-R3-F1: simulated POSIX host must fail closed on leading-backslash paths after cd/Set-Location
+        with mock.patch.object(deny_guard, "_WINDOWS", False), \
+             mock.patch.object(deny_guard, "_CASELESS_PATHS", False), \
+             mock.patch.object(deny_guard.os, "path", posixpath), \
+             mock.patch.object(deny_guard.os, "sep", "/"):
+            gp = deny_guard.Guard("/tmp/vault", ["10-inbox/_processed"], "/tmp/vault")
+            for tool, cmd in (
+                ("Bash", r"cd .. && git -C '\tmp\vault' worktree add wt HEAD"),
+                ("Bash", r"cd / && git -C '\tmp\vault' worktree add wt HEAD"),
+                ("Bash", r"cd .. && ln -s '\tmp\vault\a' '\tmp\vault\b'"),
+                ("PowerShell", r"Set-Location ..; git -C '\tmp\vault' worktree add wt HEAD"),
+                ("PowerShell", r"Set-Location ..; New-Item -ItemType SymbolicLink -Path '\tmp\vault\b' -Target '\tmp\vault\a'"),
+                ("PowerShell", r"Set-Location ..; ln -s '\tmp\vault\a' '\tmp\vault\b'"),
+            ):
+                with self.subTest(r3_f1=cmd, tool=tool):
+                    verdicts = gp.powershell(cmd) if tool == "PowerShell" else gp.bash(cmd)
+                    self.assertTrue(verdicts, f"V0670-R3-F1 bypass on {tool}: {cmd}")
+                    self.assertEqual(verdicts[0][0], "ask")
+            # Benign relative Windows-style in-vault path still allowed on POSIX
+            benign_ps = gp.powershell(r"New-Item -ItemType SymbolicLink -Path notes\link.txt -Target notes\a.md")
+            self.assertEqual(benign_ps, [])
+
+        # V0670-R3-F2: Windows host must fail closed on drive-less leading / or \ paths (cross-drive / MSYS-root)
+        with tempfile.TemporaryDirectory(prefix="av0670_r3_win_") as td:
+            vault = _make_vault(Path(td))
+            (vault / "sub").mkdir(exist_ok=True)
+            if os.name == "nt":
+                _, rest = os.path.splitdrive(str(vault))
+                rest_fwd = rest.replace("\\", "/")
+                for tool, cmd in (
+                    ("PowerShell", f"Set-Location D:\\other; git -C '{rest}' worktree add wt HEAD"),
+                    ("PowerShell", f"Set-Location D:\\other; New-Item -ItemType SymbolicLink -Path '{rest}\\link' -Target '{rest}\\sub'"),
+                    ("Bash", f"cd /d D:/other && git -C '{rest_fwd}' worktree add wt HEAD"),
+                    ("Bash", f"cd /d D:/other && ln -s '{rest_fwd}/sub' '{rest_fwd}/link'"),
+                    ("Bash", f"cd /d D:/other && {_MKLINK_CMD} '{rest}\\link' '{rest}\\sub'"),
+                    ("Bash", f'cmd /c "{_MKLINK_CMD} \'{rest}\\link\' \'{rest}\\sub\'"'),
+                    ("Bash", f"git worktree add '{rest_fwd}/wt' HEAD"),
+                    ("Bash", f"ln -s '{rest_fwd}/sub' '{rest_fwd}/link'"),
+                ):
+                    with self.subTest(r3_f2=cmd, tool=tool):
+                        res = deny_guard.evaluate(
+                            {"tool_name": tool, "tool_input": {"command": cmd}, "cwd": str(vault)},
+                            str(vault),
+                        )
+                        self.assertIsNotNone(res, f"V0670-R3-F2 bypass on {tool}: {cmd}")
+                        self.assertEqual(res[0], "ask")
+            else:
+                # Simulated Windows path check on POSIX runners
+                with mock.patch.object(deny_guard, "_WINDOWS", True), \
+                     mock.patch.object(deny_guard.os, "path", ntpath), \
+                     mock.patch.object(deny_guard.os, "sep", "\\"):
+                    gw = deny_guard.Guard(r"C:\vault", ["10-inbox/_processed"], r"C:\vault")
+                    self.assertTrue(gw._is_outside_vault(r"\vault\wt"))
+                    self.assertTrue(gw._is_outside_vault("/vault/wt"))
+                    self.assertIsNone(gw._resolve_git_c_base([r"\vault"], cwd_known=False))
+                    self.assertIsNone(gw._resolve_git_c_base(["/vault"], cwd_known=False))
+
+
 if __name__ == "__main__":
     unittest.main()

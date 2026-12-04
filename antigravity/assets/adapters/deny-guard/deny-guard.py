@@ -5547,12 +5547,14 @@ class Guard:
         s = raw_path.strip().strip("'\"")
         if not s or _RUNTIME_RE.search(s) is not None or "$" in s or _WIN_PCT_ENV_RE.search(s) is not None:
             return True
-        if s.startswith(("/", "\\")) and _WINDOWS and not _ROOTED_RE.match(s):
+        if _WINDOWS and s.startswith(("/", "\\")) and not os.path.splitdrive(_native(s))[0]:
             return True
         if re.match(r"^[A-Za-z]:", s):
             if not _WINDOWS or not re.match(r"^[A-Za-z]:[\\/]", s):
                 return True
         if not _WINDOWS and "\\" in s:
+            if s.startswith("\\"):
+                return True
             s = s.replace("\\", "/")
         if not cwd_known and base is None:
             native_s = _native(s)
@@ -5572,10 +5574,14 @@ class Guard:
             s = raw_dir.strip().strip("'\"")
             if not s or _RUNTIME_RE.search(s) is not None or "$" in s or _WIN_PCT_ENV_RE.search(s) is not None:
                 return None
+            if _WINDOWS and s.startswith(("/", "\\")) and not os.path.splitdrive(_native(s))[0]:
+                return None
             if re.match(r"^[A-Za-z]:", s):
                 if not _WINDOWS or not re.match(r"^[A-Za-z]:[\\/]", s):
                     return None
             if not _WINDOWS and "\\" in s:
+                if s.startswith("\\"):
+                    return None
                 s = s.replace("\\", "/")
             if cur_base is None:
                 native_s = _native(s)
