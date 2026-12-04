@@ -1,4 +1,4 @@
-# agentic-vault:adapter deny-guard engine=0.65.0
+# agentic-vault:adapter deny-guard engine=0.67.0
 """deny-guard.py - opt-in deny-zone guard for Claude Code PreToolUse hooks.
 
 ASCII only, Python 3.10+ standard library only. The plugin ships this file in
@@ -114,7 +114,7 @@ _WILDCARD_RE = re.compile(r"[*?\[{]|[@+*?!]\(")
 _EXTGLOB_RE = re.compile(r"[@+*?!]\(")
 _RUNTIME_RE = re.compile(r"[$`]")
 _RUNTIME_TEXT_RE = re.compile(r"`|\$\S")
-_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 # Guard control names in text. .claude counts as the folder itself, with a wildcard name right
 # inside it (.claude/*.json) or with a path that ends in '.' or '..' (.claude/rules/..), not as
 # part of a deeper path such as ~/.claude/plugins/cache/...; Windows drops trailing dots and
@@ -1133,10 +1133,17 @@ def _split_env_string(text: str) -> tuple[list[tuple[str, bool]] | None, bool]:
     return fields, False
 
 
-def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
+def _unwrap_env_args(
+    args: Sequence[str],
+    *,
+    env_assigns: list[str] | None = None,
+    env_flags: set[str] | None = None,
+) -> tuple[list[str], bool, bool, bool]:
     """Unwrap GNU env options, assignments, and -S/--split-string payloads.
 
     Returns (remaining_tokens, used_split_string, has_dynamic_expansion, is_malformed).
+    When env_assigns is given, appends every NAME=VALUE assignment seen across options/splits.
+    When env_flags is given, records 'chdir' whenever -C/--chdir changes the working directory.
     """
     queue: list[tuple[str, bool]] = [(tok, False) for tok in args]
     used_split = False
@@ -1147,6 +1154,8 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
         field, expands = queue.pop(0)
         if not options:
             if "=" in field and not field.startswith("="):
+                if env_assigns is not None:
+                    env_assigns.append(field)
                 lhs = field.split("=", 1)[0]
                 if expands and not _ENV_VALID_IDENT_RE.match(lhs):
                     dynamic_exp = True
@@ -1173,6 +1182,8 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
                     if att_exp:
                         dynamic_exp = True
             elif opt_name and any(long_opt.startswith(opt_name) for long_opt in _ENV_LONG_ARG_OPTS):
+                if env_flags is not None and "chdir".startswith(opt_name):
+                    env_flags.add("chdir")
                 if sep == "":
                     if not queue:
                         return [], used_split, dynamic_exp, True
@@ -1185,6 +1196,10 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
         else:
             short_arg = _ENV_SHORT_ARG_RE.match(field)
             if field in _ENV_OPT_WITH_ARG or short_arg is not None:
+                if env_flags is not None and (
+                    field == "-C" or (short_arg is not None and "C" in field[: len(field) - len(short_arg.group(1))])
+                ):
+                    env_flags.add("chdir")
                 if short_arg is None or short_arg.group(1) == "":
                     if not queue:
                         return [], used_split, dynamic_exp, True
@@ -1216,6 +1231,8 @@ def _unwrap_env_args(args: Sequence[str]) -> tuple[list[str], bool, bool, bool]:
         if field.startswith("-"):
             continue
         if "=" in field and not field.startswith("="):
+            if env_assigns is not None:
+                env_assigns.append(field)
             lhs = field.split("=", 1)[0]
             if expands and not _ENV_VALID_IDENT_RE.match(lhs):
                 dynamic_exp = True
@@ -1269,6 +1286,9 @@ def _matches_gnu_long_arg_opt(
 def _unwrap_command_with_env_split(
     plain: list[str],
     start: int,
+    *,
+    env_assigns: list[str] | None = None,
+    env_flags: set[str] | None = None,
 ) -> tuple[list[str], int, bool, bool, bool]:
     """Advance past POSIX/GNU wrappers, expanding GNU env -S/--split-string payloads.
 
@@ -1281,6 +1301,8 @@ def _unwrap_command_with_env_split(
     env_malformed = False
     for _ in range(8):
         while idx < len(cur_plain) and (_ASSIGNMENT_RE.match(cur_plain[idx]) or cur_plain[idx] in _KEYWORDS):
+            if env_assigns is not None and _ASSIGNMENT_RE.match(cur_plain[idx]):
+                env_assigns.append(cur_plain[idx])
             idx += 1
         if idx >= len(cur_plain):
             return cur_plain, idx, used_split, env_dynamic, env_malformed
@@ -1289,7 +1311,7 @@ def _unwrap_command_with_env_split(
             return cur_plain, idx, used_split, env_dynamic, env_malformed
         nxt = idx + 1
         if head == "env":
-            rem, sp, dyn, bad = _unwrap_env_args(cur_plain[nxt:])
+            rem, sp, dyn, bad = _unwrap_env_args(cur_plain[nxt:], env_assigns=env_assigns, env_flags=env_flags)
             used_split = used_split or sp
             env_dynamic = env_dynamic or dyn
             env_malformed = env_malformed or bad
@@ -1303,6 +1325,26 @@ def _unwrap_command_with_env_split(
                 return cur_plain, len(cur_plain), used_split, env_dynamic, env_malformed
             idx = len(cur_plain) - len(rem)
             continue
+        elif head == "exec":
+            while nxt < len(cur_plain):
+                w = cur_plain[nxt]
+                if w == "--":
+                    nxt += 1
+                    break
+                if w.startswith("-") and len(w) > 1 and not w.startswith("--"):
+                    flags = w[1:]
+                    take_next = False
+                    for k, ch in enumerate(flags):
+                        if ch == "a":
+                            if k == len(flags) - 1:
+                                take_next = True
+                            break
+                    nxt += 2 if take_next else 1
+                    continue
+                if w.startswith("-"):
+                    nxt += 1
+                    continue
+                break
         elif head == "timeout":
             while nxt < len(cur_plain):
                 w = cur_plain[nxt]
@@ -1360,6 +1402,12 @@ def _unwrap_command_with_env_split(
                 if w == "--":
                     nxt += 1
                     break
+                if env_flags is not None and (
+                    w == "-D"
+                    or (w.startswith("-") and not w.startswith("--") and "D" in w[1:])
+                    or (w.startswith("--") and len(w) >= 5 and "chdir".startswith(w[2:].partition("=")[0]))
+                ):
+                    env_flags.add("chdir")
                 if (
                     w in ("-u", "-g", "-C", "-p", "-h", "-r", "-t", "-T", "-D", "-R", "-U")
                     or _SUDO_SHORT_ARG_RE.match(w) is not None
@@ -1367,7 +1415,12 @@ def _unwrap_command_with_env_split(
                 ):
                     nxt += 2
                     continue
-                if w.startswith("-") or _ASSIGNMENT_RE.match(w):
+                if _ASSIGNMENT_RE.match(w):
+                    if env_assigns is not None:
+                        env_assigns.append(w)
+                    nxt += 1
+                    continue
+                if w.startswith("-"):
                     nxt += 1
                     continue
                 break
@@ -1385,6 +1438,8 @@ def _unwrap_command_with_env_split(
             break
         idx = nxt
     while idx < len(cur_plain) and (_ASSIGNMENT_RE.match(cur_plain[idx]) or cur_plain[idx] in _KEYWORDS):
+        if env_assigns is not None and _ASSIGNMENT_RE.match(cur_plain[idx]):
+            env_assigns.append(cur_plain[idx])
         idx += 1
     if idx < len(cur_plain) and _command_name(cur_plain[idx]) in _WRAPPER_COMMANDS:
         return [], 0, used_split, env_dynamic, True
@@ -1871,6 +1926,464 @@ def _git_exec_config_mutation(plain: list[str], head_index: int) -> str | None:
         if _is_dangerous_git_config_key(key, val):
             return key.strip()
     return None
+
+
+_DANGEROUS_EXEC_ENV_VARS = frozenset({
+    "BASH_ENV",
+    "ENV",
+    "ZDOTDIR",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "NODE_OPTIONS",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "RUBYOPT",
+    "PERL5OPT",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+})
+_ENV_ASSIGN_BUILTINS = frozenset({"export", "declare", "typeset", "local", "readonly"})
+_SHADOWED_EXEC_BASENAMES = frozenset({
+    "git", "ssh", "bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh",
+    "python", "python3", "py", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno",
+    "curl", "wget", "gh", "rg", "fd", "tar", "gpg",
+})
+_SHADOWED_EXEC_EXTS = (".exe", ".cmd", ".bat", ".com", ".ps1", ".vbs", ".wsf")
+_CWD_DOT_SEGMENT_RE = re.compile(r"^\.(?:/+\.?)*$")
+_WIN_PCT_ENV_RE = re.compile(r"%[A-Za-z_][A-Za-z0-9_]*%")
+_PS_ENV_VAR_ASSIGN_RE = re.compile(
+    r"(?:\$env:([A-Za-z_][A-Za-z0-9_]*)|\$\{env:([A-Za-z_][A-Za-z0-9_]*)\})\s*(\+=|=)(?!=)",
+    re.IGNORECASE,
+)
+_PS_ENV_CMDLET_RE = re.compile(
+    r"\b(?:Set-Item|si|New-Item|ni|Set-Content|sc|Add-Content|ac)\b(.*)",
+    re.IGNORECASE | re.DOTALL,
+)
+_PS_ENV_PATH_TARGET_RE = re.compile(
+    r"""(?<![A-Za-z0-9_])['"]?(?:Env:[\\/]?|Environment::)([A-Za-z_][A-Za-z0-9_]*)['"]?(?=$|[\s;'"|&)])""",
+    re.IGNORECASE,
+)
+_PS_SET_ENV_METHOD_RE = re.compile(
+    r"\[(?:System\.)?Environment\]::SetEnvironmentVariable\s*\(\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]\s*,(.*)",
+    re.IGNORECASE | re.DOTALL,
+)
+_PS_SYMLINK_NEW_ITEM_RE = re.compile(
+    r"\b(?:New-Item|ni)\b[^\r\n]*-(?:i(?:t(?:e(?:m(?:t(?:y(?:p(?:e)?)?)?)?)?)?)?|t(?:y(?:p(?:e)?)?)?)[:\s]+['\"]?(?:SymbolicLink|Junction)['\"]?",
+    re.IGNORECASE,
+)
+_PS_CMDLET_PATH_FLAGS_RE = re.compile(
+    r"(?<!\S)-(?:Path|LiteralPath|Value|Force|PassThru|Confirm|WhatIf|Encoding)\b(?::|\s|$)",
+    re.IGNORECASE,
+)
+_PS_START_PROCESS_NAMES = frozenset({"start-process", "saps", "start"})
+_PS_START_PROCESS_VAL_OPTS = frozenset({
+    "-filepath", "-workingdirectory", "-argumentlist", "-credential", "-verb",
+    "-windowstyle", "-redirectstandardoutput", "-redirectstandarderror",
+    "-redirectstandardinput", "-environment",
+})
+_NEW_ITEM_VAL_OPTS = frozenset({"-itemtype", "-type", "-target", "-value", "-path", "-name", "-credential"})
+
+
+def _find_local_shadow_bins(text: str) -> list[str]:
+    """Scan raw statements preserving backslashes and quoted spaces for workspace-local shadowed executables (CVE-2026-63093)."""
+    hits: list[str] = []
+    for stmt in _split_ps_statements(text):
+        raw_toks = [t for t in re.findall(r"""'[^']*'|"[^"]*"|\S+""", stmt) if t]
+        if not raw_toks:
+            continue
+        # Strip leading wrapper tokens, env assignments, & / . call operators, and Start-Process options
+        idx = 0
+        while idx < len(raw_toks):
+            cur = raw_toks[idx]
+            if cur in ("&", "."):
+                idx += 1
+                continue
+            cur_clean = re.sub(r"^\$\(+", "", cur).strip("()")
+            if _ASSIGNMENT_RE.match(cur_clean):
+                idx += 1
+                continue
+            head = _command_name(cur_clean.strip("'\""))
+            if head in _PS_START_PROCESS_NAMES:
+                sp_idx = idx + 1
+                first_pos: str | None = None
+                while sp_idx < len(raw_toks):
+                    t = raw_toks[sp_idx]
+                    low_t = t.casefold()
+                    if low_t.startswith(("-filepath:", "-f:")):
+                        cand = t.split(":", 1)[1]
+                        hit = _shadowed_local_exec_name(cand)
+                        if hit and hit not in hits:
+                            hits.append(hit)
+                        sp_idx += 1
+                        continue
+                    if low_t in ("-filepath", "-f") and sp_idx + 1 < len(raw_toks):
+                        hit = _shadowed_local_exec_name(raw_toks[sp_idx + 1])
+                        if hit and hit not in hits:
+                            hits.append(hit)
+                        sp_idx += 2
+                        continue
+                    if low_t.split(":", 1)[0] in _PS_START_PROCESS_VAL_OPTS:
+                        sp_idx += 1 if ":" in low_t else 2
+                        continue
+                    if t.startswith("-"):
+                        sp_idx += 1
+                        continue
+                    if first_pos is None:
+                        first_pos = t
+                    sp_idx += 1
+                if first_pos is not None:
+                    hit = _shadowed_local_exec_name(first_pos)
+                    if hit and hit not in hits:
+                        hits.append(hit)
+                break
+            if head in _WRAPPER_COMMANDS:
+                eff_plain, eff_idx, _, _, _ = _unwrap_command_with_env_split(raw_toks, idx)
+                if eff_idx < len(eff_plain):
+                    hit = _shadowed_local_exec_name(re.sub(r"^\$\(+", "", eff_plain[eff_idx]).strip("()"))
+                    if hit and hit not in hits:
+                        hits.append(hit)
+                break
+            hit = _shadowed_local_exec_name(cur_clean)
+            if hit and hit not in hits:
+                hits.append(hit)
+            break
+    return hits
+
+
+def _split_ps_statements(text: str) -> list[str]:
+    """Split PowerShell command text into statements on ;, newline, |, &&, || outside quotes."""
+    stmts: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    buf.append(text[i + 1])
+                    i += 2
+                    continue
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            buf.append(ch)
+            if ch == '"':
+                if i + 1 < n and text[i + 1] == '"':
+                    buf.append(text[i + 1])
+                    i += 2
+                    continue
+                in_double = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in (";", "\r", "\n", "|"):
+            s = "".join(buf).strip()
+            if s:
+                stmts.append(s)
+            buf = []
+            i += 1
+            continue
+        if ch == "&" and i + 1 < n and text[i + 1] == "&":
+            s = "".join(buf).strip()
+            if s:
+                stmts.append(s)
+            buf = []
+            i += 2
+            continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        stmts.append(tail)
+    return stmts
+
+
+def _is_dangerous_path_value(val: str) -> bool:
+    """Return True if a PATH assignment includes CWD ('.', './', '.\\', './.', or empty POSIX entry)."""
+    cleaned = val.strip().strip("'\"")
+    if not cleaned:
+        return True
+    sep = ";" if ";" in cleaned else ":"
+    for entry in cleaned.split(sep):
+        tok = entry.strip().strip("'\"").replace("\\", "/")
+        if not tok or _CWD_DOT_SEGMENT_RE.fullmatch(tok) is not None:
+            return True
+    return False
+
+
+def _ps_path_rhs_has_cwd(rhs: str, *, is_append: bool = False) -> bool:
+    """Inspect a PowerShell PATH RHS expression for '.' / './' / '.\\' CWD entries without FP on 'C:\\Tools;' + $env:PATH."""
+    s = rhs.strip()
+    if not s:
+        return True
+    quoted = [m.group(1) if m.group(1) is not None else m.group(2) for m in re.finditer(r"'([^']*)'|\"([^\"]*)\"", s)]
+    candidates = quoted if quoted else [s]
+    has_concat = "+" in s and "$env:path" in s.casefold()
+    for cand in candidates:
+        c = cand.strip()
+        if not c:
+            if not is_append and not has_concat:
+                return True
+            continue
+        sep = ";" if ";" in c else ":"
+        parts = c.split(sep)
+        for idx, part in enumerate(parts):
+            tok = part.strip().replace("\\", "/")
+            if not tok:
+                # Allow trailing ';' or leading ';' in string concat with $env:PATH (e.g. "C:\Tools;" + $env:PATH)
+                if sep == ";" and (has_concat or is_append) and (idx == 0 or idx == len(parts) - 1):
+                    continue
+                return True
+            if _CWD_DOT_SEGMENT_RE.fullmatch(tok) is not None:
+                return True
+    return False
+
+
+def _check_env_kv(token: str) -> str | None:
+    """Inspect one NAME=VALUE or NAME+=VALUE token; return canonical env var name if risky."""
+    if "=" not in token:
+        return None
+    lhs, val = token.split("=", 1)
+    if lhs.endswith("+"):
+        lhs = lhs[:-1]
+    name = lhs.strip().upper()
+    if not name or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", name):
+        return None
+    if name in _DANGEROUS_EXEC_ENV_VARS:
+        return name
+    if name == "PATH" and _is_dangerous_path_value(val):
+        return "PATH"
+    return None
+
+
+def _dangerous_env_var_assignment(
+    plain: list[str],
+    head_index: int,
+    *,
+    extra_assigns: Sequence[str] = (),
+) -> str | None:
+    """Detect execution-hijack env var poisoning in prefixes, builtins, and unwrapped env/-S wrappers (CVE-2026-22708)."""
+    for tok in (*plain[:head_index], *extra_assigns):
+        hit = _check_env_kv(tok)
+        if hit is not None:
+            return hit
+    if head_index >= len(plain):
+        return None
+    idx = head_index
+    while idx < len(plain) and _command_name(plain[idx]) in ("builtin", "command"):
+        idx += 1
+        while idx < len(plain) and plain[idx].startswith("-") and plain[idx] != "--":
+            idx += 1
+        if idx < len(plain) and plain[idx] == "--":
+            idx += 1
+    if idx >= len(plain):
+        return None
+    head = _command_name(plain[idx])
+    if head in _ENV_ASSIGN_BUILTINS:
+        for arg in plain[idx + 1:]:
+            if arg == "--" or arg.startswith("-"):
+                continue
+            hit = _check_env_kv(arg)
+            if hit is not None:
+                return hit
+        return None
+    if head == "set":
+        for arg in plain[idx + 1:]:
+            if arg == "--":
+                break
+            if arg.startswith("-"):
+                continue
+            cleaned_arg = arg.strip("'\"")
+            if "=" in cleaned_arg:
+                hit = _check_env_kv(cleaned_arg)
+                if hit is not None:
+                    return hit
+        return None
+    return None
+
+
+def _shadowed_local_exec_name(raw_cmd: str) -> str | None:
+    """Return shadowed tool stem when command explicitly runs a relative local binary (CVE-2026-63093)."""
+    s = raw_cmd.strip().strip("'\"")
+    if not s.startswith(("./", ".\\", "../", "..\\")):
+        return None
+    base = re.split(r"[\\/]", s)[-1].casefold()
+    if not base:
+        return None
+    stem = base
+    for ext in _SHADOWED_EXEC_EXTS:
+        if stem.endswith(ext):
+            stem = stem[:-len(ext)]
+            break
+    if stem in _SHADOWED_EXEC_BASENAMES:
+        return base
+    return None
+
+
+def _git_worktree_add_target(plain: list[str], head_index: int) -> tuple[str | None, list[str]]:
+    """Return (worktree_path, git_dash_C_dirs) if command runs `git worktree add <path>`, else (None, [])."""
+    eff = _unwrap_command_head(plain, head_index)
+    if eff >= len(plain) or _command_name(plain[eff]) != "git":
+        return None, []
+    idx = eff + 1
+    git_c_dirs: list[str] = []
+    sub_idx: int | None = None
+    while idx < len(plain):
+        w = plain[idx]
+        if w == "-C" and idx + 1 < len(plain):
+            git_c_dirs.append(plain[idx + 1])
+            idx += 2
+            continue
+        if w.startswith("-C") and len(w) > 2:
+            git_c_dirs.append(w[2:])
+            idx += 1
+            continue
+        if w in ("-c", "--config-env", "--git-dir", "--work-tree", "--namespace", "--super-prefix"):
+            idx += 2
+            continue
+        if w.startswith("-"):
+            idx += 1
+            continue
+        sub_idx = idx
+        break
+    if sub_idx is None or plain[sub_idx].casefold() != "worktree":
+        return None, []
+    a_idx = sub_idx + 1
+    while a_idx < len(plain) and plain[a_idx].startswith("-"):
+        a_idx += 1
+    if a_idx >= len(plain) or plain[a_idx].casefold() != "add":
+        return None, []
+    p_idx = a_idx + 1
+    opts_done = False
+    while p_idx < len(plain):
+        w = plain[p_idx]
+        if not opts_done and w == "--":
+            opts_done = True
+            p_idx += 1
+            continue
+        if not opts_done and w.startswith("--"):
+            opt_name, sep, _ = w[2:].partition("=")
+            if not sep and len(opt_name) >= 3 and "reason".startswith(opt_name):
+                p_idx += 2
+                continue
+            p_idx += 1
+            continue
+        if not opts_done and w.startswith("-") and len(w) > 1:
+            flags = w[1:]
+            take_next = False
+            for k, ch in enumerate(flags):
+                if ch in ("b", "B"):
+                    if k == len(flags) - 1:
+                        take_next = True
+                    break
+            p_idx += 2 if take_next else 1
+            continue
+        return w, git_c_dirs
+    return None, []
+
+
+def _symlink_command_targets(plain: list[str], head_index: int) -> tuple[str, list[str], str | None]:
+    """Extract (kind, targets, link_dest) for `ln -s` or `mklink`, else ('', [], None)."""
+    eff = _unwrap_command_head(plain, head_index)
+    if eff >= len(plain):
+        return "", [], None
+    cmd = _command_name(plain[eff])
+    args = plain[eff + 1:]
+    if cmd == "ln":
+        is_sym = False
+        target_dir: str | None = None
+        operands: list[str] = []
+        opts_done = False
+        i = 0
+        while i < len(args):
+            w = args[i]
+            if not opts_done and w == "--":
+                opts_done = True
+                i += 1
+                continue
+            if not opts_done and w.startswith("--"):
+                opt_name, sep, opt_val = w[2:].partition("=")
+                if opt_name and len(opt_name) >= 2 and "symbolic".startswith(opt_name):
+                    is_sym = True
+                elif opt_name and "target-directory".startswith(opt_name):
+                    if sep == "=":
+                        target_dir = opt_val
+                    elif i + 1 < len(args):
+                        target_dir = args[i + 1]
+                        i += 2
+                        continue
+                elif opt_name and len(opt_name) >= 2 and "suffix".startswith(opt_name):
+                    if not sep and i + 1 < len(args):
+                        i += 2
+                        continue
+                i += 1
+                continue
+            if not opts_done and w.startswith("-") and len(w) > 1:
+                flags = w[1:]
+                take_next_kind = ""
+                for k, ch in enumerate(flags):
+                    if ch == "s":
+                        is_sym = True
+                    elif ch == "t":
+                        if k + 1 < len(flags):
+                            target_dir = flags[k + 1:]
+                        else:
+                            take_next_kind = "t"
+                        break
+                    elif ch == "S":
+                        if k + 1 == len(flags):
+                            take_next_kind = "S"
+                        break
+                if take_next_kind and i + 1 < len(args):
+                    if take_next_kind == "t":
+                        target_dir = args[i + 1]
+                    i += 2
+                    continue
+                i += 1
+                continue
+            operands.append(w)
+            i += 1
+        if not is_sym or not operands:
+            return "", [], None
+        if target_dir is not None:
+            return "ln", operands, target_dir
+        if len(operands) == 1:
+            return "ln", [operands[0]], None
+        return "ln", operands[:-1], operands[-1]
+    if cmd == "mklink":
+        operands = [a for a in args if not a.startswith("/")]
+        if len(operands) >= 2:
+            return "mklink", [operands[1]], operands[0]
+    return "", [], None
 
 
 def _stage_is_decoder(plain: list[str], head_index: int) -> bool:
@@ -5023,13 +5536,91 @@ class Guard:
             verdicts.append((ASK, _ask_unchecked(d_zones[0] if d_zones else None, source_why)))
         return verdicts
 
-    def _pre_filter_bash_risks(self, normalized: str, *, _depth: int = 0) -> list[tuple[str, str]]:
-        """Detect opaque decode-to-shell pipes/substs, PowerShell -EncodedCommand, and git exec config mutations."""
+    def _is_outside_vault(
+        self,
+        raw_path: str,
+        *,
+        base: str | None = None,
+        cwd_known: bool = True,
+    ) -> bool:
+        """Return True if raw_path is dynamic, unresolvable, or resolves outside the vault root."""
+        s = raw_path.strip().strip("'\"")
+        if not s or _RUNTIME_RE.search(s) is not None or "$" in s or _WIN_PCT_ENV_RE.search(s) is not None:
+            return True
+        if s.startswith(("/", "\\")) and _WINDOWS and not _ROOTED_RE.match(s):
+            return True
+        if re.match(r"^[A-Za-z]:(?![\\/])", s):
+            return True
+        if not cwd_known and base is None:
+            native_s = _native(s)
+            if not os.path.isabs(native_s) and not _ROOTED_RE.match(s) and not s.startswith("/"):
+                return True
+        abs_p = self.absolute(s, base=base)
+        if abs_p is None:
+            return True
+        return not self.locate(abs_p).views
+
+    def _resolve_git_c_base(self, git_c_dirs: Sequence[str], *, cwd_known: bool) -> str | None:
+        """Sequentially resolve chained `git -C` directories; return None when dynamic or cwd is unknown."""
+        if not git_c_dirs:
+            return self.cwd if cwd_known else None
+        cur_base: str | None = self.cwd if cwd_known else None
+        for raw_dir in git_c_dirs:
+            s = raw_dir.strip().strip("'\"")
+            if not s or _RUNTIME_RE.search(s) is not None or "$" in s:
+                return None
+            if cur_base is None:
+                native_s = _native(s)
+                if not os.path.isabs(native_s) and not _ROOTED_RE.match(s) and not s.startswith("/"):
+                    return None
+            nxt = self.absolute(s, base=cur_base)
+            if nxt is None:
+                return None
+            cur_base = nxt
+        return cur_base
+
+    def _check_mklink_raw(self, text: str, *, cwd_known: bool = True) -> list[tuple[str, str]]:
+        """Inspect raw Windows `mklink` invocations (before POSIX shlex strips backslashes)."""
+        verdicts: list[tuple[str, str]] = []
+        mk_src = _strip_cmd_carets(text) if "^" in text else text
+        for m_mk in re.finditer(r"\bmklink\b([^\r\n;|&]*)", mk_src, re.IGNORECASE):
+            local_cwd_known = cwd_known and not bool(
+                re.search(r"\b(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)\b", mk_src[:m_mk.start()], re.IGNORECASE)
+            )
+            mk_toks = [
+                t.strip("'\"")
+                for t in re.findall(r"""'[^']*'|"[^"]*"|\S+""", m_mk.group(1))
+                if t and not t.startswith("/")
+            ]
+            if (
+                len(mk_toks) < 2
+                or self._is_outside_vault(mk_toks[0], cwd_known=local_cwd_known)
+                or self._is_outside_vault(mk_toks[1], cwd_known=local_cwd_known)
+            ):
+                verdicts.append((
+                    ASK,
+                    "this command creates a symbolic link or junction targeting a path outside "
+                    "the vault via 'mklink' (CVE-2026-39861 / CVE-2026-50549).",
+                ))
+                break
+        return verdicts
+
+    def _pre_filter_bash_risks(
+        self,
+        normalized: str,
+        *,
+        _depth: int = 0,
+        cwd_known: bool = True,
+    ) -> list[tuple[str, str]]:
+        """Detect opaque decode-to-shell, env poisoning, worktree escape, external symlinks, and local binary shadowing."""
         low = normalized.casefold()
         unquoted_low = re.sub(r"[\"'\\`^]", "", normalized).casefold()
         has_trigger = any(
             k in low or k in unquoted_low
-            for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh", "env")
+            for k in (
+                "git", "base64", "openssl", "xxd", "powershell", "pwsh", "env",
+                "export", "declare", "typeset", "local", "readonly", "set ", "ln", "mklink", "=", "./", ".\\",
+            )
         )
         if not has_trigger:
             return []
@@ -5037,8 +5628,45 @@ class Guard:
         try:
             words = _words(_mark_io_numbers(stripped))
         except ValueError:
-            words = re.findall(r"""'[^']*'|"[^"]*"|\S+""", stripped)
+            words = re.findall(r"""'[^']*'|"[^"]*"|&&|\|\||[;|&()\n]|[^\s;|&()]+""", stripped)
         verdicts: list[tuple[str, str]] = []
+        # 0. Raw-text Windows relative shadowed binary (e.g. `.\git.cmd`) and `cmd /c mklink` before POSIX shlex eats backslashes
+        for shadow_bin in _find_local_shadow_bins(stripped):
+            verdicts.append((
+                ASK,
+                f"this command runs workspace-local executable '{_label(shadow_bin)}' shadowing a "
+                "standard tool (CVE-2026-63093).",
+            ))
+            break
+        if "mklink" in unquoted_low:
+            verdicts.extend(self._check_mklink_raw(stripped, cwd_known=cwd_known))
+        # 0b. Recursively inspect quoted/unquoted command substitutions $(...) and `...` (depth up to 3)
+        if _depth < 3 and ("$(" in stripped or "`" in stripped):
+            seen_code: set[str] = set()
+            for span in _code_spans(stripped):
+                span_pos = stripped.find(span)
+                span_cwd_known = cwd_known and not (
+                    span_pos > 0 and bool(re.search(r"\b(?:cd|pushd|popd)\b", stripped[:span_pos]))
+                )
+                inners: list[str] = []
+                if span.startswith("$("):
+                    body = span[2:-1] if span.endswith(")") and len(span) >= 3 else span[2:]
+                    if body.strip():
+                        inners.append(body)
+                elif span.startswith("`"):
+                    raw_b = span[1:-1] if span.endswith("`") and len(span) >= 2 else span[1:]
+                    if raw_b.strip():
+                        b1 = _unescape_backtick_body(raw_b, in_double=True)
+                        b2 = _unescape_backtick_body(raw_b, in_double=False)
+                        inners.append(b1)
+                        if b2 != b1:
+                            inners.append(b2)
+                for inner in inners:
+                    if inner in seen_code or inner == normalized:
+                        continue
+                    seen_code.add(inner)
+                    verdicts.extend(self._pre_filter_bash_risks(inner, _depth=_depth + 1, cwd_known=span_cwd_known))
+                    verdicts.extend(self._pre_filter_powershell_risks(inner, _depth=_depth + 1, cwd_known=span_cwd_known))
         # 1. Piped decode-to-shell (e.g. echo ... | base64 -d | sh, base64 -d <<< <b64> | sh)
         for stages in _split_pipelines(words):
             if len(stages) < 2:
@@ -5119,14 +5747,26 @@ class Guard:
                                 "process substitution, hiding the executed command from the deny-zone guard.",
                             ))
                             break
-        # 3. PowerShell -EncodedCommand, Git execution config mutations, env -S expansion & inline shell wrappers
+        # 3. PowerShell -EncodedCommand, env poisoning, git config/worktree, external symlinks, shadowed binaries & env -S
         for simple in _simple_commands(words):
             plain = [w for w, redir in simple if not redir]
             head_index = _head_index(plain)
+            collected_env: list[str] = []
+            unwrap_flags: set[str] = set()
             eff_plain, eff, used_env_split, env_dynamic, env_malformed = _unwrap_command_with_env_split(
-                plain, head_index,
+                plain, head_index, env_assigns=collected_env, env_flags=unwrap_flags,
             )
+            local_cwd_known = cwd_known and ("chdir" not in unwrap_flags)
             eff_cmd = _command_name(eff_plain[eff]) if eff < len(eff_plain) else ""
+            bad_env = _dangerous_env_var_assignment(plain, head_index, extra_assigns=collected_env)
+            if bad_env is None and eff < len(eff_plain):
+                bad_env = _dangerous_env_var_assignment(eff_plain, eff)
+            if bad_env is not None:
+                verdicts.append((
+                    ASK,
+                    f"this command sets the execution-sensitive environment variable '{bad_env}' "
+                    "(CVE-2026-22708), which can hijack tool execution outside the deny-zone guard.",
+                ))
             if env_malformed or env_dynamic:
                 verdicts.append((
                     ASK,
@@ -5138,8 +5778,8 @@ class Guard:
                     inner_tokens = eff_plain[eff:]
                     expanded_cmd = " ".join(shlex.quote(t) for t in inner_tokens)
                     if expanded_cmd and expanded_cmd != normalized:
-                        verdicts.extend(self._pre_filter_bash_risks(expanded_cmd, _depth=_depth + 1))
-                        verdicts.extend(self._pre_filter_powershell_risks(expanded_cmd))
+                        verdicts.extend(self._pre_filter_bash_risks(expanded_cmd, _depth=_depth + 1, cwd_known=local_cwd_known))
+                        verdicts.extend(self._pre_filter_powershell_risks(expanded_cmd, _depth=_depth + 1, cwd_known=local_cwd_known))
                         ez, ec = self.mentions(expanded_cmd)
                         if not ez and not ec and "^" in expanded_cmd and "cmd" in expanded_cmd.casefold():
                             ez, ec = self.mentions(_strip_cmd_carets(expanded_cmd))
@@ -5152,6 +5792,16 @@ class Guard:
                         "hiding the executed command from the deny-zone guard.",
                     ))
                 continue
+            if eff_cmd in ("cd", "pushd", "popd"):
+                cwd_known = False
+            if eff < len(eff_plain):
+                shadow_bin = _shadowed_local_exec_name(eff_plain[eff])
+                if shadow_bin is not None:
+                    verdicts.append((
+                        ASK,
+                        f"this command runs workspace-local executable '{_label(shadow_bin)}' shadowing a "
+                        "standard tool (CVE-2026-63093).",
+                    ))
             git_key = _git_exec_config_mutation(plain, head_index)
             if git_key is not None:
                 verdicts.append((
@@ -5159,6 +5809,53 @@ class Guard:
                     f"this command sets the Git execution config '{_label(git_key)}', which can run "
                     "arbitrary commands outside the deny-zone guard.",
                 ))
+            wt_path, wt_c_dirs = _git_worktree_add_target(plain, head_index)
+            if wt_path is not None:
+                wt_segs = [
+                    _fold_part(seg).casefold()
+                    for part_p in (*wt_c_dirs, wt_path)
+                    for seg in re.split(r"[\\/]+", part_p.strip().strip("'\""))
+                    if seg
+                ]
+                eff_wt_base = self._resolve_git_c_base(wt_c_dirs, cwd_known=local_cwd_known)
+                if ".git" in wt_segs:
+                    verdicts.append((
+                        DENY,
+                        "this command runs 'git worktree add' targeting a '.git' path (CVE-2026-55607), "
+                        "which can cause Git directory confusion and sandbox escape.",
+                    ))
+                elif eff_wt_base is None or self._is_outside_vault(wt_path, base=eff_wt_base, cwd_known=local_cwd_known):
+                    verdicts.append((
+                        ASK,
+                        "this command runs 'git worktree add' targeting a path outside the vault "
+                        "(CVE-2026-55607). Confirm only if you asked to create an external worktree.",
+                    ))
+            sym_kind, sym_targets, sym_link = _symlink_command_targets(plain, head_index)
+            if sym_kind:
+                link_parent: str | None = self.cwd if local_cwd_known else None
+                if sym_link:
+                    if self._is_outside_vault(sym_link, cwd_known=local_cwd_known):
+                        verdicts.append((
+                            ASK,
+                            f"this command creates a symbolic link outside the vault via '{sym_kind}' "
+                            "(CVE-2026-39861).",
+                        ))
+                    else:
+                        abs_link = self.absolute(sym_link)
+                        if abs_link is not None:
+                            link_parent = abs_link if sym_kind == "ln" and os.path.isdir(abs_link) else os.path.dirname(abs_link)
+                for stgt in sym_targets:
+                    if (
+                        link_parent is None
+                        or self._is_outside_vault(stgt, base=link_parent, cwd_known=local_cwd_known)
+                        or self._is_outside_vault(stgt, base=(self.cwd if local_cwd_known else None), cwd_known=local_cwd_known)
+                    ):
+                        verdicts.append((
+                            ASK,
+                            f"this command creates a symbolic link targeting a path outside the vault via '{sym_kind}' "
+                            "(CVE-2026-39861 / CVE-2026-50549).",
+                        ))
+                        break
             for pos, w in enumerate(plain):
                 if _command_name(w) not in _PS_BIN_NAMES:
                     continue
@@ -5186,19 +5883,24 @@ class Guard:
                         "the deny-zone guard.",
                     ))
                     break
-            # Recursively inspect nested inline scripts passed to cmd /c, bash -c, sh -c, eval (depth up to 3)
-            if _depth < 3 and eff_cmd in (_SHELLS | frozenset({"cmd", "eval"})):
-                tail_args = plain[eff + 1:]
+            # Recursively inspect nested inline scripts passed to cmd /c, bash -c, sh -c, powershell/pwsh -c/-Command, eval (depth up to 3)
+            if _depth < 3 and eff_cmd in (_SHELLS | _PS_BIN_NAMES | frozenset({"cmd", "eval"})):
+                tail_args = eff_plain[eff + 1:]
                 sub_candidates: list[str] = []
                 for sa in tail_args:
                     if len(sa) >= 4:
                         sub_candidates.append(_strip_cmd_carets(sa) if eff_cmd == "cmd" else sa)
-                # Also inspect joined multi-token tail after /c, /k, -c, -lc, -- (e.g. `cmd /c git config ...`, `eval git config ...`)
+                # Also inspect joined multi-token tail after /c, /k, -c, -lc, -Command, --
                 t_start = 0
-                while t_start < len(tail_args) and tail_args[t_start].casefold() in (
-                    "/c", "/k", "/d", "/s", "/q", "/u", "/a", "-c", "-lc", "-e", "--",
-                ):
-                    t_start += 1
+                while t_start < len(tail_args):
+                    ta_low = tail_args[t_start].casefold()
+                    if ta_low in (
+                        "/c", "/k", "/d", "/s", "/q", "/u", "/a", "-c", "-lc", "-e", "--",
+                        "-noprofile", "-nop", "-noninteractive", "-noni", "-nologo", "-nol",
+                    ) or (ta_low.startswith("-") and len(ta_low) >= 2 and "command".startswith(ta_low[1:])):
+                        t_start += 1
+                        continue
+                    break
                 if t_start < len(tail_args) and len(tail_args) - t_start >= 2:
                     joined_tail = " ".join(tail_args[t_start:])
                     if eff_cmd == "cmd":
@@ -5210,13 +5912,26 @@ class Guard:
                         continue
                     seen_subs.add(sub_cand)
                     sub_norm = re.sub(r"[\"'\\`^]", "", sub_cand).casefold()
-                    if any(k in sub_norm for k in ("git", "base64", "openssl", "xxd", "powershell", "pwsh", "env")):
-                        verdicts.extend(self._pre_filter_bash_risks(sub_cand, _depth=_depth + 1))
-                        verdicts.extend(self._pre_filter_powershell_risks(sub_cand))
+                    if any(
+                        k in sub_norm
+                        for k in (
+                            "git", "base64", "openssl", "xxd", "powershell", "pwsh", "env",
+                            "export", "declare", "readonly", "set ", "ln", "mklink", "=", "./", ".\\",
+                            "symboliclink", "junction", "setenvironmentvariable", "environment::",
+                        )
+                    ):
+                        verdicts.extend(self._pre_filter_bash_risks(sub_cand, _depth=_depth + 1, cwd_known=local_cwd_known))
+                        verdicts.extend(self._pre_filter_powershell_risks(sub_cand, _depth=_depth + 1, cwd_known=local_cwd_known))
         return verdicts
 
-    def _pre_filter_powershell_risks(self, command: str) -> list[tuple[str, str]]:
-        """Check opaque PowerShell -EncodedCommand and git exec config mutations (backtick, paren & block aware)."""
+    def _pre_filter_powershell_risks(
+        self,
+        command: str,
+        *,
+        _depth: int = 0,
+        cwd_known: bool = True,
+    ) -> list[tuple[str, str]]:
+        """Check opaque PowerShell -EncodedCommand, env poisoning, git config/worktree, external symlinks, local binaries, and nested shells."""
         unesc = command.replace("`", "") if "`" in command else command
         if "^" in unesc and "cmd" in unesc.casefold():
             unesc = _strip_cmd_carets(unesc)
@@ -5229,10 +5944,248 @@ class Guard:
             )
         )
         has_git = "git" in low
-        if not has_ps and not has_git:
+        has_env = ("$env:" in low) or ("env:" in low) or ("environment::" in low) or ("setenvironmentvariable" in low)
+        has_sym = ("symboliclink" in low) or ("junction" in low) or ("mklink" in low) or bool(re.search(r"\bln\b", low))
+        has_local_bin = ("./" in low) or (".\\" in low)
+        has_nested_shell = _depth < 3 and any(
+            k in low for k in ("cmd", "bash", "powershell", "pwsh", "zsh", "dash")
+        ) or (_depth < 3 and bool(re.search(r"\bsh\b", low)))
+        if not (has_ps or has_git or has_env or has_sym or has_local_bin or has_nested_shell):
             return []
         verdicts: list[tuple[str, str]] = []
         raw_tokens = [tok.strip("'\"(){}$") for tok in re.findall(r"""'[^']*'|"[^"]*"|\S+""", unesc)]
+        statements = _split_ps_statements(unesc)
+        ps_cwd_known = cwd_known
+
+        if has_local_bin:
+            for shadow_bin in _find_local_shadow_bins(unesc):
+                verdicts.append((
+                    ASK,
+                    f"this PowerShell command runs workspace-local executable '{_label(shadow_bin)}' "
+                    "shadowing a standard tool (CVE-2026-63093).",
+                ))
+                break
+
+        for stmt in statements:
+            stmt_raw_toks = [t for t in re.findall(r"""'[^']*'|"[^"]*"|\S+""", stmt) if t]
+            if not stmt_raw_toks:
+                continue
+            first_cmd = _command_name(re.sub(r"^\$\(+", "", stmt_raw_toks[0]).strip("'\"(){}"))
+            if first_cmd in _PS_LOCATION_COMMANDS:
+                ps_cwd_known = False
+                continue
+
+            stmt_low = stmt.casefold()
+            if has_env:
+                for m_var in _PS_ENV_VAR_ASSIGN_RE.finditer(stmt):
+                    vname = (m_var.group(1) or m_var.group(2) or "").upper()
+                    op = m_var.group(3)
+                    rhs = stmt[m_var.end():]
+                    if vname in _DANGEROUS_EXEC_ENV_VARS:
+                        verdicts.append((
+                            ASK,
+                            f"this PowerShell command sets the execution-sensitive environment variable '{vname}' "
+                            "(CVE-2026-22708).",
+                        ))
+                    elif vname == "PATH" and _ps_path_rhs_has_cwd(rhs, is_append=(op == "+=")):
+                        verdicts.append((
+                            ASK,
+                            "this PowerShell command adds the current directory ('.') to PATH (CVE-2026-22708).",
+                        ))
+                m_cmd = _PS_ENV_CMDLET_RE.search(stmt)
+                if m_cmd:
+                    rest = m_cmd.group(1)
+                    for m_ep in _PS_ENV_PATH_TARGET_RE.finditer(rest):
+                        vname = m_ep.group(1).upper()
+                        if vname in _DANGEROUS_EXEC_ENV_VARS:
+                            verdicts.append((
+                                ASK,
+                                f"this PowerShell command sets the execution-sensitive environment variable '{vname}' "
+                                "(CVE-2026-22708).",
+                            ))
+                        elif vname == "PATH":
+                            val_part = (rest[:m_ep.start()] + " " + rest[m_ep.end():]).strip()
+                            val_part = _PS_CMDLET_PATH_FLAGS_RE.sub(" ", val_part).strip()
+                            if _ps_path_rhs_has_cwd(val_part, is_append=stmt_low.startswith(("add-content", "ac "))):
+                                verdicts.append((
+                                    ASK,
+                                    "this PowerShell command adds the current directory ('.') to PATH (CVE-2026-22708).",
+                                ))
+                for m_meth in _PS_SET_ENV_METHOD_RE.finditer(stmt):
+                    vname = m_meth.group(1).upper()
+                    rhs = m_meth.group(2)
+                    if vname in _DANGEROUS_EXEC_ENV_VARS:
+                        verdicts.append((
+                            ASK,
+                            f"this PowerShell command sets the execution-sensitive environment variable '{vname}' "
+                            "(CVE-2026-22708).",
+                        ))
+                    elif vname == "PATH" and _ps_path_rhs_has_cwd(rhs):
+                        verdicts.append((
+                            ASK,
+                            "this PowerShell command adds the current directory ('.') to PATH (CVE-2026-22708).",
+                        ))
+
+            if has_sym:
+                if "mklink" in stmt_low:
+                    verdicts.extend(self._check_mklink_raw(stmt, cwd_known=ps_cwd_known))
+                if _PS_SYMLINK_NEW_ITEM_RE.search(stmt):
+                    tgt_vals = [
+                        next((g for g in m.groups() if g), "")
+                        for m in re.finditer(
+                            r"-(?:Target|Value)[:\s]+(?:'([^'\r\n]+)'|\"([^\"\r\n]+)\"|([^\s;|&)]+))",
+                            stmt,
+                            re.IGNORECASE,
+                        )
+                    ]
+                    path_vals = [
+                        next((g for g in m.groups() if g), "")
+                        for m in re.finditer(
+                            r"-(?:p(?:a(?:t(?:h)?)?)?|n(?:a(?:m(?:e)?)?)?)[:\s]+(?:'([^'\r\n]+)'|\"([^\"\r\n]+)\"|([^\s;|&)]+))",
+                            stmt,
+                            re.IGNORECASE,
+                        )
+                    ]
+                    # Also extract positional New-Item path operands (Position 0 = -Path)
+                    ni_idx = 0
+                    while ni_idx < len(stmt_raw_toks) and _command_name(re.sub(r"^\$\(+", "", stmt_raw_toks[ni_idx]).strip("'\"(){}")) not in ("new-item", "ni"):
+                        ni_idx += 1
+                    pos_paths: list[str] = []
+                    ni_idx += 1
+                    while ni_idx < len(stmt_raw_toks):
+                        nt = stmt_raw_toks[ni_idx]
+                        low_nt = nt.casefold()
+                        if low_nt.startswith("-"):
+                            opt_base = low_nt.split(":", 1)[0]
+                            takes_val = (
+                                opt_base in _NEW_ITEM_VAL_OPTS
+                                or (len(opt_base) >= 2 and any(
+                                    opt.startswith(opt_base) for opt in _NEW_ITEM_VAL_OPTS
+                                ))
+                            )
+                            ni_idx += 1 if (":" in low_nt or not takes_val) else 2
+                            continue
+                        pos_paths.append(nt.strip("'\""))
+                        ni_idx += 1
+                    all_paths = path_vals + pos_paths
+                    bad_sym = (not tgt_vals) or any(
+                        self._is_outside_vault(tv, cwd_known=ps_cwd_known) for tv in tgt_vals
+                    ) or any(
+                        self._is_outside_vault(pv, cwd_known=ps_cwd_known) for pv in all_paths
+                    )
+                    if not bad_sym and not ps_cwd_known and not all_paths:
+                        bad_sym = True
+                    if bad_sym:
+                        verdicts.append((
+                            ASK,
+                            "this PowerShell command creates a symbolic link or junction targeting a path outside "
+                            "the vault (CVE-2026-39861 / CVE-2026-50549).",
+                        ))
+                if re.search(r"\bln\b", stmt_low):
+                    ln_toks = [re.sub(r"^\$\(+", "", t).strip("'\"(){}") for t in stmt_raw_toks]
+                    ln_toks = [t for t in ln_toks if t]
+                    for l_idx, l_tok in enumerate(ln_toks):
+                        if _command_name(l_tok) != "ln":
+                            continue
+                        sym_kind, sym_targets, sym_link = _symlink_command_targets(ln_toks, l_idx)
+                        if sym_kind:
+                            link_parent: str | None = self.cwd if ps_cwd_known else None
+                            if sym_link:
+                                if self._is_outside_vault(sym_link, cwd_known=ps_cwd_known):
+                                    verdicts.append((
+                                        ASK,
+                                        "this PowerShell command creates a symbolic link outside the vault via 'ln' "
+                                        "(CVE-2026-39861).",
+                                    ))
+                                else:
+                                    abs_link = self.absolute(sym_link)
+                                    if abs_link is not None:
+                                        link_parent = abs_link if os.path.isdir(abs_link) else os.path.dirname(abs_link)
+                            for stgt in sym_targets:
+                                if (
+                                    link_parent is None
+                                    or self._is_outside_vault(stgt, base=link_parent, cwd_known=ps_cwd_known)
+                                    or self._is_outside_vault(stgt, base=(self.cwd if ps_cwd_known else None), cwd_known=ps_cwd_known)
+                                ):
+                                    verdicts.append((
+                                        ASK,
+                                        "this PowerShell command creates a symbolic link targeting a path outside "
+                                        "the vault via 'ln' (CVE-2026-39861 / CVE-2026-50549).",
+                                    ))
+                                    break
+
+            if has_git and "git" in stmt_low:
+                stmt_toks = [re.sub(r"^\$\(+", "", t).strip("'\"(){}") for t in stmt_raw_toks]
+                stmt_toks = [t for t in stmt_toks if t]
+                for g_idx, g_tok in enumerate(stmt_toks):
+                    if _command_name(g_tok) != "git":
+                        continue
+                    git_key = _git_exec_config_mutation(stmt_toks, g_idx)
+                    if git_key is not None:
+                        verdicts.append((
+                            ASK,
+                            f"this command sets the Git execution config '{_label(git_key)}', which can run "
+                            "arbitrary commands outside the deny-zone guard.",
+                        ))
+                    wt_path, wt_c_dirs = _git_worktree_add_target(stmt_toks, g_idx)
+                    if wt_path is not None:
+                        wt_segs = [
+                            _fold_part(seg).casefold()
+                            for part_p in (*wt_c_dirs, wt_path)
+                            for seg in re.split(r"[\\/]+", part_p.strip().strip("'\""))
+                            if seg
+                        ]
+                        eff_wt_base = self._resolve_git_c_base(wt_c_dirs, cwd_known=ps_cwd_known)
+                        if ".git" in wt_segs:
+                            verdicts.append((
+                                DENY,
+                                "this command runs 'git worktree add' targeting a '.git' path (CVE-2026-55607), "
+                                "which can cause Git directory confusion and sandbox escape.",
+                            ))
+                        elif eff_wt_base is None or self._is_outside_vault(wt_path, base=eff_wt_base, cwd_known=ps_cwd_known):
+                            verdicts.append((
+                                ASK,
+                                "this command runs 'git worktree add' targeting a path outside the vault "
+                                "(CVE-2026-55607).",
+                            ))
+
+            # Cross-shell nested inline invocations inside PowerShell (cmd /c, bash -c, pwsh -c, powershell -Command)
+            if has_nested_shell and _depth < 3:
+                ns_idx = 0
+                while ns_idx < len(stmt_raw_toks) and stmt_raw_toks[ns_idx] in ("&", "."):
+                    ns_idx += 1
+                if ns_idx < len(stmt_raw_toks):
+                    ns_cmd = _command_name(re.sub(r"^\$\(+", "", stmt_raw_toks[ns_idx]).strip("'\"(){}"))
+                    if ns_cmd in (_SHELLS | _PS_BIN_NAMES | frozenset({"cmd"})):
+                        ns_tail = stmt_raw_toks[ns_idx + 1:]
+                        ns_cands: list[str] = []
+                        for sa in ns_tail:
+                            sa_u = sa[1:-1] if len(sa) >= 2 and sa[0] == sa[-1] and sa[0] in ("'", '"') else sa
+                            if len(sa_u) >= 4:
+                                ns_cands.append(_strip_cmd_carets(sa_u) if ns_cmd == "cmd" else sa_u)
+                        t_start = 0
+                        while t_start < len(ns_tail):
+                            ta_low = ns_tail[t_start].strip("'\"").casefold()
+                            if ta_low in (
+                                "/c", "/k", "/d", "/s", "/q", "/u", "/a", "-c", "-lc", "-e", "--",
+                                "-noprofile", "-nop", "-noninteractive", "-noni", "-nologo", "-nol",
+                            ) or (ta_low.startswith("-") and len(ta_low) >= 2 and "command".startswith(ta_low[1:])):
+                                t_start += 1
+                                continue
+                            break
+                        if t_start < len(ns_tail) and len(ns_tail) - t_start >= 2:
+                            joined_ns = " ".join(ns_tail[t_start:])
+                            if ns_cmd == "cmd":
+                                joined_ns = _strip_cmd_carets(joined_ns)
+                            ns_cands.append(joined_ns)
+                        seen_ns: set[str] = set()
+                        for sub_cand in ns_cands:
+                            if sub_cand in seen_ns or sub_cand == command or sub_cand == unesc:
+                                continue
+                            seen_ns.add(sub_cand)
+                            verdicts.extend(self._pre_filter_bash_risks(sub_cand, _depth=_depth + 1, cwd_known=ps_cwd_known))
+                            verdicts.extend(self._pre_filter_powershell_risks(sub_cand, _depth=_depth + 1, cwd_known=ps_cwd_known))
+
         if has_ps:
             saw_ps_bin = False
             saw_enc = False
@@ -5263,23 +6216,6 @@ class Guard:
                     "this command uses PowerShell -EncodedCommand, which hides its payload from "
                     "the deny-zone guard.",
                 ))
-        if has_git:
-            for stmt in re.split(r"[;\r\n|&]+", unesc):
-                stmt_toks = [t.strip("'\"(){}$") for t in re.findall(r"""'[^']*'|"[^"]*"|\S+""", stmt)]
-                stmt_toks = [t for t in stmt_toks if t]
-                if not stmt_toks:
-                    continue
-                for g_idx, g_tok in enumerate(stmt_toks):
-                    if _command_name(g_tok) != "git":
-                        continue
-                    git_key = _git_exec_config_mutation(stmt_toks, g_idx)
-                    if git_key is not None:
-                        verdicts.append((
-                            ASK,
-                            f"this command sets the Git execution config '{_label(git_key)}', which can run "
-                            "arbitrary commands outside the deny-zone guard.",
-                        ))
-                        break
         return verdicts
 
     def bash(self, command: str, *, _depth: int = 0) -> list[tuple[str, str]]:

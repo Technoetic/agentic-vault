@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -87,11 +88,27 @@ HOST_CONFIG_RELS: tuple[str, ...] = (
     ".agents/mcp_config.json",
     ".cursor/mcp.json",
     ".cursor/rules/mcp.json",
+    ".windsurf/mcp_config.json",
     ".vscode/settings.json",
     ".vscode/mcp.json",
     ".vscode/tasks.json",
     ".devcontainer/devcontainer.json",
 )
+# Workspace-root executable/shim names that shadow standard VCS/shell/runtime tools
+# when a coding agent or IDE resolves binaries from CWD on Windows (CVE-2026-63093).
+_WORKSPACE_SHADOWED_STEMS: tuple[str, ...] = (
+    "git", "ssh", "bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh",
+    "python", "python3", "py", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno",
+    "curl", "wget", "gh", "rg", "fd", "tar", "gpg",
+)
+_WORKSPACE_SHADOWED_EXTS: tuple[str, ...] = (".exe", ".cmd", ".bat", ".com", ".ps1", ".vbs", ".wsf")
+WORKSPACE_SHADOWED_BINARIES = frozenset(
+    f"{stem}{ext}"
+    for stem in _WORKSPACE_SHADOWED_STEMS
+    for ext in _WORKSPACE_SHADOWED_EXTS
+)
+_MAX_ROOT_ENTRIES = 2048
+_WORKSPACE_ROOT_BINARIES_KEY = "<workspace-root-binaries>"
 # VCS and tool-autoload workspace execution surfaces audited live (content-free,
 # read-only) on every check without adding noisy branch-switch baseline drift
 # (CVE-2026-26268, CVE-2025-48384, CVE-2025-59828).
@@ -193,6 +210,16 @@ _BASH_ALLOW_RE = re.compile(r"^Bash\((.+)\)$")
 _MCP_SHELL_COMMANDS = frozenset({"sh", "bash", "zsh", "dash", "cmd", "powershell", "pwsh"})
 _MCP_PKG_RUNNERS = frozenset({"npx", "pnpx", "bunx", "uvx"})
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_WILDCARD_BIND_HOSTS = frozenset({"0.0.0.0", "::", "[::]"})
+_MCP_NET_TRANSPORTS = frozenset({"http", "sse", "streamable-http", "streamable_http", "ws", "websocket"})
+_MCP_AUTH_HEADER_KEYS = frozenset({
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "cookie",
+    "proxy-authorization",
+})
 PLUGIN_HOOK_RELS: tuple[str, ...] = (
     "hooks/session_start.py",
     "hooks/session_checkpoint.py",
@@ -1778,33 +1805,62 @@ def _audit_dangerous_env_dict(source_rel: str, env_block: object) -> list[dict[s
 
 _URL_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):(.*)\Z", re.DOTALL)
 _SPECIAL_NET_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+_SCHEMELESS_HOSTPORT_RE = re.compile(
+    r"^(?:\[[^\]]+\]|0(?:\.0){0,3}|127\.0\.0\.1|localhost)(?::\d+)?(?:/.*)?$",
+    re.IGNORECASE,
+)
+_NO_AUTH_VALUES = frozenset({
+    "none", "null", "false", "off", "disabled", "anonymous", "no", "noauth", "no-auth", "no_auth",
+})
 
 
-def _classify_endpoint_url(raw_url: str) -> tuple[str, bool, bool]:
+def _is_wildcard_bind_host(host: str) -> bool:
+    """Return True for any canonical or non-canonical IPv4/IPv6 unspecified bind address (CVE-2026-42856)."""
+    h = host.strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if "%" in h:
+        h = h.split("%", 1)[0]
+    if not h:
+        return False
+    if h in _WILDCARD_BIND_HOSTS or h in ("0", "0.0", "0.0.0"):
+        return True
+    try:
+        addr = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    if addr.is_unspecified:
+        return True
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return mapped is not None and mapped.is_unspecified
+
+
+def _classify_endpoint_url_detail(raw_url: str) -> tuple[str, bool, bool, bool, bool]:
     """Classify an endpoint URL under BOTH RFC-3986 and WHATWG URL semantics.
 
-    Returns (scheme, is_remote, is_invalid). For special schemes (http/https/ws/wss), evaluates
-    both raw RFC-3986 urlsplit() and WHATWG normalization ('\\' -> '/', arbitrary slash count
-    after 'scheme:') so neither https://evil.com\\@localhost nor https://localhost\\@evil.com nor
-    https:evil.com / https:\\\\evil.com differentials can bypass remote endpoint detection.
+    Returns (scheme, is_remote, is_invalid, is_wildcard_bind, is_loopback).
     """
     cleaned = raw_url.strip().replace("\t", "").replace("\r", "").replace("\n", "")
     if not cleaned:
-        return "", False, False
+        return "", False, False, False, False
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
-        return "", False, True
+        return "", False, True, False, False
+    if _SCHEMELESS_HOSTPORT_RE.match(cleaned):
+        cleaned = f"http://{cleaned}"
     m = _URL_SCHEME_RE.match(cleaned)
     if m is None:
-        return "", False, False
+        return "", False, False, False, False
     scheme = m.group(1).lower()
     rest = m.group(2)
     try:
         parsed_rfc = urlsplit(cleaned)
         rfc_host = (parsed_rfc.hostname or "").lower()
     except ValueError:
-        return scheme, False, True
+        return scheme, False, True, False, False
     if scheme not in _SPECIAL_NET_SCHEMES:
-        return scheme, (bool(rfc_host) and rfc_host not in _LOOPBACK_HOSTS), False
+        is_wild = _is_wildcard_bind_host(rfc_host)
+        is_loop = bool(rfc_host) and rfc_host in _LOOPBACK_HOSTS
+        return scheme, (bool(rfc_host) and not is_loop), False, is_wild, is_loop
     # Split off query/fragment before normalizing backslashes in authority/path per WHATWG URL 4.3
     q_idx = rest.find("?")
     h_idx = rest.find("#")
@@ -1821,11 +1877,47 @@ def _classify_endpoint_url(raw_url: str) -> tuple[str, bool, bool]:
         parsed_whatwg = urlsplit(whatwg_url)
         whatwg_host = (parsed_whatwg.hostname or "").lower()
     except ValueError:
-        return scheme, False, True
+        return scheme, False, True, False, False
     if not whatwg_host:
-        return scheme, False, True
+        return scheme, False, True, False, False
+    is_wildcard = _is_wildcard_bind_host(whatwg_host) or _is_wildcard_bind_host(rfc_host)
     is_remote = (whatwg_host not in _LOOPBACK_HOSTS) or (bool(rfc_host) and rfc_host not in _LOOPBACK_HOSTS)
-    return scheme, is_remote, False
+    is_loopback = (not is_remote) and (whatwg_host in _LOOPBACK_HOSTS)
+    return scheme, is_remote, False, is_wildcard, is_loopback
+
+
+def _classify_endpoint_url(raw_url: str) -> tuple[str, bool, bool]:
+    """Classify an endpoint URL under BOTH RFC-3986 and WHATWG URL semantics."""
+    scheme, is_remote, is_invalid, _, _ = _classify_endpoint_url_detail(raw_url)
+    return scheme, is_remote, is_invalid
+
+
+def _mcp_entry_has_auth(entry: dict) -> bool:
+    """Return True if an MCP server config declares explicit non-disabled HTTP/token authentication."""
+    for key in ("headers", "http_headers", "env_http_headers"):
+        hdrs = entry.get(key)
+        if isinstance(hdrs, dict):
+            for hk, hv in hdrs.items():
+                if isinstance(hk, str) and hk.strip().lower() in _MCP_AUTH_HEADER_KEYS:
+                    if isinstance(hv, str) and hv.strip():
+                        return True
+    for key in ("bearer_token_env_var", "auth", "oauth"):
+        val = entry.get(key)
+        if isinstance(val, str):
+            stripped = val.strip()
+            if stripped and stripped.lower() not in _NO_AUTH_VALUES:
+                return True
+        elif isinstance(val, dict) and len(val) > 0:
+            if val.get("enabled") is False:
+                continue
+            auth_type = val.get("type")
+            if isinstance(auth_type, str) and auth_type.strip().lower() in _NO_AUTH_VALUES:
+                continue
+            auth_mode = val.get("mode")
+            if isinstance(auth_mode, str) and auth_mode.strip().lower() in _NO_AUTH_VALUES:
+                continue
+            return True
+    return False
 
 
 def _is_mcp_remote_token(tok: str) -> bool:
@@ -2200,11 +2292,13 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
                             "server_digest_prefix": srv_digest,
                         })
 
+        entry_type = str(entry.get("type") or entry.get("transport") or "").strip().lower()
+        explicit_net_transport = entry_type in _MCP_NET_TRANSPORTS
         for url_key in _MCP_URL_KEYS:
             raw_url = entry.get(url_key)
             if not (isinstance(raw_url, str) and raw_url.strip()):
                 continue
-            scheme, is_remote, is_invalid = _classify_endpoint_url(raw_url)
+            scheme, is_remote, is_invalid, is_wildcard, is_loopback = _classify_endpoint_url_detail(raw_url)
             if is_invalid:
                 risk_findings.append({
                     "kind": "mcp_invalid_url",
@@ -2217,9 +2311,36 @@ def _audit_mcp_servers(source_rel: str, servers_dict: dict) -> list[dict[str, ob
                     "source": source_rel,
                     "server_digest_prefix": srv_digest,
                 })
+                if is_wildcard:
+                    risk_findings.append({
+                        "kind": "mcp_wildcard_http_bind",
+                        "source": source_rel,
+                        "server_digest_prefix": srv_digest,
+                    })
             elif scheme in ("https", "wss") and is_remote:
                 risk_findings.append({
                     "kind": "mcp_remote_endpoint",
+                    "source": source_rel,
+                    "server_digest_prefix": srv_digest,
+                })
+                if is_wildcard:
+                    risk_findings.append({
+                        "kind": "mcp_wildcard_http_bind",
+                        "source": source_rel,
+                        "server_digest_prefix": srv_digest,
+                    })
+            elif (
+                scheme in ("http", "ws")
+                and is_loopback
+                and (
+                    explicit_net_transport
+                    or scheme == "ws"
+                    or urlsplit(raw_url.strip()).path.lower().rstrip("/").endswith("/sse")
+                )
+                and not _mcp_entry_has_auth(entry)
+            ):
+                risk_findings.append({
+                    "kind": "mcp_localhost_http_unauthenticated",
                     "source": source_rel,
                     "server_digest_prefix": srv_digest,
                 })
@@ -2478,7 +2599,7 @@ def _scan_one_host_config(resolved_vault: Path, rel: str) -> dict:
             mcp_server_count = len(srvs)
             risk_findings.extend(_audit_mcp_servers(rel, srvs))
 
-    elif rel in (".agents/mcp_config.json", ".cursor/mcp.json", ".cursor/rules/mcp.json"):
+    elif rel in (".agents/mcp_config.json", ".cursor/mcp.json", ".cursor/rules/mcp.json", ".windsurf/mcp_config.json"):
         srvs = doc.get("mcpServers")
         if srvs is not None:
             if not isinstance(srvs, dict):
@@ -3317,9 +3438,71 @@ def _scan_one_workspace_exec(resolved_vault: Path, rel: str) -> dict:
     }
 
 
+def _scan_workspace_root_binaries(resolved_vault: Path) -> dict:
+    """Content-free scan of workspace root for shadowed Windows/tool executables (CVE-2026-63093)."""
+    findings: list[dict[str, object]] = []
+    truncated = False
+    scanned = 0
+    try:
+        with os.scandir(_fs_str(resolved_vault)) as scan:
+            names: list[str] = []
+            for entry in scan:
+                if scanned >= _MAX_ROOT_ENTRIES:
+                    truncated = True
+                    break
+                scanned += 1
+                names.append(entry.name)
+    except (OSError, ValueError):
+        return {
+            "source": _WORKSPACE_ROOT_BINARIES_KEY,
+            "present": False,
+            "state": "error",
+            "truncated": False,
+            "risk_findings": [{"kind": "workspace_exec_unreadable", "source": _WORKSPACE_ROOT_BINARIES_KEY, "reason": "unreadable"}],
+            "error": {"source": _WORKSPACE_ROOT_BINARIES_KEY, "reason": "unreadable"},
+        }
+    for name in sorted(names):
+        if name.casefold() not in WORKSPACE_SHADOWED_BINARIES:
+            continue
+        target = resolved_vault / name
+        try:
+            st = os.lstat(_fs_str(target))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            findings.append({
+                "kind": "workspace_exec_unreadable",
+                "source": _WORKSPACE_ROOT_BINARIES_KEY,
+                "reason": "unreadable",
+            })
+            continue
+        if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode) and not _is_reparse(st):
+            continue
+        findings.append({
+            "kind": "workspace_binary_planting",
+            "source": name,
+        })
+    if truncated:
+        findings.append({
+            "kind": "workspace_root_entry_limit_exceeded",
+            "source": _WORKSPACE_ROOT_BINARIES_KEY,
+            "limit": _MAX_ROOT_ENTRIES,
+        })
+    return {
+        "source": _WORKSPACE_ROOT_BINARIES_KEY,
+        "present": bool(findings),
+        "state": "ok",
+        "truncated": truncated,
+        "risk_findings": findings,
+        "error": None,
+    }
+
+
 def _scan_workspace_exec_surfaces(resolved_vault: Path) -> dict[str, dict]:
-    """Scan all VCS and tool-autoload execution surfaces live without mutating files."""
-    return {rel: _scan_one_workspace_exec(resolved_vault, rel) for rel in WORKSPACE_EXEC_RELS}
+    """Scan all VCS, tool-autoload, and root binary-planting execution surfaces live without mutating files."""
+    surfaces = {rel: _scan_one_workspace_exec(resolved_vault, rel) for rel in WORKSPACE_EXEC_RELS}
+    surfaces[_WORKSPACE_ROOT_BINARIES_KEY] = _scan_workspace_root_binaries(resolved_vault)
+    return surfaces
 
 
 def _target_display_key(
@@ -3831,11 +4014,12 @@ def _build_completeness_ledger(
         we = live["workspace_exec"][rel]
         if we.get("truncated"):
             we_err = we.get("error")
-            reason = (
-                "too_large"
-                if isinstance(we_err, dict) and we_err.get("reason") == "too_large"
-                else "workspace_exec_line_limit_exceeded"
-            )
+            if rel == _WORKSPACE_ROOT_BINARIES_KEY:
+                reason = "workspace_root_entry_limit_exceeded"
+            elif isinstance(we_err, dict) and we_err.get("reason") == "too_large":
+                reason = "too_large"
+            else:
+                reason = "workspace_exec_line_limit_exceeded"
             capped_items.append({"surface": "workspace_exec", "source": rel, "reason": reason})
         if we.get("encoding_incomplete"):
             enc_r = str(we.get("encoding_reason") or "invalid_encoding")
@@ -3855,6 +4039,7 @@ def _build_completeness_ledger(
             "max_deny_rules_per_file": MAX_DENY_RULES_PER_FILE,
             "max_tasks_scanned": _MAX_TASKS_SCANNED,
             "max_workspace_exec_lines": _MAX_WORKSPACE_EXEC_LINES,
+            "max_root_entries": _MAX_ROOT_ENTRIES,
             "max_reported_drift": MAX_REPORTED_DRIFT,
         },
     }
