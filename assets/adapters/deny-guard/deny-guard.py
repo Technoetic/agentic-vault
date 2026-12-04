@@ -5549,8 +5549,11 @@ class Guard:
             return True
         if s.startswith(("/", "\\")) and _WINDOWS and not _ROOTED_RE.match(s):
             return True
-        if re.match(r"^[A-Za-z]:(?![\\/])", s):
-            return True
+        if re.match(r"^[A-Za-z]:", s):
+            if not _WINDOWS or not re.match(r"^[A-Za-z]:[\\/]", s):
+                return True
+        if not _WINDOWS and "\\" in s:
+            s = s.replace("\\", "/")
         if not cwd_known and base is None:
             native_s = _native(s)
             if not os.path.isabs(native_s) and not _ROOTED_RE.match(s) and not s.startswith("/"):
@@ -5567,8 +5570,13 @@ class Guard:
         cur_base: str | None = self.cwd if cwd_known else None
         for raw_dir in git_c_dirs:
             s = raw_dir.strip().strip("'\"")
-            if not s or _RUNTIME_RE.search(s) is not None or "$" in s:
+            if not s or _RUNTIME_RE.search(s) is not None or "$" in s or _WIN_PCT_ENV_RE.search(s) is not None:
                 return None
+            if re.match(r"^[A-Za-z]:", s):
+                if not _WINDOWS or not re.match(r"^[A-Za-z]:[\\/]", s):
+                    return None
+            if not _WINDOWS and "\\" in s:
+                s = s.replace("\\", "/")
             if cur_base is None:
                 native_s = _native(s)
                 if not os.path.isabs(native_s) and not _ROOTED_RE.match(s) and not s.startswith("/"):
@@ -5812,7 +5820,7 @@ class Guard:
             wt_path, wt_c_dirs = _git_worktree_add_target(plain, head_index)
             if wt_path is not None:
                 wt_segs = [
-                    _fold_part(seg).casefold()
+                    _fold_part(seg).split(":", 1)[0].rstrip(" .").casefold()
                     for part_p in (*wt_c_dirs, wt_path)
                     for seg in re.split(r"[\\/]+", part_p.strip().strip("'\""))
                     if seg
@@ -6130,7 +6138,7 @@ class Guard:
                     wt_path, wt_c_dirs = _git_worktree_add_target(stmt_toks, g_idx)
                     if wt_path is not None:
                         wt_segs = [
-                            _fold_part(seg).casefold()
+                            _fold_part(seg).split(":", 1)[0].rstrip(" .").casefold()
                             for part_p in (*wt_c_dirs, wt_path)
                             for seg in re.split(r"[\\/]+", part_p.strip().strip("'\""))
                             if seg
