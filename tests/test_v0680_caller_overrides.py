@@ -526,6 +526,12 @@ class DocParityAuditOverrideTests(unittest.TestCase):
             "C:/vault_coverage.py",
             "skills/./vault_coverage.py",
             "skills/a\x00b.py",
+            "skills/vault_coverage.py\n",
+            "\tskills/vault_coverage.py",
+            " skills/vault_coverage.py",
+            "skills/vault_coverage.py ",
+            "skills/a\x7fb.py",
+            "skills/a\u202eb.py",
         ):
             with self.subTest(bad=bad):
                 with self.assertRaisesRegex(ValueError, "invalid_required_read_clean"):

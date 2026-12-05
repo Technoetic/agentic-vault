@@ -34,6 +34,7 @@ import json
 import posixpath
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -428,17 +429,20 @@ def _validate_required_read_clean(paths: Any) -> list[str]:
     for raw in paths:
         if not isinstance(raw, str):
             raise ValueError("invalid_required_read_clean")
-        stripped = raw.strip()
         if (
-            not stripped
-            or "\\" in stripped
-            or ":" in stripped
-            or stripped.startswith("/")
-            or any(ord(ch) < 32 for ch in stripped)
-            or any(seg in ("", ".", "..") for seg in stripped.split("/"))
+            not raw
+            or raw != raw.strip()
+            or "\\" in raw
+            or ":" in raw
+            or raw.startswith("/")
+            or any(
+                ord(ch) < 32 or ord(ch) == 0x7F or unicodedata.category(ch) == "Cf"
+                for ch in raw
+            )
+            or any(seg in ("", ".", "..") for seg in raw.split("/"))
         ):
             raise ValueError("invalid_required_read_clean")
-        out.add(_normalize_coverage_path(stripped))
+        out.add(_normalize_coverage_path(raw))
     return sorted(out)
 
 
