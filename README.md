@@ -76,7 +76,7 @@ flowchart TB
 
 </div>
 
-Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vault:agentic-vault session-start`, `$agentic-vault:agentic-vault recall <질의>`처럼 같은 절차를 공유 스킬로 호출한다. [Codex 설치·사용법](docs/codex.md)에 전체 대응표가 있다. Antigravity CLI용 스킬 15개는 공용 스킬 하나와 명령 14개로 구성된다.
+Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vault:agentic-vault session-start`, `$agentic-vault:agentic-vault recall <질의>`처럼 같은 절차를 공유 스킬로 호출한다. [Codex 설치·사용법](docs/codex.md)에 전체 대응표가 있다. Antigravity CLI용 스킬 15개는 공용 스킬 하나와 명령 14개로 구성되며, Antigravity CLI(`agy`)·App·IDE에서 `/vault-init`, `/vault-session-start`, `/vault-session-end`처럼 슬래시 명령이나 자연어로 호출한다([Antigravity CLI 안내](docs/antigravity.md)).
 
 기억 단계별 평가는 [단계별 기억 개입 평가](docs/memory-stage-evaluation.md)에, 인계 실습과 재개 실험은 [첫 인계 실습](docs/first-handoff.md)·[인계 뒤 재개 평가](docs/handoff-resume.md)에, 한국어 검색·응답 관측은 [한국어 순서 질의 검색](docs/ko-order-recall.md)·[한국어 기억 응답 관측](docs/model-korean-memory.md)에, 선택형 출처 바인딩 정의는 [선택형 온톨로지 계약](docs/ontology-contracts.md)에 있다.
 
@@ -93,11 +93,53 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 | `/vault-recall 질의` | 출처 경로·행 번호가 있는 어휘 검색, 추정 컨텍스트 예산 적용 (읽기 전용) |
 | `/vault-judge 의미 질문` | 승인된 원문 발췌의 고정 선택지 판단 + 확률/확신도 + 로컬 출처 (외부 API, 참고용) |
 | `/jev-ask 1+1은?` | 볼트 없이 직접 질문·선택한 인라인 문맥을 Jev의 Noul·Choice·Score로 평가 (승인 범위 내) |
-| `/vault-doctor` | 기억 주입의 설정·파일·예산 상태와 다음 조치를 원문 없이 진단 + 도구 어댑터(Aside·deny zone 가드·교훈 단서)의 설치 상태 + 선택 점검 `--capacity`·`--plugin-scope`·`--host-version` (읽기 전용) |
+| `/vault-doctor` | 기억 주입의 설정·파일·예산 상태와 다음 조치를 원문 없이 진단 + 도구 어댑터(Aside·deny zone 가드·교훈 단서)의 설치 상태 + 선택 점검 `--capacity`·`--plugin-scope`·`--host-version` (읽기 전용 · 플러그인 범위·세션 기록 진단은 Claude Code 기준, Antigravity 설치 상태는 `agy plugin list --json`으로 확인) |
 | `/vault-harden 작업` | 출처·공유 상태·시간 대장·교훈 델타·정제 품질·토큰 보정 등 보강 도구 한 가지를 명시적으로 실행 ([보강 도구 안내](docs/hardening.md)) |
 | `/vault-lint` | fail-closed 무결성 검사 → 치명 즉시 치유, 관리성은 사용자 확인 후 처리 |
 | `/vault-session-end` | handoff·hot·log 갱신 + **기준 커밋(anchor) 고정** + **교훈 루프**(반복 3회 → 스킬 승격 제안, 승격 후 **관찰 검증 → 확정/롤백 제안**, 기각 초안 전문 보존) + git 커밋(로컬) — **다음 세션 예약** |
 | `/vault-upgrade` | ⬆️ **기존 볼트**를 현재 엔진으로 — 누락된 lessons 대장(+기각 대장 섹션)·git 훅·anchor 멱등 설치 + **`.claude/rules/` 3층 계약 마이그레이션**(사용자 값 불변, 엔진 소유 rules만 스탬프 비교 교체) |
+
+### 🌐 호스트별 동작 비교 (Claude Code · Codex · Antigravity)
+
+같은 볼트(`00-meta/vault-config.json`)와 같은 Python 엔진 스크립트를 쓰지만, **규칙 적재 파일 · 호출 문법 · 훅 이벤트 · 도구 권한**은 호스트마다 다르다.
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 240
+---
+flowchart LR
+    accTitle: 세 호스트의 엔진 연결 비교
+    accDescr: Claude Code는 CLAUDE.md와 .claude/rules, Codex와 Antigravity는 생성 AGENTS.md를 읽고 각자의 명령 표기와 훅 이벤트로 같은 볼트와 Python 엔진에 연결한다.
+    subgraph HOSTS["호스트별 진입 · 규칙 · 훅"]
+        CC["🟣 Claude Code<br/>CLAUDE.md + .claude/rules/<br/>/vault-* · SessionStart(주입·검사·compact)<br/>PreCompact·SessionEnd + 선택 PreToolUse"]:::violet
+        CX["🩵 Codex<br/>생성 AGENTS.md<br/>$agentic-vault:agentic-vault<br/>/hooks 신뢰 후 SessionStart·체크포인트"]:::cyan
+        AG["🟠 Antigravity (agy · App · IDE)<br/>생성 AGENTS.md (≤24KB)<br/>/vault-* 스킬 15개 · 자연어<br/>SessionStart(동기 주입) · Stop(체크포인트)"]:::amber
+    end
+    ENG["⚙️ 공통 Python 3.10+ 엔진<br/>vault_healthcheck · session_start · recall · backup"]:::lime
+    VLT["💾 평문 옵시디언 볼트<br/>00-meta/vault-config.json · handoff · hot"]:::pink
+
+    CC --> ENG
+    CX --> ENG
+    AG --> ENG
+    ENG --> VLT
+
+    classDef violet fill:#2e1065,stroke:#c084fc,color:#f5f3ff,stroke-width:2px
+    classDef cyan fill:#083344,stroke:#00f5d4,color:#ccfbf1,stroke-width:2px
+    classDef amber fill:#451a03,stroke:#ffbb54,color:#fef3c7,stroke-width:2px
+    classDef lime fill:#1a2e05,stroke:#c8ff00,color:#ecfccb,stroke-width:2px
+    classDef pink fill:#500724,stroke:#ff2e93,color:#fce7f3,stroke-width:2px
+```
+
+| 구분 | Claude Code | Codex | Antigravity (`agy` · App · IDE) |
+|:---|:---|:---|:---|
+| **상주 규칙 파일** | `CLAUDE.md` + `.claude/rules/vault-*.md` | 생성 `AGENTS.md` | 생성 `AGENTS.md` (24,000 B 제한 내, `CLAUDE.md` 미적재) |
+| **호출 표기** | `/vault-*`, `/jev-ask` | `$agentic-vault:agentic-vault <작업>` | `/vault-*`, `/jev-ask` (스킬 15개) 또는 자연어 |
+| **자동 훅 이벤트** | `SessionStart`(주입·비동기 검사·compact 재주입) · `PreCompact` · `SessionEnd` | `/hooks` 검토·신뢰 후 `SessionStart` · `PreCompact` · `SessionEnd` | `SessionStart`(동기 `injectSteps` 주입만, compact 재주입·비동기 검사 없음) · `Stop`(`fullyIdle` 체크포인트) |
+| **설치 경로** | `/plugin install` (저장소 루트) | `codex plugin add` (저장소 루트) | `agy plugin install .../tree/v0.68.0/antigravity` (`~/.gemini/config/plugins/`, App·IDE와 동기화) |
+| **`deny_zones` 도구 차단** | `settings-permissions.json` 병합 | 규칙·엔진 검사 기준 | 자동 이식 안 됨 — 필요 시 `/permissions`에 `read_file` deny 직접 추가 |
+| **전용 어댑터·진단** | `deny-guard`·`lesson-cues`·Aside PreToolUse 훅 + `vault-doctor --plugin-scope` | 규칙·엔진 CLI 공통 (PreToolUse 어댑터 미포함) | PreToolUse 어댑터 미포함 · 설치 확인은 `agy plugin list --json` |
 
 ### 선택해서 쓰는 도구
 
@@ -115,7 +157,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 | 🧭 노트 수명주기 | 철회·대체된 노트를 인용하면 경고하고 의존 노트를 따라가며 감사한다(읽기 전용) | [노트 수명주기](docs/note-lifecycle.md) |
 | 🧹 지침 점검 | `AGENTS.md`·`CLAUDE.md` 공존, 문맥 비대, 깨진 경로, 낡은 스크립트 참조, 숨은 마크업을 찾는다 | [지침 점검](docs/instruction-hygiene.md) |
 | 🛂 정책 변화 감사 | 운영자의 `permissions.deny` 규칙 삭제·축소와 위험 설정·`.mcp.json` 변화를 보고한다 | [정책 변화](docs/policy-drift.md) |
-| 🧩 도구 어댑터 | Aside(AI 브라우저 CLI)·deny zone 가드·교훈 단서 훅. `/vault-init`이 하나씩 따로 묻고 승인받은 뒤에만 설치한다. `/vault-upgrade`는 Aside만 설치를 제안하고, 가드·교훈 단서 훅은 이미 설치된 낡은 스크립트만 승인받아 교체한다. `vault_adapters.py`가 설치 상태를 읽기 전용으로 보고한다 | [deny zone 가드](assets/adapters/deny-guard/guide.md) · [교훈 단서](assets/adapters/lesson-cues/guide.md) |
+| 🧩 도구 어댑터 | Aside(AI 브라우저 CLI)·deny zone 가드·교훈 단서 훅. `/vault-init`이 하나씩 따로 묻고 승인받은 뒤에만 설치한다. `/vault-upgrade`는 Aside만 설치를 제안하고, 가드·교훈 단서 훅은 이미 설치된 낡은 스크립트만 승인받아 교체한다. `vault_adapters.py`가 설치 상태를 읽기 전용으로 보고한다 (PreToolUse 훅 3종은 Claude Code 전용, Antigravity 패키지 미포함) | [deny zone 가드](assets/adapters/deny-guard/guide.md) · [교훈 단서](assets/adapters/lesson-cues/guide.md) |
 | ⚖️ Jev 판단 | 볼트 없는 직접 질문(`/jev-ask`)과 승인된 원문 발췌의 의미 판단(`/vault-judge`)을 외부 판단 API에 맡긴다 | [Jev-first 판단](docs/jev-judgments.md) |
 
 검증 근거를 조회하면 상태가 `current`·`pending`·`stale` 가운데 하나로 나온다. `current`는 파일 연결이 현재라는 뜻이지 주장이 맞다는 보증이 아니다. Codex에서는 `$agentic-vault:agentic-vault evidence handoff ID`로 명시한 기록을 조회한다.
@@ -219,7 +261,7 @@ config:
 flowchart TB
     accTitle: 계층형 메모리
     accDescr: 위층부터 필요한 만큼만 읽는다. 상주 계약(rules 6종과 CLAUDE.md 스텁), hot 캐시, handoff 세션 인계, 볼트 전체 순서다.
-    L0[".claude/rules/ 6종<br/>+ CLAUDE.md 스텁<br/><i>상주 계약 (3층)</i><br/>엔진 규칙 + 볼트 고유"] --> L1["hot.md<br/><i>핫 캐시</i><br/>500 단어"]
+    L0[".claude/rules/ 6종 + CLAUDE.md<br/>· 생성 AGENTS.md (Codex · agy)<br/><i>상주 계약 (3층)</i><br/>엔진 규칙 + 볼트 고유"] --> L1["hot.md<br/><i>핫 캐시</i><br/>500 단어"]
     L1 --> L2["handoff.md<br/><i>세션 캐시</i><br/>직전 세션 인계"]
     L2 --> L3["볼트 전체<br/><i>장기 저장소</i><br/>grep · index 페이징"]
 
@@ -246,7 +288,7 @@ SessionStart 훅이 hot과 handoff 두 계층을 자동 주입하므로 대부�
 
 <img src="docs/screenshots/readme/budget-chars.svg" width="100%" alt="같은 토큰 예산에 들어가는 최대 글자 수를 비교한 가로 막대 차트. hot 예산 2,500토큰에는 한글만 쓰면 1,818자, 영문·숫자·기호만 쓰면 8,336자가 들어가고, handoff 예산 4,000토큰에는 한글만 2,909자, 영문·숫자·기호만 13,336자가 들어간다. 점선은 엔진 출력 상한 9,500자다."/>
 
-**추정 토큰 예산은 비용 예산이고, 호스트 전송 상한(Claude Code 훅 출력 10,000자 — 엔진은 9,500자로 묶는다)은 별도다.** 합친 출력이 넘치면 헤더 몫을 먼저 떼고 토큰 예산 비율로 섹션별 글자 상한을 나눠 줄·단어 경계(없으면 글자 위치)에서 자르며 두 헤더는 남긴다. 잘린 섹션 끝의 생략 표시에는 자리가 남으면 원문 경로, 생략된 제목(최대 5개), 주제 검색용 `/vault-recall` 안내가 붙고, 자리가 모자라면 짧은 표시만 남는다.
+**추정 토큰 예산은 비용 예산이고, 호스트 전송 상한(Claude Code 훅 출력 10,000자 — 엔진은 9,500자로 묶는다. Antigravity CLI에도 같은 9,500자 묶음을 `SessionStart` `injectSteps` 하나로 넣으며 그쪽 실제 상한은 확인하지 않았다)은 별도다.** 합친 출력이 넘치면 헤더 몫을 먼저 떼고 토큰 예산 비율로 섹션별 글자 상한을 나눠 줄·단어 경계(없으면 글자 위치)에서 자르며 두 헤더는 남긴다. 잘린 섹션 끝의 생략 표시에는 자리가 남으면 원문 경로, 생략된 제목(최대 5개), 주제 검색용 `/vault-recall` 안내가 붙고, 자리가 모자라면 짧은 표시만 남는다.
 
 ```math
 A = 9500 - 1 - 2(n-1), \qquad s_i = f_i + \left\lfloor \frac{\left(A - \sum_j f_j\right) w_i}{\sum_j w_j} \right\rfloor
@@ -269,7 +311,7 @@ $`n`$은 주입할 섹션 수, $`w_i`$는 섹션 $`i`$의 토큰 예산, $`f_i`$
 | 볼트 정체성·고유 규칙 | `CLAUDE.md` (스텁 + 사용자 추가분) | 사용자 | 건드리지 않음 |
 | 타 에이전트 계약 | `AGENTS.md` | 생성 산출물 | rules에서 재생성 |
 
-엔진 규칙 6종은 architecture·linking·frontmatter·workflow·collab·browser다. Claude Code는 `CLAUDE.md`와 rules를 읽는다. `AGENTS.md`는 Codex 같은 다른 에이전트가 읽도록 에이전트 중립 스텁(`AGENTS-vault-stub.md`)과 rules 6종을 합쳐 만드는 산출물이다.
+엔진 규칙 6종은 architecture·linking·frontmatter·workflow·collab·browser다. Claude Code는 `CLAUDE.md`와 rules를 읽는다. `AGENTS.md`는 Codex와 Antigravity CLI(`agy`·App·IDE)처럼 `CLAUDE.md`를 읽지 않는 에이전트가 읽도록 에이전트 중립 스텁(`AGENTS-vault-stub.md`)과 rules 6종을 합쳐 만드는 산출물이며, Antigravity의 24,000바이트 규칙 상한 안에 들도록 시험으로 지킨다.
 
 `paths` 프런트매터 없는 rules는 세션 시작 시 CLAUDE.md와 **동등 우선순위로 무조건 로드**되고(공식 사양), 서브에이전트에도 동등 상속된다(`claude -p` 비대화형 실행으로 실측 검증). 분할의 목적은 토큰 절약이 아니라 **업그레이드를 병합에서 파일 교체로 바꾸는 것**이다 — 엔진 규칙과 사용자 편집이 한 파일에 섞이는 순간 모든 업그레이드가 diff 병합이 된다.
 
@@ -594,13 +636,26 @@ Windows PowerShell에서 `codex.ps1` 실행 정책 오류가 나면 위 두 명�
 
 ### Antigravity CLI 설치
 
+<a href="docs/antigravity.md"><img src="docs/screenshots/readme/badge-agy-surfaces.svg" alt="Antigravity 지원 표면: CLI · App · IDE"/></a>
+<a href="docs/antigravity.md#훅-동작"><img src="docs/screenshots/readme/badge-agy-hooks.svg" alt="Antigravity 훅: SessionStart · Stop"/></a>
+
 터미널에서 이 릴리스 태그의 패키지 폴더를 설치한다:
 
-```text
+```sh
 agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.68.0/antigravity
 ```
 
-Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더 경로를 줘도 된다. 저장소 루트 주소로 설치하면 agy가 Claude Code 플러그인 구조를 자동 변환해 설치하지만, 그 설치로는 인계가 주입되지 않는 것으로 보여 쓰지 않는다. 설치·갱신·직접 해 보는 확인 절차와 한계는 [Antigravity CLI 안내](docs/antigravity.md)에 있다. 실제 agy 대화 세션으로는 확인하지 않았다.
+- **로컬 설치:** Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더 경로(`agy plugin install "C:/path/to/agentic-vault/antigravity"`)를 넘겨도 된다. 저장소 루트 주소로 설치하면 agy가 Claude Code 플러그인 구조를 자동 변환해 설치하지만, 그 설치로는 인계가 주입되지 않는 것으로 보여 쓰지 않는다.
+- **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.68.0"`, 훅 묶음 `agentic-vault`, 스킬 15개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다).
+- **권한·한계:** 볼트의 `settings-permissions.json`은 자동 이식되지 않으므로 민감 폴더(`.env`·`.obsidian/`)는 `/permissions`에서 `read_file` deny로 직접 막는다. 상세 동작·직접 해 보는 확인 절차와 한계는 [Antigravity CLI 안내](docs/antigravity.md)에 있다. 실제 agy 대화 세션으로는 확인하지 않았다.
+
+<details open>
+<summary><b>📦 Antigravity 생성 패키지 구성 (<code>antigravity/</code> · 193파일)</b> — 태그 v0.68.0 기준</summary>
+<br/>
+
+<img src="docs/screenshots/readme/antigravity-package.svg" width="100%" alt="Antigravity 생성 패키지 193파일 구성 가로 막대 차트(태그 v0.68.0): 엔진 스크립트·리소스 71개, 연결 문서 사본 59개, 템플릿·어댑터·git 훅 34개, 스킬 본문 15개, 스킬 참조 분할 문서 7개, 훅 스크립트 4개, 패키지 루트 3파일"/>
+
+</details>
 
 ### 요구사항
 
@@ -631,13 +686,31 @@ Python 3.10+ (표준 라이브러리만 사용 — pip 설치 0개). Windows에�
 명령은 입력란에 치고 <kbd>Enter</kbd>로 실행한다.
 
 > [!TIP]
-> <kbd>Ctrl</kbd>+<kbd>C</kbd>를 두 번 눌러 세션을 그냥 닫아도 SessionEnd 훅이 모델 없이 최소 체크포인트를 남긴다. 다음 세션이 읽을 인계는 `/vault-session-end`만 쓴다. `handoff_note`를 설정한 git 볼트에서는 기준 커밋(anchor) 뒤 커밋이 `anchor_drift_threshold`(기본 3)개 이상 쌓이면 healthcheck 섹션 12가 session-end 누락을 의심해 알려 준다.
+> Claude Code·Codex에서는 <kbd>Ctrl</kbd>+<kbd>C</kbd>를 두 번 눌러 세션을 그냥 닫아도 `SessionEnd` 훅이 모델 없이 최소 체크포인트를 남긴다. Antigravity(`agy`, 종료 <kbd>Ctrl</kbd>+<kbd>D</kbd>×2 또는 `/exit`)는 `SessionEnd`·`PreCompact`가 없는 대신 턴이 완전히 멈출 때(`fullyIdle`) `Stop` 훅이 체크포인트를 남긴다(압축 뒤 재주입은 없으므로 필요 시 `/vault-session-start`로 복원). 어느 호스트든 다음 세션이 읽을 인계는 `/vault-session-end`만 쓴다. `handoff_note`를 설정한 git 볼트에서는 기준 커밋(anchor) 뒤 커밋이 `anchor_drift_threshold`(기본 3)개 이상 쌓이면 healthcheck 섹션 12가 session-end 누락을 의심해 알려 준다.
+
+<details>
+<summary><b>🟠 Antigravity (<code>agy</code>) 2-훅 세션 사이클 타임라인</b> — Claude Code와의 차이 한눈에 보기</summary>
+<br/>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/readme/agy-session-cycle.png">
+  <img src="docs/screenshots/readme/agy-session-cycle.gif" width="100%" alt="Antigravity 2-훅 세션 사이클 타임라인: 트랙 네 줄과 8칸. 1칸 SessionStart 동기 주입, 2~6칸 스킬 15종과 AGENTS.md 작업, 6~7칸 /vault-session-end와 pre-commit, 3·5·8칸 턴 종료 Stop(fullyIdle) 체크포인트."/>
+</picture>
+
+| 트랙 | 색 | Antigravity (`agy` · App · IDE) 동작 시점 |
+|:---|:---:|:---|
+| 🪝 `SessionStart` | 청록 | 세션 시작 1회 — `injectSteps`로 handoff·hot 동기 주입 (비동기 healthcheck·compact 재주입 없음) |
+| 🧩 스킬 15종 | 연두 | 생성 `AGENTS.md` 규칙 아래 `/vault-ingest`·`/vault-day`·`/vault-trace`·`/vault-lint` 실행 |
+| 📮 마감·게이트 | 주황 | `/vault-session-end`가 handoff·hot·log 갱신 후 `git pre-commit` staged 게이트 통과 |
+| 🛑 `Stop` 체크포인트 | 분홍 | 에이전트 턴 완전 종료(`fullyIdle=true`) 시 모델 없이 최소 메타 체크포인트 기록 |
+
+</details>
 
 ### 볼트 만들기 (1회)
 
-```text
+```sh
 cd my-vault            # 볼트로 쓸 디렉터리 (기존 옵시디언 볼트도 가능)
-claude
+claude                 # 또는 agy (Antigravity CLI)
 /vault-init 연구볼트
 ```
 
@@ -921,6 +994,7 @@ MIT License · Copyright (c) 2026 [전문준 (Technoetic)](https://github.com/Te
 <br/>
 
 [![Claude Code 플러그인 저장소](https://img.shields.io/badge/Open_in_Claude_Code-Plugin-191919?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/Technoetic/agentic-vault)
+[![Antigravity 패키지 설치](https://img.shields.io/badge/Antigravity_CLI-agy_plugin_install-0F172A?style=for-the-badge)](#antigravity-cli-설치)
 [![GitHub 별 수](https://img.shields.io/github/stars/Technoetic/agentic-vault?style=for-the-badge&color=F59E0B)](https://github.com/Technoetic/agentic-vault)
 
 </div>
