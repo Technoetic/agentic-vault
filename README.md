@@ -11,9 +11,9 @@
 
 <br/>
 
-[![Claude Code Plugin](https://img.shields.io/badge/Claude_Code-Plugin-191919?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/Technoetic/agentic-vault)
-[![Codex Plugin](https://img.shields.io/badge/Codex-Plugin-111827?style=for-the-badge)](docs/codex.md)
-[![Antigravity CLI Package](https://img.shields.io/badge/Antigravity_CLI-Package-0F172A?style=for-the-badge)](docs/antigravity.md)
+[![Claude Code 플러그인](https://img.shields.io/badge/Claude_Code-Plugin-191919?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/Technoetic/agentic-vault)
+[![Codex 플러그인](https://img.shields.io/badge/Codex-Plugin-111827?style=for-the-badge)](docs/codex.md)
+[![Antigravity CLI 패키지](https://img.shields.io/badge/Antigravity_CLI-Package-0F172A?style=for-the-badge)](docs/antigravity.md)
 [![Version](https://img.shields.io/badge/v0.67.0-10B981?style=for-the-badge)](docs/releases/v0.67.0.md)
 [![라이선스 MIT](https://img.shields.io/badge/License-MIT-A855F7?style=for-the-badge)](LICENSE)
 [![지원 OS: Windows·macOS·Linux](https://img.shields.io/badge/Platform-Windows_·_macOS_·_Linux-0EA5E9?style=for-the-badge)](#-설치)
@@ -200,7 +200,7 @@ flowchart LR
 ```
 
 기계가 검사하는 볼트 정책(deny zone·필수 프런트매터 키·Enum·로그 태그·SSOT 사실)은 `vault-config.json`에 선언된다. 노트 작성·교훈 판단·업그레이드 절차는 commands와 rules에 정의된다.
-`00-meta/vault-config.json`이 없으면 주입 훅은 **아무것도 하지 않고 조용히** 끝난다. 볼트 검사기와 해당 명령은 볼트가 아니라는 안내 후 종료한다. 직접 Jev 질문은 볼트를 확인하기 전에 Jev로 보내므로 config가 필요 없다.
+`00-meta/vault-config.json`이 없으면 주입 훅은 **아무것도 하지 않고 조용히** 끝난다. 볼트 검사기와 볼트 노트를 다루는 명령은 볼트가 아니라는 안내 후 종료한다. 다만 `/vault-init`은 config가 없는 곳에 볼트를 만들고, `/vault-upgrade`는 `00-meta/`는 있지만 config가 없는 볼트(플러그인 없이 직접 만든 볼트)에 config 생성을 제안하며, 직접 Jev 질문(`/jev-ask`)은 볼트를 확인하기 전에 Jev로 보내므로 config가 필요 없다.
 
 ---
 
@@ -269,9 +269,9 @@ $`n`$은 주입할 섹션 수, $`w_i`$는 섹션 $`i`$의 토큰 예산, $`f_i`$
 | 볼트 정체성·고유 규칙 | `CLAUDE.md` (스텁 + 사용자 추가분) | 사용자 | 건드리지 않음 |
 | 타 에이전트 계약 | `AGENTS.md` | 생성 산출물 | rules에서 재생성 |
 
-엔진 규칙 6종은 architecture·linking·frontmatter·workflow·collab·browser다. 볼트에 `CLAUDE.md`가 있으면 Claude Code는 `AGENTS.md` 대신 `CLAUDE.md`를 읽는다.
+엔진 규칙 6종은 architecture·linking·frontmatter·workflow·collab·browser다. Claude Code는 `CLAUDE.md`와 rules를 읽는다. `AGENTS.md`는 Codex 같은 다른 에이전트가 읽도록 스텁과 rules 6종을 합쳐 만드는 산출물이다.
 
-`paths` 프런트매터 없는 rules는 세션 시작 시 CLAUDE.md와 **동등 우선순위로 무조건 로드**되고(공식 사양), 서브에이전트에도 동등 상속된다(headless 실측 검증). 분할의 목적은 토큰 절약이 아니라 **업그레이드를 병합에서 파일 교체로 바꾸는 것**이다 — 엔진 규칙과 사용자 편집이 한 파일에 섞이는 순간 모든 업그레이드가 diff 병합이 된다.
+`paths` 프런트매터 없는 rules는 세션 시작 시 CLAUDE.md와 **동등 우선순위로 무조건 로드**되고(공식 사양), 서브에이전트에도 동등 상속된다(`claude -p` 비대화형 실행으로 실측 검증). 분할의 목적은 토큰 절약이 아니라 **업그레이드를 병합에서 파일 교체로 바꾸는 것**이다 — 엔진 규칙과 사용자 편집이 한 파일에 섞이는 순간 모든 업그레이드가 diff 병합이 된다.
 
 선택적으로 **장기 기억 MCP**(예: [memoryhub.ai](https://memoryhub.ai))를 세션 횡단 회상 계층으로 연결할 수 있다 — 단 역할 경계는 엄격하다: **볼트 = 진실의 원천(사람이 읽는 구조화 지식), 장기 기억 MCP = 기계 회상(세션 횡단 교훈·결정 원칙)**. 회상이 볼트와 모순되면 볼트가 우선한다.
 
@@ -354,7 +354,7 @@ graph TB
 | 3 | **연결이 복리를 만든다** | 원자 노트 + 밀집 위키링크. **고아 링크는 오류가 아니라 미래 노트의 예약** |
 | 4 | **계층으로 읽는다** | hot 500단어(캐시) → handoff(인계) → index(지도) → grep(페이징) |
 | 5 | **자율 지침은 부패한다** | 스키마·태그·링크 무결성은 산문 규칙이 아니라 fail-closed 검사기로 강제. 증거는 서술이 아니라 exit code |
-| 6 | **볼트가 아니면 침묵** | config 없는 디렉토리에선 주입 훅이 아무것도 하지 않고, 검사기와 볼트 명령은 볼트가 아니라는 안내만 한다(볼트를 만드는 `/vault-init`과 볼트 없이 쓰는 `/jev-ask`는 예외). 설정 키를 비우면 그 기능만 꺼진다(우아한 성능 저하) |
+| 6 | **볼트가 아니면 침묵** | config 없는 디렉터리에선 주입 훅이 아무것도 하지 않고, 검사기와 볼트 명령은 볼트가 아니라는 안내만 한다(`/vault-init`·`/vault-upgrade`·`/jev-ask`는 예외). 설정 키를 비우면 그 기능만 꺼진다(우아한 성능 저하) |
 
 ---
 
@@ -556,7 +556,7 @@ Claude가 다음 2단계를 안내한다 (사용자가 직접 입력):
 ```
 
 > [!IMPORTANT]
-> `/plugin` 슬래시 명령은 대화 입력란에 **사용자가 직접 입력**한다. 터미널의 `claude plugin` 명령(`marketplace add`·`install`)으로도 등록·설치할 수 있지만 이 저장소에서는 시험하지 않았다. SessionStart 훅은 설치한 뒤 새로 시작하는 세션부터 인계를 주입한다. 열린 세션에서 명령부터 쓰려면 `/reload-plugins`로 플러그인을 다시 불러온다.
+> `/plugin` 슬래시 명령은 대화 입력란에 **사용자가 직접 입력**한다. 터미널의 `claude plugin` 명령(`marketplace add`·`install`)으로도 등록·설치할 수 있지만 이 저장소에서는 시험하지 않았다. 설치한 뒤에는 Claude Code를 다시 시작해야 훅과 명령이 로드되며, SessionStart 훅은 그때부터 새로 시작하는 세션에 인계를 주입한다.
 
 ### 방법 2 — 슬래시 명령 직접 입력
 
@@ -634,7 +634,7 @@ Python 3.10+ (표준 라이브러리만 사용 — pip 설치 0개). Windows에�
 ### 볼트 만들기 (1회)
 
 ```text
-cd my-vault            # 볼트로 쓸 디렉토리 (기존 옵시디언 볼트도 가능)
+cd my-vault            # 볼트로 쓸 디렉터리 (기존 옵시디언 볼트도 가능)
 claude
 /vault-init 연구볼트
 ```
@@ -680,7 +680,7 @@ claude
 | `vault_name` | 볼트 표시 이름 |
 | `language` | 볼트 주 언어 (`ko`, `en` 등) — 생성 노트·브리핑 언어 |
 | `deny_zones` | 읽기·스캔 절대 금지 경로 목록 (격리·아카이브·바이너리 구역). 대소문자·NFC/NFD 표기 차이는 무시 |
-| `exclude_dirs` | 스캔 제외 디렉토리 (node_modules, .git 등 — 금지 구역은 아님) |
+| `exclude_dirs` | 스캔 제외 디렉터리 (node_modules, .git 등 — 금지 구역은 아님) |
 | `frontmatter_roots` | 프런트매터 스키마 검사를 적용할 루트 경로 목록 |
 | `frontmatter_exempt_paths` | 위 루트 안에서도 프런트매터 스키마 검사를 면제할 경로 목록 |
 | `required_keys` | 설정된 프런트매터 루트 안 노트의 필수 키 목록 |
@@ -696,7 +696,7 @@ claude
 | `ssot_facts` | `[{"label", "pattern"}]` — 볼트 전체에서 매치 값 2종 이상이면 모순 보고 |
 | `health_report` | 헬스체크 리포트 출력 경로 |
 | `backup_target` | 독립 스냅샷 대상 경로 — **빈 문자열이면 백업 생략**, 기존 사본은 자동 삭제하지 않음 |
-| `rules_dir` | 엔진 소유 행동 계약 rules 디렉토리 |
+| `rules_dir` | 엔진 소유 행동 계약 rules 디렉터리 |
 | `rules_max_lines` | rules 파일별 권장 최대 줄 수 |
 | `hot_max_tokens` | hot 노트의 세션 주입 토큰 예산 |
 | `handoff_max_tokens` | handoff 노트의 세션 주입 토큰 예산 |
@@ -704,7 +704,7 @@ claude
 
 `gates`는 현재 설정 스키마와 템플릿 예시를 제공한다. `confirm`·`log`·`repeat`·`probation_days`·`deny` 값으로 사용자 확인, 기록, 반복 횟수, 관찰 기간, 행동 금지를 자동 집행하지 않는다. pre-push 훅의 네트워크 원격 차단은 이 설정과 따로 동작한다. 행동 이름은 사용자 정의 문자열이며 앞뒤 공백을 제거한 뒤 이름이 겹치면 설정 오류로 거부한다.
 
-`required_keys`와 `enums`는 설정된 `frontmatter_roots` 내부 노트에만 적용된다. `frontmatter_exempt_paths`는 그 안의 원시 캡처·도구 파일 등을 면제한다. `frontmatter_roots` 키가 없는 레거시 config의 full 모드는 기존처럼 모든 활성 노트에 적용된다. staged 차단 모드는 키가 없을 때 표준 5개 루트(`00-meta`·`20-knowledge`·`30-journal`·`40-people`·`50-projects`)를 사용한다.
+`required_keys`와 `enums`는 설정된 `frontmatter_roots` 내부 노트에만 적용된다. `frontmatter_exempt_paths`는 그 안의 원시 캡처·도구 파일 등을 면제한다. `frontmatter_roots` 키가 없는 레거시 config의 full 모드는 모든 활성 노트에 적용된다. staged 차단 모드는 키가 없을 때 표준 5개 루트(`00-meta`·`20-knowledge`·`30-journal`·`40-people`·`50-projects`)를 사용한다.
 
 #### 선택 확장(기본 템플릿 미포함)
 
@@ -725,7 +725,7 @@ claude
 | `staged_growth_max_tokens` | 위 검사의 한 커밋 증가 상한(0 이상 정수). 없거나 0이면 증가 상한 없음 |
 | `handoff_fold` | `vault_handoff_fold.py` 선택 설정 객체. `unresolved_prefixes`(기본 `unresolved:`)와 `protect_titles`(기본 없음) — [handoff-fold.md](docs/handoff-fold.md) |
 
-위 두 표의 키와 `fm_exempt_zones`·`warning_policy`·`memory_revocation_file`·`privileged_notes`·`lint_max_warnings`·`promotion_review_sessions`·`checked_at_stale_days`·`checked_at_annual_rollover`·`exclude_retired_from_active_checks` 밖의 최상위 키는 적용되지 않는다. full 헬스체크는 그런 키 이름을 리포트 §0(설정 경고)에, Doctor는 `config_warnings`에 가장 가까운 알려진 키와 함께 적고(값은 적지 않는다), 헬스체크 콘솔 요약 줄에는 그 건수를 붙인다. 종료 코드는 바뀌지 않는다. `deny_zone`을 `deny_zones`로 고칠 때는 `deny_zones`가 기본 금지 구역 5개를 대체하므로 그 5개도 함께 적는다.
+위 두 표의 키와 `fm_exempt_zones`·`warning_policy`·`memory_revocation_file`·`privileged_notes`·`lint_max_warnings`·`promotion_review_sessions`·`checked_at_stale_days`·`checked_at_annual_rollover`·`exclude_retired_from_active_checks` 밖의 최상위 키는 적용되지 않는다. full 헬스체크는 그런 키 이름을 리포트 §0(설정 경고)에, `/vault-doctor`는 `config_warnings`에 가장 가까운 알려진 키와 함께 적고(값은 적지 않는다), 헬스체크 콘솔 요약 줄에는 그 건수를 붙인다. 종료 코드는 바뀌지 않는다. `deny_zone`을 `deny_zones`로 고칠 때는 `deny_zones`가 기본 금지 구역 5개를 대체하므로 그 5개도 함께 적는다.
 
 </details>
 
@@ -745,7 +745,7 @@ claude
 | 등급 | 검사 항목 | 처리 |
 |:---:|:---|:---|
 | 🔴 **치명** (exit 1) | 프런트매터 붕괴 · 필수 키 누락 · Enum 위반 · **따옴표 없는 프런트매터 위키링크**(YAML 오파싱 = 메타데이터 계층 붕괴) · 로그 태그 누락·형식이 깨진 로그 줄 | `/vault-lint`가 **즉시 치유** |
-| 🟡 **관리성** (exit 0) | 데드링크 · 고아/준고아 노드 · 인덱스 미등록 · 프런트매터 과대 · rules 무결성 · **세션 주입 토큰 예산 초과**(§11) · 세션 종료 누락 의심 — anchor drift(§12) · 읽기 실패 노트(§14) · 따라가지 않은 링크·정션 경로(§14b) · 분기·태그 밖 HEAD를 가진 연결 작업 트리(선택, §14c — `--worktree-heads`) · 한 노트 안 같은 번호의 결정·실수 제목(§14d) · 노화 문서(선택) · SSOT 사실 모순(선택) · 확장 경고(§15 — Markdown 확장 검사는 경고만 한다. 선택한 동기화 충돌·임시 파일 이름과 checkpoint 이후 바뀐 엔진 노트 포함) | 리포트 누적 → **사용자 확인 후** 스텁 생성·링크 교정·아카이브 |
+| 🟡 **관리성** (exit 0) | 데드링크 · 고아/준고아 노드 · 인덱스 미등록 · 프런트매터 과대 · rules 무결성 · **세션 주입 토큰 예산 초과**(§11) · 세션 종료 누락 의심 — 기준 커밋 뒤 커밋 누적(anchor drift, §12) · 읽기 실패 노트(§14) · 따라가지 않은 링크·정션 경로(§14b) · 분기·태그 밖 HEAD를 가진 연결 작업 트리(선택, §14c — `--worktree-heads`) · 한 노트 안 같은 번호의 결정·실수 제목(§14d) · 노화 문서(선택) · SSOT 사실 모순(선택) · 확장 경고(§15 — Markdown 확장 검사는 경고만 한다. 선택한 동기화 충돌·임시 파일 이름과 checkpoint 이후 바뀐 엔진 노트 포함) | 리포트 누적 → **사용자 확인 후** 스텁 생성·링크 교정·아카이브 |
 
 명령줄에 준 `--vault` 경로가 없거나 폴더가 아니면 두 모드 모두 exit 2로 끝나고, `--vault` 없이 실행한 경로나 `00-meta/vault-config.json`이 없는 폴더는 full 모드에서 "볼트 아님"으로 exit 0이지만 `--require-vault`를 주면 그 경우도 exit 2다.
 

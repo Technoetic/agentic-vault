@@ -42,7 +42,7 @@
     <animate attributeName="opacity" from="0" to="1" begin="4.6s" dur="0.3s" fill="freeze"/>
   </text>
   <text x="46" y="281" fill="#8b949e" opacity="0">
-    ▶ NEXT — 딥리서치 보고서 3건 ingest (어제의 내가 남긴 지시)
+    ▶ NEXT — 딥리서치 보고서 ingest (직전 세션이 남긴 다음 할 일)
     <animate attributeName="opacity" from="0" to="1" begin="5.2s" dur="0.3s" fill="freeze"/>
   </text>
   <!-- line 9 -->
