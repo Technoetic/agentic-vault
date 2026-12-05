@@ -410,7 +410,7 @@ REQUIRED_V0310_RELEASE_LITERALS = (
 SESSION_EVIDENCE_SCRIPT = REPO_ROOT / "skills" / "agentic-vault" / "scripts" / "vault_session_evidence.py"
 # Preserve every published v0.32.0 statement and its exact count in the release documents,
 # independently of the current development-source fingerprint. The README describes only the
-# current version since v0.67.0; its earlier statements live in the v0.67.0 tag.
+# current version after v0.68.0; its earlier statements live in the v0.68.0 tag.
 # Earlier digests remain abbreviated.
 V0320_CHECKER_HASH_COUNTS = {
     "docs/codex.md": 1, "docs/hardening.md": 1,
@@ -506,7 +506,7 @@ REQUIRED_V0310_REVIEWED_STATEMENTS = (
      "볼트 설정 전체를 검증하는 다른 도구도 멈춘다(예: `/vault-recall`은 `invalid_config`, 아래 "
      "`vault_ssot.py`는 `check-support`를 포함해 `ssot_operation_unavailable`)."),
     # The --normalize-periods limit and the mixed-version rule for `role` fixtures, which the README
-    # stated until v0.67.0 (it now describes only the current version).
+    # stated until v0.68.0 (it now describes only the current version).
     ("docs/releases/v0.31.0.md", "여전히 기간 전체나 한쪽 끝으로 비교되어 틀린 `equal`·`contained`를 낼 수 있다."),
     ("docs/hardening.md", "아직 알아보지 못하는 꼴이 있다. 모두 틀린 `equal`·`contained`를 낼 수 있다."),
     ("docs/releases/v0.31.0.md",
@@ -574,11 +574,11 @@ def _published_text(tag: str, relative: str) -> str:
     return subprocess.check_output(["git", "show", f"{tag_ref}:{relative}"], cwd=REPO_ROOT).decode("utf-8")
 
 
-# README.md through v0.67.0 carried a Korean and an English section per release; later READMEs
+# README.md through v0.68.0 carried a Korean and an English section per release; later READMEs
 # describe only the current version, so checks of those per-release README sections read the
-# published v0.67.0 README. Tag v0.67.0 (74ed524e) holds every section byte for byte; CI checks
+# published v0.68.0 README. Tag v0.68.0 (6ee37746) holds every section byte for byte; CI checks
 # out with fetch-depth: 0, and _published_text skips when a tag is absent.
-LAST_SECTIONED_README_TAG = "v0.67.0"
+LAST_SECTIONED_README_TAG = "v0.68.0"
 
 
 def _sectioned_readme() -> str:
@@ -2470,7 +2470,7 @@ class V0470SharedSurfaceTests(unittest.TestCase):
         korean = _section(sectioned, "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령")
         self.assertIn(self.SOURCE_README_KOREAN, _folded(korean))
         self.assertNotIn("외부", korean)
-        # From v0.48.0 to v0.67.0 the current-version line kept the v0.47.0 summary as retained history.
+        # From v0.48.0 to v0.68.0 the current-version line kept the v0.47.0 summary as retained history.
         history = next(line for line in sectioned.splitlines() if line.startswith("현재 버전은 **v"))
         self.assertIn(self.SOURCE_README_CURRENT, history)
         current = next(line for line in readme.splitlines() if line.startswith("현재 버전은 **v"))
@@ -2504,7 +2504,7 @@ class V0470SharedSurfaceTests(unittest.TestCase):
         sectioned = _sectioned_readme()
         korean = _folded(_section(sectioned, "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령"))
         english = _folded(_section(sectioned, "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command"))
-        # From v0.48.0 to v0.67.0 the current-version line kept the v0.47.0 summary as history.
+        # From v0.48.0 to v0.68.0 the current-version line kept the v0.47.0 summary as history.
         current = next(line for line in sectioned.splitlines() if line.startswith("현재 버전은 **v"))
         codex_section = _folded(_section(codex_doc,
                                          "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command"))
@@ -5481,9 +5481,11 @@ class V0680ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0680(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        # The v0.68.0 README sections are published in the tag; the current README names the
+        # current release on its version surfaces (ReleaseMetadataTests checks those).
+        sectioned = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
-            section = _section(readme, heading)
+            section = _section(sectioned, heading)
             self.assertIn("](docs/releases/v0.68.0.md)", section)
             self.assertIn("](docs/verification/v0.68.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")

@@ -14,7 +14,7 @@
 [![Claude Code 플러그인](https://img.shields.io/badge/Claude_Code-Plugin-191919?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/Technoetic/agentic-vault)
 [![Codex 플러그인](https://img.shields.io/badge/Codex-Plugin-111827?style=for-the-badge)](docs/codex.md)
 [![Antigravity CLI 패키지](https://img.shields.io/badge/Antigravity_CLI-Package-0F172A?style=for-the-badge)](docs/antigravity.md)
-[![Version](https://img.shields.io/badge/v0.67.0-10B981?style=for-the-badge)](docs/releases/v0.67.0.md)
+[![Version](https://img.shields.io/badge/v0.68.0-10B981?style=for-the-badge)](docs/releases/v0.68.0.md)
 [![라이선스 MIT](https://img.shields.io/badge/License-MIT-A855F7?style=for-the-badge)](LICENSE)
 [![지원 OS: Windows·macOS·Linux](https://img.shields.io/badge/Platform-Windows_·_macOS_·_Linux-0EA5E9?style=for-the-badge)](#-설치)
 [![Python 3.10 이상, 표준 라이브러리만](https://img.shields.io/badge/Python_3.10+-stdlib_only-3776AB?style=for-the-badge&logo=python&logoColor=white)](#%EF%B8%8F-한계-정직성)
@@ -365,18 +365,18 @@ graph TB
 </div>
 
 <details open>
-<summary><b>📊 숫자로 보는 구성</b> — 태그 v0.67.0의 파일에서 센 값</summary>
+<summary><b>📊 숫자로 보는 구성</b> — 태그 v0.68.0의 파일에서 센 값</summary>
 <br/>
 
-<img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장: 슬래시 명령 14개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 70개, 시험 모듈 193개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
+<img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장: 슬래시 명령 14개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 70개, 시험 모듈 194개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
 
-<img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,036개의 구성 도넛 차트: 시험(tests) 349, 문서(docs) 296, Antigravity 생성 패키지(antigravity) 193, 스킬·엔진 스크립트(skills) 76, 저장소 도구(scripts) 54, 템플릿·어댑터·훅(assets) 34, 그 밖의 9곳 34"/>
+<img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,039개의 구성 도넛 차트: 시험(tests) 350, 문서(docs) 298, Antigravity 생성 패키지(antigravity) 193, 스킬·엔진 스크립트(skills) 76, 저장소 도구(scripts) 54, 템플릿·어댑터·훅(assets) 34, 그 밖의 9곳 34"/>
 
 </details>
 
 ```
 agentic-vault/
-├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.67.0 · MIT)
+├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.68.0 · MIT)
 ├── .codex-plugin/plugin.json          ← Codex 플러그인 manifest · 공통 skills 사용
 ├── .agents/plugins/marketplace.json   ← Codex용 로컬 marketplace
 ├── antigravity/                       ← Antigravity CLI용 생성 패키지 (scripts/build_antigravity_package.py가 만든다, 손으로 고치지 않음)
@@ -475,7 +475,7 @@ agentic-vault/
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
 ├── scripts/                           ← 저장소 도구 (Antigravity 패키지 생성·문서↔코드 대조·릴리스 재빌드·병렬 시험)
-├── tests/                             ← 시험 모듈 193개 (CI: OS 3종 × Python 3종)
+├── tests/                             ← 시험 모듈 194개 (CI: OS 3종 × Python 3종)
 ├── ci/                                ← CI 의존성 감사용 요구사항 목록
 ├── .github/workflows/tests.yml        ← CI 정의
 ├── docs/                              ← 사용자 안내·릴리스 노트·검증 기록 (색인: docs/README.md)
@@ -534,11 +534,11 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 </div>
 
-현재 버전은 **v0.67.0**이며 **Claude Code, Codex 겸용**이고, 같은 저장소의 `antigravity/` 폴더에 Antigravity CLI용 생성 패키지를 함께 싣는다([Antigravity CLI 안내](docs/antigravity.md), 실제 agy 대화 세션으로는 확인하지 않았다). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.67.0.md)에 있다.
+현재 버전은 **v0.68.0**이며 **Claude Code, Codex 겸용**이고, 같은 저장소의 `antigravity/` 폴더에 Antigravity CLI용 생성 패키지를 함께 싣는다([Antigravity CLI 안내](docs/antigravity.md), 실제 agy 대화 세션으로는 확인하지 않았다). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.68.0.md)에 있다.
 
-git 볼트의 healthcheck 스탬프는 `engine=0.67.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)의 스탬프도 `engine=0.67.0`이다. 규칙 6종과 Aside 도우미 `aside-up.ps1`은 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
+git 볼트의 healthcheck 스탬프는 `engine=0.68.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)의 스탬프는 `engine=0.67.0`이다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
 
-아래 GitHub 설치 ref와 [Release의 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.67.0) 경로는 v0.67.0을 가리킨다. 기능 검증과 게시 전 대기 항목은 [v0.67.0 검증 기록](docs/verification/v0.67.0.md)에 있다. 최종 CI·자산·설치 확인 결과는 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
+아래 GitHub 설치 ref와 [Release의 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.68.0) 경로는 v0.68.0을 가리킨다. 기능 검증과 게시 전 대기 항목은 [v0.68.0 검증 기록](docs/verification/v0.68.0.md)에 있다. 최종 CI·자산·설치 확인 결과는 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
 
 ### 방법 1 — Claude에게 자연어로 부탁 (가장 자연스러움)
 
@@ -581,7 +581,7 @@ Release ZIP은 풀기 전에 같은 릴리스의 `SHA256SUMS`로 대조할 수 �
 터미널에서 공개 저장소를 등록하고 플러그인을 설치한다:
 
 ```text
-codex plugin marketplace add Technoetic/agentic-vault --ref v0.67.0
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.68.0
 codex plugin add agentic-vault@agentic-vault-local
 ```
 
@@ -595,7 +595,7 @@ Windows PowerShell에서 `codex.ps1` 실행 정책 오류가 나면 위 두 명�
 터미널에서 이 릴리스 태그의 패키지 폴더를 설치한다:
 
 ```text
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.67.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.68.0/antigravity
 ```
 
 Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더 경로를 줘도 된다. 저장소 루트 주소로 설치하면 agy가 Claude Code 플러그인 구조를 자동 변환해 설치하지만, 그 설치로는 인계가 주입되지 않는 것으로 보여 쓰지 않는다. 설치·갱신·직접 해 보는 확인 절차와 한계는 [Antigravity CLI 안내](docs/antigravity.md)에 있다. 실제 agy 대화 세션으로는 확인하지 않았다.
@@ -828,10 +828,10 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | [지식 영향](docs/knowledge-impact.md) | 명시적 출처·주장·소유 노트 의존관계의 변경·누락·차단 조회 (읽기 전용) |
 | [선택형 온톨로지 계약](docs/ontology-contracts.md) | 출처 바인딩 JSON sidecar의 유형·관계·지표 정의, 검토된 정확 일치 조회와 구조화 계획의 슬롯 점검 |
 | [OKF 내보내기](docs/okf-export.md) | 선택 노트의 OKF 교환 묶음, 원본 메타데이터 보존, 해시와 손실 보고 |
-| [지침량 진단](docs/moai-diagnostics.md) | 전체 지침량, 원문 보존 인덱스 정리 미리보기, 요구별 검증 누락 진단 |
+| [지침량 진단](docs/moai-diagnostics.md) | 전체 지침량, 원문 보존 인덱스 정리 미리보기, 요구별 검증 누락 진단(옵션: 독립 검토 선언 요구, 허용 예외 금지·제한) |
 | [교훈 재발](docs/lesson-recurrence.md) | 실수 노트의 재발 부류 읽기 전용 보고, 대장 없는 부류 표시 |
 | [교훈·실행 신뢰성](docs/tower-reliability.md) | 교훈 반복 비교, 실행 조건 기록, 충돌 복구, 단계별 연결 진단, 사례별 뒤집힘 표 |
-| [보안 감사 절차](docs/security-audit-protocol.md) | 발견 계약, 의무 자기 반박, 형제 경로 변종 찾기, 주장↔코드 양방향 대조, 감사 보고서 스키마 검증 |
+| [보안 감사 절차](docs/security-audit-protocol.md) | 발견 계약, 의무 자기 반박, 형제 경로 변종 찾기, 주장↔코드 양방향 대조, 감사 보고서 스키마 검증(옵션: `not_read` 금지, 지정 파일의 `read_clean` 기재 요구) |
 
 </details>
 
@@ -856,8 +856,8 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | [관계 보존](docs/relation-preservation.md) | 선택한 원문 줄·문단의 anchor 기반 보존 검사 — 의미·진실·편집 권한은 검증하지 않는다 |
 | [평가 무결성](docs/evaluation-integrity.md) | 쌍 어블레이션 기여도, 기억 사용 착시 감사, 순차 전이(BWT/FWT), 다회 시드 집계 |
 | [평가 안정성](docs/evaluation-stability.md) | 언어·문자열 보존 매트릭스, 순위 비교, 측정 조건 기록, 간헐 실패 시험의 반복 측정 규칙 |
-| [단계별 검토](docs/staged-evaluation.md) | 과제 계약·검증 근거 기록·적용 범위(coverage) 검사기에 연결한 선택형 오프라인 읽기 전용 검토 |
-| [개선 주기](docs/improvement-cycles.md) | 고정 명세의 반복 성공·회귀·정체·소진 관찰 — 실행기는 아니다 |
+| [단계별 검토](docs/staged-evaluation.md) | 과제 계약·검증 근거 기록·적용 범위(coverage) 검사기에 연결한 선택형 오프라인 읽기 전용 검토(옵션: 독립 검토 기록 요구) |
+| [개선 주기](docs/improvement-cycles.md) | 고정 명세의 반복 성공·회귀·정체·소진 관찰(옵션: 독립 검토 기록 요구) — 실행기는 아니다 |
 | [개선 실험](docs/improvement-experiments.md) | 네 조건 후보 계보, 기본안 유지·보류, 평균 상승이 가린 퇴행을 보는 사례별 뒤집힘 표 |
 | [개선 비용](docs/improvement-accounting.md) | 평가기 코드·설정 바인딩, 생성·실패·평가·선택·기록 비용 근거와 미측정·부분합 구분 |
 | [검증기 충실도](docs/verifier-fidelity.md) | 합성 변이로 재는 유지 문구 검사의 범주별 표 — 합성 수치이며 실제 안전의 증거가 아니다 |
