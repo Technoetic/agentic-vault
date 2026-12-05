@@ -474,8 +474,15 @@ V0310_UPGRADE_STEPS = (
     "4. 단계를 다시 `fatal`로 올린다.",
 )
 # Every shorter statement of the order keeps the vault's engine copy, rollback and promoting again.
-# The v0.32.0 surfaces repeat these sentences unchanged, and so does the Codex long description.
+# The v0.32.0 surfaces repeat these sentences unchanged, and so does the Codex long description. The
+# current README states the same order without a version and also names the Antigravity CLI installation.
 REQUIRED_V0310_UPGRADE_SENTENCES = (
+    ("README.md",
+     "플러그인을 갱신하거나 되돌리기 전에 위 ‘이번 변경·검증 범위’ 노트의 하위호환·업그레이드 절을 먼저 본다. "
+     "경고 승격 인증서가 묶는 파일이 바뀐 버전을 건널 때는 승격 단계를 `warning`으로 되돌리고, 볼트를 검사하는 "
+     "엔진 사본(Claude Code·Codex·Antigravity CLI 설치본과 git 볼트의 `00-meta/scripts/`)을 모두 같은 버전으로 "
+     "바꾼 뒤, 바꾼 설치본에서 `vault_warning_policy.py --certificate`로 인증서를 다시 만들어 승격한다"),
+    ("README.md", "`/vault-upgrade`는 인증서를 다시 만들지 않는다."),
     ("docs/codex.md",
      "갱신하거나 되돌리기 전에 승격 단계를 warning으로 되돌리고, Claude Code와 Codex 설치본과 git 볼트의 "
      "엔진 사본(`00-meta/scripts/`, pre-commit 훅이 실행한다)을 모두 같은 버전으로 바꾼 뒤, 바꾼 설치본에서 "
@@ -3549,11 +3556,12 @@ class V0500ReleaseMetadataTests(unittest.TestCase):
         # the same local-only boundary (final-candidate check, minor): section 14c consults refs/heads and
         # refs/tags only. The current README names the same boundary in its integrity-gate table.
         readme = _folded((REPO_ROOT / "README.md").read_text(encoding="utf-8"))
-        sectioned = _folded(_sectioned_readme())
         self.assertIn("로컬 분기·태그 밖 HEAD", readme)
         self.assertNotIn("detached HEAD no branch or tag contains", readme)
-        self.assertIn("detached HEAD no local branch or tag contains", sectioned)
         self.assertNotIn("어느 분기·태그에도", readme)
+        # The tag is read last: without it the rest of the test is skipped, not the current-README checks.
+        sectioned = _folded(_sectioned_readme())
+        self.assertIn("detached HEAD no local branch or tag contains", sectioned)
         self.assertEqual(sectioned.count("어느 로컬 분기·태그에도"), 2)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.50.0:.codex-plugin/plugin.json"],
