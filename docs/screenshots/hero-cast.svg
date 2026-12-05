@@ -34,7 +34,7 @@
   </text>
   <!-- line 6 -->
   <text x="28" y="225" fill="#e6edf3" opacity="0">
-    <tspan fill="#3fb950">$</tspan> claude  <tspan fill="#8b949e"># 다음 세션</tspan>
+    <tspan fill="#3fb950">$</tspan> claude  <tspan fill="#8b949e"># 몇 세션 뒤</tspan>
     <animate attributeName="opacity" from="0" to="1" begin="3.9s" dur="0.3s" fill="freeze"/>
   </text>
   <text x="46" y="253" fill="#58a6ff" opacity="0">

@@ -200,7 +200,7 @@ flowchart LR
 ```
 
 기계가 검사하는 볼트 정책(deny zone·필수 프런트매터 키·Enum·로그 태그·SSOT 사실)은 `vault-config.json`에 선언된다. 노트 작성·교훈 판단·업그레이드 절차는 commands와 rules에 정의된다.
-`00-meta/vault-config.json`이 없으면 주입 훅은 **아무것도 하지 않고 조용히** 끝난다. 볼트 검사기와 볼트 노트를 다루는 명령은 볼트가 아니라는 안내 후 종료한다. 다만 `/vault-init`은 config가 없는 곳에 볼트를 만들고, `/vault-upgrade`는 `00-meta/`는 있지만 config가 없는 볼트(플러그인 없이 직접 만든 볼트)에 config 생성을 제안하며, 직접 Jev 질문(`/jev-ask`)은 볼트를 확인하기 전에 Jev로 보내므로 config가 필요 없다.
+`00-meta/vault-config.json`이 없으면 주입 훅은 **아무것도 하지 않고 조용히** 끝난다. 볼트 노트를 다루는 명령과 볼트 검사기는 볼트가 아니라는 안내 후 종료한다. 다만 `/vault-init`은 config가 없는 곳에 볼트를 만들고, `/vault-upgrade`는 `00-meta/`는 있지만 config가 없는 볼트(플러그인 없이 직접 만든 볼트)에 config 생성을 제안하며, 직접 Jev 질문(`/jev-ask`)은 볼트를 확인하기 전에 Jev로 보내므로 config가 필요 없다.
 
 ---
 
@@ -269,7 +269,7 @@ $`n`$은 주입할 섹션 수, $`w_i`$는 섹션 $`i`$의 토큰 예산, $`f_i`$
 | 볼트 정체성·고유 규칙 | `CLAUDE.md` (스텁 + 사용자 추가분) | 사용자 | 건드리지 않음 |
 | 타 에이전트 계약 | `AGENTS.md` | 생성 산출물 | rules에서 재생성 |
 
-엔진 규칙 6종은 architecture·linking·frontmatter·workflow·collab·browser다. Claude Code는 `CLAUDE.md`와 rules를 읽는다. `AGENTS.md`는 Codex 같은 다른 에이전트가 읽도록 스텁과 rules 6종을 합쳐 만드는 산출물이다.
+엔진 규칙 6종은 architecture·linking·frontmatter·workflow·collab·browser다. Claude Code는 `CLAUDE.md`와 rules를 읽는다. `AGENTS.md`는 Codex 같은 다른 에이전트가 읽도록 에이전트 중립 스텁(`AGENTS-vault-stub.md`)과 rules 6종을 합쳐 만드는 산출물이다.
 
 `paths` 프런트매터 없는 rules는 세션 시작 시 CLAUDE.md와 **동등 우선순위로 무조건 로드**되고(공식 사양), 서브에이전트에도 동등 상속된다(`claude -p` 비대화형 실행으로 실측 검증). 분할의 목적은 토큰 절약이 아니라 **업그레이드를 병합에서 파일 교체로 바꾸는 것**이다 — 엔진 규칙과 사용자 편집이 한 파일에 섞이는 순간 모든 업그레이드가 diff 병합이 된다.
 
@@ -354,7 +354,7 @@ graph TB
 | 3 | **연결이 복리를 만든다** | 원자 노트 + 밀집 위키링크. **고아 링크는 오류가 아니라 미래 노트의 예약** |
 | 4 | **계층으로 읽는다** | hot 500단어(캐시) → handoff(인계) → index(지도) → grep(페이징) |
 | 5 | **자율 지침은 부패한다** | 스키마·태그·링크 무결성은 산문 규칙이 아니라 fail-closed 검사기로 강제. 증거는 서술이 아니라 exit code |
-| 6 | **볼트가 아니면 침묵** | config 없는 디렉터리에선 주입 훅이 아무것도 하지 않고, 검사기와 볼트 명령은 볼트가 아니라는 안내만 한다(`/vault-init`·`/vault-upgrade`·`/jev-ask`는 예외). 설정 키를 비우면 그 기능만 꺼진다(우아한 성능 저하) |
+| 6 | **볼트가 아니면 침묵** | config 없는 디렉터리에선 주입 훅이 아무것도 하지 않고, 볼트 노트를 다루는 명령과 검사기는 볼트가 아니라는 안내만 한다(`/vault-init`·`/vault-upgrade`·`/jev-ask`는 예외). 설정 키를 비우면 그 기능만 꺼진다(우아한 성능 저하) |
 
 ---
 
