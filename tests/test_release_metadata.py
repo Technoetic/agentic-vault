@@ -3545,10 +3545,12 @@ class V0500ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("healthcheck engine stamp (line 2", record)
 
     def test_readme_and_codex_description_name_only_local_branches_and_tags(self) -> None:
-        # The README summaries and the published v0.50.0 Codex description carry the same local-only
-        # boundary (final-candidate check, minor): section 14c consults refs/heads and refs/tags only.
+        # The v0.68.0 README summaries (read from that tag) and the published v0.50.0 Codex description carry
+        # the same local-only boundary (final-candidate check, minor): section 14c consults refs/heads and
+        # refs/tags only. The current README names the same boundary in its integrity-gate table.
         readme = _folded((REPO_ROOT / "README.md").read_text(encoding="utf-8"))
         sectioned = _folded(_sectioned_readme())
+        self.assertIn("로컬 분기·태그 밖 HEAD", readme)
         self.assertNotIn("detached HEAD no branch or tag contains", readme)
         self.assertIn("detached HEAD no local branch or tag contains", sectioned)
         self.assertNotIn("어느 분기·태그에도", readme)
@@ -3605,8 +3607,9 @@ class V0510ReleaseMetadataTests(unittest.TestCase):
 
 
 # v0.52.0 is an unpublished candidate: its tag is kept, it has no GitHub release, and v0.52.1 carries all of
-# its changes. The note and the contract keep their tagged text under a status statement, and the README and
-# the Codex guide keep the candidate's sections behind the v0.52.1 sections.
+# its changes. The note and the contract keep their tagged text under a status statement. The v0.68.0 README
+# (the last README with per-release sections, read from that tag) and the Codex guide keep the candidate's
+# sections behind the v0.52.1 sections; the current README has no version sections.
 class V0520ReleaseMetadataTests(unittest.TestCase):
     RELEASE = REPO_ROOT / "docs/releases/v0.52.0.md"
     VERIFICATION = REPO_ROOT / "docs/verification/v0.52.0.md"

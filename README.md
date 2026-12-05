@@ -536,9 +536,11 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 현재 버전은 **v0.68.0**이며 **Claude Code, Codex 겸용**이고, 같은 저장소의 `antigravity/` 폴더에 Antigravity CLI용 생성 패키지를 함께 싣는다([Antigravity CLI 안내](docs/antigravity.md), 실제 agy 대화 세션으로는 확인하지 않았다). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.68.0.md)에 있다.
 
-git 볼트의 healthcheck 스탬프는 `engine=0.68.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)의 스탬프는 `engine=0.67.0`이다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
+git 볼트의 healthcheck 스탬프는 `engine=0.68.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
 
-아래 GitHub 설치 ref와 [Release의 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.68.0) 경로는 v0.68.0을 가리킨다. 기능 검증과 게시 전 대기 항목은 [v0.68.0 검증 기록](docs/verification/v0.68.0.md)에 있다. 최종 CI·자산·설치 확인 결과는 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
+아래 GitHub 설치 ref와 [Release의 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.68.0) 경로는 v0.68.0을 가리킨다. 기능 검증과 요구 관문은 [v0.68.0 검증 기록](docs/verification/v0.68.0.md)에 있다. 최종 CI·자산·설치 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
+
+경고를 `fatal`로 승격해 쓰는 볼트는 플러그인을 갱신하거나 되돌리기 전에 위 ‘이번 변경·검증 범위’ 노트의 하위호환·업그레이드 절을 먼저 본다. 경고 승격 인증서가 묶는 파일이 바뀐 버전을 건널 때는 승격 단계를 `warning`으로 되돌리고, 볼트를 검사하는 엔진 사본(Claude Code·Codex 설치본과 git 볼트의 `00-meta/scripts/`)을 모두 같은 버전으로 바꾼 뒤, 바꾼 설치본에서 `vault_warning_policy.py --certificate`로 인증서를 다시 만들어 승격한다. `/vault-upgrade`는 인증서를 다시 만들지 않는다.
 
 ### 방법 1 — Claude에게 자연어로 부탁 (가장 자연스러움)
 
@@ -745,7 +747,7 @@ claude
 | 등급 | 검사 항목 | 처리 |
 |:---:|:---|:---|
 | 🔴 **치명** (exit 1) | 프런트매터 붕괴 · 필수 키 누락 · Enum 위반 · **따옴표 없는 프런트매터 위키링크**(YAML 오파싱 = 메타데이터 계층 붕괴) · 로그 태그 누락·형식이 깨진 로그 줄 | `/vault-lint`가 **즉시 치유** |
-| 🟡 **관리성** (exit 0) | 데드링크 · 고아/준고아 노드 · 인덱스 미등록 · 프런트매터 과대 · rules 무결성 · **세션 주입 토큰 예산 초과**(§11) · 세션 종료 누락 의심 — 기준 커밋 뒤 커밋 누적(anchor drift, §12) · 읽기 실패 노트(§14) · 따라가지 않은 링크·정션 경로(§14b) · 분기·태그 밖 HEAD를 가진 연결 작업 트리(선택, §14c — `--worktree-heads`) · 한 노트 안 같은 번호의 결정·실수 제목(§14d) · 노화 문서(선택) · SSOT 사실 모순(선택) · 확장 경고(§15 — Markdown 확장 검사는 경고만 한다. 선택한 동기화 충돌·임시 파일 이름과 checkpoint 이후 바뀐 엔진 노트 포함) | 리포트 누적 → **사용자 확인 후** 스텁 생성·링크 교정·아카이브 |
+| 🟡 **관리성** (exit 0) | 데드링크 · 고아/준고아 노드 · 인덱스 미등록 · 프런트매터 과대 · rules 무결성 · **세션 주입 토큰 예산 초과**(§11) · 세션 종료 누락 의심 — 기준 커밋 뒤 커밋 누적(anchor drift, §12) · 읽기 실패 노트(§14) · 따라가지 않은 링크·정션 경로(§14b) · 로컬 분기·태그 밖 HEAD를 가진 연결 작업 트리(선택, §14c — `--worktree-heads`) · 한 노트 안 같은 번호의 결정·실수 제목(§14d) · 노화 문서(선택) · SSOT 사실 모순(선택) · 확장 경고(§15 — Markdown 확장 검사는 경고만 한다. 선택한 동기화 충돌·임시 파일 이름과 checkpoint 이후 바뀐 엔진 노트 포함) | 리포트 누적 → **사용자 확인 후** 스텁 생성·링크 교정·아카이브 |
 
 명령줄에 준 `--vault` 경로가 없거나 폴더가 아니면 두 모드 모두 exit 2로 끝나고, `--vault` 없이 실행한 경로나 `00-meta/vault-config.json`이 없는 폴더는 full 모드에서 "볼트 아님"으로 exit 0이지만 `--require-vault`를 주면 그 경우도 exit 2다.
 
@@ -831,7 +833,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | [지침량 진단](docs/moai-diagnostics.md) | 전체 지침량, 원문 보존 인덱스 정리 미리보기, 요구별 검증 누락 진단(옵션: 독립 검토 선언 요구, 허용 예외 금지·제한) |
 | [교훈 재발](docs/lesson-recurrence.md) | 실수 노트의 재발 부류 읽기 전용 보고, 대장 없는 부류 표시 |
 | [교훈·실행 신뢰성](docs/tower-reliability.md) | 교훈 반복 비교, 실행 조건 기록, 충돌 복구, 단계별 연결 진단, 사례별 뒤집힘 표 |
-| [보안 감사 절차](docs/security-audit-protocol.md) | 발견 계약, 의무 자기 반박, 형제 경로 변종 찾기, 주장↔코드 양방향 대조, 감사 보고서 스키마 검증(옵션: `not_read` 금지, 지정 파일의 `read_clean` 기재 요구) |
+| [보안 감사 절차](docs/security-audit-protocol.md) | 발견 계약, 의무 자기 반박, 형제 경로 변종 찾기, 주장↔코드 양방향 대조, 감사 보고서 스키마 검증(옵션: `not_read` 0건·지정 경로의 `read_clean` 기재 요구) |
 
 </details>
 
@@ -856,8 +858,8 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | [관계 보존](docs/relation-preservation.md) | 선택한 원문 줄·문단의 anchor 기반 보존 검사 — 의미·진실·편집 권한은 검증하지 않는다 |
 | [평가 무결성](docs/evaluation-integrity.md) | 쌍 어블레이션 기여도, 기억 사용 착시 감사, 순차 전이(BWT/FWT), 다회 시드 집계 |
 | [평가 안정성](docs/evaluation-stability.md) | 언어·문자열 보존 매트릭스, 순위 비교, 측정 조건 기록, 간헐 실패 시험의 반복 측정 규칙 |
-| [단계별 검토](docs/staged-evaluation.md) | 과제 계약·검증 근거 기록·적용 범위(coverage) 검사기에 연결한 선택형 오프라인 읽기 전용 검토(옵션: 독립 검토 기록 요구) |
-| [개선 주기](docs/improvement-cycles.md) | 고정 명세의 반복 성공·회귀·정체·소진 관찰(옵션: 독립 검토 기록 요구) — 실행기는 아니다 |
+| [단계별 검토](docs/staged-evaluation.md) | 과제 계약·검증 근거 기록·적용 범위(coverage) 검사기에 연결한 선택형 오프라인 읽기 전용 검토(옵션: 독립 검토 `support` 요구) |
+| [개선 주기](docs/improvement-cycles.md) | 고정 명세의 반복 성공·회귀·정체·소진 관찰(옵션: 독립 검토 `support` 요구) — 실행기는 아니다 |
 | [개선 실험](docs/improvement-experiments.md) | 네 조건 후보 계보, 기본안 유지·보류, 평균 상승이 가린 퇴행을 보는 사례별 뒤집힘 표 |
 | [개선 비용](docs/improvement-accounting.md) | 평가기 코드·설정 바인딩, 생성·실패·평가·선택·기록 비용 근거와 미측정·부분합 구분 |
 | [검증기 충실도](docs/verifier-fidelity.md) | 합성 변이로 재는 유지 문구 검사의 범주별 표 — 합성 수치이며 실제 안전의 증거가 아니다 |
