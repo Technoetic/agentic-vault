@@ -148,8 +148,10 @@ def _bounded_bindings(results, selected):
 
 
 @_public
-def audit(vault, input_path):
+def audit(vault, input_path, *, require_independent=False):
     """Recompute a bounded declared history; return advice without writing files."""
+    if type(require_independent) is not bool:
+        raise CycleError('invalid_override_options')
     store = _Store(vault)
     input_source, value = _json(store, input_path)
     value = _definition(value)
@@ -159,7 +161,7 @@ def audit(vault, input_path):
         if source['path'].casefold() in canonical_paths or source['path'].casefold() == input_source['path'].casefold():
             raise CycleError('duplicate_evaluation_report')
         canonical_paths.add(source['path'].casefold())
-        result = staged.evaluate(vault, source['path'])
+        result = staged.evaluate(vault, source['path'], require_independent=require_independent)
         if result['report_source'] != source or result['contract_id'] != value['contract_id']:
             raise CycleError('evaluation_contract_or_source_mismatch')
         if any(item['path'].casefold() == input_source['path'].casefold()
@@ -227,7 +229,8 @@ def audit(vault, input_path):
     # Recompute the complete staged boundary, including native receipt checks
     # and contract supersession, rather than trusting an earlier saved summary.
     for generation, expected in zip(value['generations'], results):
-        current = staged.evaluate(vault, generation['evaluation_report'])
+        current = staged.evaluate(vault, generation['evaluation_report'],
+                                  require_independent=require_independent)
         if evidence.encode(current) != evidence.encode(expected):
             raise CycleError('evaluation_changed_during_audit')
     for expected in selected:
@@ -254,6 +257,8 @@ def audit(vault, input_path):
         'history_authenticated': False, 'execution_verified': False,
         'semantic_fulfillment_verified': False, 'limitations': list(LIMITATIONS),
     }
+    if require_independent:
+        output['caller_overrides'] = {'require_independent': True}
     if contains_sensitive(output):
         raise CycleError('sensitive_output')
     return output
@@ -271,9 +276,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True, parser_class=_ArgumentParser)
     command = commands.add_parser('audit', help='observe an explicit bounded report history')
     command.add_argument('--input', required=True)
+    command.add_argument('--require-independent', action='store_true',
+                         help='require independent review support across every evaluated generation')
     args = parser.parse_args(argv)
     try:
-        result = audit(args.vault, args.input)
+        result = audit(args.vault, args.input, require_independent=args.require_independent)
     except CycleError as exc:
         print(json.dumps({'ok': False, 'error': str(exc)}))
         return 2

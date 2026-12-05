@@ -263,10 +263,12 @@ def _graph(manifest):
     return issues
 
 
-def _outcomes(manifest, receipt):
+def _outcomes(manifest, receipt, *, allowed_gaps=None):
     """Compare independently declared expected IDs with submitted observations."""
     expected = set(manifest['required_checks'])
     permitted_gaps = set(manifest['permitted_gaps']) & expected
+    if allowed_gaps is not None:
+        permitted_gaps &= allowed_gaps
     report = receipt['report']
     submitted, issues, permitted_gaps_used = {}, [], []
     if report is None:
@@ -317,9 +319,31 @@ def _check_spec_files(store, spec_files):
     return spec_issues, spec_marks, verified_specs
 
 
+def _normalize_gap_allowlist(allowed_permitted_gaps):
+    """Validate optional caller-supplied allowlist of permitted gap check IDs."""
+    if allowed_permitted_gaps is None:
+        return None
+    if not isinstance(allowed_permitted_gaps, (list, tuple, set, frozenset)):
+        raise CoverageError('invalid_override_options')
+    if len(allowed_permitted_gaps) > MAX_ITEMS:
+        raise CoverageError('invalid_override_options')
+    return sorted({_id(item) for item in allowed_permitted_gaps})
+
+
 @_public
-def check(vault, manifest_path, evidence_id):
+def check(vault, manifest_path, evidence_id, *,
+          require_independent_review=False,
+          forbid_permitted_gaps=False,
+          allowed_permitted_gaps=None):
     """Inspect one manifest and one selected receipt, without creating any state."""
+    if type(require_independent_review) is not bool or type(forbid_permitted_gaps) is not bool:
+        raise CoverageError('invalid_override_options')
+    if forbid_permitted_gaps and allowed_permitted_gaps is not None:
+        raise CoverageError('conflicting_permitted_gap_options')
+    caller_allowed_gaps = _normalize_gap_allowlist(allowed_permitted_gaps)
+    gap_policy = (frozenset() if forbid_permitted_gaps
+                  else frozenset(caller_allowed_gaps) if caller_allowed_gaps is not None
+                  else None)
     store = _Store(vault)
     info, manifest_mark, raw = store.fingerprint(
         manifest_path, limit=MAX_MANIFEST_BYTES, contents=True)
@@ -366,8 +390,15 @@ def check(vault, manifest_path, evidence_id):
     for sol_path in canonical_overlap_paths:
         if sol_path not in reported_overlaps:
             issues.append({'code': 'spec_solution_overlap', 'path': sol_path})
-    outcome_issues, submitted_count, verified_count, permitted_gaps_used = _outcomes(manifest, receipt)
+    outcome_issues, submitted_count, verified_count, permitted_gaps_used = _outcomes(
+        manifest, receipt, allowed_gaps=gap_policy)
     issues.extend(outcome_issues)
+    if gap_policy is not None:
+        for ident in manifest['permitted_gaps']:
+            if ident not in gap_policy:
+                issues.append({'code': 'disallowed_permitted_gap', 'id': ident})
+    if require_independent_review and manifest['review_status'] != 'independent_reviewed':
+        issues.append({'code': 'independent_review_required'})
     if receipt['task'] != manifest['task']:
         issues.append({'code': 'task_mismatch'})
     stale, marks = evidence.bindings(store, files)
@@ -421,19 +452,48 @@ def check(vault, manifest_path, evidence_id):
         result['solution_files'] = manifest['solution_files']
     if manifest['permitted_gaps']:
         result['permitted_gaps_used'] = permitted_gaps_used
+    caller_overrides = {}
+    if require_independent_review:
+        caller_overrides['require_independent_review'] = True
+    if forbid_permitted_gaps:
+        caller_overrides['forbid_permitted_gaps'] = True
+    if caller_allowed_gaps is not None:
+        caller_overrides['allowed_permitted_gaps'] = caller_allowed_gaps
+    if caller_overrides:
+        result['caller_overrides'] = caller_overrides
     return result
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse diagnostics can contain arbitrary caller argument values.
+        raise CoverageError('invalid_cli_arguments')
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _ArgumentParser(description=__doc__)
     parser.add_argument('--vault', required=True, type=Path)
-    commands = parser.add_subparsers(dest='command', required=True)
+    commands = parser.add_subparsers(dest='command', required=True, parser_class=_ArgumentParser)
     command = commands.add_parser('check', help='inspect explicit coverage data without writing')
     command.add_argument('--manifest', required=True)
     command.add_argument('--evidence', required=True, dest='evidence_id')
-    args = parser.parse_args(argv)
+    command.add_argument('--require-independent-review', action='store_true',
+                         help='fail closed unless manifest declares review_status=independent_reviewed')
+    command.add_argument('--forbid-permitted-gaps', action='store_true',
+                         help='fail closed if manifest declares any permitted_gaps exemption')
+    command.add_argument('--allow-permitted-gap', action='append', default=None,
+                         dest='allowed_permitted_gaps',
+                         help='restrict manifest permitted_gaps to this caller-approved check ID (repeatable)')
     try:
-        result = check(args.vault, args.manifest, args.evidence_id)
+        args = parser.parse_args(argv)
+        result = check(
+            args.vault,
+            args.manifest,
+            args.evidence_id,
+            require_independent_review=args.require_independent_review,
+            forbid_permitted_gaps=args.forbid_permitted_gaps,
+            allowed_permitted_gaps=args.allowed_permitted_gaps,
+        )
         print(evidence.encode(result).decode('ascii'))
         return 0 if result['ok'] else 1
     except CoverageError as exc:

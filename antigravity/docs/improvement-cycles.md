@@ -7,9 +7,14 @@ Default vault workflows are unchanged.
 
 ```text
 python vault_improvement_cycles.py --vault /path/to/vault audit --input input/cycle.json
+python vault_improvement_cycles.py --vault /path/to/vault audit --input input/cycle.json --require-independent
 ```
 
-The Python API is `audit(vault, input_path)`. Paths are vault-relative and use the
+The Python API is `audit(vault, input_path, *, require_independent=False)`. Passing
+`--require-independent` enforces independent review `support` across every evaluated
+generation (including the final recomputation sweep) even when individual staged
+reports declare `"independent_required": false`, and records
+`caller_overrides: {"require_independent": true}` only when active. Paths are vault-relative and use the
 existing deny, exclusion, credential, symlink, stable-read, secret and size
 policies. Failures raise `CycleError` with a content-free code. The CLI prints
 JSON and exits 2 for invalid or unsafe inputs; a valid audit exits 0 even when

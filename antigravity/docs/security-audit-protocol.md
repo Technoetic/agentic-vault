@@ -8,7 +8,7 @@ Every reported security or correctness finding **must** state all five concrete 
 
 1. **`adversary_and_input`**: Who holds the capability and what exact untrusted input or sequence triggers the path (for example, a note inside a synced vault, a malformed `.mcp.json`, or a symlink placed under a candidate directory).
 2. **`guard`**: Which deterministic check, sanitizer, parser, or boundary is supposed to prevent the issue (exact file and function).
-3. **`trust_boundary`**: Which boundary from [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.67.0/SECURITY.md) is crossed (deny zone, secret egress, read-only guarantee, symlink/reparse containment, or content-free output).
+3. **`trust_boundary`**: Which boundary from [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.68.0/SECURITY.md) is crossed (deny zone, secret egress, read-only guarantee, symlink/reparse containment, or content-free output).
 4. **`broken_goal`**: Which stated security or integrity invariant fails.
 5. **`observed_result`**: The concrete failure observed by reading code or running a synthetic reproduction (never real credentials, private vault text, or speculative chains).
 
@@ -16,7 +16,7 @@ Every reported security or correctness finding **must** state all five concrete 
 
 Do **not** report any of the following as vulnerabilities:
 
-- Documented design boundaries already listed under `## Known limitations` or `Out of scope` in [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.67.0/SECURITY.md) unless a concrete bypass violates the stated limit itself.
+- Documented design boundaries already listed under `## Known limitations` or `Out of scope` in [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.68.0/SECURITY.md) unless a concrete bypass violates the stated limit itself.
 - Local same-user adversaries who already hold arbitrary write access to both the repository/engine and its local baselines.
 - Speculative multi-step chains without a verified reachable code path or synthetic witness.
 
@@ -58,7 +58,14 @@ Independent pre-release audit reports can be validated fail-closed with:
 
 ```bash
 python scripts/verify_doc_code_parity.py --audit-report audit-report.json --json
+python scripts/verify_doc_code_parity.py --audit-report audit-report.json --forbid-not-read --require-read-clean skills/agentic-vault/scripts/vault_coverage.py --json
 ```
+
+Caller-enforced audit coverage overrides (v0.68.0, opt-in; fail closed with exit code `2` if passed without `--audit-report` or with unsafe path syntax):
+
+- `--forbid-not-read`: fails closed (`not_read_forbidden`) whenever `coverage.not_read` is non-empty.
+- `--require-read-clean <PATH>` (repeatable): requires each specified repo-relative POSIX path to appear in `coverage.read_clean`, failing closed (`missing_required_read_clean:<PATH>`) otherwise.
+- When active, the validated `audit_report` block includes `caller_overrides`; default output without these flags is unchanged.
 
 Required top-level keys:
 
