@@ -54,6 +54,9 @@ CORE_CLI_SCRIPTS: tuple[str, ...] = (
     "skills/agentic-vault/scripts/backup_vault.py",
     "skills/agentic-vault/scripts/jev_ask.py",
     "skills/agentic-vault/scripts/vault_judge.py",
+    "skills/agentic-vault/scripts/vault_coverage.py",
+    "skills/agentic-vault/scripts/vault_staged_evaluation.py",
+    "skills/agentic-vault/scripts/vault_improvement_cycles.py",
     "scripts/verify_release_claims.py",
     "scripts/verify_doc_code_parity.py",
     "scripts/eval_integrity.py",
@@ -415,11 +418,52 @@ def _string_list(val: Any) -> list[str] | None:
     return out
 
 
-def validate_audit_report(report: Any) -> dict[str, Any]:
+def _validate_required_read_clean(paths: Any) -> list[str]:
+    """Validate caller-enforced repo-relative POSIX paths required in coverage.read_clean."""
+    if paths is None:
+        return []
+    if not isinstance(paths, (list, tuple, set, frozenset)):
+        raise ValueError("invalid_required_read_clean")
+    out: set[str] = set()
+    for raw in paths:
+        if not isinstance(raw, str):
+            raise ValueError("invalid_required_read_clean")
+        stripped = raw.strip()
+        if (
+            not stripped
+            or "\\" in stripped
+            or ":" in stripped
+            or stripped.startswith("/")
+            or any(ord(ch) < 32 for ch in stripped)
+            or any(seg in ("", ".", "..") for seg in stripped.split("/"))
+        ):
+            raise ValueError("invalid_required_read_clean")
+        out.add(_normalize_coverage_path(stripped))
+    return sorted(out)
+
+
+def validate_audit_report(
+    report: Any,
+    *,
+    forbid_not_read: bool = False,
+    required_read_clean: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any]:
     """Fail-closed validator for ``agentic-vault/security-audit-report/v1``."""
+    if type(forbid_not_read) is not bool:
+        raise ValueError("invalid_override_options")
+    req_paths = _validate_required_read_clean(required_read_clean)
+    caller_overrides: dict[str, Any] = {}
+    if forbid_not_read:
+        caller_overrides["forbid_not_read"] = True
+    if req_paths:
+        caller_overrides["required_read_clean"] = req_paths
+
     errors: list[str] = []
     if not isinstance(report, dict):
-        return {"ok": False, "errors": ["report_must_be_object"]}
+        res: dict[str, Any] = {"ok": False, "errors": ["report_must_be_object"]}
+        if caller_overrides:
+            res["caller_overrides"] = caller_overrides
+        return res
 
     if report.get("schema") != AUDIT_REPORT_SCHEMA:
         errors.append("invalid_schema")
@@ -439,10 +483,10 @@ def validate_audit_report(report: Any) -> dict[str, Any]:
 
     coverage = report.get("coverage")
     read_clean: list[str] = []
+    sets: dict[str, set[str]] = {}
     if not isinstance(coverage, dict):
         errors.append("missing_coverage_matrix")
     else:
-        sets: dict[str, set[str]] = {}
         for bucket in ("read_clean", "not_read", "out_of_scope"):
             parsed = _string_list(coverage.get(bucket))
             if parsed is None:
@@ -462,6 +506,14 @@ def validate_audit_report(report: Any) -> dict[str, Any]:
                 overlap = sorted(sets[a] & sets[b])
                 if overlap:
                     errors.append(f"overlapping_coverage:{a}&{b}")
+            if forbid_not_read and sets["not_read"]:
+                errors.append("not_read_forbidden")
+
+    if req_paths:
+        read_clean_set = sets.get("read_clean", set())
+        for req in req_paths:
+            if req not in read_clean_set:
+                errors.append(f"missing_required_read_clean:{req}")
 
     findings = report.get("findings")
     open_high_severity = 0
@@ -494,7 +546,7 @@ def validate_audit_report(report: Any) -> dict[str, Any]:
     if verdict == "PASS" and open_high_severity > 0:
         errors.append("pass_with_open_blocking_or_major_finding")
 
-    return {
+    result: dict[str, Any] = {
         "ok": len(errors) == 0,
         "verdict": verdict if verdict in _VALID_VERDICTS else None,
         "read_clean_count": len(read_clean),
@@ -502,6 +554,9 @@ def validate_audit_report(report: Any) -> dict[str, Any]:
         "open_high_severity": open_high_severity,
         "errors": errors,
     }
+    if caller_overrides:
+        result["caller_overrides"] = caller_overrides
+    return result
 
 
 def _loads_strict_json(raw: str) -> Any:
@@ -523,7 +578,14 @@ def run_parity_gate(
     repo_root: Path,
     *,
     audit_report_path: Path | None = None,
+    forbid_not_read: bool = False,
+    required_read_clean: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
+    if type(forbid_not_read) is not bool:
+        raise ValueError("invalid_override_options")
+    req_paths = _validate_required_read_clean(required_read_clean)
+    if (forbid_not_read or req_paths) and audit_report_path is None:
+        raise ValueError("audit_override_requires_audit_report")
     cli_res = check_cli_flag_parity(repo_root)
     sec_res = check_security_claims_parity(repo_root)
     audit_res = None
@@ -535,7 +597,11 @@ def run_parity_gate(
         except ValueError as exc:
             audit_res = {"ok": False, "verdict": None, "errors": [f"invalid_audit_json:{exc}"]}
         else:
-            audit_res = validate_audit_report(parsed)
+            audit_res = validate_audit_report(
+                parsed,
+                forbid_not_read=forbid_not_read,
+                required_read_clean=req_paths or None,
+            )
     ok = (
         cli_res["ok"]
         and sec_res["ok"]
@@ -567,6 +633,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional JSON adversarial security audit report to validate fail-closed.",
     )
     parser.add_argument(
+        "--forbid-not-read",
+        action="store_true",
+        help="With --audit-report, fail closed if coverage.not_read is non-empty.",
+    )
+    parser.add_argument(
+        "--require-read-clean",
+        action="append",
+        default=None,
+        dest="required_read_clean",
+        help="With --audit-report, require this repo-relative POSIX path in coverage.read_clean (repeatable).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -583,7 +661,12 @@ def main(argv: list[str] | None = None) -> int:
             pass
     args = build_parser().parse_args(argv)
     try:
-        report = run_parity_gate(args.repo, audit_report_path=args.audit_report)
+        report = run_parity_gate(
+            args.repo,
+            audit_report_path=args.audit_report,
+            forbid_not_read=args.forbid_not_read,
+            required_read_clean=args.required_read_clean,
+        )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         err = {"schema": SCHEMA, "status": "error", "error": type(exc).__name__}
         print(json.dumps(err, ensure_ascii=False))

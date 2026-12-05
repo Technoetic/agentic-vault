@@ -8,11 +8,17 @@ makes no network call and writes no vault state.
 
 ```text
 python vault_staged_evaluation.py --vault /path/to/vault evaluate --input input/staged.json
+python vault_staged_evaluation.py --vault /path/to/vault evaluate --input input/staged.json --require-independent
 ```
 
-The Python interface is `evaluate(vault, report_path)`. `report_path` is a
+The Python interface is `evaluate(vault, report_path, *, require_independent=False)`. `report_path` is a
 vault-relative JSON path. CLI exit codes are `0` for `passed`, `1` for another
-evaluated status and `2` for a content-free input/operational error.
+evaluated status and `2` for a content-free input/operational error. When
+`--require-independent` (`require_independent=True`) is supplied, independent
+review `support` is required even if the submitted report sets
+`"independent_required": false`; results include `effective_independent_required: true`
+and `caller_overrides: {"require_independent": true}` only when active, leaving
+default output byte-identical.
 
 ## Input
 

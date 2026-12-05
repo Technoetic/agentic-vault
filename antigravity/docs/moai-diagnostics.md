@@ -111,7 +111,15 @@ python skills/agentic-vault/scripts/vault_index_fold.py --vault PATH --input 00-
 
 ```text
 python skills/agentic-vault/scripts/vault_coverage.py --vault PATH check --manifest 00-meta/coverage.json --evidence RECEIPT_ID
+python skills/agentic-vault/scripts/vault_coverage.py --vault PATH check --manifest 00-meta/coverage.json --evidence RECEIPT_ID --require-independent-review --forbid-permitted-gaps
+python skills/agentic-vault/scripts/vault_coverage.py --vault PATH check --manifest 00-meta/coverage.json --evidence RECEIPT_ID --allow-permitted-gap check-2
 ```
+
+v0.68.0부터 호출자(CI·운영자)는 제출된 manifest의 자기 선언만으로 통과하지 않도록 선택형 강제 플래그를 지정할 수 있다:
+- `--require-independent-review`: manifest가 `review_status: "independent_reviewed"`를 선언하지 않으면 `independent_review_required`로 fail-closed(`status: "incomplete"`, 종료 코드 `1`) 처리한다.
+- `--forbid-permitted-gaps`: manifest가 `permitted_gaps` 예외를 하나라도 선언하면(해당 검사가 통과했더라도) `disallowed_permitted_gap`으로 fail-closed 처리하며, 실제 `gap` 결과도 예외로 인정하지 않는다.
+- `--allow-permitted-gap ID`(반복 가능): 호출자가 승인한 검사 ID 부분집합 밖의 `permitted_gaps` 선언을 `disallowed_permitted_gap`으로 차단한다(`--forbid-permitted-gaps`와 동시 지정 시 충돌 오류로 종료 코드 `2`).
+- 이 플래그 중 하나 이상을 켠 경우에만 출력에 `caller_overrides`가 추가되며, 미지정 시 기본 출력과 종료 코드는 그대로 유지된다.
 
 evidence의 snapshot/record 절차는 [기존 근거 안내](evidence.md)를 따른다.
 검사 누락은 미실행 또는 미제출로 표시하며 둘을 구분했다고 주장하지 않는다.

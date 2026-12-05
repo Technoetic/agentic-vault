@@ -58,7 +58,14 @@ Independent pre-release audit reports can be validated fail-closed with:
 
 ```bash
 python scripts/verify_doc_code_parity.py --audit-report audit-report.json --json
+python scripts/verify_doc_code_parity.py --audit-report audit-report.json --forbid-not-read --require-read-clean skills/agentic-vault/scripts/vault_coverage.py --json
 ```
+
+Caller-enforced audit coverage overrides (v0.68.0, opt-in; fail closed with exit code `2` if passed without `--audit-report` or with unsafe path syntax):
+
+- `--forbid-not-read`: fails closed (`not_read_forbidden`) whenever `coverage.not_read` is non-empty.
+- `--require-read-clean <PATH>` (repeatable): requires each specified repo-relative POSIX path to appear in `coverage.read_clean`, failing closed (`missing_required_read_clean:<PATH>`) otherwise.
+- When active, the validated `audit_report` block includes `caller_overrides`; default output without these flags is unchanged.
 
 Required top-level keys:
 

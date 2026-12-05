@@ -143,7 +143,7 @@ def _status(*, stale, failed, blocked, unverified):
     return 'unverified' if unverified else 'passed'
 
 
-def _stale_contract_result(report, report_info, manifest, manifest_info, contract):
+def _stale_contract_result(report, report_info, manifest, manifest_info, contract, *, caller_overrides=None):
     """Display historical criteria without treating them as current requirements."""
     history = contract.get('historical_metadata')
     acceptance_ids = sorted(history['acceptance_ids']) if history else []
@@ -155,29 +155,40 @@ def _stale_contract_result(report, report_info, manifest, manifest_info, contrac
         if history.get('input_source'):
             bindings.append(history['input_source'])
     bindings = list({item['path'].casefold(): item for item in bindings}.values())
-    return {'version': 1, 'ok': False, 'status': 'stale', 'authority': AUTHORITY,
-            'execution_verified': False, 'semantic_fulfillment_verified': False,
-            'contract_id': report['contract_id'], 'acceptance_ids': acceptance_ids,
-            'failed_acceptance_ids': [],
-            'acceptance_results': [{'id': item['id'], 'status': 'stale',
-                                    'check_ids': item['checks']} for item in manifest['acceptance']],
-            'mechanical_results': [], 'reviews': report['reviews'],
-            'independent_required': report['independent_required'],
-            'criteria_fingerprint': criteria_fingerprint,
-            'contract_fingerprint': contract['fingerprint'],
-            'report_source': report_info, 'source_bindings': bindings,
-            'coverage': None,
-            'fingerprint': evidence.digest(evidence.encode({
-                'report': report_info, 'manifest': manifest_info,
-                'contract': contract['fingerprint'], 'criteria': criteria_fingerprint,
-                'stale_contract': True})),
-            'issues': [{'code': 'stale_contract'}], 'limitations': list(LIMITATIONS)
-            + ['Historical criterion metadata is display-only and never current acceptance authority.']}
+    fp_payload = {
+        'report': report_info, 'manifest': manifest_info,
+        'contract': contract['fingerprint'], 'criteria': criteria_fingerprint,
+        'stale_contract': True,
+    }
+    if caller_overrides:
+        fp_payload['caller_overrides'] = caller_overrides
+    result = {'version': 1, 'ok': False, 'status': 'stale', 'authority': AUTHORITY,
+              'execution_verified': False, 'semantic_fulfillment_verified': False,
+              'contract_id': report['contract_id'], 'acceptance_ids': acceptance_ids,
+              'failed_acceptance_ids': [],
+              'acceptance_results': [{'id': item['id'], 'status': 'stale',
+                                      'check_ids': item['checks']} for item in manifest['acceptance']],
+              'mechanical_results': [], 'reviews': report['reviews'],
+              'independent_required': report['independent_required'],
+              'criteria_fingerprint': criteria_fingerprint,
+              'contract_fingerprint': contract['fingerprint'],
+              'report_source': report_info, 'source_bindings': bindings,
+              'coverage': None,
+              'fingerprint': evidence.digest(evidence.encode(fp_payload)),
+              'issues': [{'code': 'stale_contract'}], 'limitations': list(LIMITATIONS)
+              + ['Historical criterion metadata is display-only and never current acceptance authority.']}
+    if caller_overrides:
+        result['effective_independent_required'] = True
+        result['caller_overrides'] = dict(caller_overrides)
+    return result
 
 
 @_public
-def evaluate(vault, report_path):
+def evaluate(vault, report_path, *, require_independent=False):
     """Evaluate a bounded vault-relative report; return JSON data without writing."""
+    if type(require_independent) is not bool:
+        raise EvaluationError('invalid_override_options')
+    caller_overrides = {'require_independent': True} if require_independent else None
     store = coverage._Store(vault)
     report_info, _, raw = _read(store, report_path, limit=MAX_REPORT_BYTES, json_input=True)
     report = _report(evidence.decode(raw))
@@ -191,7 +202,9 @@ def evaluate(vault, report_path):
     manifest = coverage._manifest(evidence.decode(manifest_raw))
     contract = contracts.inspect(vault, report['contract_id'])
     if contract['status'] == 'stale':
-        return _stale_contract_result(report, report_info, manifest, manifest_info, contract)
+        return _stale_contract_result(
+            report, report_info, manifest, manifest_info, contract,
+            caller_overrides=caller_overrides)
     acceptance_ids = sorted(contract['acceptance_ids'])
     if (not acceptance_ids or len(acceptance_ids) != len(set(acceptance_ids))
             or manifest['task'] != contract['task']
@@ -325,8 +338,9 @@ def evaluate(vault, report_path):
     blocked = blocked or withheld
     if withheld:
         issues.append({'code': 'review_withheld'})
+    effective_independent_required = bool(report['independent_required'] or require_independent)
     review_missing = (reviews['semantic']['status'] != 'support'
-                      or report['independent_required'] and reviews['independent']['status'] != 'support')
+                      or (effective_independent_required and reviews['independent']['status'] != 'support'))
     if review_missing:
         issues.append({'code': 'required_review_not_supported'})
     # Native coverage owns freshness; its binding helper is reused for the final
@@ -370,21 +384,28 @@ def evaluate(vault, report_path):
                                  or any(item['status'] != 'passed' for item in acceptance_results)))
     source_bindings = sorted(bindings.values(), key=lambda item: item['path'])
     criteria_fingerprint = _contract_identity(contract)
-    fingerprint = evidence.digest(evidence.encode({
+    fp_payload = {
         'report': report_info, 'sources': source_bindings,
         'contract': contract['fingerprint'], 'criteria': criteria_fingerprint,
-    }))
-    return {'version': 1, 'ok': status == 'passed', 'status': status, 'authority': AUTHORITY,
-            'execution_verified': False, 'semantic_fulfillment_verified': False,
-            'contract_id': report['contract_id'], 'acceptance_ids': acceptance_ids,
-            'failed_acceptance_ids': sorted(failed_ids),
-            'acceptance_results': sorted(acceptance_results, key=lambda item: item['id']),
-            'mechanical_results': mechanical_results, 'reviews': report['reviews'],
-            'independent_required': report['independent_required'],
-            'criteria_fingerprint': criteria_fingerprint, 'contract_fingerprint': contract['fingerprint'],
-            'report_source': report_info, 'source_bindings': source_bindings,
-            'coverage': checked, 'fingerprint': fingerprint,
-            'issues': issues, 'limitations': list(LIMITATIONS)}
+    }
+    if caller_overrides:
+        fp_payload['caller_overrides'] = caller_overrides
+    fingerprint = evidence.digest(evidence.encode(fp_payload))
+    result = {'version': 1, 'ok': status == 'passed', 'status': status, 'authority': AUTHORITY,
+              'execution_verified': False, 'semantic_fulfillment_verified': False,
+              'contract_id': report['contract_id'], 'acceptance_ids': acceptance_ids,
+              'failed_acceptance_ids': sorted(failed_ids),
+              'acceptance_results': sorted(acceptance_results, key=lambda item: item['id']),
+              'mechanical_results': mechanical_results, 'reviews': report['reviews'],
+              'independent_required': report['independent_required'],
+              'criteria_fingerprint': criteria_fingerprint, 'contract_fingerprint': contract['fingerprint'],
+              'report_source': report_info, 'source_bindings': source_bindings,
+              'coverage': checked, 'fingerprint': fingerprint,
+              'issues': issues, 'limitations': list(LIMITATIONS)}
+    if caller_overrides:
+        result['effective_independent_required'] = True
+        result['caller_overrides'] = dict(caller_overrides)
+    return result
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -399,9 +420,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True, parser_class=_ArgumentParser)
     command = commands.add_parser('evaluate', help='inspect staged review data without execution')
     command.add_argument('--input', required=True, dest='report_path')
+    command.add_argument('--require-independent', action='store_true',
+                         help='require independent review support even if the submitted report sets independent_required=false')
     try:
         args = parser.parse_args(argv)
-        result = evaluate(args.vault, args.report_path)
+        result = evaluate(args.vault, args.report_path, require_independent=args.require_independent)
         print(evidence.encode(result).decode('ascii'))
         return 0 if result['ok'] else 1
     except EvaluationError as exc:
