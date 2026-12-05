@@ -32,9 +32,9 @@ EXPECTED_TREE_LINE = (
     "├── .claude-plugin/                    "
     "← plugin.json · marketplace.json (v0.68.0 · MIT)"
 )
-EXPECTED_HISTORICAL_ORIGINS = (
-    "그래서 v0.8.0부터 healthcheck 섹션 11",
-    "— v0.8.1부터 healthcheck 섹션 12",
+EXPECTED_HEALTHCHECK_SECTIONS = (
+    "healthcheck 섹션 11이 **토큰 예산**",
+    "healthcheck 섹션 12가 이 거리를 재서 콘솔 요약에 띄운다",
 )
 EXPECTED_JARVIS_BOUNDARY_LINE = (
     "- 볼트·봇 네임스페이스마다 정확히 하나의 데몬을 실행해야 한다. "
@@ -370,7 +370,7 @@ V0460_RETURN_COORDINATION = (
 V0340_CHECKER_SECTION = "## v0.34.0 source and certificate migration"
 V0331_CHECKER_SECTION = "## v0.33.1 source and certificate migration"
 SOURCE_CHECKER_ADDENDUM_PATHS = (
-    "README.md", "docs/codex.md", "docs/hardening.md",
+    "docs/codex.md", "docs/hardening.md",
 )
 SOURCE_CHECKER_COORDINATION = (
     "Before switching to or from these source bytes, return promoted levels to `warning`; "
@@ -408,10 +408,12 @@ REQUIRED_V0310_RELEASE_LITERALS = (
     "`--p`", "--ref v0.31.0", "engine=0.31.0",
 )
 SESSION_EVIDENCE_SCRIPT = REPO_ROOT / "skills" / "agentic-vault" / "scripts" / "vault_session_evidence.py"
-# Preserve every published v0.32.0 statement and its exact count, independently
-# of the current development-source fingerprint. Earlier digests remain abbreviated.
+# Preserve every published v0.32.0 statement and its exact count in the release documents,
+# independently of the current development-source fingerprint. The README describes only the
+# current version since v0.67.0; its earlier statements live in the v0.67.0 tag.
+# Earlier digests remain abbreviated.
 V0320_CHECKER_HASH_COUNTS = {
-    "README.md": 2, "docs/codex.md": 1, "docs/hardening.md": 1,
+    "docs/codex.md": 1, "docs/hardening.md": 1,
     "docs/releases/v0.32.0.md": 1, "docs/verification/v0.32.0.md": 1,
 }
 # Records of v0.31.0 that state its digests as history. The 169d8a6 digest may appear only in the
@@ -436,15 +438,11 @@ REQUIRED_V0310_HASH_STATEMENTS = (
     ("docs/verification/v0.31.0.md",
      f"`{CHECKER_SHA256_V0260_TO_V0300}` at v0.26.0 to v0.30.0, `{CHECKER_SHA256_V0310}` in v0.31.0 "
      + CHECKER_HISTORY_AT_169D8A6),
-    ("README.md", f"`checker_sha256`가 v0.26.0~v0.30.0의 {_OLD_HASH}에서 {_V031_HASH}로 바뀐다"),
     ("docs/codex.md", f"`vault_ssot.py`를 바꿨다({_OLD_HASH}에서 {_V031_HASH}로"),
     ("docs/codex.md", f"`vault_provenance.py`를 바꿨다({_V025_HASH}에서 {_OLD_HASH}로"),
 )
 # The v0.32.0 statements: the v0.31.0 digest as history, then the full v0.32.0 digest.
 REQUIRED_V0320_HASH_STATEMENTS = (
-    ("README.md",
-     f"binds ({_OLD_HASH} in v0.26.0 to v0.30.0, {_V031_HASH} in v0.31.0, in v0.32.0 {_V032_HASH})"),
-    ("README.md", f"`checker_sha256`가 v0.31.0의 {_V031_HASH}에서 {_V032_HASH}로 바뀐다"),
     ("docs/codex.md", f"`vault_paths.py`를 바꿨다({_V031_HASH}에서 {_V032_HASH}로"),
     ("docs/hardening.md",
      f"v0.24.0·v0.25.0의 `checker_sha256`는 {_V025_HASH}, v0.26.0~v0.30.0은 {_OLD_HASH}, "
@@ -478,15 +476,6 @@ V0310_UPGRADE_STEPS = (
 # Every shorter statement of the order keeps the vault's engine copy, rollback and promoting again.
 # The v0.32.0 surfaces repeat these sentences unchanged, and so does the Codex long description.
 REQUIRED_V0310_UPGRADE_SENTENCES = (
-    ("README.md",
-     "Before upgrading or rolling back, return promoted levels to `warning`; bring every engine copy that "
-     "checks the vault to the same version (the Claude Code and Codex installations and, in a git vault, "
-     "the copy under `00-meta/scripts/` that the pre-commit hook runs); then run "
-     "`vault_warning_policy.py --certificate` on the installation you switched to and promote again"),
-    ("README.md",
-     "갱신하거나 되돌리기 전에 승격 단계를 `warning`으로 되돌리고, 볼트를 검사하는 엔진 사본(Claude Code·Codex "
-     "설치본과 git 볼트의 `00-meta/scripts/`)을 모두 같은 버전으로 바꾼 뒤, 바꾼 설치본에서 "
-     "`vault_warning_policy.py --certificate`로 인증서를 다시 만들어 승격한다"),
     ("docs/codex.md",
      "갱신하거나 되돌리기 전에 승격 단계를 warning으로 되돌리고, Claude Code와 Codex 설치본과 git 볼트의 "
      "엔진 사본(`00-meta/scripts/`, pre-commit 훅이 실행한다)을 모두 같은 버전으로 바꾼 뒤, 바꾼 설치본에서 "
@@ -503,26 +492,6 @@ V0310_CODEX_UPGRADE_SENTENCE = (
 )
 # Wording that the release-candidate review corrected (2026-10-25), compared folded.
 REQUIRED_V0310_REVIEWED_STATEMENTS = (
-    # What --normalize-periods abstains on and what it still compares.
-    ("README.md",
-     "It abstains on periods it cannot resolve and on the listed qualifiers, range marks and list forms; "
-     "text outside those fixed lists is not read, so a period can still be compared whole, by one range end "
-     "or by one list item and give a wrong `equal` or `contained`"),
-    ("README.md",
-     "해석하지 못한 기간과 고정 목록에 있는 수식어·범위 기호·나열 표기는 보류하지만, 목록 밖의 말이나 표기는 "
-     "읽지 않으므로 기간 전체나 범위의 한쪽 끝, 나열의 한 항목으로 비교되어 틀린 `equal`·`contained`가 나올 수 "
-     "있다"),
-    # What the ast guard flags, and the role warning in both languages.
-    ("README.md",
-     "an ast check flags `tests/*.py` body handlers (`do_POST`, `do_PUT`, `do_PATCH`) that never read the "
-     "request body"),
-    ("README.md",
-     "ast 검사는 `tests/*.py`의 `do_POST`·`do_PUT`·`do_PATCH` 처리기 가운데 요청 본문을 읽는 호출이 없는 것을 "
-     "찾아낸다"),
-    ("README.md", "v0.30.0 and older refuse fixtures with `role` and cannot inspect or compare runs prepared with it."),
-    ("README.md",
-     "`role`이 있는 fixture는 v0.30.0 이하가 거절하며, 그런 fixture로 준비한 실행은 v0.30.0 이하에서 "
-     "조회·비교할 수 없다."),
     # A mismatched certificate also stops the tools that validate the whole vault configuration.
     ("docs/releases/v0.31.0.md", "볼트 설정 전체를 검증하는 다른 도구도 같은 검사로 멈춘다."),
     ("docs/releases/v0.31.0.md", "`recall unavailable: invalid_config`와 종료 코드 2"),
@@ -530,19 +499,20 @@ REQUIRED_V0310_REVIEWED_STATEMENTS = (
     ("docs/verification/v0.31.0.md",
      "Other tools that validate the whole vault configuration stop as well; re-run on `52325e3` the same day: "
      "`vault_recall.py` exit 2 with `recall unavailable: invalid_config`"),
-    ("README.md",
-     "Other tools that validate the whole vault configuration stop as well, for example `/vault-recall` "
-     "reports `invalid_config` and `vault_ssot.py`, `check-support` included, reports "
-     "`ssot_operation_unavailable`."),
-    ("README.md",
-     "볼트 설정 전체를 검증하는 다른 도구도 멈춘다(예: `/vault-recall`은 `invalid_config`, `check-support`를 "
-     "포함한 `vault_ssot.py`는 `ssot_operation_unavailable`)."),
     ("docs/codex.md",
      "볼트 설정 전체를 검증하는 다른 명령도 멈춘다(예: `recall`은 `invalid_config`, `check-support`를 포함한 "
      "`vault_ssot.py`는 `ssot_operation_unavailable`)."),
     ("docs/hardening.md",
      "볼트 설정 전체를 검증하는 다른 도구도 멈춘다(예: `/vault-recall`은 `invalid_config`, 아래 "
      "`vault_ssot.py`는 `check-support`를 포함해 `ssot_operation_unavailable`)."),
+    # The --normalize-periods limit and the mixed-version rule for `role` fixtures, which the README
+    # stated until v0.67.0 (it now describes only the current version).
+    ("docs/releases/v0.31.0.md", "여전히 기간 전체나 한쪽 끝으로 비교되어 틀린 `equal`·`contained`를 낼 수 있다."),
+    ("docs/hardening.md", "아직 알아보지 못하는 꼴이 있다. 모두 틀린 `equal`·`contained`를 낼 수 있다."),
+    ("docs/releases/v0.31.0.md",
+     "`role`이 있는 fixture는 v0.30.0 이하가 `invalid_assertion`(종료 코드 2)으로 거절한다."),
+    ("docs/codex.md",
+     "`role`로 준비한 실행은 v0.30.0 이하가 조회·비교하지 못하므로 그런 실행을 읽는 두 설치본도 함께 갱신한다."),
     # Release-note precision: rows with a period, the last-day rule of 말, the session field and block.
     ("docs/releases/v0.31.0.md", "출처 노트와 비교한 행 가운데 값에 기간 표현이 있는 행마다 `normalized_match`"),
     ("docs/releases/v0.31.0.md",
@@ -602,6 +572,18 @@ def _published_text(tag: str, relative: str) -> str:
     if found.returncode:
         raise unittest.SkipTest(f"release tag {tag} is not in the local checkout")
     return subprocess.check_output(["git", "show", f"{tag_ref}:{relative}"], cwd=REPO_ROOT).decode("utf-8")
+
+
+# README.md through v0.67.0 carried a Korean and an English section per release; later READMEs
+# describe only the current version, so checks of those per-release README sections read the
+# published v0.67.0 README. Tag v0.67.0 (74ed524e) holds every section byte for byte; CI checks
+# out with fetch-depth: 0, and _published_text skips when a tag is absent.
+LAST_SECTIONED_README_TAG = "v0.67.0"
+
+
+def _sectioned_readme() -> str:
+    """The last README that kept every per-release section, the English overview and the folded history."""
+    return _published_text(LAST_SECTIONED_README_TAG, "README.md")
 
 
 def _module_constant(path: Path, name: str) -> object:
@@ -815,12 +797,12 @@ class ReleaseMetadataTests(unittest.TestCase):
     def test_published_v0320_checker_hash_statements_and_history_stay_intact(self) -> None:
         texts = {rel_path: (REPO_ROOT / rel_path).read_text(encoding="utf-8")
                  for rel_path in (*V0320_CHECKER_HASH_COUNTS, *CHECKER_HISTORY_RECORDS,
-                                  ".codex-plugin/plugin.json", "SECURITY.md", "docs/README.md")}
+                                  ".codex-plugin/plugin.json", "SECURITY.md", "docs/README.md", "README.md")}
         for rel_path in V0320_CHECKER_HASH_COUNTS:
             with self.subTest(path=rel_path):
                 self.assertIn(CHECKER_SHA256_V0320, texts[rel_path])
-        # README, the Codex guide and the hardening lead retain the published digest in full.
-        for rel_path in ("README.md", "docs/codex.md", "docs/hardening.md"):
+        # The Codex guide and the hardening lead retain the published digest in full.
+        for rel_path in ("docs/codex.md", "docs/hardening.md"):
             with self.subTest(path=rel_path, form="full"):
                 self.assertIn(f"`{CHECKER_SHA256_V0320}`", texts[rel_path])
         # Exact historical counts remain mandatory after adding a separate source fingerprint.
@@ -992,13 +974,15 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertIn(f"releases/tag/v{EXPECTED_PUBLIC_REF}", readme)
         self.assertIn(f"[이번 변경·검증 범위](docs/releases/v{EXPECTED}.md)", readme)
         self.assertTrue((REPO_ROOT / "docs/verification" / f"v{EXPECTED}.md").is_file())
+        # The current README links the current release's verification record.
+        self.assertIn(f"](docs/verification/v{EXPECTED}.md)", readme)
         for install_doc in (readme, (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")):
             refs = [line.strip() for line in install_doc.splitlines() if line.startswith("codex plugin marketplace add Technoetic/agentic-vault --ref ")]
             self.assertTrue(refs)
             self.assertEqual(set(refs), {f"codex plugin marketplace add Technoetic/agentic-vault --ref v{EXPECTED_PUBLIC_REF}"})
-        for origin in EXPECTED_HISTORICAL_ORIGINS:
-            with self.subTest(origin=origin):
-                self.assertIn(origin, readme)
+        for section in EXPECTED_HEALTHCHECK_SECTIONS:
+            with self.subTest(section=section):
+                self.assertIn(section, readme)
 
     def test_release_note_records_v082_contract(self) -> None:
         self.assertTrue(
@@ -1109,7 +1093,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertNotIn("--ref v0.9.0-local.2", readme)
         self.assertNotIn("v0.9.0--local.2", readme)
         self.assertNotIn("releases/tag/v0.9.0-local.2", readme)
-        self.assertIn("(docs/releases/v0.9.0.md)", readme)
+        self.assertIn("](docs/releases/)", readme)
 
 
 # v0.32.0: linear-time heading, frontmatter, code, link and wiki-link parsing (results unchanged), the
@@ -1341,7 +1325,7 @@ class V0390ReleaseMetadataTests(unittest.TestCase):
             for guide in ("memory-stage-evaluation.md", "model-korean-memory.md"):
                 with self.subTest(guide=guide):
                     self.assertIn(guide, text)
-        self.assertIn("## v0.39.3", readme)
+        self.assertIn("## v0.39.3", _sectioned_readme())
         self.assertIn("## v0.39.3", codex)
         security = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
         self.assertIn(f"| {EXPECTED} (latest) | Yes.", security)
@@ -2482,14 +2466,16 @@ class V0470SharedSurfaceTests(unittest.TestCase):
         self.assertIn("대조 검토", opening)
         self.assertNotIn("외부 검토", release)
         readme = README.read_text(encoding="utf-8")
-        korean = _section(readme, "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령")
+        sectioned = _sectioned_readme()
+        korean = _section(sectioned, "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령")
         self.assertIn(self.SOURCE_README_KOREAN, _folded(korean))
         self.assertNotIn("외부", korean)
-        # Since v0.48.0 the current-version line keeps the v0.47.0 summary as retained history.
+        # From v0.48.0 to v0.67.0 the current-version line kept the v0.47.0 summary as retained history.
+        history = next(line for line in sectioned.splitlines() if line.startswith("현재 버전은 **v"))
+        self.assertIn(self.SOURCE_README_CURRENT, history)
         current = next(line for line in readme.splitlines() if line.startswith("현재 버전은 **v"))
-        self.assertIn(self.SOURCE_README_CURRENT, current)
         self.assertNotIn("외부 검토", current)
-        english = _section(readme, "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command")
+        english = _section(sectioned, "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command")
         codex_doc = (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")
         codex_section = _section(codex_doc, "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command")
         # The Codex long description describes the current release (v0.48.0 since then); its v0.47.0 text
@@ -2515,10 +2501,11 @@ class V0470SharedSurfaceTests(unittest.TestCase):
             (REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["interface"]["longDescription"]
         opening = _folded(release[:release.index("\n## ")])
         scope = _section(record, "## Release content and scope")
-        korean = _folded(_section(readme, "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령"))
-        english = _folded(_section(readme, "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command"))
-        # The current-version line keeps the v0.47.0 summary as history since v0.48.0.
-        current = next(line for line in readme.splitlines() if line.startswith("현재 버전은 **v"))
+        sectioned = _sectioned_readme()
+        korean = _folded(_section(sectioned, "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령"))
+        english = _folded(_section(sectioned, "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command"))
+        # From v0.48.0 to v0.67.0 the current-version line kept the v0.47.0 summary as history.
+        current = next(line for line in sectioned.splitlines() if line.startswith("현재 버전은 **v"))
         codex_section = _folded(_section(codex_doc,
                                          "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command"))
         expected = (
@@ -2576,7 +2563,7 @@ class V0470SharedSurfaceTests(unittest.TestCase):
 
     def test_readme_korean_section_conditions_the_certificate_sentence(self) -> None:
         # The certificate stays valid only for a vault that comes from v0.46.0 (finding RD-4).
-        korean = _folded(_section(README.read_text(encoding="utf-8"),
+        korean = _folded(_section(_sectioned_readme(),
                                   "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령"))
         for sentence in ("v0.46.0에서 올 때는 인증서가 묶는 일곱 파일이 같아 경고 승격 인증서를 다시 만들 필요가 없다"
                          "(실제 설치 바이트가 같을 때).",
@@ -2601,8 +2588,9 @@ class V0470SharedSurfaceTests(unittest.TestCase):
         record = _folded(V0470ReleaseMetadataTests.VERIFICATION.read_text(encoding="utf-8"))
         self.assertIn("root `AGENTS.md` and `.claude/CLAUDE.md`", record)
         readme = README.read_text(encoding="utf-8")
-        korean = _section(readme, "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령")
-        english = _section(readme, "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command")
+        sectioned = _sectioned_readme()
+        korean = _section(sectioned, "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령")
+        english = _section(sectioned, "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command")
         self.assertIn(".claude/CLAUDE.md", korean)
         self.assertIn("`.claude/CLAUDE.md`", english)
         codex = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
@@ -3161,12 +3149,13 @@ class V0480SharedSurfaceTests(unittest.TestCase):
 
     def test_readme_sections_link_the_v0480_documents(self) -> None:
         readme = README.read_text(encoding="utf-8")
-        self.assertLess(readme.index("\n" + self.KOREAN + "\n"),
-                        readme.index("\n## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령\n"))
-        self.assertLess(readme.index("\n" + self.ENGLISH + "\n"),
-                        readme.index("\n## v0.47.0 — guide-comparison fixes and the aside-repl procedure command\n"))
-        korean = _folded(_section(readme, self.KOREAN))
-        english = _folded(_section(readme, self.ENGLISH))
+        sectioned = _sectioned_readme()
+        self.assertLess(sectioned.index("\n" + self.KOREAN + "\n"),
+                        sectioned.index("\n## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령\n"))
+        self.assertLess(sectioned.index("\n" + self.ENGLISH + "\n"),
+                        sectioned.index("\n## v0.47.0 — guide-comparison fixes and the aside-repl procedure command\n"))
+        korean = _folded(_section(sectioned, self.KOREAN))
+        english = _folded(_section(sectioned, self.ENGLISH))
         for name, text in (("korean", korean), ("english", english)):
             for link in ("](docs/releases/v0.48.0.md)", "](docs/verification/v0.48.0.md)", "](docs/antigravity.md)"):
                 with self.subTest(section=name, link=link):
@@ -3175,6 +3164,8 @@ class V0480SharedSurfaceTests(unittest.TestCase):
         self.assertIn("실제 agy 대화 세션으로는 확인하지 않았다", korean)
         self.assertIn("unchanged from v0.46.0 and v0.47.0", english)
         self.assertIn("No real agy conversation was run", english)
+        # The limit is current truth, so the current README states it too.
+        self.assertIn("실제 agy 대화 세션으로는 확인하지 않았다", _folded(readme))
         current = next(line for line in readme.splitlines() if line.startswith("현재 버전은 **v"))
         self.assertTrue(current.startswith(f"현재 버전은 **v{EXPECTED}**이며 **Claude Code, Codex 겸용**이고"), current[:60])
         self.assertIn("](docs/antigravity.md)", current)
@@ -3381,14 +3372,16 @@ class V0480SharedSurfaceTests(unittest.TestCase):
                 self.assertIn(f"](https://antigravity.google/docs/{page})", cited)
 
     def test_readme_v0480_sections_except_the_abbreviation(self) -> None:
-        readme = README.read_text(encoding="utf-8")
-        korean = _folded(_section(readme, self.KOREAN))
-        english = _folded(_section(readme, self.ENGLISH))
+        sectioned = _sectioned_readme()
+        korean = _folded(_section(sectioned, self.KOREAN))
+        english = _folded(_section(sectioned, self.ENGLISH))
         self.assertIn("도움말과 줄임 옵션 `--h`를 빼면 플래그 없는 기본 경로는 v0.47.0과 같다.", korean)
         self.assertIn("apart from the help text and the abbreviation `--h`, which now matches both `--help` and "
                       "`--host`", english)
         # The verifier's real-home check is named in the Korean list of what it does.
         self.assertIn("실제 `~/.gemini/config`가 그대로인지", korean)
+        self.assertIn("실제 `~/.gemini/config`가 그대로인지",
+                      _folded(V0480ReleaseMetadataTests.RELEASE.read_text(encoding="utf-8")))
 
     def test_vault_lint_not_a_vault_line_matches_the_vault_argument(self) -> None:
         lint = (REPO_ROOT / "commands/vault-lint.md").read_text(encoding="utf-8")
@@ -3507,7 +3500,7 @@ class V0500ReleaseMetadataTests(unittest.TestCase):
     def test_no_text_says_help_gains_only_one_line(self) -> None:
         # argparse adds the option to the usage block and one option line and realigns the six
         # existing option lines (finding F2). Preserve the published v0.50.0 marketplace text.
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         codex = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.50.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -3555,10 +3548,11 @@ class V0500ReleaseMetadataTests(unittest.TestCase):
         # The README summaries and the published v0.50.0 Codex description carry the same local-only
         # boundary (final-candidate check, minor): section 14c consults refs/heads and refs/tags only.
         readme = _folded((REPO_ROOT / "README.md").read_text(encoding="utf-8"))
+        sectioned = _folded(_sectioned_readme())
         self.assertNotIn("detached HEAD no branch or tag contains", readme)
-        self.assertIn("detached HEAD no local branch or tag contains", readme)
+        self.assertIn("detached HEAD no local branch or tag contains", sectioned)
         self.assertNotIn("어느 분기·태그에도", readme)
-        self.assertEqual(readme.count("어느 로컬 분기·태그에도"), 2)
+        self.assertEqual(sectioned.count("어느 로컬 분기·태그에도"), 2)
         manifest = json.loads(subprocess.run(
             ["git", "-C", str(REPO_ROOT), "show", "v0.50.0:.codex-plugin/plugin.json"],
             check=True, capture_output=True).stdout)
@@ -3581,15 +3575,15 @@ class V0510ReleaseMetadataTests(unittest.TestCase):
     VERIFICATION = REPO_ROOT / "docs/verification/v0.51.0.md"
 
     def test_english_overview_is_unbroken_and_precedes_folded_history(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         overview = readme[readme.index("## 🌐 English overview"):readme.index("<details>", readme.index("## 🌐 English overview"))]
         self.assertIn("**Core commands** (all 14 are in [commands/](commands/)):\n\n- `/vault-init <name>`", overview)
         self.assertNotIn("**v0.32.0:**", overview)
         self.assertLess(readme.index("## 🌐 English overview"), readme.index("📜 이전 버전 변경 이력"))
 
     def test_active_install_and_stamp_lines_have_no_stale_versions(self) -> None:
-        readme = README.read_text(encoding="utf-8")
-        active_readme = readme[:readme.index("📜 이전 버전 변경 이력")]
+        # The README describes only the current version, so all of it is active.
+        active_readme = README.read_text(encoding="utf-8")
         self.assertIn(f"git 볼트의 healthcheck 스탬프는 `engine={EXPECTED}`이다.", active_readme)
         self.assertNotIn("engine=0.48.0", active_readme)
         self.assertNotIn("releases/tag/v0.48.0", active_readme)
@@ -3794,7 +3788,7 @@ class V0520ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(stamped, set())
 
     def test_readme_keeps_the_candidate_sections_first_in_the_folded_history(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         history = readme.index("📜 이전 버전 변경 이력")
         self.assertIn("📜 이전 버전 변경 이력 (v0.9.0 ~ v0.52.0 / Historical release notes)", readme)
         for heading, (previous, older) in zip((self.KOREAN, self.ENGLISH), self.PREVIOUS):
@@ -3824,9 +3818,11 @@ class V0520ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("v0.46.0부터 v0.52.0까지", korean)
         self.assertIn("unchanged from v0.46.0 through v0.52.0", english)
         # No text offers the candidate as a release, an install ref or a package address.
+        current = README.read_text(encoding="utf-8")
         for stale in ("releases/tag/v0.52.0", "--ref v0.52.0", "tree/v0.52.0/", "engine=0.52.0"):
             with self.subTest(stale=stale):
                 self.assertNotIn(stale, readme)
+                self.assertNotIn(stale, current)
 
     def test_codex_guide_keeps_the_candidate_section_behind_the_release(self) -> None:
         codex = (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")
@@ -4109,16 +4105,17 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
 
     def test_readme_sections_link_the_v0521_documents_and_name_the_candidate(self) -> None:
         readme = README.read_text(encoding="utf-8")
-        overview = readme.index("## 🌐 English overview")
-        history = readme.index("📜 이전 버전 변경 이력")
+        sectioned = _sectioned_readme()
+        overview = sectioned.index("## 🌐 English overview")
+        history = sectioned.index("📜 이전 버전 변경 이력")
         for heading in (self.KOREAN, self.ENGLISH):
             with self.subTest(heading=heading):
-                self.assertEqual(readme.count("\n" + heading + "\n"), 1)
-                self.assertLess(overview, readme.index("\n" + heading + "\n"))
-                self.assertLess(readme.index("\n" + heading + "\n"), history)
-        self.assertLess(readme.index("\n" + self.KOREAN + "\n"), readme.index("\n" + self.ENGLISH + "\n"))
-        korean = _folded(_section(readme, self.KOREAN))
-        english = _folded(_section(readme, self.ENGLISH))
+                self.assertEqual(sectioned.count("\n" + heading + "\n"), 1)
+                self.assertLess(overview, sectioned.index("\n" + heading + "\n"))
+                self.assertLess(sectioned.index("\n" + heading + "\n"), history)
+        self.assertLess(sectioned.index("\n" + self.KOREAN + "\n"), sectioned.index("\n" + self.ENGLISH + "\n"))
+        korean = _folded(_section(sectioned, self.KOREAN))
+        english = _folded(_section(sectioned, self.ENGLISH))
         for name, text in (("korean", korean), ("english", english)):
             for literal in ("](docs/releases/v0.52.1.md)", "](docs/verification/v0.52.1.md)",
                             "`scripts/long_temp_suite.py`", "`LongPathsEnabled`"):
@@ -4131,14 +4128,13 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("v0.52.0은 공개하지 않은 후보다.", korean)
         self.assertIn("unpublished v0.52.0 candidate", english)
         self.assertIn("was never rewritten and has no GitHub release", english)
-        # The part above the folded history offers no document, ref or stamp of the candidate.
-        active = readme[:history]
+        # The current README offers no document, ref or stamp of the candidate.
         for stale in ("releases/tag/v0.52.0", "docs/releases/v0.52.0.md", "docs/verification/v0.52.0.md",
                       "engine=0.52.0", "--ref v0.52.0", "tree/v0.52.0/", "v0.52.0까지", "through v0.52.0"):
             with self.subTest(stale=stale):
-                self.assertNotIn(stale, active)
-        current = next(line for line in readme.splitlines() if line.startswith("현재 버전은 **v"))
-        self.assertIn("공개하지 않은 v0.52.0 후보", current)
+                self.assertNotIn(stale, readme)
+        summary = next(line for line in sectioned.splitlines() if line.startswith("현재 버전은 **v"))
+        self.assertIn("공개하지 않은 v0.52.0 후보", summary)
 
     def test_codex_guide_and_description_name_the_release(self) -> None:
         codex = (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")
@@ -4198,15 +4194,20 @@ class V0530ReleaseMetadataTests(unittest.TestCase):
 
     def test_reader_can_find_each_feature_and_its_verification(self) -> None:
         readme = README.read_text(encoding="utf-8")
+        sectioned = _sectioned_readme()
         guide = (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")
-        for document, heading, prefix in ((readme, self.README_KO, "docs/"),
-                                          (readme, self.README_EN, "docs/"),
+        for document, heading, prefix in ((sectioned, self.README_KO, "docs/"),
+                                          (sectioned, self.README_EN, "docs/"),
                                           (guide, self.ENGLISH, "")):
             section = _section(document, heading)
             for target in ("ko-order-recall.md", "first-handoff.md", "handoff-resume.md",
                            "releases/v0.53.0.md", "verification/v0.53.0.md"):
                 with self.subTest(heading=heading, target=target):
                     self.assertIn(f"]({prefix}{target})", section)
+        # The current README links each feature guide in its body.
+        for target in ("ko-order-recall.md", "first-handoff.md", "handoff-resume.md"):
+            with self.subTest(current=target):
+                self.assertIn(f"](docs/{target})", readme)
 
     def test_historical_codex_manifest_names_the_release_and_its_scope(self) -> None:
         manifest = json.loads(subprocess.run(
@@ -4282,7 +4283,7 @@ class V0532ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("Antigravity CLI", readme.splitlines()[4])
         self.assertIn("Antigravity_CLI-Package", readme)
         for heading in (self.README_KO, self.README_EN):
-            section = _section(readme, heading)
+            section = _section(_sectioned_readme(), heading)
             self.assertIn("](docs/releases/v0.53.2.md)", section)
             self.assertIn("](docs/verification/v0.53.2.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
@@ -4338,7 +4339,7 @@ class V0540ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, folded)
 
     def test_readme_codex_and_manifest_name_v0540(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.54.0.md)", section)
@@ -4399,7 +4400,7 @@ class V0541ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, folded)
 
     def test_readme_codex_and_manifest_name_v0541(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.54.1.md)", section)
@@ -4457,7 +4458,7 @@ class V0550ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, folded)
 
     def test_readme_codex_and_manifest_name_v0550(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.55.0.md)", section)
@@ -4517,7 +4518,7 @@ class V0560ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, folded)
 
     def test_readme_codex_and_manifest_name_v0560(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.56.0.md)", section)
@@ -4588,7 +4589,7 @@ class V0570ReleaseMetadataTests(unittest.TestCase):
         self.assertNotIn("webapp-principles", antigravity_skills)
 
     def test_readme_codex_and_manifest_name_v0570(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.57.0.md)", section)
@@ -4668,7 +4669,7 @@ class V0580ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0580(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.58.0.md)", section)
@@ -4737,7 +4738,7 @@ class V0590ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0590(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.59.0.md)", section)
@@ -4812,7 +4813,7 @@ class V0600ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0600(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.60.0.md)", section)
@@ -4897,7 +4898,7 @@ class V0610ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0610(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.61.0.md)", section)
@@ -4972,7 +4973,7 @@ class V0620ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0620(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.62.0.md)", section)
@@ -5053,7 +5054,7 @@ class V0630ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0630(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.63.0.md)", section)
@@ -5138,7 +5139,7 @@ class V0640ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0640(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.64.0.md)", section)
@@ -5219,7 +5220,7 @@ class V0650ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0650(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.65.0.md)", section)
@@ -5310,7 +5311,7 @@ class V0660ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0660(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
             section = _section(readme, heading)
             self.assertIn("](docs/releases/v0.66.0.md)", section)
@@ -5397,9 +5398,9 @@ class V0670ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(len(antigravity_skills), 15)
 
     def test_readme_codex_and_manifest_name_v0670(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        sectioned = _sectioned_readme()
         for heading in (self.README_KO, self.README_EN):
-            section = _section(readme, heading)
+            section = _section(sectioned, heading)
             self.assertIn("](docs/releases/v0.67.0.md)", section)
             self.assertIn("](docs/verification/v0.67.0.md)", section)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
