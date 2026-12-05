@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="252" viewBox="0 0 800 252" role="img">
+  <title>같은 토큰 예산에 들어가는 최대 글자 수</title>
+  <rect width="800" height="252" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
+  <defs><clipPath id="clipCard"><rect width="800" height="252" rx="12"/></clipPath></defs><rect x="0" y="0" width="800" height="5" rx="2" fill="#338ced" clip-path="url(#clipCard)"/>
+  <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">같은 토큰 예산에 들어가는 최대 글자 수</text>
+  <text x="774" y="38" text-anchor="end" fill="#338ced" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">hot 2,500 · handoff 4,000 토큰 · 점선 = 출력 상한 9,500자</text>
+  <text x="264" y="88" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">hot · 한글만</text>
+  <rect x="276" y="70" width="394" height="26" rx="6" fill="#131621"/>
+  <rect x="276" y="70" width="54" height="26" rx="6" fill="#338ced"/>
+  <text x="682" y="88" fill="#338ced" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">1,818자</text>
+  <text x="264" y="130" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">hot · 영문·숫자·기호만</text>
+  <rect x="276" y="112" width="394" height="26" rx="6" fill="#131621"/>
+  <rect x="276" y="112" width="246" height="26" rx="6" fill="#e76624"/>
+  <text x="682" y="130" fill="#e76624" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">8,336자</text>
+  <text x="264" y="172" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">handoff · 한글만</text>
+  <rect x="276" y="154" width="394" height="26" rx="6" fill="#131621"/>
+  <rect x="276" y="154" width="86" height="26" rx="6" fill="#338ced"/>
+  <text x="682" y="172" fill="#338ced" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">2,909자</text>
+  <text x="264" y="214" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">handoff · 영문·숫자·기호만</text>
+  <rect x="276" y="196" width="394" height="26" rx="6" fill="#131621"/>
+  <rect x="276" y="196" width="394" height="26" rx="6" fill="#e76624"/>
+  <text x="682" y="214" fill="#e76624" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">13,336자</text>
+<line x1="556.7" y1="62" x2="556.7" y2="230" stroke="#E2E8F0" stroke-width="1.5" stroke-dasharray="5 4"/><text x="562.7" y="64" fill="#E2E8F0" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">9,500자</text>
+</svg>

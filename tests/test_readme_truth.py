@@ -21,8 +21,7 @@ HEALTHCHECK = ROOT / "skills" / "agentic-vault" / "scripts" / "vault_healthcheck
 TEMPLATES = ROOT / "assets" / "templates"
 WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
 AGY_VERIFIER = ROOT / "scripts" / "verify_antigravity_plugin.py"
-# The README sections of the release that added the Antigravity CLI package and its verifier.
-ANTIGRAVITY_SECTIONS = ("## v0.48.0 — Antigravity CLI 겸용 패키지", "## v0.48.0 — Antigravity CLI package")
+AGY_GUIDE = ROOT / "docs" / "antigravity.md"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
@@ -77,13 +76,6 @@ def agy_calls() -> tuple:
                 isinstance(target, ast.Name) and target.id == "AGY_CALLS" for target in node.targets):
             return ast.literal_eval(node.value)
     raise AssertionError("AGY_CALLS is not a literal constant of verify_antigravity_plugin.py")
-
-
-def readme_section(text: str, heading: str) -> str:
-    """One README section (to the next level-2 heading), whitespace folded."""
-    start = text.index("\n" + heading + "\n")
-    end = text.find("\n## ", start + 1)
-    return " ".join(text[start:end if end != -1 else len(text)].split())
 
 
 def relative_links(text: str) -> list[str]:
@@ -174,16 +166,15 @@ class PublicDocsTests(unittest.TestCase):
                 self.assertIn(heading, text)
         self.assertIn("](SECURITY.md)", README.read_text(encoding="utf-8"))
 
-    def test_english_overview_follows_korean_intro(self) -> None:
+    def test_readme_describes_only_the_current_version_in_korean(self) -> None:
+        # Per-release text lives in docs/releases/ (Korean) and docs/verification/ (English).
         readme = README.read_text(encoding="utf-8")
-        overview = readme.index("## 🌐 English overview")
-        self.assertLess(readme.index("## ⚡ 30초 안에 이해하기"), overview)
-        self.assertLess(overview, readme.index("## 🎯 무엇을 해주는가"))
-        self.assertIn("](#-english-overview)", readme)
-        section = readme[overview:readme.index("<details>", overview)]
-        for heading in ("**What it is.**", "**Install.**", "**Core commands**", "**Limits.**"):
-            with self.subTest(heading=heading):
-                self.assertIn(heading, section)
+        for stale in ("## 🌐 English overview", "](#-english-overview)", "📜 이전 버전 변경 이력",
+                      "## 🧬 영감 / 출처"):
+            with self.subTest(stale=stale):
+                self.assertNotIn(stale, readme)
+        self.assertIsNone(re.search(r"(?m)^## v\d", readme))
+        self.assertIn("](docs/releases/)", readme)
 
     def test_docs_index_covers_every_docs_entry(self) -> None:
         index = (ROOT / "docs" / "README.md").read_text(encoding="utf-8")
@@ -205,19 +196,18 @@ class PublicDocsTests(unittest.TestCase):
                     self.assertTrue((document.parent / target).exists(), target)
 
     def test_antigravity_sections_name_every_agy_call_of_the_verifier(self) -> None:
-        # The README says what the isolated install verifier runs; its call list is AGY_CALLS. The first
-        # call, `agy --version`, is named in both sections; the others are `agy plugin` subcommands.
+        # The Antigravity CLI guide says what the isolated install verifier runs; its call list is
+        # AGY_CALLS. The first call, `agy --version`, is named; the others are `agy plugin` subcommands.
         calls = agy_calls()
         self.assertEqual(calls[0], ("--version",))
         self.assertEqual(sorted(call[1] for call in calls[1:] if call[0] == "plugin"),
                          ["install", "list", "validate"])
         self.assertEqual(len(calls), 4)
-        readme = README.read_text(encoding="utf-8")
-        for heading in ANTIGRAVITY_SECTIONS:
-            section = readme_section(readme, heading)
-            with self.subTest(section=heading):
-                self.assertIn("`agy --version`", section)
-                self.assertIn("`agy plugin", section)
+        guide = AGY_GUIDE.read_text(encoding="utf-8")
+        verifier = next(paragraph for paragraph in guide.split("\n\n")
+                        if "`scripts/verify_antigravity_plugin.py`는" in paragraph)
+        self.assertIn("`agy --version`", verifier)
+        self.assertIn("`agy plugin", verifier)
 
 
 class ContinuousIntegrationTests(unittest.TestCase):

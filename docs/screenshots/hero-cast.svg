@@ -16,16 +16,16 @@
   </text>
   <!-- line 2 -->
   <text x="28" y="105" fill="#e6edf3" opacity="0">
-    <tspan fill="#a855f7">&gt;</tspan> /vault-init 연구볼트
+    <tspan fill="#a855f7">&gt;</tspan> /vault-init 연구볼트 논문정리
     <animate attributeName="opacity" from="0" to="1" begin="1.0s" dur="0.3s" fill="freeze"/>
   </text>
   <!-- line 3-5 -->
   <text x="46" y="133" fill="#8b949e" opacity="0">
-    <tspan fill="#3fb950">✓</tspan> 표준 트리 19 디렉토리 — 00-meta … 90-assets
+    <tspan fill="#3fb950">✓</tspan> 표준 트리(말단 폴더 19개) + 논문정리 프로젝트 미니볼트
     <animate attributeName="opacity" from="0" to="1" begin="1.8s" dur="0.3s" fill="freeze"/>
   </text>
   <text x="46" y="161" fill="#8b949e" opacity="0">
-    <tspan fill="#3fb950">✓</tspan> vault-config.json + 템플릿 12종 + CLAUDE.md 행동 계약
+    <tspan fill="#3fb950">✓</tspan> vault-config.json + 시스템 노트 + 행동 규칙 6종 + CLAUDE.md 스텁
     <animate attributeName="opacity" from="0" to="1" begin="2.4s" dur="0.3s" fill="freeze"/>
   </text>
   <text x="46" y="189" fill="#8b949e" opacity="0">
@@ -34,7 +34,7 @@
   </text>
   <!-- line 6 -->
   <text x="28" y="225" fill="#e6edf3" opacity="0">
-    <tspan fill="#a855f7">&gt;</tspan> /vault-session-start
+    <tspan fill="#3fb950">$</tspan> claude  <tspan fill="#8b949e"># 몇 세션 뒤</tspan>
     <animate attributeName="opacity" from="0" to="1" begin="3.9s" dur="0.3s" fill="freeze"/>
   </text>
   <text x="46" y="253" fill="#58a6ff" opacity="0">
@@ -42,7 +42,7 @@
     <animate attributeName="opacity" from="0" to="1" begin="4.6s" dur="0.3s" fill="freeze"/>
   </text>
   <text x="46" y="281" fill="#8b949e" opacity="0">
-    ▸ NEXT: 딥리서치 보고서 3건 ingest — 어제의 내가 남긴 지시
+    ▶ NEXT — 딥리서치 보고서 ingest (직전 세션이 남긴 다음 할 일)
     <animate attributeName="opacity" from="0" to="1" begin="5.2s" dur="0.3s" fill="freeze"/>
   </text>
   <!-- line 9 -->

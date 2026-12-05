@@ -533,7 +533,7 @@ class HookAssetContractTests(unittest.TestCase):
             readme,
         )
         self.assertIn(
-            "`frontmatter_roots` 키가 없는 레거시 config의 full 모드는 기존처럼 모든 활성 노트에 적용된다",
+            "`frontmatter_roots` 키가 없는 레거시 config의 full 모드는 모든 활성 노트에 적용된다",
             readme,
         )
 

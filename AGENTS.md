@@ -113,8 +113,12 @@ any of them changes what agents do in every vault after the update.
   `.claude-plugin/plugin.json` when the package is rebuilt), the health check stamp, `README.md`,
   `docs/codex.md` and `SECURITY.md` move to a new version together; `tests/test_release_metadata.py` and
   `tests/test_readme_truth.py` check them.
-- `README.md` is bilingual: a release adds a Korean section and an English section. Korean documents stay
-  Korean and English documents stay English.
+- `README.md` is written in Korean and describes the current version only. A release updates its version
+  badge, tree line, current-version line, release and verification links, install refs and stamps, and adds
+  no version section or English text. What a release changes goes in its release note (`docs/releases/`,
+  Korean) and verification record (`docs/verification/`, English); `docs/codex.md` keeps its English release
+  sections. The README figures in `docs/screenshots/readme/` name the version they were counted from; redraw
+  them when those counts change. Korean documents stay Korean and English documents stay English.
 - Release notes (`docs/releases/`) and verification records (`docs/verification/`) of a published version keep
   their published text. A correction is a dated errata section appended at the end of the file.
 - Public files contain no personal names, company or customer names, machine paths, e-mail addresses

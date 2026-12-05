@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="386" viewBox="0 0 760 386" role="img">
+  <title>저장소 구성 · 추적 파일 수</title>
+  <rect width="760" height="386" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
+  <defs><clipPath id="clipCard"><rect width="760" height="386" rx="12"/></clipPath></defs><rect x="0" y="0" width="760" height="5" rx="2" fill="#338ced" clip-path="url(#clipCard)"/>
+  <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">저장소 구성 · 추적 파일 수</text>
+  <text x="734" y="38" text-anchor="end" fill="#338ced" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">태그 v0.68.0 · git ls-tree</text>
+  <path d="M 195.00 87.00 A 122.00 122.00 0 0 1 300.83 269.70 L 256.38 244.21 A 70.76 70.76 0 0 0 195.00 138.24 Z" fill="#338ced"/>
+  <rect x="380" y="82" width="14" height="14" rx="3" fill="#338ced"/>
+  <text x="404" y="94" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">시험 · tests/</text>
+  <text x="732" y="94" text-anchor="end" fill="#338ced" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">350 (33.7%)</text>
+  <path d="M 299.28 272.33 A 122.00 122.00 0 0 1 111.65 298.09 L 146.66 260.67 A 70.76 70.76 0 0 0 255.48 245.73 Z" fill="#e76624"/>
+  <rect x="380" y="120" width="14" height="14" rx="3" fill="#e76624"/>
+  <text x="404" y="132" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">문서 · docs/</text>
+  <text x="732" y="132" text-anchor="end" fill="#e76624" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">298 (28.7%)</text>
+  <path d="M 109.45 295.98 A 122.00 122.00 0 0 1 80.33 167.35 L 128.49 184.84 A 70.76 70.76 0 0 0 145.38 259.45 Z" fill="#00a888"/>
+  <rect x="380" y="158" width="14" height="14" rx="3" fill="#00a888"/>
+  <text x="404" y="170" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">Antigravity 생성 패키지 · antigravity/</text>
+  <text x="732" y="170" text-anchor="end" fill="#00a888" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">193 (18.6%)</text>
+  <path d="M 81.41 164.49 A 122.00 122.00 0 0 1 110.71 120.80 L 146.11 157.85 A 70.76 70.76 0 0 0 129.12 183.19 Z" fill="#d28e05"/>
+  <rect x="380" y="196" width="14" height="14" rx="3" fill="#d28e05"/>
+  <text x="404" y="208" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">스킬·엔진 스크립트 · skills/</text>
+  <text x="732" y="208" text-anchor="end" fill="#d28e05" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">76 (7.3%)</text>
+  <path d="M 112.94 118.72 A 122.00 122.00 0 0 1 143.45 98.42 L 165.10 144.87 A 70.76 70.76 0 0 0 147.40 156.64 Z" fill="#e24d8b"/>
+  <rect x="380" y="234" width="14" height="14" rx="3" fill="#e24d8b"/>
+  <text x="404" y="246" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">저장소 도구 · scripts/</text>
+  <text x="732" y="246" text-anchor="end" fill="#e24d8b" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">54 (5.2%)</text>
+  <path d="M 146.23 97.17 A 122.00 122.00 0 0 1 167.11 90.23 L 178.83 140.11 A 70.76 70.76 0 0 0 166.72 144.14 Z" fill="#0aac23"/>
+  <rect x="380" y="272" width="14" height="14" rx="3" fill="#0aac23"/>
+  <text x="404" y="284" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">템플릿·어댑터·훅 · assets/</text>
+  <text x="732" y="284" text-anchor="end" fill="#0aac23" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">34 (3.3%)</text>
+  <path d="M 170.09 89.57 A 122.00 122.00 0 0 1 191.95 87.04 L 193.23 138.26 A 70.76 70.76 0 0 0 180.55 139.73 Z" fill="#64748B"/>
+  <rect x="380" y="310" width="14" height="14" rx="3" fill="#64748B"/>
+  <text x="404" y="322" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">명령·훅·설정 (그 밖의 9곳)</text>
+  <text x="732" y="322" text-anchor="end" fill="#707E94" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">34 (3.3%)</text>
+  <text x="195" y="207" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, Consolas, monospace" font-size="25" font-weight="800">1039</text>
+  <text x="195" y="229" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">추적 파일</text>
+</svg>
