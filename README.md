@@ -576,7 +576,7 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 </div>
 
-현재 버전은 **v0.68.0**이며 **Claude Code, Codex 겸용**이고, 같은 저장소의 `antigravity/` 폴더에 Antigravity CLI용 생성 패키지를 함께 싣는다([Antigravity CLI 안내](docs/antigravity.md), 실제 agy 대화 세션으로는 확인하지 않았다). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.68.0.md)에 있다.
+현재 버전은 **v0.68.0**이며 **Claude Code, Codex 겸용**이고, 같은 저장소의 `antigravity/` 폴더에 Antigravity CLI용 생성 패키지를 함께 싣는다([Antigravity CLI 안내](docs/antigravity.md), 자동 검증은 실제 agy 대화를 감싸 실행하지 않으며 일부 대화 동작은 미확인이다). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.68.0.md)에 있다.
 
 git 볼트의 healthcheck 스탬프는 `engine=0.68.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
 
@@ -646,8 +646,8 @@ agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.68.0/anti
 ```
 
 - **로컬 설치:** Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더 경로(`agy plugin install "C:/path/to/agentic-vault/antigravity"`)를 넘겨도 된다. 저장소 루트 주소로 설치하면 agy가 Claude Code 플러그인 구조를 자동 변환해 설치하지만, 그 설치로는 인계가 주입되지 않는 것으로 보여 쓰지 않는다.
-- **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.68.0"`, 훅 묶음 `agentic-vault`, 스킬 15개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다).
-- **권한·한계:** 볼트의 `settings-permissions.json`은 자동 이식되지 않으므로 민감 폴더(`.env`·`.obsidian/`)는 `/permissions`에서 `read_file` deny로 직접 막는다. 상세 동작·직접 해 보는 확인 절차와 한계는 [Antigravity CLI 안내](docs/antigravity.md)에 있다. 실제 agy 대화 세션으로는 확인하지 않았다.
+- **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.68.0"`, 훅 묶음 `agentic-vault`, 스킬 15개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다. Windows에서 Antigravity·`agy` 프로세스가 열려 있으면 폴더 잠금으로 `Access is denied`가 날 수 있으므로 닫은 뒤 갱신한다).
+- **권한·한계:** 볼트의 `settings-permissions.json`은 자동 이식되지 않으므로 민감 폴더(`.env`·`.obsidian/`)는 `/permissions`에서 `read_file` deny로 직접 막는다. 상세 동작·직접 해 보는 확인 절차와 검증 경계(자동 검증의 대화 미실행, Windows 실사용에서 스킬 적재·`Stop` 체크포인트 기록 확인 및 `SessionStart` 주입·macOS/Linux 미확인 항목)는 [Antigravity CLI 안내](docs/antigravity.md)에 있다.
 
 <details open>
 <summary><b>📦 Antigravity 생성 패키지 구성 (<code>antigravity/</code> · 193파일)</b> — 태그 v0.68.0 기준</summary>
@@ -972,7 +972,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | 3 | 파일 **위치** 규율(볼트 루트 잡파일 등)은 healthcheck 검사 밖 | 행동 계약(`.claude/rules/` 산문)이 커버 — 검사기 확장 후보 |
 | 4 | Python 3.10+가 필요하며 토큰 계산은 근사치다 | 런처가 사용 가능한 인터프리터를 고르고, 없으면 진단한다 |
 | 5 | `backup_target`이 같은 물리 디스크면 디스크 장애는 미방어 | 외장·오프사이트 대상 별도 지정 권장 |
-| 6 | Antigravity CLI 패키지는 실제 agy 대화 세션으로 확인하지 않았다(소비자 요금제는 agy를 다른 에이전트로 감싸 쓰는 것을 지원하지 않아 에이전트가 직접 실행하지 않았다) | [Antigravity CLI 안내](docs/antigravity.md#직접-해-보는-확인)의 절차를 사용자가 직접 실행 |
+| 6 | Antigravity 패키지의 자동·릴리스 검증(CI·`verify_antigravity_plugin.py`)은 소비자 요금제 약관상 실제 `agy` 대화를 감싸 실행하지 않는다(Windows 실사용에서 스킬 적재·`Stop` 체크포인트 기록은 확인했으나, `SessionStart` `injectSteps` 주입·압축 뒤 동작·macOS/Linux 실세션은 미확인) | [Antigravity CLI 안내](docs/antigravity.md#직접-해-보는-확인)의 절차를 사용자가 직접 실행 |
 
 > [!CAUTION]
 > `/jev-ask`·`/vault-judge`를 `--allow-network`로 실행하면 고른 질문과 발췌가 외부 판단 API로 간다. 자격증명 탐지는 모든 비밀을 찾아낸다는 보증이 아니므로, 질문과 발췌에 든 경로·개인정보·비밀은 보내기 전에 직접 뺀다([Jev-first 판단](docs/jev-judgments.md)).

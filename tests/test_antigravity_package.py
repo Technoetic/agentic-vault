@@ -118,7 +118,10 @@ GITATTRIBUTES_LINES = (
 BINARY_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".pdf", ".zip")
 # The copied trees whose git mode (100644 or 100755) the package copy keeps.
 COPIED_PREFIXES = ("assets/", "skills/agentic-vault/scripts/", "hooks/")
-README_UNCONFIRMED = ("실제 agy 대화 세션으로는 확인하지 않았다", "not yet confirmed in a real agy conversation")
+README_UNCONFIRMED = (
+    "자동·릴리스 검증에서는 실제 agy 대화 세션을 실행하지 않는다",
+    "Automated release checks do not run a live agy conversation",
+)
 WINDOWS = os.name == "nt"
 PREFIX = "\\\\?\\"  # starts the extended-length form of a Windows path
 # Room for the longest path inside a generated package, its leading separator included (59 characters
