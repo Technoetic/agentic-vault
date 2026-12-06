@@ -3171,12 +3171,15 @@ class V0480SharedSurfaceTests(unittest.TestCase):
         self.assertIn("실제 agy 대화 세션으로는 확인하지 않았다", korean)
         self.assertIn("unchanged from v0.46.0 and v0.47.0", english)
         self.assertIn("No real agy conversation was run", english)
-        # The verification boundary is current truth, so the current README states it too.
-        self.assertIn("자동 검증은 실제 agy 대화를 감싸 실행하지 않으며", _folded(readme))
+        # The login-free CI boundary applies symmetrically across all three hosts; maintainer live-E2E details live in docs/antigravity.md.
+        self.assertIn("기본 무로그인 CI는 세 호스트(Claude Code·Codex·Antigravity) 모두 실제 로그인·모델 호출 대화 E2E를 실행하지 않는다", _folded(readme))
+        self.assertIn("tests.yml", _folded(readme))
         self.assertIn("antigravity-verify.yml", _folded(readme))
-        self.assertIn("scripts/verify_antigravity_live.py", _folded(readme))
         current = next(line for line in readme.splitlines() if line.startswith("현재 버전은 **v"))
-        self.assertTrue(current.startswith(f"현재 버전은 **v{EXPECTED}**이며 **Claude Code, Codex 겸용**이고"), current[:60])
+        self.assertTrue(
+            current.startswith(f"현재 버전은 **v{EXPECTED}**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다"),
+            current[:90],
+        )
         self.assertIn("](docs/antigravity.md)", current)
 
     def test_readme_tree_lists_the_antigravity_package(self) -> None:
@@ -5581,8 +5584,10 @@ class V0681ReleaseMetadataTests(unittest.TestCase):
     def test_readme_antigravity_codex_and_manifest_name_v0681(self) -> None:
         readme = _folded(README.read_text(encoding="utf-8"))
         antigravity = _folded((REPO_ROOT / "docs" / "antigravity.md").read_text(encoding="utf-8"))
-        self.assertIn("일반 사용에는 API 키 불필요", readme)
+        self.assertIn("별도 API 키 없이 기존 Google 로그인", readme)
+        self.assertNotIn("GEMINI_API_KEY", readme)
         self.assertIn("별도 `GEMINI_API_KEY` 없이 기존 Google 로그인", antigravity)
+        self.assertIn("scripts/verify_antigravity_live.py", antigravity)
         codex = (REPO_ROOT / "docs" / "codex.md").read_text(encoding="utf-8")
         headings = [line for line in codex.splitlines() if line.startswith("## ")]
         self.assertEqual(headings[0], self.CODEX_EN)
