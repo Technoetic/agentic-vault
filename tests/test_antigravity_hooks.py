@@ -202,8 +202,10 @@ class AntigravityHookCase(unittest.TestCase):
         step = payload["injectSteps"][0]
         self.assertEqual(list(step), ["systemMessage"])
         message = step["systemMessage"]
-        self.assertEqual(list(message), ["systemMessage", "metadata"])
-        self.assertEqual(message["metadata"], {"source": "agentic-vault"})
+        # systemMessage.metadata must stay omitted: Antigravity CLI's ScrubInternalFields
+        # panics on populated map<string, string> metadata (#1394 / #1845) and drops injectSteps.
+        self.assertEqual(list(message), ["systemMessage"])
+        self.assertNotIn("metadata", message)
         self.assertIsInstance(message["systemMessage"], str)
         return message["systemMessage"]
 

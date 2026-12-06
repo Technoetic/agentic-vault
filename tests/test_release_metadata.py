@@ -3173,7 +3173,8 @@ class V0480SharedSurfaceTests(unittest.TestCase):
         self.assertIn("No real agy conversation was run", english)
         # The verification boundary is current truth, so the current README states it too.
         self.assertIn("자동 검증은 실제 agy 대화를 감싸 실행하지 않으며", _folded(readme))
-        self.assertIn("Windows 실사용에서 스킬 적재·`Stop` 체크포인트 기록은 확인했으나", _folded(readme))
+        self.assertIn("antigravity-verify.yml", _folded(readme))
+        self.assertIn("scripts/verify_antigravity_live.py", _folded(readme))
         current = next(line for line in readme.splitlines() if line.startswith("현재 버전은 **v"))
         self.assertTrue(current.startswith(f"현재 버전은 **v{EXPECTED}**이며 **Claude Code, Codex 겸용**이고"), current[:60])
         self.assertIn("](docs/antigravity.md)", current)

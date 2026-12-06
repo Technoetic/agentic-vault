@@ -951,9 +951,10 @@ def _antigravity_answer(helpers, explicit: Path | None) -> dict:
                                _session_sources(vault, config, revocations), 'startup')
     if not context.stdout:
         return {}
-    return {"injectSteps": [{"systemMessage": {
-        "systemMessage": context.stdout, "metadata": {"source": "agentic-vault"},
-    }}]}
+    # Omit optional systemMessage.metadata (map<string, string>): Antigravity CLI's
+    # ScrubInternalFields panics on populated map<string, string> fields (upstream
+    # google-antigravity/antigravity-cli#1394 / #1845) and drops the injected step.
+    return {"injectSteps": [{"systemMessage": {"systemMessage": context.stdout}}]}
 
 
 def _antigravity_main(explicit: Path | None) -> int:
