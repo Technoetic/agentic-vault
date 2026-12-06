@@ -21,7 +21,9 @@ agy plugin install "C:/path/to/agentic-vault/antigravity"
 ```
 
 설치한 뒤 `agy plugin list --json`에서 `agentic-vault` 항목의 `source`가 `"antigravity"`, `version`이 `0.68.0`이고
-훅 묶음 `agentic-vault`와 스킬 15개가 보이는지 확인한다.
+훅 묶음 `agentic-vault`와 스킬 15개가 보이는지 확인한다. `~/.gemini/config/plugins/agentic-vault`에 설치된
+플러그인은 공식 문서 기준으로 Antigravity CLI(`agy`)뿐 아니라 같은 설정 경로를 읽는 Antigravity App·IDE와도
+자동 동기화된다(**Customizations > Installed**).
 
 저장소 루트 주소(태그만 고정한 주소 포함)로는 설치하지 않는다. agy는 루트를 Claude Code 플러그인으로 보고 자동
 변환해 설치한다. 이때 명령은 `agentic-vault-cmd-*` 스킬이 되고 본문의 `${CLAUDE_PLUGIN_ROOT}`·`$ARGUMENTS`가 그대로
@@ -71,8 +73,10 @@ agy는 플러그인 훅을 플러그인 설치 폴더에서 실행하고 작업 
   노트의 볼트 기준 상대 경로·크기·해시, 설정 파일 해시, 사건 이름과 시각이 들어가고 노트 내용은 들어가지 않는다.
   대화 ID는 해시로만 남으며, 훅 입력의 `lastUserInput`(사용자가 마지막에 입력한 글)·`transcriptPath`(대화 기록
   경로)·작업 공간 경로는 저장하지 않는다. 언제나 `{}`를 내고 0으로 끝난다.
-- **처리기 셋:** Windows에서 훅 명령을 실행하는 셸이 문서에 없어, 사건마다 같은 일을 하는 처리기 셋을 이 순서로
-  둔다.
+- **처리기 셋:** 초기 패키징(v0.48.0) 당시 Windows에서 훅 명령을 실행하는 셸이 공개 문서에 없어, 사건마다 같은
+  일을 하는 처리기 셋을 이 순서로 둔다. 이후 공개된 Antigravity 훅 사양은 Unix에서 `sh -c`, Windows에서 `cmd /c`로
+  실행하고 플러그인 훅에 `PLUGIN_ROOT`·`PLUGIN_DATA` 환경변수를 제공한다고 명시하지만, `sh`가 없는 Windows 환경에서도
+  별도 설정 없이 동작하도록 기존 3처리기 순서를 유지한다.
 
 ```text
 sh ./hooks/run_python_hook.sh ./hooks/session_start.py --host antigravity
@@ -179,9 +183,9 @@ API 키를 권한다. 소비자 요금제에서는 agy를 다른 앱·에이전�
 실제 agy 대화 세션이 필요해 확인하지 않았다.
 
 - `injectSteps`의 시스템 메시지가 실제로 대화에 들어가는지, 압축·재개 뒤에도 남는지, 크기 상한이 얼마인지
-- Windows에서 훅 명령을 실행하는 셸과 `sh`가 필요한지(그래서 처리기를 셋 둔다)
-- 플러그인 스킬의 슬래시 표기와 인자: Plugins·Build plugins 문서는 플러그인 스킬을 `/<스킬 이름>`으로 부른다고
-  적고(`/vault-day`), Customization discovery 문서는 플러그인 스킬의 이름이 `agentic-vault:vault-day`처럼
+- Windows에서 훅 명령을 실행하는 셸과 `sh`가 필요한지(최신 공식 훅 사양은 Windows `cmd /c` 실행을 명시하지만 실제 `agy` 세션에서는 아직 확인하지 않았으므로 처리기를 셋 둔다)
+- 플러그인 스킬의 슬래시 표기와 인자: 최신 공식 Plugins·Skills·Build plugins 문서는 플러그인 스킬을 `/<스킬 이름>`으로
+  부른다고 적고(`/vault-day`), Customization discovery 문서는 플러그인 스킬의 이름이 `agentic-vault:vault-day`처럼
   플러그인 이름으로 시작한다고 적는다. 실제 agy가 어느 표기를 쓰는지와, 뒤에 적은 텍스트가 스킬에 어떻게
   전달되는지는 확인하지 않았다. agy가 보여 주는 표기를 쓴다.
 - 에이전트가 `<PLUGIN_ROOT>`를 설치 폴더의 절대 경로로 맞게 푸는지
@@ -195,9 +199,9 @@ API 키를 권한다. 소비자 요금제에서는 agy를 다른 앱·에이전�
 
 ## agy 판
 
-agy 1.5.6 이상을 권장한다. 패키지는 agy 1.5.7의 검사기(`agy plugin validate --strict`)와 격리 설치로 확인했고,
-그보다 낮은 판은 시험하지 않았다. 훅 입력의 `cwd`·`hookEventName`은 1.5.4부터 들어오며, 그 전 판에서는
-`workspacePaths`로만 볼트를 찾는다.
+agy 1.5.6 이상을 권장한다. 패키지는 agy 1.5.7의 검사기(`agy plugin validate --strict`)와 격리 설치로 처음 확인했고,
+v0.68.0 릴리스 검증에서는 agy 1.5.24에서도 같은 검사와 격리 설치를 통과했다. 그보다 낮은 판은 시험하지 않았다.
+훅 입력의 `cwd`·`hookEventName`은 1.5.4부터 들어오며, 그 전 판에서는 `workspacePaths`로만 볼트를 찾는다.
 
 참고한 공식 자료: [Build plugins](https://antigravity.google/docs/build-plugins),
 [Hooks](https://antigravity.google/docs/hooks),

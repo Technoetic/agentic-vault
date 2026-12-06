@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="251" height="28" viewBox="0 0 251 28" role="img" aria-labelledby="title">
+  <title id="title">AGY HOOKS · SessionStart · Stop</title>
+  <rect width="88" height="28" fill="#23273a"/>
+  <rect x="88" width="163" height="28" fill="#00F5D4"/>
+  <g font-family="Verdana, DejaVu Sans, Malgun Gothic, sans-serif" font-size="11" font-weight="700" text-anchor="middle" letter-spacing=".7">
+    <text x="44" y="18" fill="#ffffff" textLength="68" lengthAdjust="spacingAndGlyphs">AGY HOOKS</text>
+    <text x="169.5" y="18" fill="#000000" textLength="143" lengthAdjust="spacingAndGlyphs">SessionStart · Stop</text>
+  </g>
+</svg>
