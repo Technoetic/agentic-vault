@@ -2,9 +2,9 @@
 
 agentic-vault v0.48.0부터 저장소의 `antigravity/` 폴더에 Google Antigravity CLI(`agy`)용 플러그인 패키지가 들어
 있다. 이 폴더는 저장소의 명령·스킬·훅·엔진 스크립트로 만든 생성물이며, 저장소 루트는 지금처럼 Claude Code·Codex
-플러그인이다. 같은 볼트를 세 호스트(Claude Code·Codex·Antigravity CLI)에서 쓰도록 만든 패키지다. 이 패키지는 실제
-agy 대화 세션으로는 확인하지 않았다(아래 [확인하지 않은 것](#확인하지-않은-것)). 변경 범위는
-[v0.48.0 릴리스 노트](releases/v0.48.0.md)에 있다.
+플러그인이다. 같은 볼트를 세 호스트(Claude Code·Codex·Antigravity CLI)에서 쓰도록 만든 패키지다. 이 패키지의
+자동·릴리스 검증은 약관상 실제 agy 대화 세션을 감싸 실행하지 않으며, 일부 대화 동작은 미확인이다(아래
+[확인하지 않은 것](#확인하지-않은-것)). 변경 범위는 [v0.48.0 릴리스 노트](releases/v0.48.0.md)에 있다.
 
 ## 설치
 
@@ -34,6 +34,9 @@ agy plugin install "C:/path/to/agentic-vault/antigravity"
 
 새 판으로 바꿀 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다. agy는 설치 폴더
 (`~/.gemini/config/plugins/agentic-vault`)를 새 내용으로 바꾼다. 이 폴더는 읽기 전용 사본이므로 직접 고치지 않는다.
+Windows에서 실행 중인 Antigravity(App·IDE·`agy` hub)가 설치 폴더 핸들을 잡고 있으면 갱신 시
+`rename ... Access is denied` 오류가 날 수 있다(기존 설치본은 그대로 남는다). 열려 있는 Antigravity·`agy`
+프로세스를 닫은 뒤 다시 실행한다.
 볼트에 설치된 규칙·healthcheck 사본·생성 `AGENTS.md`는 플러그인 갱신과 별도로 `vault-upgrade` 스킬로 갱신한다.
 
 ## 무엇이 들어 있나
@@ -180,7 +183,10 @@ API 키를 권한다. 소비자 요금제에서는 agy를 다른 앱·에이전�
 
 ## 확인하지 않은 것
 
-실제 agy 대화 세션이 필요해 확인하지 않았다.
+자동·릴리스 검증(`scripts/verify_antigravity_plugin.py`와 CI)은 약관상 실제 agy 대화 세션을 감싸 실행하지 않고
+패키지 검사(`agy plugin validate --strict`), 격리 설치, 바이트 동일성까지만 확인한다. Windows Antigravity(`agy`
+hub) 실사용에서는 플러그인 적재(공용 스킬 노출·`disable-model-invocation: true` 명령 분리)와 턴 종료 `Stop`
+체크포인트·120초 중복 방지 표지 기록이 동작함을 확인했으나, 아래 항목은 여전히 미확인으로 둔다.
 
 - `injectSteps`의 시스템 메시지가 실제로 대화에 들어가는지, 압축·재개 뒤에도 남는지, 크기 상한이 얼마인지
 - Windows에서 훅 명령을 실행하는 셸과 `sh`가 필요한지(최신 공식 훅 사양은 Windows `cmd /c` 실행을 명시하지만 실제 `agy` 세션에서는 아직 확인하지 않았으므로 처리기를 셋 둔다)
@@ -200,8 +206,9 @@ API 키를 권한다. 소비자 요금제에서는 agy를 다른 앱·에이전�
 ## agy 판
 
 agy 1.5.6 이상을 권장한다. 패키지는 agy 1.5.7의 검사기(`agy plugin validate --strict`)와 격리 설치로 처음 확인했고,
-v0.68.0 릴리스 검증에서는 agy 1.5.24에서도 같은 검사와 격리 설치를 통과했다. 그보다 낮은 판은 시험하지 않았다.
-훅 입력의 `cwd`·`hookEventName`은 1.5.4부터 들어오며, 그 전 판에서는 `workspacePaths`로만 볼트를 찾는다.
+v0.68.0 릴리스 검증의 agy 1.5.24와 후속 문서 점검의 agy 1.5.25에서도 같은 검사와 격리 설치를 통과했다. 그보다 낮은
+판은 시험하지 않았다. 훅 입력의 `cwd`·`hookEventName`은 1.5.4부터 들어오며, 그 전 판에서는 `workspacePaths`로만 볼트를
+찾는다.
 
 참고한 공식 자료: [Build plugins](https://antigravity.google/docs/build-plugins),
 [Hooks](https://antigravity.google/docs/hooks),

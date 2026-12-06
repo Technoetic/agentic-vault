@@ -3171,8 +3171,9 @@ class V0480SharedSurfaceTests(unittest.TestCase):
         self.assertIn("실제 agy 대화 세션으로는 확인하지 않았다", korean)
         self.assertIn("unchanged from v0.46.0 and v0.47.0", english)
         self.assertIn("No real agy conversation was run", english)
-        # The limit is current truth, so the current README states it too.
-        self.assertIn("실제 agy 대화 세션으로는 확인하지 않았다", _folded(readme))
+        # The verification boundary is current truth, so the current README states it too.
+        self.assertIn("자동 검증은 실제 agy 대화를 감싸 실행하지 않으며", _folded(readme))
+        self.assertIn("Windows 실사용에서 스킬 적재·`Stop` 체크포인트 기록은 확인했으나", _folded(readme))
         current = next(line for line in readme.splitlines() if line.startswith("현재 버전은 **v"))
         self.assertTrue(current.startswith(f"현재 버전은 **v{EXPECTED}**이며 **Claude Code, Codex 겸용**이고"), current[:60])
         self.assertIn("](docs/antigravity.md)", current)
