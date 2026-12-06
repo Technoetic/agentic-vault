@@ -270,9 +270,11 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
         if rc != 0:
             failures.append(f"install_failed: rc={rc}")
 
+        # 2. Live API-key checks (consumer OAuth env stripped; only GEMINI_API_KEY + modelProvider=gemini)
+        env_live = isolated_environment(home, api_key=api_key)
         rc, hooks_out, _ = _run(
-            command, ["-p", "/hooks", "--output-format", "json"],
-            cwd=vault, env=env_no_key, timeout=timeout,
+            command, ["-p", "/hooks", "--settings", str(settings_path), "--output-format", "json"],
+            cwd=vault, env=env_live, timeout=timeout,
         )
         hooks_json = _parse_json_output(hooks_out)
         hooks_text = json.dumps(hooks_json, ensure_ascii=False) if hooks_json else hooks_out
@@ -280,9 +282,6 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
         report["checks"]["hooks_list"] = {"rc": rc, "ok": hooks_ok}
         if not hooks_ok:
             failures.append(f"hooks_list_failed: rc={rc}")
-
-        # 2. Live API-key SessionStart + Stop turn (consumer OAuth env stripped; only GEMINI_API_KEY set)
-        env_live = isolated_environment(home, api_key=api_key)
         prompt = (
             "Do NOT call any tools. From the SessionStart injected vault context already present "
             "in this conversation, echo back the exact Handoff canary token and Hot canary token "

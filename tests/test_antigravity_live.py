@@ -196,8 +196,8 @@ class AntigravityLiveVerifierTests(unittest.TestCase):
         self.assertTrue(report["checks"]["stop_checkpoint"]["ok"])
         self.assertTrue(report["checks"]["compact_resume"]["ok"])
         self.assertTrue(report["real_home_unchanged"])
-        # Login-free calls must NOT receive GEMINI_API_KEY; live calls must strip non-GEMINI host vars.
-        no_key_calls = [c for c in calls if c["args"][0] in ("--version", "plugin") or c["args"][:2] == ["-p", "/hooks"]]
+        # Login-free calls must NOT receive GEMINI_API_KEY; live -p calls must pass only GEMINI_API_KEY.
+        no_key_calls = [c for c in calls if c["args"][0] in ("--version", "plugin")]
         live_calls = [c for c in calls if c not in no_key_calls]
         self.assertTrue(no_key_calls and all(not c["has_gemini_key"] for c in no_key_calls))
         self.assertTrue(live_calls and all(c["has_gemini_key"] for c in live_calls))

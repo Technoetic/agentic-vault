@@ -101,7 +101,7 @@ jobs:
         run: python scripts/verify_antigravity_plugin.py --agy "$env:AGY_BIN"
         shell: pwsh
         if: runner.os == 'Windows'
-      - name: Check POSIX executable-bit preservation and read-only /hooks load (Unix)
+      - name: Verify POSIX executable-bit preservation on installed git hooks (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -110,39 +110,10 @@ jobs:
           trap 'rm -rf "${tmp_home}"' EXIT
           HOME="${tmp_home}" XDG_CONFIG_HOME="" "${AGY_BIN}" plugin install "${PWD}/antigravity"
           installed="${tmp_home}/.gemini/config/plugins/agentic-vault"
-          for rel in hooks/run_python_hook.sh assets/git-hooks/pre-commit assets/git-hooks/pre-push; do
-            if [ -x "${installed}/${rel}" ]; then
-              echo "exec-bit preserved: ${rel}"
-            else
-              echo "exec-bit NOT preserved by agy install: ${rel}"
-            fi
+          for rel in assets/git-hooks/pre-commit assets/git-hooks/pre-push; do
+            test -x "${installed}/${rel}"
+            echo "exec-bit preserved: ${rel}"
           done
-          hooks_json="$(HOME="${tmp_home}" XDG_CONFIG_HOME="" "${AGY_BIN}" -p "/hooks" --output-format json)"
-          printf '%s\n' "${hooks_json}" | python -c "import json,sys; t=sys.stdin.read(); assert 'agentic-vault' in t and 'SessionStart' in t and 'Stop' in t, t[:300]; print('/hooks check OK')"
-      - name: Check read-only /hooks load (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $tmpHome = Join-Path $env:RUNNER_TEMP ('agy-hooks-' + [guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Force -Path $tmpHome | Out-Null
-          try {
-            $env:USERPROFILE = $tmpHome
-            $env:HOME = $tmpHome
-            $env:APPDATA = Join-Path $tmpHome 'AppData\Roaming'
-            $env:LOCALAPPDATA = Join-Path $tmpHome 'AppData\Local'
-            & $env:AGY_BIN plugin install (Join-Path $PWD 'antigravity')
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $hooksJson = & $env:AGY_BIN -p '/hooks' --output-format json
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $joined = $hooksJson -join "`n"
-            if ($joined -notmatch 'agentic-vault' -or $joined -notmatch 'SessionStart' -or $joined -notmatch 'Stop') {
-              throw "Missing expected hooks in /hooks output"
-            }
-            Write-Output '/hooks check OK'
-          } finally {
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmpHome
-          }
 
   live-e2e:
     name: Antigravity live API-key E2E / ${{ matrix.os }}

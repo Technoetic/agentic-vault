@@ -972,7 +972,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | 3 | 파일 **위치** 규율(볼트 루트 잡파일 등)은 healthcheck 검사 밖 | 행동 계약(`.claude/rules/` 산문)이 커버 — 검사기 확장 후보 |
 | 4 | Python 3.10+가 필요하며 토큰 계산은 근사치다 | 런처가 사용 가능한 인터프리터를 고르고, 없으면 진단한다 |
 | 5 | `backup_target`이 같은 물리 디스크면 디스크 장애는 미방어 | 외장·오프사이트 대상 별도 지정 권장 |
-| 6 | 기본 무로그인 CI(`antigravity-verify.yml`)는 Windows·macOS·Linux 3-OS 패키지·`/hooks` 검증까지만 실행한다(소비자 OAuth 로그인은 감싸지 않으며, `SessionStart` 실주입·압축 뒤 동작 3-OS 라이브 E2E는 AI Studio `GEMINI_API_KEY`를 쓰는 `scripts/verify_antigravity_live.py` 선택 실행으로 검증) | `GEMINI_API_KEY`로 `scripts/verify_antigravity_live.py` 실행 또는 [Antigravity CLI 안내](docs/antigravity.md#직접-해-보는-확인) 수행 |
+| 6 | 기본 무로그인 CI(`antigravity-verify.yml`)는 Windows·macOS·Linux 3-OS 패키지·실행 권한 검증까지만 실행한다(소비자 OAuth 로그인은 감싸지 않으며, `SessionStart` 실주입·압축 뒤 동작 3-OS 라이브 E2E는 AI Studio `GEMINI_API_KEY`를 쓰는 `scripts/verify_antigravity_live.py` 선택 실행으로 검증) | `GEMINI_API_KEY`로 `scripts/verify_antigravity_live.py` 실행 또는 [Antigravity CLI 안내](docs/antigravity.md#직접-해-보는-확인) 수행 |
 
 > [!CAUTION]
 > `/jev-ask`·`/vault-judge`를 `--allow-network`로 실행하면 고른 질문과 발췌가 외부 판단 API로 간다. 자격증명 탐지는 모든 비밀을 찾아낸다는 보증이 아니므로, 질문과 발췌에 든 경로·개인정보·비밀은 보내기 전에 직접 뺀다([Jev-first 판단](docs/jev-judgments.md)).

@@ -190,7 +190,7 @@ API 키를 권한다. 소비자 요금제에서는 agy를 다른 앱·에이전�
 
 기본 무로그인 CI(`.github/workflows/antigravity-verify.yml`의 `package-check`)는 Windows·macOS·Linux 3개 OS에서
 SHA-256 검증된 `agy` 바이너리로 `scripts/verify_antigravity_plugin.py`(패키지 검사·격리 설치·목록·바이트 동일성)와
-읽기 전용 `agy -p "/hooks" --output-format json`을 실행한다. Windows Antigravity(`agy` hub) 실사용에서는 플러그인
+Unix 설치본의 git 훅 실행 권한(`+x`) 보존을 실행한다. Windows Antigravity(`agy` hub) 실사용에서는 플러그인
 적재(공용 스킬 노출·`disable-model-invocation: true` 명령 분리), Windows `cmd /c` 훅 실행(`sh` 실패 후 `py -3` 동작),
 `~/.gemini/antigravity/cli.log`의 훅 오류 기록, 턴 종료 `Stop` 체크포인트·120초 중복 방지 표지 기록을 확인했다.
 실제 `GEMINI_API_KEY` 라이브 E2E(`scripts/verify_antigravity_live.py`) 통과 전까지는 아래 항목을 미확인으로 둔다.
@@ -204,8 +204,9 @@ SHA-256 검증된 `agy` 바이너리로 `scripts/verify_antigravity_plugin.py`(�
 - `executionNum`의 범위와 대화를 다시 열 때 SessionStart가 다시 오는지(그래서 표지는 120초 동안만 유효하다)
 - agy가 훅 오류를 `/hooks` UI나 `--log-file`로 지정한 별도 경로에 실제로 남는지는 확인하지 않았다. 다만 기본 로그 경로(`~/.gemini/antigravity/cli.log`)에는 Windows 실사용에서 훅 오류가 기록됨을 확인했다.
 
-macOS·Linux·Windows의 무로그인 패키지 검사·격리 설치는 3-OS CI에서 확인하지만, 실제 라이브 대화 세션과 agy가 설치할 때
-패키지 파일의 실행 권한을 보존하는지는 환경별로 확인이 필요하다. macOS·Linux에서 이 패키지의 `vault-init`·`vault-upgrade`
+macOS·Linux·Windows의 무로그인 패키지 검사·격리 설치는 3-OS CI에서 확인하며, `agy 1.5.25`에서는 macOS·Linux 설치본의
+`assets/git-hooks/pre-commit`·`pre-push` 실행 권한 보존도 CI에서 확인한다(그 밖의 판이나 압축 해제 환경에서 실행 권한을 보존하는지는
+보장하지 않는다). macOS·Linux에서 이 패키지의 `vault-init`·`vault-upgrade`
 스킬로 볼트에 넣은 git 훅(`00-meta/scripts/git-hooks/pre-commit`·`pre-push`)이 커밋과 push 때 돌지 않으면, git은
 실행 권한이 없는 훅을 건너뛰므로 두 파일에 `chmod +x`로 실행 권한을 준다.
 
