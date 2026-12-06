@@ -71,7 +71,7 @@ jobs:
             echo "${expected}  ${archive}" | shasum -a 256 -c -
           fi
           tar -xzf "${archive}" -C "${tmp_dir}"
-          agy_bin="$(find "${tmp_dir}" -type f -name 'agy' | head -n 1)"
+          agy_bin="$(find "${tmp_dir}" -type f \( -name 'antigravity' -o -name 'agy' \) | head -n 1)"
           test -n "${agy_bin}"
           chmod +x "${agy_bin}"
           echo "AGY_BIN=${agy_bin}" >> "${GITHUB_ENV}"
@@ -90,8 +90,8 @@ jobs:
             throw "SHA-256 mismatch for ${asset}: got ${actual}"
           }
           Expand-Archive -Path $archive -DestinationPath $tmpDir -Force
-          $agyBin = Get-ChildItem -Path $tmpDir -Recurse -File -Filter 'agy.exe' | Select-Object -First 1
-          if (-not $agyBin) { throw 'agy.exe not found after extraction' }
+          $agyBin = Get-ChildItem -Path $tmpDir -Recurse -File | Where-Object { $_.Name -in @('antigravity.exe', 'agy.exe') } | Select-Object -First 1
+          if (-not $agyBin) { throw 'antigravity.exe / agy.exe not found after extraction' }
           "AGY_BIN=$($agyBin.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Isolated validate, install, list, and byte-parity check (login-free)
         run: python scripts/verify_antigravity_plugin.py --agy "${AGY_BIN}"
@@ -193,7 +193,7 @@ jobs:
             echo "${expected}  ${archive}" | shasum -a 256 -c -
           fi
           tar -xzf "${archive}" -C "${tmp_dir}"
-          agy_bin="$(find "${tmp_dir}" -type f -name 'agy' | head -n 1)"
+          agy_bin="$(find "${tmp_dir}" -type f \( -name 'antigravity' -o -name 'agy' \) | head -n 1)"
           test -n "${agy_bin}"
           chmod +x "${agy_bin}"
           echo "AGY_BIN=${agy_bin}" >> "${GITHUB_ENV}"
@@ -212,8 +212,8 @@ jobs:
             throw "SHA-256 mismatch for ${asset}: got ${actual}"
           }
           Expand-Archive -Path $archive -DestinationPath $tmpDir -Force
-          $agyBin = Get-ChildItem -Path $tmpDir -Recurse -File -Filter 'agy.exe' | Select-Object -First 1
-          if (-not $agyBin) { throw 'agy.exe not found after extraction' }
+          $agyBin = Get-ChildItem -Path $tmpDir -Recurse -File | Where-Object { $_.Name -in @('antigravity.exe', 'agy.exe') } | Select-Object -First 1
+          if (-not $agyBin) { throw 'antigravity.exe / agy.exe not found after extraction' }
           "AGY_BIN=$($agyBin.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Run isolated API-key live E2E verification (Unix)
         if: runner.os != 'Windows'
