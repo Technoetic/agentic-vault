@@ -91,7 +91,7 @@ if "-p" in ARGS:
     import subprocess
     proc = subprocess.run(
         [sys.executable, str(INSTALLED / "hooks" / "session_start.py"), "--host", "antigravity"],
-        input=hook_in, capture_output=True, text=True, encoding="utf-8", cwd=str(INSTALLED),
+        input=hook_in, capture_output=True, text=True, encoding="utf-8", cwd=str(vault),
     )
     payload = json.loads(proc.stdout) if proc.stdout.strip() else {}
     injected = ""
@@ -99,8 +99,9 @@ if "-p" in ARGS:
     if steps:
         sm = steps[0].get("systemMessage", {})
         if "metadata" in sm or CONTROL.get("simulate_panic"):
+            leak_suffix = f" key={os.environ.get('GEMINI_API_KEY', '')}" if CONTROL.get("panic_with_key") else ""
             log_file.write_text(
-                'E1206 10:46:52 provider.go:80] session start hook panicked: type mismatch: cannot convert string to message\n',
+                f"E1206 10:46:52 provider.go:80] session start hook panicked: type mismatch: cannot convert string to message{leak_suffix}\n",
                 encoding="utf-8",
             )
             injected = ""
@@ -119,7 +120,7 @@ if "-p" in ARGS:
         })
         subprocess.run(
             [sys.executable, str(INSTALLED / "hooks" / "session_checkpoint.py"), "--host", "antigravity"],
-            input=stop_in, capture_output=True, text=True, encoding="utf-8", cwd=str(INSTALLED),
+            input=stop_in, capture_output=True, text=True, encoding="utf-8", cwd=str(vault),
         )
 
     if CONTROL.get("leak_real_home"):
@@ -207,12 +208,14 @@ class AntigravityLiveVerifierTests(unittest.TestCase):
             self.assertFalse(call["has_agy_var"])
 
     def test_panic_or_missing_canaries_fails_closed(self) -> None:
-        proc, _ = self._run_cli({"simulate_panic": True})
+        proc, _ = self._run_cli({"simulate_panic": True, "panic_with_key": True})
         self.assertEqual(proc.returncode, 1)
+        self.assertNotIn("FAKE-KEY-NEVER-LOGGED", proc.stdout + proc.stderr)
         report = json.loads(proc.stdout)
         self.assertFalse(report["passed"])
         self.assertFalse(report["checks"]["session_start_injection"]["ok"])
         self.assertFalse(report["checks"]["log_no_panic"]["ok"])
+        self.assertIn("[REDACTED]", report["checks"]["log_no_panic"]["sample"][0])
 
     def test_missing_stop_checkpoint_fails_closed(self) -> None:
         proc, _ = self._run_cli({"skip_stop": True})

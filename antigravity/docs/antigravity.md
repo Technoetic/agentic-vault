@@ -4,14 +4,14 @@ agentic-vault v0.48.0부터 저장소의 `antigravity/` 폴더에 Google Antigra
 있다. 이 폴더는 저장소의 명령·스킬·훅·엔진 스크립트로 만든 생성물이며, 저장소 루트는 지금처럼 Claude Code·Codex
 플러그인이다. 같은 볼트를 세 호스트(Claude Code·Codex·Antigravity CLI)에서 쓰도록 만든 패키지다. 이 패키지의
 자동·릴리스 검증은 약관상 실제 agy 대화 세션을 감싸 실행하지 않으며, 일부 대화 동작은 미확인이다(아래
-[확인하지 않은 것](#확인하지-않은-것)). 변경 범위는 [v0.48.0 릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.68.0/docs/releases/v0.48.0.md)에 있다.
+[확인하지 않은 것](#확인하지-않은-것)). 변경 범위는 [v0.48.0 릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.68.1/docs/releases/v0.48.0.md)에 있다.
 
 ## 설치
 
 터미널에서 릴리스 태그와 패키지 폴더를 고정한 주소로 설치한다.
 
 ```text
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.68.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.68.1/antigravity
 ```
 
 Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더를 지정해도 된다. 경로는 실제 위치로 바꾼다.
@@ -20,10 +20,11 @@ Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity`
 agy plugin install "C:/path/to/agentic-vault/antigravity"
 ```
 
-설치한 뒤 `agy plugin list --json`에서 `agentic-vault` 항목의 `source`가 `"antigravity"`, `version`이 `0.68.0`이고
+설치한 뒤 `agy plugin list --json`에서 `agentic-vault` 항목의 `source`가 `"antigravity"`, `version`이 `0.68.1`이고
 훅 묶음 `agentic-vault`와 스킬 15개가 보이는지 확인한다. `~/.gemini/config/plugins/agentic-vault`에 설치된
 플러그인은 공식 문서 기준으로 Antigravity CLI(`agy`)뿐 아니라 같은 설정 경로를 읽는 Antigravity App·IDE와도
-자동 동기화된다(**Customizations > Installed**).
+자동 동기화된다(**Customizations > Installed**). 일반 사용자(VS Code Antigravity 확장·IDE·App·`agy` CLI)는
+별도 `GEMINI_API_KEY` 없이 기존 Google 로그인 그대로 사용하면 된다.
 
 저장소 루트 주소(태그만 고정한 주소 포함)로는 설치하지 않는다. agy는 루트를 Claude Code 플러그인으로 보고 자동
 변환해 설치한다. 이때 명령은 `agentic-vault-cmd-*` 스킬이 되고 본문의 `${CLAUDE_PLUGIN_ROOT}`·`$ARGUMENTS`가 그대로
@@ -179,12 +180,13 @@ Antigravity CLI는 개인 Google 계정에서 상호작용 데이터 수집에 �
 Antigravity FAQ는 소비자 요금제에서 agy를 제3자 코딩 에이전트·앱으로 감싸 쓰는 것을 지원하지 않으며, 제3자
 소프트웨어로 Antigravity 로그인에 접근하면 약관 위반이라고 적는다. 제3자 에이전트에는 Gemini Enterprise나 AI Studio
 API 키를 권한다. 소비자 요금제에서는 agy를 다른 앱·에이전트(Claude Code, Codex 등) 안에서 실행하지
-않는다. 이 플러그인의 스킬·훅은 agy를 실행하지 않는다. 유지관리용
+않는다. 이 플러그인의 스킬·훅은 agy를 실행하지 않으며, 일반 사용자(VS Code Antigravity 확장·IDE·App·`agy` CLI)는
+별도 API 키(`GEMINI_API_KEY`) 없이 기존 Google 로그인 그대로 쓴다. 유지관리용
 `scripts/verify_antigravity_plugin.py`는 격리한 가짜 홈 폴더에서 `agy --version`과 로그인이 필요 없는 `agy plugin`
-명령(검사·설치·목록)만 실행하며, 대화와 `-p` 실행은 하지 않는다. API 키로 실제 대화를 검증할 때는 별도 도구인
-`scripts/verify_antigravity_live.py`가 소비자 로그인 환경변수를 모두 비운 격리 홈에서 `GEMINI_API_KEY`와
-`--settings`의 `{"modelProvider": "gemini"}`만 사용해 합성 볼트 E2E를 실행한다(`.github/workflows/antigravity-verify.yml`의
-수동 `workflow_dispatch` 선택 실행 지원).
+명령(검사·설치·목록)만 실행하며, 대화와 `-p` 실행은 하지 않는다. 유지관리자나 CI가 소비자 로그인을 감싸지 않고
+헤드리스 E2E 대화를 자동 검증하고 싶을 때만 별도 선택 도구인 `scripts/verify_antigravity_live.py`가 소비자 로그인
+환경변수를 모두 비운 격리 홈에서 `GEMINI_API_KEY`와 `--settings`의 `{"modelProvider": "gemini"}`만 사용해 합성 볼트
+E2E를 실행한다(`.github/workflows/antigravity-verify.yml`의 수동 `workflow_dispatch` 선택 실행 지원).
 
 ## 확인하지 않은 것
 
@@ -193,7 +195,9 @@ SHA-256 검증된 `agy` 바이너리로 `scripts/verify_antigravity_plugin.py`(�
 Unix 설치본의 git 훅 실행 권한(`+x`) 보존을 실행한다. Windows Antigravity(`agy` hub) 실사용에서는 플러그인
 적재(공용 스킬 노출·`disable-model-invocation: true` 명령 분리), Windows `cmd /c` 훅 실행(`sh` 실패 후 `py -3` 동작),
 `~/.gemini/antigravity/cli.log`의 훅 오류 기록, 턴 종료 `Stop` 체크포인트·120초 중복 방지 표지 기록을 확인했다.
-실제 `GEMINI_API_KEY` 라이브 E2E(`scripts/verify_antigravity_live.py`) 통과 전까지는 아래 항목을 미확인으로 둔다.
+유지관리자·CI 선택 도구인 `scripts/verify_antigravity_live.py`(`GEMINI_API_KEY` 헤드리스 E2E, 일반 사용자 불필요)
+통과 전까지는 아래 항목을 자동 검증 미확인으로 둔다(일반 사용자는 위 [직접 해 보는 확인](#직접-해-보는-확인)으로
+기존 Google 로그인 상태에서 별도 API 키 없이 직접 확인할 수 있다).
 
 - `injectSteps`의 시스템 메시지가 실제로 대화에 들어가는지(`metadata` 제거 수정본 기준), 압축(`agy conversations compact`)·재개 뒤에도 남는지, 크기 상한이 얼마인지
 - 플러그인 스킬의 슬래시 표기와 인자: 최신 공식 Plugins·Skills·Build plugins 문서는 플러그인 스킬을 `/<스킬 이름>`으로
@@ -213,7 +217,7 @@ macOS·Linux·Windows의 무로그인 패키지 검사·격리 설치는 3-OS CI
 ## agy 판
 
 agy 1.5.6 이상을 권장한다. 패키지는 agy 1.5.7의 검사기(`agy plugin validate --strict`)와 격리 설치로 처음 확인했고,
-v0.68.0 릴리스 검증의 agy 1.5.24와 후속 문서 점검의 agy 1.5.25에서도 같은 검사와 격리 설치를 통과했다. 그보다 낮은
+v0.68.0 릴리스 검증의 agy 1.5.24와 v0.68.1 3-OS CI의 agy 1.5.25에서도 같은 검사와 격리 설치를 통과했다. 그보다 낮은
 판은 시험하지 않았다. 훅 입력의 `cwd`·`hookEventName`은 1.5.4부터 들어오며, 그 전 판에서는 `workspacePaths`로만 볼트를
 찾는다.
 
@@ -226,5 +230,5 @@ v0.68.0 릴리스 검증의 agy 1.5.24와 후속 문서 점검의 agy 1.5.25에�
 [Settings](https://antigravity.google/docs/settings), [CLI reference](https://antigravity.google/docs/cli/reference),
 [Skills](https://antigravity.google/docs/skills), [FAQ](https://antigravity.google/docs/faq),
 [antigravity-cli README·CHANGELOG](https://github.com/google-antigravity/antigravity-cli)(2026-11-13에 읽음). 보안
-범위와 알려진 한계는 [SECURITY.md](https://github.com/Technoetic/agentic-vault/blob/v0.68.0/SECURITY.md), Claude Code·Codex 설치는 [README](https://github.com/Technoetic/agentic-vault/blob/v0.68.0/README.md#-설치)와
+범위와 알려진 한계는 [SECURITY.md](https://github.com/Technoetic/agentic-vault/blob/v0.68.1/SECURITY.md), Claude Code·Codex 설치는 [README](https://github.com/Technoetic/agentic-vault/blob/v0.68.1/README.md#-설치)와
 [Codex 안내](codex.md)에 있다.
