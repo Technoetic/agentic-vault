@@ -78,10 +78,10 @@ Codex 연결은 [codex.md](codex.md), 기억 계층은 [memory-tiers.md](memory-
 - Antigravity에는 압축·세션 종료 이벤트가 없다. 압축 뒤 재주입은 없다. PreCompact·SessionEnd 체크포인트도
   없다. 긴 대화에서 인계가 맥락에서 빠지면 `vault-session-start` 스킬로 다시 복원한다.
 - Claude Code가 시작할 때 비동기로 돌리는 무결성 검사는 돌지 않는다. 검사는 `vault-lint` 스킬로 한다.
-- Windows에서 훅 명령을 실행하는 셸은 문서에 없다. 그래서 이벤트마다 `sh` 래퍼·`py -3`·`python` 처리기
-  세 개를 두고 임시 폴더의 표지 파일로 그중 하나만 동작하게 한다(표지 파일을 만들 수 없거나 SessionStart에 대화
-  ID가, Stop에 정수 `executionNum`이 없으면 둘 이상이 동작할 수 있다). 실행기가 없는 처리기는 실패하고 agy가
-  그 오류를 기록한 뒤 무시한다. 셋 다 실패하면 주입과 체크포인트가 없다.
+- 훅은 Unix `sh -c`·Windows `cmd /c`로 돈다. `sh` 없는 Windows 대비로 이벤트마다 `sh` 래퍼·`py -3`·`python`
+  처리기 셋을 두고 임시 폴더 표지 파일로 하나만 동작하게 한다(표지 생성 실패·SessionStart 대화 ID 누락 시
+  중복 가능; Stop은 `executionNum` 0이면 턴 요약, 생략·비정수면 원시 이벤트 SHA-256으로 잠금). 실행기 없는
+  처리기는 실패해 agy가 그 오류를 기록한 뒤 무시한다. 셋 다 실패하면 주입과 체크포인트가 없다.
 - 훅은 오류가 나도 빈 JSON 객체를 내고 0으로 끝난다. stderr에는 고정된 문구 한 줄만 쓰고 경로·노트 내용은
   쓰지 않는다.
 
@@ -105,7 +105,8 @@ Antigravity 공식 문서는 상호작용 데이터 수집과 그 수집을 끄�
 - **실제 대화 세션:** 자동·릴리스 검증에서는 로그인이 필요한 agy 대화를 실행하지 않는다. Windows 실사용에서는
   플러그인 적재와 Stop 체크포인트 기록을 확인했으나, SessionStart `injectSteps` 실제 주입·도구 대응·슬래시 인자
   전달·macOS/Linux 실세션은 확인하지 않았다.
-- **Windows 훅 셸:** 훅 명령을 실행하는 셸과 세 처리기 가운데 실제로 동작하는 것을 확인하지 않았다.
+- **Windows 훅 셸:** Windows 실사용에서 `cmd /c`·`py -3` 동작과 Stop 체크포인트를 확인했으나, macOS·Linux 실세션은
+  미확인이다.
 - **슬래시 표기와 인자:** agy가 보여 주는 명령 표기와 슬래시 명령 뒤 텍스트가 `<ARGUMENTS>`로 읽히는지
   확인하지 않았다.
 - **주입 크기 상한:** Antigravity의 `injectSteps` 크기 상한은 문서에 없고 확인하지 않았다. 엔진은 Claude Code와

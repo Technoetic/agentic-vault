@@ -27,6 +27,7 @@ from collections.abc import Sequence
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import stat
@@ -49,6 +50,81 @@ COPY_IGNORE = ("__pycache__", "*.pyc")
 INSTALLED = Path(".gemini", "config", "plugins", PLUGIN_NAME)
 RUNTIME_REL = Path("00-meta", ".agentic-vault", "runtime")
 PANIC_MARKERS = ("panicked:", "proto_utils.go", "cannot convert string to message")
+
+
+# --- long-path helpers (keep this block identical in the standalone tools that carry it) ---
+PLAIN_PATH_LIMIT = 240  # the margin below Windows MAX_PATH (260) that vault_evidence.fs_path uses
+
+
+def _extended(path) -> Path:
+    """The Windows extended-length form of an absolute path; any other path, and any other system, unchanged."""
+    text = str(path)
+    if os.name != "nt" or text.startswith("\\\\?\\"):
+        return Path(path)
+    if re.match(r"^[A-Za-z]:\\", text):
+        return Path("\\\\?\\" + text)
+    if text.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + text[2:])
+    return Path(path)
+
+
+def _plain(path) -> Path:
+    """The path without the extended-length prefix, for messages, reports and comparisons.
+
+    Only a drive or UNC path loses the prefix; another extended-length path (a volume GUID or a
+    container mapping, which Path.resolve() can return) has no plain form and is kept as it is.
+    """
+    text = str(path)
+    if os.name == "nt" and text.startswith("\\\\?\\UNC\\"):
+        return Path("\\\\" + text[8:])
+    if os.name == "nt" and re.match(r"^\\\\\?\\[A-Za-z]:\\", text):
+        return Path(text[4:])
+    return Path(path)
+
+
+def _workspace(root, reserve: int) -> Path:
+    """root, in extended-length form when root plus `reserve` more characters reaches the plain limit."""
+    return _extended(root) if len(str(root)) + reserve >= PLAIN_PATH_LIMIT else Path(root)
+# --- end of long-path helpers ---
+
+
+def _copied_length(folder: Path) -> int:
+    """Longest relative path inside folder that copytree(ignore=COPY_IGNORE) will copy."""
+    ignore = shutil.ignore_patterns(*COPY_IGNORE)
+    base = len(os.path.join(str(folder), ""))
+    longest = 0
+    for current, directories, files in os.walk(folder):
+        skipped = ignore(current, [*directories, *files])
+        directories[:] = [name for name in directories if name not in skipped]
+        names = [*directories, *(name for name in files if name not in skipped)]
+        offset = len(os.path.join(current, "")) - base
+        longest = max([longest, *(offset + len(name) for name in names)])
+    return longest
+
+
+def _workspace_reserve(package: Path) -> int:
+    """Upper bound of characters verify_live adds below its temporary workspace root."""
+    return len(str(Path("home") / INSTALLED)) + 2 + _copied_length(package)
+
+
+def _reachable(package: Path) -> Path:
+    """package as given, or extended-length form when files to copy reach the plain limit."""
+    absolute = Path(os.path.abspath(package))
+    deep = _workspace(absolute, 1 + _copied_length(package))
+    return package if deep == absolute else deep
+
+
+def _remove_tree(root: Path) -> None:
+    """Remove root cleanly even when paths exceed MAX_PATH or agy marked entries read-only."""
+    def retry(function, path, _error) -> None:
+        if function in (os.unlink, os.rmdir):
+            try:
+                os.chmod(path, stat.S_IWRITE)
+                function(path)
+            except OSError:
+                pass
+
+    shutil.rmtree(root, **{"onexc" if sys.version_info >= (3, 12) else "onerror": retry})
 
 
 def fingerprint(folder: Path) -> list[tuple] | None:
@@ -193,14 +269,20 @@ def _parse_json_output(text: str) -> dict | None:
         return None
 
 
-def _scan_log_for_panics(log_path: Path) -> list[str]:
+def _scan_log_for_panics(log_path: Path, *, api_key: str = "", temp_root: Path | None = None) -> list[str]:
     if not log_path.is_file():
         return []
     hits: list[str] = []
+    redact_roots = [_extended(temp_root), _plain(temp_root)] if temp_root is not None else []
     for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
         low = line.lower()
         if any(marker.lower() in low for marker in PANIC_MARKERS):
-            hits.append(line.strip()[:200])
+            cleaned = line.strip()
+            if api_key:
+                cleaned = cleaned.replace(api_key, "[REDACTED]")
+            for folder in redact_roots:
+                cleaned = cleaned.replace(str(folder), "<temp>")
+            hits.append(cleaned[:200])
             if len(hits) >= 10:
                 break
     return hits
@@ -243,29 +325,35 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
         "failures": failures,
     }
 
-    temp_root = Path(tempfile.mkdtemp(prefix="av-agy-live-"))
+    source = _reachable(package)
+    reserve = _workspace_reserve(source)
+    shallow = _plain(Path(tempfile.mkdtemp(prefix="av-agy-live-")).resolve())
+    temp_root = _workspace(shallow, reserve)
     try:
         copy = temp_root / "package" / PLUGIN_NAME
-        shutil.copytree(package, copy, ignore=shutil.ignore_patterns(*COPY_IGNORE))
+        shutil.copytree(source, copy, ignore=shutil.ignore_patterns(*COPY_IGNORE))
         home = temp_root / "home"
         vault = temp_root / "vault"
         handoff_canary = f"AV-HANDOFF-{secrets.token_hex(6).upper()}"
         hot_canary = f"AV-HOT-{secrets.token_hex(6).upper()}"
         build_synthetic_vault(vault, handoff_canary, hot_canary)
+        start = _plain(vault)
 
         settings_path = temp_root / "gemini-settings.json"
         settings_path.write_text(json.dumps({"modelProvider": "gemini"}) + "\n", encoding="utf-8")
         log_path = temp_root / "cli.log"
+        settings_arg = str(_plain(settings_path))
+        log_arg = str(_plain(log_path))
 
         # 1. Login-free checks (no API key in env)
         env_no_key = isolated_environment(home, api_key=None)
-        rc, out, _ = _run(command, ["--version"], cwd=vault, env=env_no_key, timeout=timeout)
+        rc, out, _ = _run(command, ["--version"], cwd=start, env=env_no_key, timeout=timeout)
         version = next((ln.strip() for ln in out.splitlines() if ln.strip()), None) if rc == 0 else None
         report["agy_version"] = version
         if rc != 0 or not version:
             failures.append(f"version_failed: rc={rc}")
 
-        rc, _, _ = _run(command, ["plugin", "install", str(copy)], cwd=vault, env=env_no_key, timeout=timeout)
+        rc, _, _ = _run(command, ["plugin", "install", str(copy)], cwd=start, env=env_no_key, timeout=timeout)
         report["checks"]["install"] = {"rc": rc, "ok": rc == 0}
         if rc != 0:
             failures.append(f"install_failed: rc={rc}")
@@ -273,8 +361,8 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
         # 2. Live API-key checks (consumer OAuth env stripped; only GEMINI_API_KEY + modelProvider=gemini)
         env_live = isolated_environment(home, api_key=api_key)
         rc, hooks_out, _ = _run(
-            command, ["-p", "/hooks", "--settings", str(settings_path), "--output-format", "json"],
-            cwd=vault, env=env_live, timeout=timeout,
+            command, ["-p", "/hooks", "--settings", settings_arg, "--output-format", "json"],
+            cwd=start, env=env_live, timeout=timeout,
         )
         hooks_json = _parse_json_output(hooks_out)
         hooks_text = json.dumps(hooks_json, ensure_ascii=False) if hooks_json else hooks_out
@@ -292,12 +380,12 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
             [
                 "-p", prompt,
                 "--model", model,
-                "--settings", str(settings_path),
+                "--settings", settings_arg,
                 "--output-format", "json",
-                "--log-file", str(log_path),
+                "--log-file", log_arg,
                 "--print-timeout", f"{int(timeout)}s",
             ],
-            cwd=vault, env=env_live, timeout=timeout + 15.0,
+            cwd=start, env=env_live, timeout=timeout + 15.0,
         )
         live_json = _parse_json_output(live_out) or {}
         response_text = str(live_json.get("response", ""))
@@ -305,7 +393,7 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
         num_turns = live_json.get("num_turns")
         has_handoff = handoff_canary in response_text
         has_hot = hot_canary in response_text
-        panics = _scan_log_for_panics(log_path)
+        panics = _scan_log_for_panics(log_path, api_key=api_key, temp_root=shallow)
         cp_count, cp_events = _inspect_stop_checkpoints(vault)
 
         inject_ok = (rc == 0 and has_handoff and has_hot and not panics)
@@ -341,7 +429,7 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
         if check_compact and conversation_id and rc == 0:
             c_rc, _, _ = _run(
                 command, ["conversations", "compact", conversation_id],
-                cwd=vault, env=env_live, timeout=timeout,
+                cwd=start, env=env_live, timeout=timeout,
             )
             survived_handoff = None
             survived_hot = None
@@ -353,12 +441,12 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
                         "--resume", conversation_id,
                         "-p", "Do NOT call any tools. If you still see the AV-HANDOFF and AV-HOT canary tokens, repeat them; otherwise reply GONE.",
                         "--model", model,
-                        "--settings", str(settings_path),
+                        "--settings", settings_arg,
                         "--output-format", "json",
-                        "--log-file", str(log_path),
+                        "--log-file", log_arg,
                         "--print-timeout", f"{int(timeout)}s",
                     ],
-                    cwd=vault, env=env_live, timeout=timeout + 15.0,
+                    cwd=start, env=env_live, timeout=timeout + 15.0,
                 )
                 res_json = _parse_json_output(res_out) or {}
                 res_text = str(res_json.get("response", ""))
@@ -375,9 +463,9 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
                 failures.append(f"compact_resume_command_failed: compact_rc={c_rc}, resume_rc={r_rc}")
     finally:
         if not keep:
-            shutil.rmtree(temp_root, ignore_errors=True)
+            _remove_tree(temp_root)
         else:
-            report["kept_workspace"] = str(temp_root)
+            report["kept_workspace"] = str(shallow)
 
     after_real = fingerprint(real_config)
     unchanged = before_real == after_real
