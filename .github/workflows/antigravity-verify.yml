@@ -1,0 +1,200 @@
+name: Antigravity Package Verification
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_live_e2e:
+        description: 'Run live API-key E2E check via scripts/verify_antigravity_live.py (requires GEMINI_API_KEY secret)'
+        type: boolean
+        default: false
+      model:
+        description: 'Model alias for live E2E check'
+        type: string
+        default: 'flash'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agy-verify-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package-check:
+    name: Antigravity package / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHONUTF8: '1'
+      AGY_VERSION: '1.5.25'
+      AGY_SHA_LINUX_X64: '1b46028b579c9e14ddff352caa5d921a4e9c6bd81cdfa936ab4c48ec5c217210'
+      AGY_SHA_MAC_ARM64: 'e9ed99d5c5fda4dd3e426382e1b4d89965f52bfedea5883f9539225cb3f408c7'
+      AGY_SHA_MAC_X64: 'bd2b65c41a0d5790f162de3b47b5769612d2919a264ef0115aa7eada95fe4782'
+      AGY_SHA_WINDOWS_X64: 'de7196fff446bd7cc853f14b31f7cb6976fd67efec94a8fc9ee16d92f7581093'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Verify committed antigravity package parity
+        run: python scripts/build_antigravity_package.py check
+      - name: Download SHA-256 verified agy binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir="${RUNNER_TEMP}/agy-bin"
+          mkdir -p "${tmp_dir}"
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            asset="agy_cli_linux_x64.tar.gz"
+            expected="${AGY_SHA_LINUX_X64}"
+          elif [ "$(uname -m)" = "arm64" ]; then
+            asset="agy_cli_mac_arm64.tar.gz"
+            expected="${AGY_SHA_MAC_ARM64}"
+          else
+            asset="agy_cli_mac_x64.tar.gz"
+            expected="${AGY_SHA_MAC_X64}"
+          fi
+          archive="${tmp_dir}/${asset}"
+          curl -fsSL "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/${asset}" -o "${archive}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${expected}  ${archive}" | sha256sum -c -
+          else
+            echo "${expected}  ${archive}" | shasum -a 256 -c -
+          fi
+          tar -xzf "${archive}" -C "${tmp_dir}"
+          agy_bin="$(find "${tmp_dir}" -type f \( -name 'antigravity' -o -name 'agy' \) | head -n 1)"
+          test -n "${agy_bin}"
+          chmod +x "${agy_bin}"
+          echo "AGY_BIN=${agy_bin}" >> "${GITHUB_ENV}"
+      - name: Download SHA-256 verified agy binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmpDir = Join-Path $env:RUNNER_TEMP 'agy-bin'
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $asset = 'agy_cli_windows_x64.zip'
+          $archive = Join-Path $tmpDir $asset
+          Invoke-WebRequest -Uri "https://github.com/google-antigravity/antigravity-cli/releases/download/$($env:AGY_VERSION)/$asset" -OutFile $archive
+          $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:AGY_SHA_WINDOWS_X64) {
+            throw "SHA-256 mismatch for ${asset}: got ${actual}"
+          }
+          Expand-Archive -Path $archive -DestinationPath $tmpDir -Force
+          $agyBin = Get-ChildItem -Path $tmpDir -Recurse -File | Where-Object { $_.Name -in @('antigravity.exe', 'agy.exe') } | Select-Object -First 1
+          if (-not $agyBin) { throw 'antigravity.exe / agy.exe not found after extraction' }
+          "AGY_BIN=$($agyBin.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Isolated validate, install, list, and byte-parity check (login-free)
+        run: python scripts/verify_antigravity_plugin.py --agy "${AGY_BIN}"
+        shell: bash
+        if: runner.os != 'Windows'
+      - name: Isolated validate, install, list, and byte-parity check (Windows, login-free)
+        run: python scripts/verify_antigravity_plugin.py --agy "$env:AGY_BIN"
+        shell: pwsh
+        if: runner.os == 'Windows'
+      - name: Verify POSIX executable-bit preservation on installed git hooks (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_home="$(mktemp -d)"
+          trap 'rm -rf "${tmp_home}"' EXIT
+          HOME="${tmp_home}" XDG_CONFIG_HOME="" "${AGY_BIN}" plugin install "${PWD}/antigravity"
+          installed="${tmp_home}/.gemini/config/plugins/agentic-vault"
+          for rel in assets/git-hooks/pre-commit assets/git-hooks/pre-push; do
+            test -x "${installed}/${rel}"
+            echo "exec-bit preserved: ${rel}"
+          done
+
+  live-e2e:
+    name: Antigravity live API-key E2E / ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch' && inputs.run_live_e2e == true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHONUTF8: '1'
+      AGY_VERSION: '1.5.25'
+      AGY_SHA_LINUX_X64: '1b46028b579c9e14ddff352caa5d921a4e9c6bd81cdfa936ab4c48ec5c217210'
+      AGY_SHA_MAC_ARM64: 'e9ed99d5c5fda4dd3e426382e1b4d89965f52bfedea5883f9539225cb3f408c7'
+      AGY_SHA_MAC_X64: 'bd2b65c41a0d5790f162de3b47b5769612d2919a264ef0115aa7eada95fe4782'
+      AGY_SHA_WINDOWS_X64: 'de7196fff446bd7cc853f14b31f7cb6976fd67efec94a8fc9ee16d92f7581093'
+      LIVE_MODEL: ${{ inputs.model }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Download SHA-256 verified agy binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir="${RUNNER_TEMP}/agy-bin"
+          mkdir -p "${tmp_dir}"
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            asset="agy_cli_linux_x64.tar.gz"
+            expected="${AGY_SHA_LINUX_X64}"
+          elif [ "$(uname -m)" = "arm64" ]; then
+            asset="agy_cli_mac_arm64.tar.gz"
+            expected="${AGY_SHA_MAC_ARM64}"
+          else
+            asset="agy_cli_mac_x64.tar.gz"
+            expected="${AGY_SHA_MAC_X64}"
+          fi
+          archive="${tmp_dir}/${asset}"
+          curl -fsSL "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/${asset}" -o "${archive}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${expected}  ${archive}" | sha256sum -c -
+          else
+            echo "${expected}  ${archive}" | shasum -a 256 -c -
+          fi
+          tar -xzf "${archive}" -C "${tmp_dir}"
+          agy_bin="$(find "${tmp_dir}" -type f \( -name 'antigravity' -o -name 'agy' \) | head -n 1)"
+          test -n "${agy_bin}"
+          chmod +x "${agy_bin}"
+          echo "AGY_BIN=${agy_bin}" >> "${GITHUB_ENV}"
+      - name: Download SHA-256 verified agy binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmpDir = Join-Path $env:RUNNER_TEMP 'agy-bin'
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $asset = 'agy_cli_windows_x64.zip'
+          $archive = Join-Path $tmpDir $asset
+          Invoke-WebRequest -Uri "https://github.com/google-antigravity/antigravity-cli/releases/download/$($env:AGY_VERSION)/$asset" -OutFile $archive
+          $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:AGY_SHA_WINDOWS_X64) {
+            throw "SHA-256 mismatch for ${asset}: got ${actual}"
+          }
+          Expand-Archive -Path $archive -DestinationPath $tmpDir -Force
+          $agyBin = Get-ChildItem -Path $tmpDir -Recurse -File | Where-Object { $_.Name -in @('antigravity.exe', 'agy.exe') } | Select-Object -First 1
+          if (-not $agyBin) { throw 'antigravity.exe / agy.exe not found after extraction' }
+          "AGY_BIN=$($agyBin.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Run isolated API-key live E2E verification (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/verify_antigravity_live.py --agy "${AGY_BIN}" --model "${LIVE_MODEL}"
+      - name: Run isolated API-key live E2E verification (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/verify_antigravity_live.py --agy "$env:AGY_BIN" --model "$env:LIVE_MODEL"

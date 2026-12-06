@@ -69,7 +69,9 @@ agy는 플러그인 훅을 플러그인 설치 폴더에서 실행하고 작업 
 
 - **SessionStart:** Claude Code에서 세션을 새로 시작할 때(`startup`)와 같은 설정 검증·예산·9,500자 상한으로
   handoff·hot을 묶어 `injectSteps`의 시스템 메시지 하나로 넣는다. 오류가 나면 고정 코드 한 줄만 표준 오류에 내고
-  아무것도 넣지 않는다. 종료 코드는 언제나 0이다.
+  아무것도 넣지 않는다. 종료 코드는 언제나 0이다. Antigravity CLI의 `utils.ScrubInternalFields`(`proto_utils.go`)가
+  `systemMessage.metadata`(`map<string, string>`)에 패닉을 일으키는 상류 결함(`antigravity-cli#1394`·`#1845`)을
+  피하기 위해 선택 필드 `metadata`는 생략하고 `{"systemMessage": ...}`만 보낸다.
 - **Stop:** 에이전트가 완전히 멈췄을 때(`fullyIdle`가 참)만, 볼트의 `00-meta/.agentic-vault/runtime/`에 사건
   이름 `Stop`의 체크포인트를 남긴다. 문서는 Stop이 실행 루프가 끝날 때 온다고 적는다. 같은 대화 ID와 실행
   번호(`executionNum`)의 Stop이 120초 안에 다시 오면 기록하지 않는다(아래 처리기 셋의 표지). 체크포인트에는
@@ -179,27 +181,32 @@ Antigravity FAQ는 소비자 요금제에서 agy를 제3자 코딩 에이전트�
 API 키를 권한다. 소비자 요금제에서는 agy를 다른 앱·에이전트(Claude Code, Codex 등) 안에서 실행하지
 않는다. 이 플러그인의 스킬·훅은 agy를 실행하지 않는다. 유지관리용
 `scripts/verify_antigravity_plugin.py`는 격리한 가짜 홈 폴더에서 `agy --version`과 로그인이 필요 없는 `agy plugin`
-명령(검사·설치·목록)만 실행하며, 대화와 `-p` 실행은 하지 않는다.
+명령(검사·설치·목록)만 실행하며, 대화와 `-p` 실행은 하지 않는다. API 키로 실제 대화를 검증할 때는 별도 도구인
+`scripts/verify_antigravity_live.py`가 소비자 로그인 환경변수를 모두 비운 격리 홈에서 `GEMINI_API_KEY`와
+`--settings`의 `{"modelProvider": "gemini"}`만 사용해 합성 볼트 E2E를 실행한다(`.github/workflows/antigravity-verify.yml`의
+수동 `workflow_dispatch` 선택 실행 지원).
 
 ## 확인하지 않은 것
 
-자동·릴리스 검증(`scripts/verify_antigravity_plugin.py`와 CI)은 약관상 실제 agy 대화 세션을 감싸 실행하지 않고
-패키지 검사(`agy plugin validate --strict`), 격리 설치, 바이트 동일성까지만 확인한다. Windows Antigravity(`agy`
-hub) 실사용에서는 플러그인 적재(공용 스킬 노출·`disable-model-invocation: true` 명령 분리)와 턴 종료 `Stop`
-체크포인트·120초 중복 방지 표지 기록이 동작함을 확인했으나, 아래 항목은 여전히 미확인으로 둔다.
+기본 무로그인 CI(`.github/workflows/antigravity-verify.yml`의 `package-check`)는 Windows·macOS·Linux 3개 OS에서
+SHA-256 검증된 `agy` 바이너리로 `scripts/verify_antigravity_plugin.py`(패키지 검사·격리 설치·목록·바이트 동일성)와
+Unix 설치본의 git 훅 실행 권한(`+x`) 보존을 실행한다. Windows Antigravity(`agy` hub) 실사용에서는 플러그인
+적재(공용 스킬 노출·`disable-model-invocation: true` 명령 분리), Windows `cmd /c` 훅 실행(`sh` 실패 후 `py -3` 동작),
+`~/.gemini/antigravity/cli.log`의 훅 오류 기록, 턴 종료 `Stop` 체크포인트·120초 중복 방지 표지 기록을 확인했다.
+실제 `GEMINI_API_KEY` 라이브 E2E(`scripts/verify_antigravity_live.py`) 통과 전까지는 아래 항목을 미확인으로 둔다.
 
-- `injectSteps`의 시스템 메시지가 실제로 대화에 들어가는지, 압축·재개 뒤에도 남는지, 크기 상한이 얼마인지
-- Windows에서 훅 명령을 실행하는 셸과 `sh`가 필요한지(최신 공식 훅 사양은 Windows `cmd /c` 실행을 명시하지만 실제 `agy` 세션에서는 아직 확인하지 않았으므로 처리기를 셋 둔다)
+- `injectSteps`의 시스템 메시지가 실제로 대화에 들어가는지(`metadata` 제거 수정본 기준), 압축(`agy conversations compact`)·재개 뒤에도 남는지, 크기 상한이 얼마인지
 - 플러그인 스킬의 슬래시 표기와 인자: 최신 공식 Plugins·Skills·Build plugins 문서는 플러그인 스킬을 `/<스킬 이름>`으로
   부른다고 적고(`/vault-day`), Customization discovery 문서는 플러그인 스킬의 이름이 `agentic-vault:vault-day`처럼
   플러그인 이름으로 시작한다고 적는다. 실제 agy가 어느 표기를 쓰는지와, 뒤에 적은 텍스트가 스킬에 어떻게
   전달되는지는 확인하지 않았다. agy가 보여 주는 표기를 쓴다.
 - 에이전트가 `<PLUGIN_ROOT>`를 설치 폴더의 절대 경로로 맞게 푸는지
 - `executionNum`의 범위와 대화를 다시 열 때 SessionStart가 다시 오는지(그래서 표지는 120초 동안만 유효하다)
-- agy가 훅 오류를 `/hooks`나 `--log-file`로 정한 로그에 남기는지
+- agy가 훅 오류를 `/hooks` UI나 `--log-file`로 지정한 별도 경로에 실제로 남는지는 확인하지 않았다. 다만 기본 로그 경로(`~/.gemini/antigravity/cli.log`)에는 Windows 실사용에서 훅 오류가 기록됨을 확인했다.
 
-패키지 검사와 격리 설치는 Windows의 agy 1.5.7에서만 했고, macOS·Linux의 agy는 실행하지 않았다. agy가 설치할 때
-패키지 파일의 실행 권한을 보존하는지도 확인하지 않았다. macOS·Linux에서 이 패키지의 `vault-init`·`vault-upgrade`
+macOS·Linux·Windows의 무로그인 패키지 검사·격리 설치는 3-OS CI에서 확인하며, `agy 1.5.25`에서는 macOS·Linux 설치본의
+`assets/git-hooks/pre-commit`·`pre-push` 실행 권한 보존도 CI에서 확인한다(그 밖의 판이나 압축 해제 환경에서 실행 권한을 보존하는지는
+보장하지 않는다). macOS·Linux에서 이 패키지의 `vault-init`·`vault-upgrade`
 스킬로 볼트에 넣은 git 훅(`00-meta/scripts/git-hooks/pre-commit`·`pre-push`)이 커밋과 push 때 돌지 않으면, git은
 실행 권한이 없는 훅을 건너뛰므로 두 파일에 `chmod +x`로 실행 권한을 준다.
 
