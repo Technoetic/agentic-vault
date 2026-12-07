@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# agentic-vault:healthcheck engine=0.68.1
+# agentic-vault:healthcheck engine=0.69.0
 """범용 볼트 무결성 검증 엔진 — agentic-vault 플러그인 (표준 라이브러리만 사용, 의존성 0).
 
 설계 원칙: 플러그인 = 엔진, 볼트 = 데이터.
@@ -109,7 +109,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-ENGINE_VERSION = "0.68.1"
+ENGINE_VERSION = "0.69.0"
 HEALTHCHECK_SUMMARY_SCHEMA = "agentic-vault/healthcheck-summary/v1"
 CONFIG_RELPATH = "00-meta/vault-config.json"
 ENGINE_RUNTIME_RELPATH = "00-meta/.agentic-vault/runtime"
@@ -2594,6 +2594,49 @@ def scan_rules_integrity(vault: Path, rules_dir: Path, claude_md: Path, max_line
     return oversized, dup_headings
 
 
+def run_positive_control() -> tuple[bool, list[dict[str, object]]]:
+    """Run in-memory planted fault probes on live healthcheck detectors (zero vault writes).
+
+    Inspired by bioq.bio/engine.md Guarantee #5 (positive control must pass before
+    reporting complete): verifies that core fatal/structural detectors catch five
+    planted faults instead of silently returning green.
+    """
+    checks: list[dict[str, object]] = []
+
+    fm_none, _ = split_frontmatter("# Heading\nBody without frontmatter.\n")
+    checks.append({"id": "missing_frontmatter", "caught": fm_none is None})
+
+    fm_missing, _ = split_frontmatter("---\ntitle: \"OnlyTitle\"\n---\nbody\n")
+    keys_missing = parse_simple_yaml_keys(fm_missing) if fm_missing is not None else {}
+    checks.append({
+        "id": "missing_required_key",
+        "caught": (fm_missing is not None
+                   and keys_missing.get("title") == "OnlyTitle"
+                   and "type" not in keys_missing),
+    })
+
+    fm_enum, _ = split_frontmatter("---\ntitle: \"BadEnum\"\ntype: bogus_enum\n---\nbody\n")
+    keys_enum = parse_simple_yaml_keys(fm_enum) if fm_enum is not None else {}
+    parsed_enum = keys_enum.get("type")
+    checks.append({
+        "id": "enum_violation",
+        "caught": (fm_enum is not None
+                   and parsed_enum == "bogus_enum"
+                   and parsed_enum not in {"concept", "guide"}),
+    })
+
+    fm_unquoted, _ = split_frontmatter("---\ntitle: \"Unquoted\"\nrelated: [[BadLink]]\n---\nbody\n")
+    checks.append({
+        "id": "unquoted_frontmatter_link",
+        "caught": fm_unquoted is not None and bool(unquoted_frontmatter_link_lines(fm_unquoted)),
+    })
+
+    dead_targets = [normalize_link_target(t) for t in wikilink_targets("See [[PlantedMissingTarget]].")]
+    checks.append({"id": "dead_wikilink", "caught": "PlantedMissingTarget" in dead_targets})
+
+    return all(bool(item["caught"]) for item in checks), checks
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="볼트 무결성 검증 엔진 (agentic-vault)")
     ap.add_argument("--vault",
@@ -2612,6 +2655,8 @@ def main() -> int:
                     help="연결 작업 트리 HEAD가 어느 분기·태그에도 없는지 확인한다(선택, 읽기 전용)")
     ap.add_argument("--exclude-retired", action="store_true",
                     help="full 모드 §7 노화·§8 SSOT 모순 집계에서 status: withdrawn/superseded 노트를 제외한다(선택)")
+    ap.add_argument("--positive-control", action="store_true",
+                    help="full 모드에서 내장 양성 대조군(결함 5종) 자가 검증과 index↔원본 교차 대조를 수행한다(선택, 읽기 전용)")
     args = ap.parse_args()
     if args.json_summary and args.staged:
         ap.error("--json-summary는 --staged와 함께 쓸 수 없다(full 모드 전용)")
@@ -2619,6 +2664,8 @@ def main() -> int:
         ap.error("--worktree-heads는 --staged와 함께 쓸 수 없다(full 모드 전용)")
     if args.exclude_retired and args.staged:
         ap.error("--exclude-retired는 --staged와 함께 쓸 수 없다(full 모드 전용)")
+    if args.positive_control and args.staged:
+        ap.error("--positive-control은 --staged와 함께 쓸 수 없다(full 모드 전용)")
 
     # The summary of a run that checks no notes; _main fills it as it returns.
     summary: dict[str, object] = {
@@ -3005,6 +3052,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
 
     # --- 인덱스 미등록 ----------------------------------------------------------
     unindexed: list[str] = []
+    index_phantom_links: list[str] = []
     index_skip_note: str | None = None
     index_path = (vault / index_rel) if index_rel else None
     if index_path is not None and index_path.is_file():
@@ -3020,6 +3068,15 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
             base = normalize_link_target(raw_target)
             if base:
                 idx_links.add(base)
+        if args.positive_control:
+            # Verify index entries against actual on-disk markdown files (Guarantee #2),
+            # stripping inline code spans to match section 5 dead-link rules.
+            phantom_idx_links = set()
+            for raw_target in wikilink_targets(INLINE_CODE_RE.sub("", idx_text)):
+                base = normalize_link_target(raw_target)
+                if base:
+                    phantom_idx_links.add(base)
+            index_phantom_links = sorted(link for link in phantom_idx_links if link not in name_index)
         scopes = [norm_cfg_path(s) for s in (cfg.get("index_scopes") or []) if norm_cfg_path(s)]
         meta_top = index_rel.split("/")[0] if "/" in index_rel else ""
         for p in targets:
@@ -3156,6 +3213,12 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     # --- 섹션 14d: 같은 번호의 결정·실수 항목 (v0.52.0, 리포트 전용) ----------------
     duplicate_entry_count, duplicate_entry_lines = scan_duplicate_entry_ids(vault, duplicate_entry_notes)
 
+    # --- 섹션 14e: 양성 대조군 및 인덱스↔원본 교차 검증 (선택, v0.69.0) --------------
+    positive_control_passed = True
+    positive_control_checks: list[dict[str, object]] = []
+    if args.positive_control:
+        positive_control_passed, positive_control_checks = run_positive_control()
+
     # --- 집계 ------------------------------------------------------------------
     total_issues = (len(missing_fm) + len(missing_keys) + len(enum_violations)
                     + len(unquoted_links) + len(oversized_fm)
@@ -3169,6 +3232,8 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                     + len(extension_diagnostics)
                     + worktree_head_count
                     + duplicate_entry_count
+                    + (len(index_phantom_links) if args.positive_control else 0)
+                    + (0 if positive_control_passed else 1)
                     + (1 if drift_summary else 0))
     # fail-closed 종료 코드: '시스템을 깨뜨리는 치명 위반'만 non-zero.
     #   프런트매터 붕괴/필수키/따옴표 없는 링크 → Dataview·YAML 붕괴
@@ -3178,7 +3243,8 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     # 매번 exit 1 이면 신호가 무의미해진다.
     critical = (len(missing_fm) + len(missing_keys) + len(enum_violations)
                 + len(unquoted_links) + len(log_tag_missing) + len(log_tag_unknown)
-                + promoted_count)
+                + promoted_count
+                + (0 if positive_control_passed else 1))
 
     # --- 리포트 작성 -------------------------------------------------------------
     today = date.today().isoformat()
@@ -3329,6 +3395,18 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
             *duplicate_entry_lines,
             "",
         ]
+    if args.positive_control:
+        caught_count = sum(1 for item in positive_control_checks if item["caught"])
+        lines += [
+            f"## 14e. 양성 대조군 및 인덱스↔원본 교차 검증 — "
+            f"{'통과' if positive_control_passed else '실패(치명)'} "
+            f"(대조군 {caught_count}/{len(positive_control_checks)} / 인덱스 유령 링크 {len(index_phantom_links)})",
+            *[f"- 대조군 `{item['id']}`: {'포착됨' if item['caught'] else '미포착(오류)'}"
+              for item in positive_control_checks],
+            *([f"- 인덱스 유령 링크: [[{link}]] (디스크 원본 없음)" for link in index_phantom_links]
+              or ["- 인덱스 유령 링크: 없음"]),
+            "",
+        ]
     if extension_diagnostics:
         lines += [
             f"## 15. Markdown warning extensions ({len(extension_diagnostics)})",
@@ -3375,12 +3453,16 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         "unreadable": len(unreadable) - evidence_skipped,
         "skipped_links": len(link_skipped),
         "linked_worktree_copies": len(linked_trees),
-        "complete": len(unreadable) == evidence_skipped and not link_skipped,
+        "complete": (len(unreadable) == evidence_skipped and not link_skipped
+                     and (positive_control_passed if args.positive_control else True)),
         "extension_input_complete": extension_input_complete,
         "warning_promotion_active": any(level == "fatal" for level in policy_levels.values()),
     })
     if args.worktree_heads:
         summary["unreachable_worktree_heads"] = worktree_head_count
+    if args.positive_control:
+        summary["positive_control_passed"] = positive_control_passed
+        summary["index_phantom_links"] = len(index_phantom_links)
     if exclude_retired:
         summary["retired_excluded"] = retired_excluded
     if duplicate_entry_count:

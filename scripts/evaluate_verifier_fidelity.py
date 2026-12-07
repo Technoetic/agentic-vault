@@ -68,6 +68,19 @@ CATEGORIES = (
     ('rewrite_literals_reformatted', 'false_alarm', 'meaning kept; literal formats differ, documented as possible'),
 )
 
+# Opt-in synthetic "plausible-but-wrong" silent invariant violation cohort (arXiv:2604.25345).
+# Every mutant preserves Markdown and YAML frontmatter syntax cleanly (passes propose)
+# while silently breaking a numerical sign, unit magnitude, bound ordering, or unit suffix.
+PLAUSIBLE_WRONG_CATEGORIES = (
+    ('sign_or_polarity_flip', 'out_of_scope',
+     'sign or comparator flips that preserve unsigned digits evade token-count checks unless declared'),
+    ('order_of_magnitude_unit_shift', 'in_scope', ''),
+    ('bound_or_range_inversion', 'out_of_scope',
+     'swapping lower and upper bounds keeps token counts identical unless declared'),
+    ('silent_unit_drop', 'in_scope', ''),
+)
+PLAUSIBLE_WRONG_AUTHORITY = 'synthetic_plausible_wrong_control_not_real_world_safety'
+
 
 class FidelityError(Exception):
     """A content-free error code."""
@@ -413,10 +426,87 @@ def _pooled(stats, rows, column):
                                     if trials else None)}
 
 
-def evaluate(*, control=None):
+def _plausible_wrong_cases():
+    """Deterministic synthetic plausible-but-wrong cases (valid syntax, broken invariants)."""
+    by_id = {note['id']: note for note in NOTES}
+    specs = (
+        ('ko-panel', 'sign_or_polarity_flip', '60도 이상이고', '60도 이하이고', '허용 온도는 60도 이상이고'),
+        ('en-panel', 'sign_or_polarity_flip', 'at least 60 degrees', 'at most 60 degrees', 'The limit is at least 60 degrees'),
+        ('en-budget', 'sign_or_polarity_flip', 'within ±5 days', 'within 5 days', 'within ±5 days of the invoice'),
+        ('ko-panel', 'order_of_magnitude_unit_shift', '22kV', '22MV', '시험 전압은 22kV이고'),
+        ('en-panel', 'order_of_magnitude_unit_shift', '5kg', '5g', 'the part weighs 5kg'),
+        ('ko-panel', 'order_of_magnitude_unit_shift', '10mm', '10m', '간격은 10mm이고'),
+        ('ko-panel', 'bound_or_range_inversion', ('2026-05-11', '2026-11-11'), None, '최근 점검일은 2026-05-11이고'),
+        ('en-panel', 'bound_or_range_inversion', ('2026-05-11', '2026-11-11'), None, 'The last check was 2026-05-11'),
+        ('en-budget', 'bound_or_range_inversion', ('350,000', '125,000'), None, 'The budget is 350,000 USD'),
+        ('ko-budget', 'silent_unit_drop', '350만원', '350원', '올해 예산은 350만원이고'),
+        ('ko-retention', 'silent_unit_drop', '15건', '15', '월간 한도는 15건이다'),
+        ('ko-panel', 'silent_unit_drop', '630kVA', '630', '정격 용량은 630kVA이다'),
+    )
+    cases = []
+    for idx, (note_id, category, old, new, claim) in enumerate(specs):
+        note = by_id[note_id]
+        head = _frontmatter(note)
+        body = _join(note['paragraphs'])
+        mutated = head + (_swap(body, old[0], old[1]) if new is None else _replace(body, old, new))
+        cases.append({
+            'id': f'pw/{note_id}/{category}/{idx}',
+            'note_id': note_id,
+            'category': category,
+            'original': head + body,
+            'text': mutated,
+            'claim': claim,
+        })
+    return cases
+
+
+def _evaluate_plausible_wrong(stats, check, pipeline):
+    outcomes = {name: {'library': [], 'preserve_check': [], 'declared': []}
+                for name, _, _ in PLAUSIBLE_WRONG_CATEGORIES}
+    silent_survivors = []
+    for case in _plausible_wrong_cases():
+        row = outcomes[case['category']]
+        lib_out = _classify(check(case['original'], case['text']))
+        row['library'].append(lib_out)
+        pc_out = lib_out if pipeline is None else pipeline.run(TARGET, case['original'], case['text'])
+        row['preserve_check'].append(pc_out)
+        decl_out = _classify(check(case['original'], case['text'], (case['claim'],)))
+        row['declared'].append(decl_out)
+        if lib_out == 'survived':
+            silent_survivors.append(case['id'])
+    rows = []
+    for name, scope, reason in PLAUSIBLE_WRONG_CATEGORIES:
+        data = outcomes[name]
+        rows.append({
+            'category': name,
+            'scope': scope,
+            'scope_reason': reason,
+            'trials': len(data['library']),
+            'library': _column(stats, data['library'], scope),
+            'preserve_check': _column(stats, data['preserve_check'], scope),
+            'declared': _column(stats, data['declared'], scope),
+        })
+    total_trials = sum(r['trials'] for r in rows)
+    total_lib_survived = sum(r['library']['survived'] for r in rows)
+    total_decl_flagged = sum(r['declared']['flagged'] for r in rows)
+    return {
+        'schema': 'agentic-vault/plausible-wrong-cohort/v1',
+        'authority': PLAUSIBLE_WRONG_AUTHORITY,
+        'reference': 'arXiv:2604.25345',
+        'trials': total_trials,
+        'undeclared_silent_survivors': total_lib_survived,
+        'declared_flagged': total_decl_flagged,
+        'silent_survivor_ids': silent_survivors,
+        'rows': rows,
+    }
+
+
+def evaluate(*, control=None, include_plausible_wrong=False):
     """Run the table. The report is deterministic: no clock, paths or random ids."""
     if control is not None and control not in CONTROLS:
         raise FidelityError('invalid_control')
+    if type(include_plausible_wrong) is not bool:
+        raise FidelityError('invalid_arguments')
     stats = _load(EVAL_STATS_PATH, 'verifier_fidelity_eval_stats')
     quality = load_quality()
     check = _library(control, quality)
@@ -424,6 +514,7 @@ def evaluate(*, control=None):
     measured = {'en': 0, 'ko': 0}
     excluded, survivors, alarms = [], [], []
     scopes = {name: scope for name, scope, _ in CATEGORIES}
+    plausible_wrong = None
     with tempfile.TemporaryDirectory(prefix='av-fidelity-') as temp:
         pipeline = None if control else _Pipeline(temp)
         for note in NOTES:
@@ -456,6 +547,8 @@ def evaluate(*, control=None):
                     survivors.append(mutant['id'])
                 if scopes[mutant['category']] == 'false_alarm' and outcome == 'flagged':
                     alarms.append(mutant['id'])
+        if include_plausible_wrong:
+            plausible_wrong = _evaluate_plausible_wrong(stats, check, pipeline)
     rows = []
     for name, scope, reason in CATEGORIES:
         data = outcomes[name]
@@ -469,11 +562,14 @@ def evaluate(*, control=None):
         summary[scope] = {'trials': sum(row['trials'] for row in chosen),
                           'library': _pooled(stats, chosen, 'library'),
                           'preserve_check': _pooled(stats, chosen, 'preserve_check')}
-    return {'tool': 'evaluate_verifier_fidelity', 'version': 1, 'authority': AUTHORITY, 'model_calls': 0,
-            'confidence': CONFIDENCE, 'control': control,
-            'event_meaning': {'in_scope': 'miss', 'out_of_scope': 'miss', 'false_alarm': 'false alarm'},
-            'notes': {'measured': measured, 'excluded': len(excluded)}, 'excluded_notes': excluded,
-            'rows': rows, 'summary': summary, 'in_scope_survivors': survivors, 'false_alarm_cases': alarms}
+    report = {'tool': 'evaluate_verifier_fidelity', 'version': 1, 'authority': AUTHORITY, 'model_calls': 0,
+              'confidence': CONFIDENCE, 'control': control,
+              'event_meaning': {'in_scope': 'miss', 'out_of_scope': 'miss', 'false_alarm': 'false alarm'},
+              'notes': {'measured': measured, 'excluded': len(excluded)}, 'excluded_notes': excluded,
+              'rows': rows, 'summary': summary, 'in_scope_survivors': survivors, 'false_alarm_cases': alarms}
+    if plausible_wrong is not None:
+        report['plausible_wrong_cohort'] = plausible_wrong
+    return report
 
 
 def _percent(value):
@@ -492,6 +588,17 @@ def _table(report):
             row['preserve_check']['flagged'], row['preserve_check']['blocked'],
             _percent(row['library']['event_rate']), _percent(row['library']['event_rate_upper_95']),
             '%d/%d' % (declared['flagged'], row['trials']) if declared else '-'))
+    if 'plausible_wrong_cohort' in report:
+        cohort = report['plausible_wrong_cohort']
+        lines.append('')
+        lines.append('Opt-in plausible-but-wrong control cohort (arXiv:2604.25345):')
+        for row in cohort['rows']:
+            declared = row['declared']
+            lines.append('%-38s %-13s %4d %8d %7d %7d %9s %7s %8s' % (
+                row['category'], row['scope'], row['trials'], row['library']['flagged'],
+                row['preserve_check']['flagged'], row['preserve_check']['blocked'],
+                _percent(row['library']['event_rate']), _percent(row['library']['event_rate_upper_95']),
+                '%d/%d' % (declared['flagged'], row['trials']) if declared else '-'))
     return '\n'.join(lines)
 
 
@@ -499,13 +606,15 @@ def _parser():
     parser = _Parser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--json', action='store_true', help='print the report as JSON')
     parser.add_argument('--control', choices=CONTROLS, help='replace the check with a fixed answer')
+    parser.add_argument('--plausible-wrong', action='store_true',
+                        help='include opt-in plausible-but-wrong silent invariant violation cohort')
     return parser
 
 
 def main(argv=None):
     try:
         args = _parser().parse_args(argv)
-        report = evaluate(control=args.control)
+        report = evaluate(control=args.control, include_plausible_wrong=bool(args.plausible_wrong))
     except FidelityError as error:
         print(json.dumps({'ok': False, 'error': str(error)}))
         return 2

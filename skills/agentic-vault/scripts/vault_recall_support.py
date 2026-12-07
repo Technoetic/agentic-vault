@@ -5,6 +5,7 @@ This pure API does not retrieve, read files, certify truth, or grant permission.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import unicodedata
@@ -20,7 +21,24 @@ MAX_INPUT_NODES = 50000
 MAX_INPUT_CHARS = 2097152
 MAX_DEPTH = 20
 MAX_INTEGER = 2**63 - 1
+LEDGER_SCHEMA = "agentic-vault/evidence-ledger/v1"
+MAX_LEDGER_STEPS = 64
+MAX_LEDGER_ENTRIES = 256
+MAX_LEDGER_ENTRY_CLAIM_IDS = MAX_LEDGER_STEPS * (MAX_REQUIREMENTS + MAX_BLOCKERS)
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+_HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
+_OBS_KEYS = frozenset({
+    "schema_version", "observed_requirement_ids", "missing_requirement_ids",
+    "observed_blocker_ids", "scope_complete", "output_complete",
+    "observation_state", "evidence", "limitations",
+})
+_OBS_STATES = frozenset({"blocker_observed", "requirements_missing", "requirements_observed"})
+_LEDGER_LIMITATIONS = (
+    "literal_observation_only",
+    "source_freshness_unverified",
+    "permission_not_assessed",
+    "checksum_is_not_signature",
+)
 _LINE_BREAKS = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 
 
@@ -247,3 +265,262 @@ def assess_support(recalled: dict, contract: dict) -> dict:
         "output_complete": not (diagnostics["context_truncated"] or diagnostics["context_omitted"]),
         "observation_state": state, "evidence": evidence,
         "limitations": ["literal_observation_only", "source_freshness_unverified", "permission_not_assessed"]}
+
+
+def _canonical_json(value) -> bytes:
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"),
+                      allow_nan=False).encode("utf-8")
+
+
+def _validate_observation(obs) -> None:
+    if type(obs) is not dict or set(obs) != _OBS_KEYS:
+        _reject("invalid_ledger_input")
+    if type(obs["schema_version"]) is not int or obs["schema_version"] != 1:
+        _reject("invalid_ledger_input")
+    if type(obs["scope_complete"]) is not bool or type(obs["output_complete"]) is not bool:
+        _reject("invalid_ledger_input")
+    if type(obs["observation_state"]) is not str or obs["observation_state"] not in _OBS_STATES:
+        _reject("invalid_ledger_input")
+    for list_key in ("observed_requirement_ids", "missing_requirement_ids", "observed_blocker_ids"):
+        items = obs[list_key]
+        if type(items) is not list or len(items) > MAX_REQUIREMENTS:
+            _reject("invalid_ledger_input")
+        if any(type(item) is not str or not _ID.fullmatch(item) for item in items):
+            _reject("invalid_ledger_input")
+        if len(set(items)) != len(items):
+            _reject("invalid_ledger_input")
+    obs_req_set = set(obs["observed_requirement_ids"])
+    obs_blk_set = set(obs["observed_blocker_ids"])
+    limitations = obs["limitations"]
+    if type(limitations) is not list or len(limitations) > 16 or any(not _single_line(x, 128, nonempty=True) for x in limitations):
+        _reject("invalid_ledger_input")
+    ev = obs["evidence"]
+    if type(ev) is not list or len(ev) > MAX_REQUIREMENTS + MAX_BLOCKERS:
+        _reject("invalid_ledger_input")
+    for item in ev:
+        if type(item) is not dict or set(item) != {"kind", "id", "path", "line", "quote_sha256", "block_sha256"}:
+            _reject("invalid_ledger_input")
+        if type(item["kind"]) is not str or item["kind"] not in ("requirement", "blocker"):
+            _reject("invalid_ledger_input")
+        if type(item["id"]) is not str or not _ID.fullmatch(item["id"]):
+            _reject("invalid_ledger_input")
+        if item["kind"] == "blocker":
+            if item["id"] not in obs_blk_set or obs["observation_state"] != "blocker_observed":
+                _reject("invalid_ledger_input")
+        elif item["id"] not in obs_req_set:
+            _reject("invalid_ledger_input")
+        _path(item["path"], "invalid_ledger_input")
+        if type(item["line"]) is not int or not 1 <= item["line"] <= 2**31 - 1:
+            _reject("invalid_ledger_input")
+        if (type(item["quote_sha256"]) is not str or not _HASH_RE.fullmatch(item["quote_sha256"])
+                or type(item["block_sha256"]) is not str or not _HASH_RE.fullmatch(item["block_sha256"])):
+            _reject("invalid_ledger_input")
+
+
+def build_evidence_ledger(steps: list[dict], *, max_entries: int = MAX_LEDGER_ENTRIES) -> dict:
+    """Accumulate deduplicated multi-step evidence attribution with integrity digest.
+
+    Pure, stdlib-only adaptation of MARVEL's global evidence ledger (arXiv:2601.03436,
+    Apache-2.0; clean-room, zero upstream code copied): merges evidence records emitted by
+    assess_support across fast-path/deep-search/subagent steps without dropping source
+    path, line, or quote/block hashes. Never reads files or mutates inputs.
+    """
+    _bounded_json(steps, "invalid_ledger_input")
+    if type(max_entries) is not int or not 1 <= max_entries <= MAX_LEDGER_ENTRIES:
+        _reject("invalid_ledger_input")
+    if type(steps) is not list or not 1 <= len(steps) <= MAX_LEDGER_STEPS:
+        _reject("invalid_ledger_input")
+
+    seen_steps: set[str] = set()
+    step_ids: list[str] = []
+    unattributed_steps: list[str] = []
+    merged: dict[tuple[str, int, str, str], dict] = {}
+    any_blocker = False
+    all_scope = True
+    all_output = True
+
+    for step in steps:
+        if type(step) is not dict or set(step) != {"step_id", "observation"}:
+            _reject("invalid_ledger_input")
+        step_id = step["step_id"]
+        if type(step_id) is not str or not _ID.fullmatch(step_id) or step_id in seen_steps:
+            _reject("invalid_ledger_input")
+        seen_steps.add(step_id)
+        step_ids.append(step_id)
+        obs = step["observation"]
+        _validate_observation(obs)
+        if (obs["observed_blocker_ids"] or obs["observation_state"] == "blocker_observed"
+                or any(item["kind"] == "blocker" for item in obs["evidence"])):
+            any_blocker = True
+        if not obs["scope_complete"]:
+            all_scope = False
+        if not obs["output_complete"]:
+            all_output = False
+        if not obs["evidence"]:
+            unattributed_steps.append(step_id)
+        for item in obs["evidence"]:
+            key = (item["path"], item["line"], item["quote_sha256"], item["block_sha256"])
+            record = merged.get(key)
+            if record is None:
+                if len(merged) >= max_entries:
+                    _reject("ledger_entry_limit")
+                record = {
+                    "path": item["path"],
+                    "line": item["line"],
+                    "quote_sha256": item["quote_sha256"],
+                    "block_sha256": item["block_sha256"],
+                    "first_seen_step": step_id,
+                    "seen_in_steps": [step_id],
+                    "kinds": {item["kind"]},
+                    "claim_ids": {item["id"]},
+                }
+                merged[key] = record
+            else:
+                if step_id not in record["seen_in_steps"]:
+                    record["seen_in_steps"].append(step_id)
+                record["kinds"].add(item["kind"])
+                record["claim_ids"].add(item["id"])
+
+    entries = []
+    for key in sorted(merged):
+        rec = merged[key]
+        entries.append({
+            "path": rec["path"],
+            "line": rec["line"],
+            "quote_sha256": rec["quote_sha256"],
+            "block_sha256": rec["block_sha256"],
+            "first_seen_step": rec["first_seen_step"],
+            "seen_in_steps": list(rec["seen_in_steps"]),
+            "kinds": sorted(rec["kinds"]),
+            "claim_ids": sorted(rec["claim_ids"]),
+        })
+
+    body = {
+        "schema": LEDGER_SCHEMA,
+        "schema_version": 1,
+        "step_ids": step_ids,
+        "unattributed_steps": unattributed_steps,
+        "any_blocker_observed": any_blocker,
+        "all_scope_complete": all_scope,
+        "all_output_complete": all_output,
+        "entries": entries,
+        "limitations": list(_LEDGER_LIMITATIONS),
+    }
+    body["ledger_sha256"] = hashlib.sha256(_canonical_json(body)).hexdigest()
+    return body
+
+
+def verify_evidence_ledger(ledger: dict) -> dict:
+    """Fail-closed integrity check for a ledger returned by build_evidence_ledger."""
+    errors: list[str] = []
+    try:
+        _bounded_json(ledger, "invalid_ledger")
+    except SupportValidationError:
+        return {"ok": False, "schema": LEDGER_SCHEMA, "entry_count": 0, "step_count": 0,
+                "errors": ["invalid_ledger_bounds"]}
+    expected_keys = {
+        "schema", "schema_version", "step_ids", "unattributed_steps",
+        "any_blocker_observed", "all_scope_complete", "all_output_complete",
+        "entries", "limitations", "ledger_sha256",
+    }
+    if type(ledger) is not dict or set(ledger) != expected_keys:
+        return {"ok": False, "schema": LEDGER_SCHEMA, "entry_count": 0, "step_count": 0,
+                "errors": ["invalid_ledger_keys"]}
+    if ledger["schema"] != LEDGER_SCHEMA or type(ledger["schema_version"]) is not int or ledger["schema_version"] != 1:
+        errors.append("invalid_schema")
+    if (type(ledger["any_blocker_observed"]) is not bool
+            or type(ledger["all_scope_complete"]) is not bool
+            or type(ledger["all_output_complete"]) is not bool):
+        errors.append("invalid_flags")
+    if ledger["limitations"] != list(_LEDGER_LIMITATIONS):
+        errors.append("invalid_limitations")
+    step_ids = ledger["step_ids"]
+    if (type(step_ids) is not list or not 1 <= len(step_ids) <= MAX_LEDGER_STEPS
+            or any(type(s) is not str or not _ID.fullmatch(s) for s in step_ids)
+            or len(set(step_ids)) != len(step_ids)):
+        errors.append("invalid_step_ids")
+        step_set: set[str] = set()
+        step_order: dict[str, int] = {}
+    else:
+        step_set = set(step_ids)
+        step_order = {sid: pos for pos, sid in enumerate(step_ids)}
+    unattributed = ledger["unattributed_steps"]
+    if (type(unattributed) is not list
+            or any(type(s) is not str or s not in step_set for s in unattributed)
+            or len(set(unattributed)) != len(unattributed)):
+        errors.append("invalid_unattributed_steps")
+    entries = ledger["entries"]
+    if type(entries) is not list or len(entries) > MAX_LEDGER_ENTRIES:
+        errors.append("invalid_entries")
+        entries = []
+    prev_key = None
+    attributed_steps: set[str] = set()
+    has_blocker_entry = False
+    for idx, entry in enumerate(entries):
+        req_entry_keys = {"path", "line", "quote_sha256", "block_sha256",
+                          "first_seen_step", "seen_in_steps", "kinds", "claim_ids"}
+        if type(entry) is not dict or set(entry) != req_entry_keys:
+            errors.append(f"invalid_entry_{idx}")
+            continue
+        key_valid = True
+        try:
+            _path(entry["path"], "invalid_ledger")
+        except SupportValidationError:
+            errors.append(f"invalid_entry_path_{idx}")
+            key_valid = False
+        if type(entry["line"]) is not int or not 1 <= entry["line"] <= 2**31 - 1:
+            errors.append(f"invalid_entry_line_{idx}")
+            key_valid = False
+        if (type(entry["quote_sha256"]) is not str or not _HASH_RE.fullmatch(entry["quote_sha256"])
+                or type(entry["block_sha256"]) is not str or not _HASH_RE.fullmatch(entry["block_sha256"])):
+            errors.append(f"invalid_entry_hash_{idx}")
+            key_valid = False
+        seen_in = entry["seen_in_steps"]
+        first_seen = entry["first_seen_step"]
+        if (type(seen_in) is not list or not 1 <= len(seen_in) <= MAX_LEDGER_STEPS
+                or any(type(s) is not str or s not in step_set for s in seen_in)
+                or len(set(seen_in)) != len(seen_in)
+                or type(first_seen) is not str
+                or first_seen != seen_in[0]
+                or (step_order and [step_order[s] for s in seen_in] != sorted(step_order[s] for s in seen_in))):
+            errors.append(f"invalid_entry_steps_{idx}")
+        else:
+            attributed_steps.update(seen_in)
+        kinds = entry["kinds"]
+        if (type(kinds) is not list or not 1 <= len(kinds) <= 2
+                or any(type(k) is not str or k not in ("requirement", "blocker") for k in kinds)
+                or kinds != sorted(set(kinds))):
+            errors.append(f"invalid_entry_kinds_{idx}")
+        elif "blocker" in kinds:
+            has_blocker_entry = True
+        claim_ids = entry["claim_ids"]
+        if (type(claim_ids) is not list or not 1 <= len(claim_ids) <= MAX_LEDGER_ENTRY_CLAIM_IDS
+                or any(type(cid) is not str or not _ID.fullmatch(cid) for cid in claim_ids)
+                or claim_ids != sorted(set(claim_ids))):
+            errors.append(f"invalid_entry_claim_ids_{idx}")
+        if key_valid:
+            cur_key = (entry["path"], entry["line"], entry["quote_sha256"], entry["block_sha256"])
+            if prev_key is not None and cur_key <= prev_key:
+                errors.append("entries_not_strictly_ordered")
+            prev_key = cur_key
+    if step_order and isinstance(unattributed, list) and "invalid_unattributed_steps" not in errors:
+        expected_unattributed = [s for s in step_ids if s not in attributed_steps]
+        if unattributed != expected_unattributed:
+            errors.append("unattributed_steps_mismatch")
+    if has_blocker_entry and ledger["any_blocker_observed"] is not True:
+        errors.append("blocker_flag_mismatch")
+    digest_val = ledger["ledger_sha256"]
+    if type(digest_val) is not str or not _HASH_RE.fullmatch(digest_val):
+        errors.append("invalid_ledger_sha256")
+    else:
+        unsigned = {k: v for k, v in ledger.items() if k != "ledger_sha256"}
+        expected = hashlib.sha256(_canonical_json(unsigned)).hexdigest()
+        if digest_val != expected:
+            errors.append("ledger_checksum_mismatch")
+    return {
+        "ok": len(errors) == 0,
+        "schema": LEDGER_SCHEMA,
+        "entry_count": len(entries),
+        "step_count": len(step_ids) if isinstance(step_ids, list) else 0,
+        "errors": errors,
+    }

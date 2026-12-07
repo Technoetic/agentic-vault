@@ -22,6 +22,7 @@ MAX_SOURCES = 8
 MAX_CANDIDATES = 32
 MAX_LIMITATIONS = 8
 MAX_LINE = 20000
+COMPLETENESS_SCHEMA = 'agentic-vault/assembly-completeness/v1'
 SYSTEM_LIMITATIONS = [
     'Host-selected literal identities and explicit scope/polarity only; no aliases or semantic negation inference.',
     'Ledger citations are reported, not independently checked for semantic entailment or factual truth.',
@@ -143,7 +144,7 @@ def _rows(info, text):
     return result, lines
 
 
-def _load(vault, input_path):
+def _load_with_withdrawn(vault, input_path):
     from vault_revocation import RevocationPolicy
     store = runs.Store(vault)
     store.revocations = RevocationPolicy(store.vault, store.policy.config)
@@ -187,6 +188,11 @@ def _load(vault, input_path):
             record = {**selected, 'sha256': hashes[path], 'quote': lines[path][line - 1],
                       'fields': None, 'extraction_reasons': ['unsupported_schema']}
         candidates.append(record)
+    return store, input_info, definition, sources, rows, candidates, withdrawn
+
+
+def _load(vault, input_path):
+    store, input_info, definition, sources, rows, candidates, _withdrawn = _load_with_withdrawn(vault, input_path)
     return store, input_info, definition, sources, rows, candidates
 
 
@@ -223,11 +229,46 @@ def _result(definition, sources, **fields):
     return result
 
 
+def _completeness_summary(sections):
+    n_ok = sum(1 for item in sections if item['status'] == 'ok')
+    n_absent = sum(1 for item in sections if item['status'] == 'absent')
+    n_unavailable = sum(1 for item in sections if item['status'] == 'unavailable')
+    return {
+        'schema': COMPLETENESS_SCHEMA,
+        'complete': n_unavailable == 0,
+        'n_sections_total': len(sections),
+        'n_sections_ok': n_ok,
+        'n_sections_absent': n_absent,
+        'n_sections_unavailable': n_unavailable,
+        'sections': sections,
+    }
+
+
 @_public
-def extract(vault, input_path):
+def extract(vault, input_path, *, section_completeness=False):
     """Re-extract selected current ledger lines, without choosing a fact or policy."""
-    store, input_info, definition, sources, _all_rows, candidates = _load(vault, input_path)
-    result = _result(definition, sources, status='extracted', candidates=candidates)
+    if type(section_completeness) is not bool:
+        raise AssemblyError('invalid_options')
+    store, input_info, definition, sources, _all_rows, candidates, withdrawn = _load_with_withdrawn(vault, input_path)
+    extra = {}
+    if section_completeness:
+        by_key = {(c['path'], c['line']): c for c in candidates}
+        sections = []
+        for selected in definition['candidates']:
+            path, line = selected['path'], selected['line']
+            if line in withdrawn[path]:
+                sections.append({'path': path, 'line': line, 'status': 'unavailable',
+                                 'reason': 'withdrawn_or_revoked'})
+            else:
+                rec = by_key[(path, line)]
+                if rec['fields'] is None or rec['extraction_reasons']:
+                    sections.append({'path': path, 'line': line, 'status': 'unavailable',
+                                     'reason': rec['extraction_reasons'][0]})
+                else:
+                    sections.append({'path': path, 'line': line, 'status': 'ok',
+                                     'reason': 'extracted'})
+        extra['completeness'] = _completeness_summary(sections)
+    result = _result(definition, sources, status='extracted', candidates=candidates, **extra)
     _fresh(store, input_info, sources)
     return result
 
@@ -244,13 +285,15 @@ def _period(fields, as_of):
 
 
 @_public
-def assemble(vault, input_path, *, authorized_sources=None):
+def assemble(vault, input_path, *, authorized_sources=None, section_completeness=False):
     """Select a unique current literal value within a separately authorized set.
 
     The caller must obtain source authority from its existing authorization.
     Supplying these arguments is explicit policy selection, not authentication.
     """
-    store, input_info, definition, sources, all_rows, candidates = _load(vault, input_path)
+    if type(section_completeness) is not bool:
+        raise AssemblyError('invalid_options')
+    store, input_info, definition, sources, all_rows, candidates, withdrawn = _load_with_withdrawn(vault, input_path)
     runs._safe_json([] if authorized_sources is None else authorized_sources)
     authority = _bindings(store, [] if authorized_sources is None else authorized_sources)
     declared = {x['path'].casefold(): x for x in sources}
@@ -264,6 +307,7 @@ def assemble(vault, input_path, *, authorized_sources=None):
     as_of = _date(query['as_of'])
     reasons, blockers, eligible = set(), set(), []
     selected = {(x['path'], x['line']) for x in candidates}
+    section_outcomes = {}
     # The selected lines may not conceal other potentially current rows with
     # the same literal identity in an authorized ledger.
     for path in allowed:
@@ -275,44 +319,59 @@ def assemble(vault, input_path, *, authorized_sources=None):
                     and (path, line) not in selected):
                 blockers.add('selection_incomplete')
     for candidate in candidates:
+        key = (candidate['path'], candidate['line'])
         if candidate['path'] not in allowed:
             reasons.add('untrusted_source_excluded')
+            section_outcomes[key] = ('unavailable', 'untrusted_source_excluded')
             continue
         fields = candidate['fields']
         if fields is None:
             blockers.update(candidate['extraction_reasons'])
+            section_outcomes[key] = ('unavailable', candidate['extraction_reasons'][0])
             continue
         if fields.get('subject') != query['subject'] or fields.get('relation') != query['relation']:
             reasons.add('identity_mismatch')
+            section_outcomes[key] = ('absent', 'identity_mismatch')
             continue
         if candidate['extraction_reasons']:
             blockers.update(candidate['extraction_reasons'])
+            section_outcomes[key] = ('unavailable', candidate['extraction_reasons'][0])
             continue
         if fields['scope'] != query['scope']:
             reasons.add('scope_mismatch')
+            section_outcomes[key] = ('absent', 'scope_mismatch')
             continue
         period = _period(fields, as_of)
         if period == 'outside_validity':
             reasons.add(period)
+            section_outcomes[key] = ('absent', period)
             continue
         if period:
             blockers.add(period)
+            section_outcomes[key] = ('unavailable', period)
             continue
         status = fields.get('status', '').strip().casefold()
         if status in ssot.REJECTED:
             blockers.add('rejected_candidate')
+            section_outcomes[key] = ('unavailable', 'rejected_candidate')
         elif status not in ssot.CONFIRMED:
             blockers.add('unconfirmed_candidate')
+            section_outcomes[key] = ('unavailable', 'unconfirmed_candidate')
         elif fields['polarity'].strip().casefold() != 'positive':
             blockers.add('negative_or_uncertain_polarity')
+            section_outcomes[key] = ('unavailable', 'negative_or_uncertain_polarity')
         elif fields.get('superseded_by', '').strip():
             blockers.add('superseded_candidate')
+            section_outcomes[key] = ('unavailable', 'superseded_candidate')
         elif not fields.get('source', '').strip():
             blockers.add('missing_citation')
+            section_outcomes[key] = ('unavailable', 'missing_citation')
         elif not fields.get('value', '').strip():
             blockers.add('missing_value')
+            section_outcomes[key] = ('unavailable', 'missing_value')
         else:
             eligible.append(candidate)
+            section_outcomes[key] = ('ok', 'eligible')
     values = {x['fields']['value'] for x in eligible}
     if len(values) > 1:
         blockers.add('conflicting_current_values')
@@ -326,9 +385,25 @@ def assemble(vault, input_path, *, authorized_sources=None):
             reasons.add('no_authorized_evidence')
         elif not reasons:
             reasons.add('no_matching_current_evidence')
+    extra = {}
+    if section_completeness:
+        sections = []
+        for item in definition['candidates']:
+            path, line = item['path'], item['line']
+            if line in withdrawn[path]:
+                sections.append({'path': path, 'line': line, 'status': 'unavailable',
+                                 'reason': 'withdrawn_or_revoked'})
+            else:
+                sec_status, sec_reason = section_outcomes[(path, line)]
+                sections.append({'path': path, 'line': line, 'status': sec_status,
+                                 'reason': sec_reason})
+        if 'selection_incomplete' in blockers:
+            sections.append({'path': '<authorized_scope>', 'line': 0, 'status': 'unavailable',
+                             'reason': 'selection_incomplete'})
+        extra['completeness'] = _completeness_summary(sections)
     result = _result(definition, sources, status=status, value=value,
                      reasons=sorted(reasons | blockers), evidence=eligible, candidates=candidates,
-                     authorized_sources=authority)
+                     authorized_sources=authority, **extra)
     _fresh(store, input_info, sources)
     return result
 
@@ -346,10 +421,13 @@ def main(argv=None):
     parser.add_argument('--vault', required=True)
     parser.add_argument('--input', required=True)
     parser.add_argument('--authority', action='append', default=[], metavar='PATH=SHA256')
+    parser.add_argument('--section-completeness', action='store_true',
+                        help='emit opt-in per-section ok/absent/unavailable completeness summary')
     args = parser.parse_args(argv)
     try:
         if args.action == 'extract' and not args.authority:
-            result = extract(args.vault, args.input)
+            result = extract(args.vault, args.input,
+                             section_completeness=bool(args.section_completeness))
         elif args.action == 'assemble':
             authority = []
             for item in args.authority:
@@ -357,7 +435,8 @@ def main(argv=None):
                     raise AssemblyError('invalid_authority_binding')
                 path, sha256 = item.rsplit('=', 1)
                 authority.append({'path': path, 'sha256': sha256})
-            result = assemble(args.vault, args.input, authorized_sources=authority)
+            result = assemble(args.vault, args.input, authorized_sources=authority,
+                              section_completeness=bool(args.section_completeness))
         else:
             raise AssemblyError('invalid_action')
         print(evidence.encode(result).decode('ascii'))

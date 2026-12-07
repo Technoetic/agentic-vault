@@ -495,3 +495,16 @@ CI는 Linux/Windows/macOS의 지원 Python 조합을 실행하도록 구성한�
 CI 파일을 추가한 것과 원격 CI가 실제 통과한 것은 구분한다. 실제 모델의 규칙
 상속 테스트는 별도 `scripts/manual_rules_inheritance_probe.py`가 있으며 API를 호출할 수 있다.
 실제 Claude 세션에서의 검증도 별도다.
+
+## 선택형 양성 대조군과 인덱스↔원본 교차 검증 (`vault_healthcheck.py --positive-control`, v0.69.0)
+
+```text
+python skills/agentic-vault/scripts/vault_healthcheck.py --vault "C:/vault" --positive-control --json-summary
+```
+
+full 모드에서 `--positive-control`을 지정하면(단 `--staged`와는 병용 불가, 종료 코드 `2`) 두 가지 읽기 전용 보장을 추가 수행해 리포트 §14e와 `--json-summary`(`positive_control_passed`, `index_phantom_links`)에 기록한다:
+
+1. **내장 양성 대조군 5종 자가 점검**: 볼트 파일을 쓰지 않고 메모리 내에서 합성 결함 5종(프런트매터 누락, 필수 키 누락, Enum 위반, 프런트매터 따옴표 없는 위키링크, 데드 위키링크)을 실제 탐지기에 통과시켜 모두 포착되는지 확인한다. 하나라도 놓치면 침묵 통과 대신 치명 이슈(`critical >= 1`, `complete: false`, 종료 코드 `1`)로 fail-closed 종료한다.
+2. **인덱스↔디스크 원본 교차 대조**: `index_note`의 위키링크를 인덱스 자체 정합성이 아니라 디스크의 실제 마크다운 원본 집합과 대조해 원본이 없는 유령 링크(`index_phantom_links`)를 보고한다.
+
+플래그를 생략한 기본 실행의 리포트·콘솔 요약·JSON 요약·종료 코드는 바뀌지 않는다. 개념 출처: [BioQ Engine Guarantees](https://bioq.bio/engine.md) (Guarantee #2 · #5).

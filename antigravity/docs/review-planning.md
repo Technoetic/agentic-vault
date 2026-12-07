@@ -33,3 +33,13 @@ The planner reuses inventory schema validation, actual `check_inventory` direct 
 Checks are point-in-time observations. A/B/A changes or malicious ancestor replacement outside final observations are not prevented, and no filesystem freeze is claimed. Inventory bindings establish byte versions, not semantic correctness. Ontology definitions may be represented by claims owned by Markdown notes; whole-registry recapture and revalidation remain separate caller operations. Existing ontology registry validation is unchanged.
 
 The conceptual reference is DVC's declared computation graph, previously researched generally and now applied specifically to explicit review propagation: [`treeverse/dvc` pinned source](https://github.com/treeverse/dvc/tree/1c06f9860af61d3947adafac99d8206f713dbfdd), formerly `iterative/dvc`. No DVC code is copied and no computational execution or cache semantics are implemented.
+
+## Opt-in freshness table and sliding-window change digest (`--freshness`, `--since-days`, v0.69.0)
+
+```console
+python skills/agentic-vault/scripts/vault_review_plan.py --vault /path/to/vault --inventory inventory.json --graph graph.json --freshness --since-days 7
+```
+
+- `--freshness` (`plan_review(..., include_freshness=True)`): appends `freshness` (`agentic-vault/review-freshness/v1`) listing `observed_at`, `max_age_hours`, `unavailable_layer_count`, and per-path `mtime_utc`/`age_hours` strictly from already-read regular files. Missing and policy-blocked files report `mtime_utc: null, age_hours: null` without opening denied bytes.
+- `--since-days N` (`plan_review(..., since_days=N)`, integer `1..3650`; duplicate or out-of-range flags fail closed with exit code `2`): appends `change_digest` (`agentic-vault/review-change-digest/v1`) with `window_days`, `window_start_utc`, `window_end_utc`, `recently_modified_paths`, and `recently_affected_claims`.
+- Default output without either flag is byte-identical. Conceptual API pattern reference: [AstroQ API documentation](https://astroq.ai3discovery.com/docs) (`/freshness` and `/new?days=N`).

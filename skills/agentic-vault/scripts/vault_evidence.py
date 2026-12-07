@@ -87,6 +87,29 @@ CHECK_FIELDS = {'id', 'claim', 'status', 'method', 'observed', 'evidence',
                 'preserve', 'next_check'}
 RECEIPT_FIELDS = {'version', 'id', 'created_at', 'task', 'objective', 'artifacts',
                   'report', 'report_source', 'evidence', 'recorded_at', 'receipt_sha256'}
+PROOF_LADDER_SCHEMA = 'agentic-vault/proof-ladder/v1'
+PROOF_LADDER_LIMITATIONS = (
+    'verifier_label_is_caller_declared',
+    'hashes_bind_bytes_not_semantic_truth',
+    'point_in_time_observation_only',
+    'conceptual_proof_ladder_only_no_external_code',
+)
+_INDEPENDENT_VERIFIER_RE = re.compile(
+    r'(?:^|[^a-z0-9-])(independent|external|third[- ]party|auditor|audit)(?:$|[^a-z0-9])'
+    r'|(?<![비미])독립|외부|감사(?![합드하해했요])',
+    re.IGNORECASE,
+)
+_NEGATED_INDEPENDENT_RE = re.compile(
+    r'(?:^|[^a-z0-9])(not\s+independent|non[- ]independent|unindependent|self[- ]audit|self[- ]review|self[- ]check)(?:$|[^a-z0-9])'
+    r'|비독립|미독립|자체\s*감사|자가\s*감사',
+    re.IGNORECASE,
+)
+
+
+def _declares_independent_oversight(verifier_text: str) -> bool:
+    if not verifier_text or _NEGATED_INDEPENDENT_RE.search(verifier_text):
+        return False
+    return bool(_INDEPENDENT_VERIFIER_RE.search(verifier_text))
 
 
 class EvidenceError(Exception):
@@ -482,7 +505,100 @@ def record(store, record_id, report_path):
     return {'ok': True, 'id': record_id, 'path': f'{STORE_DIR}/{record_id}.json', 'status': 'recorded'}
 
 
-def review(store, record_id, *, handoff=False):
+def classify_proof_ladder(receipt: dict, *, status: str, issues: list[dict]) -> dict:
+    """Classify local evidence maturity on a clean-room 6-level PROOF ladder (L1-L6).
+
+    Conceptual adaptation of the PROOF maturity taxonomy (arXiv:2611.23334) using
+    only already-validated receipt metadata and currentness status; performs zero
+    extra I/O, copies no external code, and does not certify truth or verifier identity.
+    """
+    artifacts = receipt.get('artifacts') or []
+    evidence_files = receipt.get('evidence') or []
+    report = receipt.get('report')
+    has_artifacts = len(artifacts) >= 1
+    report_bound = (
+        has_artifacts
+        and status == 'current'
+        and not issues
+        and isinstance(report, dict)
+        and receipt.get('report_source') is not None
+    )
+    checks = report.get('checks', []) if report_bound else []
+    verified_checks = [c for c in checks if c.get('status') == 'verified']
+    gap_checks = [c for c in checks if c.get('status') == 'gap']
+    failed_or_reg = [c for c in checks if c.get('status') in ('failed', 'regression')]
+    evidence_grounded = (
+        report_bound
+        and bool(verified_checks)
+        and not failed_or_reg
+        and all(bool(c.get('evidence')) and bool(str(c.get('preserve', '')).strip())
+                for c in verified_checks)
+    )
+    distinct_method_obs = (
+        bool(checks)
+        and all(str(c.get('method', '')).strip() != str(c.get('observed', '')).strip()
+                for c in checks)
+    )
+    zero_gaps = evidence_grounded and not gap_checks and distinct_method_obs
+    multi_angle = zero_gaps and len(checks) >= 2 and len(evidence_files) >= 2
+    verifier_text = str(report.get('verifier', '')) if isinstance(report, dict) else ''
+    independent_declared = multi_angle and _declares_independent_oversight(verifier_text)
+
+    missing: list[str] = []
+    if not report_bound:
+        level, label = 1, 'L1:artifact_snapshot'
+        if receipt.get('report') is None:
+            missing.append('record_verifier_report')
+        if status != 'current' or issues:
+            missing.append('resolve_binding_issues')
+    elif not evidence_grounded:
+        level, label = 2, 'L2:report_bound'
+        if failed_or_reg:
+            missing.append('resolve_failed_or_regression_checks')
+        if not verified_checks:
+            missing.append('add_verified_check_with_evidence_and_preserve')
+    elif not zero_gaps:
+        level, label = 3, 'L3:evidence_grounded'
+        if gap_checks:
+            missing.append('resolve_remaining_gap_checks')
+        if not distinct_method_obs:
+            missing.append('record_distinct_method_and_observed')
+    elif not multi_angle:
+        level, label = 4, 'L4:zero_gaps'
+        if len(checks) < 2:
+            missing.append('add_second_independent_check')
+        if len(evidence_files) < 2:
+            missing.append('bind_at_least_two_distinct_evidence_files')
+    elif not independent_declared:
+        level, label = 5, 'L5:multi_check_distinct_evidence'
+        missing.append('declare_independent_verifier_oversight')
+    else:
+        level, label = 6, 'L6:independent_declared'
+
+    return {
+        'schema': PROOF_LADDER_SCHEMA,
+        'level': level,
+        'level_label': label,
+        'axes': {
+            'provenance': bool(report_bound),
+            'reproducibility': bool(zero_gaps and distinct_method_obs),
+            'openness': bool(evidence_grounded and len(evidence_files) >= 1),
+            'oversight': bool(independent_declared),
+            'falsifiability': bool(multi_angle),
+        },
+        'missing_for_next_level': sorted(missing),
+        'checks_total': len(checks),
+        'checks_verified': len(verified_checks),
+        'checks_gap': len(gap_checks),
+        'checks_failed_or_regression': len(failed_or_reg),
+        'distinct_evidence_files': len(evidence_files),
+        'limitations': list(PROOF_LADDER_LIMITATIONS),
+    }
+
+
+def review(store, record_id, *, handoff=False, proof_level=False):
+    if type(proof_level) is not bool:
+        raise EvidenceError('invalid_options')
     receipt, receipt_marks = store.load(record_id)
     files = receipt['artifacts'] + receipt['evidence']
     issues, marks = bindings(store, files)
@@ -517,6 +633,8 @@ def review(store, record_id, *, handoff=False):
                     result['gaps'].append({k: check[k] for k in ('id', 'claim', 'status', 'next_check')})
         else:
             result['gaps'] = issues or [{'reason': 'report_not_recorded'}]
+    if proof_level:
+        result['proof_ladder'] = classify_proof_ladder(receipt, status=status, issues=issues)
     return result
 
 
@@ -532,7 +650,10 @@ def main(argv=None):
     rec.add_argument('id')
     rec.add_argument('--report', required=True)
     for command in ('check', 'handoff'):
-        commands.add_parser(command, help='inspect current file bindings without writing').add_argument('id')
+        sub = commands.add_parser(command, help='inspect current file bindings without writing')
+        sub.add_argument('id')
+        sub.add_argument('--proof-level', action='store_true',
+                         help='emit opt-in PROOF ladder L1-L6 maturity classification')
     args = parser.parse_args(argv)
     try:
         store = Store(args.vault)
@@ -541,7 +662,8 @@ def main(argv=None):
         elif args.command == 'record':
             result = record(store, args.id, args.report)
         else:
-            result = review(store, args.id, handoff=args.command == 'handoff')
+            result = review(store, args.id, handoff=args.command == 'handoff',
+                            proof_level=bool(getattr(args, 'proof_level', False)))
         print(encode(result).decode('ascii'))
         return 0 if result['ok'] else 1
     except EvidenceError as exc:

@@ -201,3 +201,16 @@ NEXT: 해당 ID의 handoff 조회 후 현재 요구사항과 gaps를 대조하�
 기존 하네스·모델을 고정한 채 산출물 상태와 검증 근거를 연결하는 관점을 가져왔다. 이 구현으로
 옮긴 것은 파일 버전과 근거 상태를 연결하는 설계이며, 논문의 성능 결과를
 agentic-vault의 측정 결과로 취급하지 않는다.
+
+## 선택형 PROOF 성숙도 사다리 (`--proof-level`, v0.69.0)
+
+`check` 또는 `handoff`에 선택형 `--proof-level`(Python API `review(..., proof_level=True)`, 순수 분류 함수 `classify_proof_ladder`)을 붙이면 이미 검증된 영수증 메타데이터와 현재성 상태만으로 6단계 성숙도 분류(`proof_ladder`, 스키마 `agentic-vault/proof-ladder/v1`)를 출력에 덧붙인다. 플래그를 생략한 기본 출력과 종료 코드는 바뀌지 않는다.
+
+```text
+python skills/agentic-vault/scripts/vault_evidence.py --vault PATH check ID --proof-level
+python skills/agentic-vault/scripts/vault_evidence.py --vault PATH handoff ID --proof-level
+```
+
+- `L1:artifact_snapshot` → `L2:report_bound` → `L3:evidence_grounded` → `L4:zero_gaps` → `L5:multi_check_distinct_evidence` → `L6:independent_declared`의 결정론적 단계와 5개 축(`provenance`, `reproducibility`, `openness`, `oversight`, `falsifiability`), 다음 단계 도달에 부족한 기계 코드 목록(`missing_for_next_level`)을 반환한다.
+- 추가 파일 읽기·쓰기·네트워크 호출은 없다. `verifier` 라벨은 호출자 선언 메타데이터이며 암호학적 신원이나 주장의 진위를 증명하지 않는다.
+- 개념 출처: [Integrating AI Coding Agents Into Scientific Research (arXiv:2611.23334)](https://arxiv.org/abs/2611.23334)의 공개 논문 PROOF 성숙도 분류 체계만 개념적으로 참고해 Python 표준 라이브러리로 클린룸 구현했다. 동반 저장소 `RoryBarnes/vaibify`는 비상업 라이선스이므로 코드를 한 줄도 복사하거나 참조하지 않았다.

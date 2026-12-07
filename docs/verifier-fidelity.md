@@ -218,3 +218,11 @@ Limits:
   tests that touch the risk, and at most 500 tests are accepted after expansion.
 - A timeout kills the child, not processes the test started.
 - A quiet run covers the selected tests and these variations only.
+
+## Opt-in plausible-but-wrong control cohort (`--plausible-wrong`, v0.69.0)
+
+```sh
+python scripts/evaluate_verifier_fidelity.py --plausible-wrong --json
+```
+
+Pass `--plausible-wrong` (or `evaluate(include_plausible_wrong=True)`) to append a synthetic 12-case `plausible_wrong_cohort` (`agentic-vault/plausible-wrong-cohort/v1`, conceptual reference [Plausible but Wrong (arXiv:2604.25345)](https://arxiv.org/abs/2604.25345)) testing Markdown/frontmatter-valid mutants that pass `propose` cleanly while silently breaking invariants across four categories: `sign_or_polarity_flip`, `order_of_magnitude_unit_shift`, `bound_or_range_inversion`, and `silent_unit_drop`. Without `--plausible-wrong`, the default table and JSON output remain byte-identical.

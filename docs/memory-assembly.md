@@ -145,3 +145,16 @@ python -m unittest tests.test_vault_assembly -v
 버전 선택을 분리하는 관점을 참고했다. 이 구현은 호스트가 선택한 구조화 행과 명시
 기관 정책만 다루며 논문의 모델·코드·성능을 재현하지 않는다. 최신값+명시 버전 조건의
 관측을 일반 답변 성능이나 LongMemEval 전체 개선으로 확대하지 않는다.
+
+## 선택형 섹션 완전성 요약 (`--section-completeness`, v0.69.0)
+
+```text
+python skills/agentic-vault/scripts/vault_assembly.py extract --vault PATH --input input/request.json --section-completeness
+python skills/agentic-vault/scripts/vault_assembly.py assemble --vault PATH --input input/request.json --authority notes/ledger.md=<sha256> --section-completeness
+```
+
+`--section-completeness`(Python API `section_completeness=True`)를 지정하면 출력에 `completeness`(`agentic-vault/assembly-completeness/v1`) 객체를 덧붙여 `complete`, `n_sections_total`, `n_sections_ok`, `n_sections_absent`, `n_sections_unavailable` 및 후보별 `ok | absent | unavailable` 상태를 구분한다.
+
+- `absent`: 범위·주체·기간이 질의와 맞지 않아 현재 근거가 없는 정상 행
+- `unavailable`: 철회/마스크된 행(`withdrawn_or_revoked`, 원문 비노출), 스키마 미지원, 미승인 출처 또는 `selection_incomplete`
+- 플래그 미지정 시 기본 출력과 종료 코드는 100% 동일하다. 개념 출처: [AstroQ API documentation](https://astroq.ai3discovery.com/docs) (`/object`의 `complete` · `n_sections_unavailable`).

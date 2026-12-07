@@ -435,7 +435,7 @@ def _same_policy_stamp(vault: Path, expected: tuple) -> bool:
         return False
 
 
-def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False) -> dict:
+def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False) -> dict:
     """Retrieve source-bound review context; explicit temporal bounds are half-open.
 
     as_of: ISO date (UTC midnight) or zoned ISO datetime. checked_at is an
@@ -467,9 +467,12 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         and expand_query is False and query_mapping is None and lexical_ngrams is None
         and type(temporal_filter) is str and temporal_filter == "exclude"
         and exclude_withdrawn is False and exclude_superseded is False
-        and type(raw_snippets) is bool
+        and type(raw_snippets) is bool and type(miss_diagnostics) is bool
     ):
-        return _legacy._legacy_recall(vault, query, limit, max_tokens, raw_snippets=raw_snippets)
+        return _legacy._legacy_recall(
+            vault, query, limit, max_tokens,
+            raw_snippets=raw_snippets, miss_diagnostics=miss_diagnostics,
+        )
     diagnostics = _legacy._diagnostics()
     diagnostics.update({"mode": "advanced", "backend": backend if isinstance(backend, str) else "invalid", "temporal": [], "temporal_rejected": 0, "graph_ambiguous": 0, "graph_unresolved": 0, "graph_links_considered": 0, "external_rejected": 0, "external_bytes_read": 0, "external_provider_status": "not_requested", "abstention": "host_decision", "source_authority": "unverified", "ranking": "lexical/BM25; hybrid uses RRF k=60; graph decays 0.5 per hop"})
     if not isinstance(query, str) or not _legacy._terms(query[:_legacy.MAX_QUERY_CHARS]):
@@ -487,6 +490,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             raise ValueError("lifecycle exclusion flags must be booleans")
         if type(raw_snippets) is not bool:
             raise ValueError("raw_snippets flag must be a boolean")
+        if type(miss_diagnostics) is not bool:
+            raise ValueError("miss_diagnostics flag must be a boolean")
         if lexical_ngrams is not None and (type(lexical_ngrams) is not str or lexical_ngrams not in LEXICAL_NGRAM_MODES):
             raise ValueError("invalid lexical n-gram mode")
         # Exact str, as for lexical_ngrams: a subclass cannot pose as a mode.
@@ -877,4 +882,25 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     # dropped by the temporal filter was read and is no omission.
     _legacy._sample_omitted(diagnostics, [*(rel for rel in candidate_paths if rel not in documents), *dropped])
     _legacy._record_scope(diagnostics, len(selected))
+    if miss_diagnostics:
+        revoked_paths = {p.casefold() for p in revocations.affected_paths} if revocations.enabled else set()
+        revoked_excluded = 0
+        eligible_meta = []
+        for rel, doc in eligible.items():
+            if rel.casefold() in revoked_paths or not doc["text"].strip():
+                if rel.casefold() in revoked_paths:
+                    revoked_excluded += 1
+                continue
+            eligible_meta.append((rel, _legacy._near_key_title(doc["text"], Path(rel).stem)))
+        diagnostics["miss_diagnostics"] = _legacy._build_miss_diagnostics(
+            phrase,
+            query_terms,
+            eligible_meta,
+            diagnostics,
+            len(selected),
+            temporal_rejected=diagnostics.get("temporal_rejected", 0),
+            withdrawn_excluded=diagnostics.get("withdrawn_excluded", 0),
+            superseded_excluded=diagnostics.get("superseded_excluded", 0),
+            revoked_excluded=revoked_excluded,
+        )
     return {"context": context, "matches": selected, "diagnostics": diagnostics}

@@ -2,6 +2,7 @@
 """Read-only review worklist over an explicitly declared complete claim DAG."""
 from __future__ import annotations
 import argparse
+from datetime import datetime, timedelta, timezone
 import heapq
 import sys
 from pathlib import Path
@@ -12,6 +13,9 @@ from vault_impact import inventory_schema, check_inventory, policy
 
 ERRORS = (EvidenceError, HealthcheckError, OSError, ValueError, TypeError, KeyError,
           RecursionError, OverflowError)
+MAX_SINCE_DAYS = 3650
+FRESHNESS_SCHEMA = 'agentic-vault/review-freshness/v1'
+CHANGE_DIGEST_SCHEMA = 'agentic-vault/review-change-digest/v1'
 
 
 def unavailable(reason='invalid_or_changed_plan'):
@@ -87,8 +91,88 @@ def observe(vault, inventory):
     return p, observations
 
 
-def plan_review(vault: Path, inventory: dict, graph: dict) -> dict:
+def _parse_reference_time(reference_time):
+    if reference_time is None:
+        return datetime.now(timezone.utc)
+    if not isinstance(reference_time, str) or len(reference_time) > 64:
+        raise EvidenceError('invalid_arguments')
+    raw = reference_time.strip()
+    if raw.endswith('Z'):
+        raw = raw[:-1] + '+00:00'
+    parsed = datetime.fromisoformat(raw)
+    if parsed.tzinfo is None:
+        raise EvidenceError('invalid_arguments')
+    return parsed.astimezone(timezone.utc)
+
+
+def _build_freshness(observed, now_utc):
+    """Per-layer freshness metadata derived only from already-read regular files."""
+    layers = []
+    ages = []
+    unavailable_count = 0
+    for path in sorted(observed):
+        entry = observed[path]
+        if entry[0] == 'read':
+            mtime_ns = entry[2][3]
+            mtime_dt = datetime.fromtimestamp(mtime_ns / 1_000_000_000, tz=timezone.utc)
+            age_hours = round(max(0.0, (now_utc - mtime_dt).total_seconds() / 3600.0), 3)
+            ages.append(age_hours)
+            layers.append({'path': path, 'state': 'read', 'mtime_utc': mtime_dt.isoformat(),
+                           'age_hours': age_hours})
+        else:
+            unavailable_count += 1
+            layers.append({'path': path, 'state': entry[0], 'mtime_utc': None, 'age_hours': None})
+    return {
+        'schema': FRESHNESS_SCHEMA,
+        'observed_at': now_utc.isoformat(),
+        'max_age_hours': max(ages) if ages else None,
+        'unavailable_layer_count': unavailable_count,
+        'layers': layers,
+    }
+
+
+def _build_change_digest(observed, claims_results, inv, now_utc, since_days):
+    """Sliding-window change digest over readable observed layers (AstroQ /new?days=N)."""
+    window_start = now_utc - timedelta(days=since_days)
+    recent_paths = []
+    for path in sorted(observed):
+        entry = observed[path]
+        if entry[0] == 'read':
+            mtime_dt = datetime.fromtimestamp(entry[2][3] / 1_000_000_000, tz=timezone.utc)
+            if window_start <= mtime_dt <= now_utc:
+                recent_paths.append(path)
+    recent_set = set(recent_paths)
+    claim_paths = {
+        c['claim_id']: {c['note']['path'], *(s['path'] for s in c['sources'])}
+        for c in inv['claims']
+    }
+    recently_affected = sorted({
+        c['claim_id']
+        for c in claims_results
+        if c['status'] == 'review_required' or bool(claim_paths[c['claim_id']] & recent_set)
+    })
+    return {
+        'schema': CHANGE_DIGEST_SCHEMA,
+        'window_days': since_days,
+        'window_start_utc': window_start.isoformat(),
+        'window_end_utc': now_utc.isoformat(),
+        'recently_modified_paths': recent_paths,
+        'total_recently_modified': len(recent_paths),
+        'recently_affected_claims': recently_affected,
+    }
+
+
+def plan_review(
+    vault: Path, inventory: dict, graph: dict, *,
+    include_freshness: bool = False, since_days: int | None = None,
+    reference_time: str | None = None,
+) -> dict:
     try:
+        if type(include_freshness) is not bool:
+            raise EvidenceError('invalid_arguments')
+        if since_days is not None and (type(since_days) is not int or not 1 <= since_days <= MAX_SINCE_DAYS):
+            raise EvidenceError('invalid_arguments')
+        now_utc = _parse_reference_time(reference_time) if (include_freshness or since_days is not None) else None
         inv_bytes, inv=snapshot(inventory); graph_bytes, dag=snapshot(graph)
         inventory_schema(inv)
         ids={c['claim_id'] for c in inv['claims']}
@@ -120,6 +204,10 @@ def plan_review(vault: Path, inventory: dict, graph: dict) -> dict:
                 'graph_sha256':digest(graph_bytes),'claims':results,'review_order':affected,
                 'affected_notes':sorted({by_id[i]['note'] for i in affected}),
                 'actions':[{'claim_id':i,'note':by_id[i]['note'],'action':'review_then_recapture'} for i in affected]}
+        if include_freshness:
+            result['freshness'] = _build_freshness(observed, now_utc)
+        if since_days is not None:
+            result['change_digest'] = _build_change_digest(observed, results, inv, now_utc, since_days)
         if len(encode(result))+2>MAX_JSON_BYTES: raise EvidenceError('output_too_large')
         second, observed2=observe(vault,inv)
         if observed!=observed2 or first.config_info!=second.config_info or first.config_mark!=second.config_mark:
@@ -143,18 +231,32 @@ def main(argv=None):
         parser.add_argument('--vault',required=True,type=Path)
         parser.add_argument('--inventory',required=True)
         parser.add_argument('--graph',required=True)
+        parser.add_argument('--freshness',action='store_true',
+                            help='emit opt-in per-layer mtime/age_hours freshness table')
+        parser.add_argument('--since-days',type=int,default=None,
+                            help='emit opt-in sliding-window change digest over the past N days (1-3650)')
         tokens=list(sys.argv[1:] if argv is None else argv)
         for flag in ('--vault','--inventory','--graph'):
             if '--help' not in tokens and '-h' not in tokens and sum(t==flag or t.startswith(flag+'=') for t in tokens)!=1:
                 raise EvidenceError('invalid_arguments')
-        args=parser.parse_args(tokens); p=policy(args.vault)
+        for opt_flag in ('--freshness', '--since-days'):
+            if sum(t==opt_flag or t.startswith(opt_flag+'=') for t in tokens) > 1:
+                raise EvidenceError('invalid_arguments')
+        args=parser.parse_args(tokens)
+        if args.since_days is not None and not 1 <= args.since_days <= MAX_SINCE_DAYS:
+            raise EvidenceError('invalid_arguments')
+        p=policy(args.vault)
         captures=[]; identities=set(); names=set(); objects=[]
         for name in (args.inventory,args.graph):
             path=p.path(name,'.json'); canonical=path.relative_to(p.root).as_posix().casefold()
             info,mark,data=stable_read(lambda:p.path(name,'.json'),MAX_JSON_BYTES,contents=True)
             if canonical in names or mark[:2] in identities: raise EvidenceError('input_alias')
             names.add(canonical); identities.add(mark[:2]); captures.append((name,info,mark)); objects.append(decode(data))
-        result=plan_review(args.vault,*objects)
+        result=plan_review(
+            args.vault, *objects,
+            include_freshness=bool(args.freshness),
+            since_days=args.since_days,
+        )
         for name,info,mark in captures:
             latest,newmark,_=stable_read(lambda:p.path(name,'.json'),MAX_JSON_BYTES)
             if latest!=info or newmark!=mark: raise EvidenceError('input_changed')

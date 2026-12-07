@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import math
 import os
@@ -46,6 +47,8 @@ MAX_CONFIGURED_TOTAL_READ_BYTES = 1024 * 1024 * 1024
 MAX_PRIORITY_PATHS = 32
 MAX_PRIORITY_PATH_CHARS = 1024
 MAX_OMITTED_SAMPLE = 10
+MAX_NEAR_KEYS = 5
+_MIN_NEAR_KEY_SIMILARITY = 0.35
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 # Only the bounded line prefixes stay regexes; _title_value and _heading_label
@@ -615,7 +618,107 @@ def _render_context(matches: list[dict], max_tokens: int, diagnostics: dict) -> 
     return "\n\n".join(blocks)
 
 
-def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, raw_snippets: bool = False) -> dict:
+def _near_key_title(text: str, fallback: str) -> str:
+    """Linear-time bounded title extraction for opt-in miss diagnostics."""
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "---":
+        for line in lines[1:65]:
+            stripped = line.strip()
+            if stripped == "---":
+                break
+            if stripped.casefold().startswith("title:"):
+                val = stripped[6:].strip().strip("\"'")
+                if val:
+                    return val[:MAX_TITLE_CHARS]
+    for line in lines[:65]:
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            rest = stripped.lstrip("#")
+            if rest and rest[0].isspace():
+                label = rest.strip().rstrip("#").strip()
+                if label:
+                    return label[:MAX_TITLE_CHARS]
+    return fallback[:MAX_TITLE_CHARS]
+
+
+def _build_miss_diagnostics(
+    phrase: str,
+    query_terms: Sequence[str],
+    eligible_meta: Sequence[tuple[str, str]],
+    diagnostics: dict,
+    match_count: int,
+    *,
+    temporal_rejected: int = 0,
+    withdrawn_excluded: int = 0,
+    superseded_excluded: int = 0,
+    revoked_excluded: int = 0,
+) -> dict:
+    """Bounded zero-hit miss diagnostics over already-allowed sanitized note metadata."""
+    if match_count > 0:
+        return {
+            "triggered": False,
+            "why": "matches_found",
+            "near_keys": [],
+            "not_answered": [],
+        }
+    if not diagnostics["search_complete"]:
+        why = "incomplete_scope_budget_or_limits"
+    elif temporal_rejected > 0 or withdrawn_excluded > 0 or superseded_excluded > 0:
+        why = "filtered_by_temporal_or_lifecycle"
+    elif revoked_excluded > 0:
+        why = "filtered_by_revocation"
+    else:
+        why = "no_matching_terms_in_searched_notes"
+    scored: list[tuple[float, str, dict]] = []
+    for rel_path, title in eligible_meta:
+        stem = Path(rel_path).stem
+        candidates = (_normalize(title), _normalize(stem))
+        best = 0.0
+        for target in candidates:
+            if not target:
+                continue
+            sim = difflib.SequenceMatcher(None, phrase, target).ratio()
+            for term in query_terms:
+                if term and len(term) >= 2:
+                    term_sim = difflib.SequenceMatcher(None, term, target).ratio()
+                    if term in target or target in term:
+                        term_sim = max(term_sim, 0.72)
+                    if term_sim > sim:
+                        sim = term_sim
+            if sim > best:
+                best = sim
+        if best >= _MIN_NEAR_KEY_SIMILARITY:
+            safe_title = title if len(title) <= MAX_TITLE_CHARS else title[:MAX_TITLE_CHARS - 3].rstrip() + "..."
+            scored.append((
+                -round(best, 4),
+                rel_path.casefold(),
+                {"path": rel_path, "title": safe_title, "similarity": round(best, 3)},
+            ))
+    scored.sort(key=lambda item: (item[0], item[1], item[2]["path"]))
+    near_keys = [item[2] for item in scored[:MAX_NEAR_KEYS]]
+    not_answered = ["zero_hits_does_not_prove_fact_absence"]
+    if not diagnostics["search_complete"]:
+        not_answered.append("omitted_files_not_searched")
+    if diagnostics["skipped_denied"] + diagnostics["skipped_excluded"] > 0:
+        not_answered.append("denied_and_excluded_zones_not_searched")
+    if temporal_rejected > 0:
+        not_answered.append("temporally_filtered_notes_excluded")
+    if withdrawn_excluded > 0 or superseded_excluded > 0:
+        not_answered.append("retired_lifecycle_notes_excluded")
+    if revoked_excluded > 0:
+        not_answered.append("revoked_content_excluded")
+    return {
+        "triggered": True,
+        "why": why,
+        "near_keys": near_keys,
+        "not_answered": not_answered,
+    }
+
+
+def _legacy_recall(
+    vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
+    raw_snippets: bool = False, miss_diagnostics: bool = False,
+) -> dict:
     """Return bounded lexical context, attributed source matches, and diagnostics."""
     diagnostics = _diagnostics()
     if not isinstance(query, str):
@@ -625,7 +728,7 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
     if (
         not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > MAX_RESULTS
         or not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 0
-        or type(raw_snippets) is not bool
+        or type(raw_snippets) is not bool or type(miss_diagnostics) is not bool
     ):
         diagnostics["status"] = "invalid_options"
         diagnostics["search_complete"] = False
@@ -681,6 +784,9 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
 
     ranked: list[dict] = []
     supporting_paths = set()
+    eligible_meta: list[tuple[str, str]] = []
+    revoked_paths = {p.casefold() for p in revocations.affected_paths} if revocations.enabled else set()
+    revoked_excluded = 0
     for index, (rel_path, path) in enumerate(candidates):
         diagnostics["files_considered"] += 1
         try:
@@ -717,6 +823,12 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
         lc_meta = _advanced_retrieval._metadata(text)
         if not raw_snippets:
             text = sanitize_markdown_body(text, preserve_lines=True)
+        if miss_diagnostics:
+            if rel_path.casefold() in revoked_paths or not text.strip():
+                if rel_path.casefold() in revoked_paths:
+                    revoked_excluded += 1
+            else:
+                eligible_meta.append((rel_path, _near_key_title(text, Path(rel_path).stem)))
         match = _rank_document(rel_path, text, phrase, query_terms)
         if match is not None:
             if step_order and (proof := _order_evidence(text, step_order)):
@@ -753,6 +865,11 @@ def _legacy_recall(vault: Path, query: str, limit: int = 5, max_tokens: int = 15
             return _empty_result(diagnostics)
     _sample_omitted(diagnostics, omitted)
     _record_scope(diagnostics, len(matches))
+    if miss_diagnostics:
+        diagnostics["miss_diagnostics"] = _build_miss_diagnostics(
+            phrase, query_terms, eligible_meta, diagnostics, len(matches),
+            revoked_excluded=revoked_excluded,
+        )
     if raw_snippets:
         diagnostics["raw_snippets"] = True
     return {"context": context, "matches": matches, "diagnostics": diagnostics}
@@ -763,7 +880,7 @@ def recall(
     as_of: str | None = None, expand_links: int = 0, backend: str = "lexical",
     external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None,
     lexical_ngrams=None, exclude_withdrawn: bool = False, exclude_superseded: bool = False,
-    raw_snippets: bool = False,
+    raw_snippets: bool = False, miss_diagnostics: bool = False,
 ) -> dict:
     """Preserve legacy output by default; advanced options add source review data."""
     if (
@@ -771,15 +888,19 @@ def recall(
         and backend == "lexical" and external_candidates is None and excluded_sources == ()
         and expand_query is False and query_mapping is None and lexical_ngrams is None
         and exclude_withdrawn is False and exclude_superseded is False
-        and type(raw_snippets) is bool
+        and type(raw_snippets) is bool and type(miss_diagnostics) is bool
     ):
-        return _legacy_recall(vault, query, limit, max_tokens, raw_snippets=raw_snippets)
+        return _legacy_recall(
+            vault, query, limit, max_tokens,
+            raw_snippets=raw_snippets, miss_diagnostics=miss_diagnostics,
+        )
     return _advanced_retrieval.retrieve(
         vault, query, limit, max_tokens, as_of=as_of, expand_links=expand_links,
         backend=backend, external_candidates=external_candidates,
         excluded_sources=excluded_sources, expand_query=expand_query, query_mapping=query_mapping,
         lexical_ngrams=lexical_ngrams, exclude_withdrawn=exclude_withdrawn,
         exclude_superseded=exclude_superseded, raw_snippets=raw_snippets,
+        miss_diagnostics=miss_diagnostics,
     )
 
 
@@ -810,6 +931,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="opt-in exclusion of notes with frontmatter status: superseded")
     parser.add_argument("--raw-snippets", action="store_true",
                         help="opt-out control: disable hidden-markup and invisible-Unicode sanitization in recalled snippets")
+    parser.add_argument("--miss-diagnostics", action="store_true",
+                        help="opt-in bounded near_keys/why/not_answered diagnostics on zero-hit queries")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
@@ -826,6 +949,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         exclude_withdrawn=args.exclude_withdrawn,
         exclude_superseded=args.exclude_superseded,
         raw_snippets=args.raw_snippets,
+        miss_diagnostics=args.miss_diagnostics,
     )
     if args.format == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))

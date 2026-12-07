@@ -3,15 +3,15 @@
   <rect width="760" height="386" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
   <rect x="0" y="0" width="760" height="5" rx="2" fill="#338ced"/>
   <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">저장소 구성 · 추적 파일 수</text>
-  <text x="734" y="38" text-anchor="end" fill="#338ced" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.68.1 · git ls-tree</text>
+  <text x="734" y="38" text-anchor="end" fill="#338ced" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.69.0 · git ls-tree</text>
   <path d="M 195.00 87.00 A 122.00 122.00 0 0 1 302.72 266.28 L 257.48 242.22 A 70.76 70.76 0 0 0 195.00 138.24 Z" fill="#338ced"/>
   <rect x="380" y="82" width="14" height="14" rx="3" fill="#338ced"/>
   <text x="404" y="94" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">시험 · tests/</text>
-  <text x="732" y="94" text-anchor="end" fill="#338ced" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">351 (33.2%)</text>
+  <text x="732" y="94" text-anchor="end" fill="#338ced" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">352 (33.2%)</text>
   <path d="M 301.25 268.95 A 122.00 122.00 0 0 1 108.97 295.50 L 145.10 259.17 A 70.76 70.76 0 0 0 256.63 243.77 Z" fill="#e76624"/>
   <rect x="380" y="120" width="14" height="14" rx="3" fill="#e76624"/>
   <text x="404" y="132" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">문서 · docs/</text>
-  <text x="732" y="132" text-anchor="end" fill="#e76624" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">314 (29.7%)</text>
+  <text x="732" y="132" text-anchor="end" fill="#e76624" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">316 (29.8%)</text>
   <path d="M 106.83 293.32 A 122.00 122.00 0 0 1 80.74 166.25 L 128.73 184.20 A 70.76 70.76 0 0 0 143.86 257.91 Z" fill="#00a888"/>
   <rect x="380" y="158" width="14" height="14" rx="3" fill="#00a888"/>
   <text x="404" y="170" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">Antigravity 생성 패키지 · antigravity/</text>
@@ -32,6 +32,6 @@
   <rect x="380" y="310" width="14" height="14" rx="3" fill="#64748B"/>
   <text x="404" y="322" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">명령·훅·설정 (그 밖의 9곳)</text>
   <text x="732" y="322" text-anchor="end" fill="#707E94" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">35 (3.3%)</text>
-  <text x="195" y="207" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, Consolas, monospace" font-size="25" font-weight="800">1058</text>
+  <text x="195" y="207" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, Consolas, monospace" font-size="25" font-weight="800">1061</text>
   <text x="195" y="229" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">추적 파일</text>
 </svg>
