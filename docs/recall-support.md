@@ -101,3 +101,21 @@ Run the focused checks with:
 ```console
 python -m unittest discover -s tests -p test_recall_support.py -v
 ```
+
+## Opt-in global evidence ledger (`build_evidence_ledger`, `verify_evidence_ledger`, v0.69.0)
+
+`vault_recall_support.py` also provides two pure, read-only, zero-I/O helpers for accumulating evidence across multi-step or multi-agent recall observations without dropping source path, line number, or quote/block SHA-256 attribution:
+
+```python
+from vault_recall_support import build_evidence_ledger, verify_evidence_ledger
+
+ledger = build_evidence_ledger([
+    {"step_id": "fast-path", "observation": obs_fast},
+    {"step_id": "deep-search", "observation": obs_deep},
+])
+check = verify_evidence_ledger(ledger)
+```
+
+- Deduplicates identical `(path, line, quote_sha256, block_sha256)` entries across up to 64 steps and 256 entries while tracking `first_seen_step`, `seen_in_steps`, `kinds`, `claim_ids`, `unattributed_steps`, `any_blocker_observed`, `all_scope_complete`, `all_output_complete`, and canonical `ledger_sha256`.
+- `verify_evidence_ledger(ledger)` fails closed on schema/bound violations, unsorted entries, invalid hashes, or `ledger_checksum_mismatch`.
+- Conceptual reference: [MARVEL (arXiv:2601.03436)](https://arxiv.org/abs/2601.03436) / [`Nikhil-Mukund/marvel`](https://github.com/Nikhil-Mukund/marvel) (Apache-2.0) global evidence ledger pattern; clean-room stdlib implementation with zero upstream code copied. `assess_support()` output is unchanged.

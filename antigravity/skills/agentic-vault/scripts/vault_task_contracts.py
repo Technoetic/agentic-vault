@@ -43,6 +43,11 @@ LIMITS = dict(max_json_bytes=MAX_JSON_BYTES, max_source_bytes=MAX_SOURCE_BYTES,
               max_questions=MAX_QUESTIONS, max_sources=MAX_SOURCES,
               max_revision_depth=MAX_PARENTS, max_contracts=MAX_CONTRACTS,
               max_runtime_entries=MAX_RUNTIME_ENTRIES)
+UNDERSPEC_AUDIT_SCHEMA = 'agentic-vault/underspec-audit/v1'
+UNDERSPEC_AUDIT_LIMITATIONS = (
+    'structural_declaration_audit_only',
+    'does_not_infer_implicit_domain_physics_or_truth',
+)
 
 
 class ContractError(Exception):
@@ -313,6 +318,7 @@ ERROR_NEXT_LEGAL_STEPS = {
     'superseded_contract': ['inspect_existing_child_revision_and_revise_from_the_latest_contract'],
     'parent_receipt_changed': ['verify_runtime_receipt_integrity_before_revising'],
     'path_too_long': ['use_a_shorter_vault_or_relative_path_within_platform_limits'],
+    'invalid_options': ['pass_boolean_values_for_optional_audit_flags'],
 }
 DEFAULT_ERROR_NEXT_LEGAL_STEPS = ['fix_contract_input_or_vault_state_and_retry_capture_or_inspect']
 
@@ -372,16 +378,85 @@ def _result(contract_id, receipt=None, *, stale=False):
                 limitations=list(LIMITATIONS), next_legal_steps=next_steps)
 
 
+def _underspecification_audit(result: dict) -> dict:
+    """Classify runtime drift vs source underspecification and retrieved-but-unlinked facts.
+
+    Pure structural audit over an already-inspected contract result (arXiv:2609.35900 /
+    arXiv:2605.11154 conceptual adaptation); performs zero extra reads and infers no truth.
+    """
+    if result['status'] == 'stale':
+        return {
+            'schema': UNDERSPEC_AUDIT_SCHEMA,
+            'failure_class': 'execution_failure',
+            'missing_blocking_dimensions': [],
+            'missing_advisory_dimensions': [],
+            'unresolved_blocking_questions': [],
+            'unresolved_advisory_questions': [],
+            'unconfirmed_proposed_ids': [],
+            'unsourced_host_default_ids': [],
+            'retrieved_but_unlinked_facts': [],
+            'limitations': list(UNDERSPEC_AUDIT_LIMITATIONS),
+        }
+    accepted = result['accepted_fields']
+    fields = result['fields']
+    questions = result['questions']
+    repo_facts = result['repository_facts']
+    accepted_kinds = {f['kind'] for f in accepted}
+    missing_blocking = [k for k in ('goal', 'scope', 'acceptance') if k not in accepted_kinds]
+    missing_advisory = [k for k in ('constraint', 'non_goal') if k not in accepted_kinds]
+    unresolved_blocking = [q['id'] for q in questions if q['blocking'] and q['status'] != 'resolved']
+    unresolved_advisory = [q['id'] for q in questions if not q['blocking'] and q['status'] != 'resolved']
+    unconfirmed_proposed = [f['id'] for f in fields if f['status'] == 'proposed']
+    unsourced_host_defaults = [f['id'] for f in fields if f['origin'] == 'host_default' and not f['sources']]
+    accepted_source_paths = {s['path'] for f in accepted for s in f['sources']}
+    accepted_texts = '\n'.join(f['text'] for f in accepted)
+    retrieved_but_unlinked = []
+    for fact in repo_facts:
+        fact_paths = {s['path'] for s in fact['sources']}
+        linked = (
+            bool(fact_paths & accepted_source_paths)
+            or fact['id'] in accepted_texts
+            or any(s['excerpt'] in accepted_texts for s in fact['sources'])
+        )
+        if not linked:
+            retrieved_but_unlinked.append({
+                'id': fact['id'],
+                'source_paths': sorted(fact_paths),
+                'reason': 'retrieved_but_unlinked_to_accepted_fields',
+            })
+    if result['status'] == 'needs_clarification' or missing_blocking or unresolved_blocking:
+        failure_class = 'source_underspecification'
+    elif (missing_advisory or unresolved_advisory or unconfirmed_proposed
+          or unsourced_host_defaults or retrieved_but_unlinked):
+        failure_class = 'complete_with_advisories'
+    else:
+        failure_class = 'none'
+    return {
+        'schema': UNDERSPEC_AUDIT_SCHEMA,
+        'failure_class': failure_class,
+        'missing_blocking_dimensions': missing_blocking,
+        'missing_advisory_dimensions': missing_advisory,
+        'unresolved_blocking_questions': unresolved_blocking,
+        'unresolved_advisory_questions': unresolved_advisory,
+        'unconfirmed_proposed_ids': unconfirmed_proposed,
+        'unsourced_host_default_ids': unsourced_host_defaults,
+        'retrieved_but_unlinked_facts': retrieved_but_unlinked,
+        'limitations': list(UNDERSPEC_AUDIT_LIMITATIONS),
+    }
+
+
 @_public
-def inspect(vault, contract_id):
+def inspect(vault, contract_id, *, underspec_audit=False):
     """Read declarations and freshness; stale declarations are historical only."""
+    if type(underspec_audit) is not bool:
+        raise ContractError('invalid_options')
     _name(contract_id)
     receipt = None
     try:
         store = _Store(vault)
         receipt = _load(store, contract_id)
         _current(store, receipt)
-        return _result(contract_id, receipt)
+        result = _result(contract_id, receipt)
     except _StaleContract:
         result = _result(contract_id, stale=True)
         previous = _result(contract_id, receipt)
@@ -389,13 +464,15 @@ def inspect(vault, contract_id):
             'task', 'acceptance_ids', 'accepted_fields', 'source_bindings',
             'input_source', 'config_sha256', 'receipt_sha256', 'path')}
         result['limitations'].append('historical_metadata_is_not_current_acceptance')
-        return result
     except (ContractError, runs.RunError, state.StateError, evidence.EvidenceError,
             HealthcheckError, OSError, ValueError, UnicodeError, TypeError,
             RecursionError, OverflowError, RuntimeError) as exc:
         if str(exc) == 'path_too_long' or evidence.is_path_too_long(exc):
             raise ContractError('path_too_long') from exc
-        return _result(contract_id, stale=True)
+        result = _result(contract_id, stale=True)
+    if underspec_audit:
+        result['underspecification_audit'] = _underspecification_audit(result)
+    return result
 
 
 def _capture(vault, input_path, parent_id=None):
@@ -465,7 +542,10 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True, parser_class=_ArgumentParser)
     commands.add_parser('capture').add_argument('--input', required=True)
     for command in ('inspect', 'check'):
-        commands.add_parser(command).add_argument('id')
+        sub = commands.add_parser(command)
+        sub.add_argument('id')
+        sub.add_argument('--underspec-audit', action='store_true',
+                         help='opt-in structural audit separating execution failure vs source underspecification')
     revision = commands.add_parser('revise')
     revision.add_argument('id')
     revision.add_argument('--input', required=True)
@@ -476,7 +556,8 @@ def main(argv=None):
         elif args.command == 'revise':
             result = revise(args.vault, args.id, args.input)
         else:
-            result = inspect(args.vault, args.id)
+            result = inspect(args.vault, args.id,
+                             underspec_audit=bool(getattr(args, 'underspec_audit', False)))
         print(evidence.encode(result).decode('ascii'))
         return 0
     except ContractError as exc:

@@ -61,11 +61,14 @@ def _sweep_inputs(reader, inputs):
 
 
 def run_operation(vault, command, *, input_path=None, registry_path=None,
-                  text=None, term_id=None):
+                  text=None, term_id=None, include_evidence_tiers=False,
+                  include_miss_diagnostics=False):
     """Run one allowlisted operation, binding every explicitly named JSON file."""
     try:
         if not isinstance(vault, Path):
             raise EvidenceError('invalid_vault')
+        if type(include_evidence_tiers) is not bool or type(include_miss_diagnostics) is not bool:
+            raise EvidenceError('invalid_options')
         if command == 'capture':
             # Capture already binds its single JSON input and all sources in
             # one policy session, and sweeps them immediately before return.
@@ -80,13 +83,26 @@ def run_operation(vault, command, *, input_path=None, registry_path=None,
 
         def build(current):
             if command == 'check':
-                result = check_registry(vault, current)
+                result = (query.summarize_registry_tiers(vault, current)
+                          if include_evidence_tiers else check_registry(vault, current))
             elif command == 'search-terms':
-                result = query.search_terms(vault, current, text)
+                result = query.search_terms(
+                    vault, current, text,
+                    include_evidence_tiers=include_evidence_tiers,
+                    include_miss_diagnostics=include_miss_diagnostics,
+                )
             elif command == 'get-term':
-                result = query.get_term(vault, current, term_id)
+                result = query.get_term(
+                    vault, current, term_id,
+                    include_evidence_tiers=include_evidence_tiers,
+                    include_miss_diagnostics=include_miss_diagnostics,
+                )
             else:
-                result = query.check_answerable(vault, current, request)
+                result = query.check_answerable(
+                    vault, current, request,
+                    include_evidence_tiers=include_evidence_tiers,
+                    include_miss_diagnostics=include_miss_diagnostics,
+                )
             # The outer session still owns all source/declaration marks. These
             # JSON hashes must finish BEFORE its final source sweep, never after.
             _recheck_inputs(reader, inputs)
@@ -111,22 +127,41 @@ def main(argv=None):
         parser.add_argument('--vault', required=True, type=Path)
         sub = parser.add_subparsers(dest='command', required=True)
         sub.add_parser('capture').add_argument('--input', required=True)
-        sub.add_parser('check').add_argument('--registry', required=True)
+        chk = sub.add_parser('check')
+        chk.add_argument('--registry', required=True)
+        chk.add_argument('--evidence-tiers', action='store_true',
+                         help='opt-in BioQ-style evidence tier histogram and direct/transitive counts')
         search = sub.add_parser('search-terms')
         search.add_argument('--registry', required=True)
         search.add_argument('--text', required=True)
+        search.add_argument('--evidence-tiers', action='store_true',
+                            help='opt-in evidence tier histogram and direct/transitive counts')
+        search.add_argument('--miss-diagnostics', action='store_true',
+                            help='opt-in near_keys/why/not_answered diagnostics on zero hits')
         get = sub.add_parser('get-term')
         get.add_argument('--registry', required=True)
         get.add_argument('--id', required=True, dest='term_id')
+        get.add_argument('--evidence-tiers', action='store_true',
+                         help='opt-in evidence tier histogram and direct/transitive counts')
+        get.add_argument('--miss-diagnostics', action='store_true',
+                         help='opt-in near_keys/why/not_answered diagnostics on zero hits')
         answer = sub.add_parser('check-answerable')
         answer.add_argument('--registry', required=True)
         answer.add_argument('--input', required=True)
+        answer.add_argument('--evidence-tiers', action='store_true',
+                            help='opt-in evidence tier histogram and direct/transitive counts')
+        answer.add_argument('--miss-diagnostics', action='store_true',
+                            help='opt-in near_keys/why/not_answered diagnostics on unknown IDs')
         args = parser.parse_args(argv)
-        result = run_operation(args.vault, args.command,
-                               input_path=getattr(args, 'input', None),
-                               registry_path=getattr(args, 'registry', None),
-                               text=getattr(args, 'text', None),
-                               term_id=getattr(args, 'term_id', None))
+        result = run_operation(
+            args.vault, args.command,
+            input_path=getattr(args, 'input', None),
+            registry_path=getattr(args, 'registry', None),
+            text=getattr(args, 'text', None),
+            term_id=getattr(args, 'term_id', None),
+            include_evidence_tiers=bool(getattr(args, 'evidence_tiers', False)),
+            include_miss_diagnostics=bool(getattr(args, 'miss_diagnostics', False)),
+        )
     except (EvidenceError, ValueError, TypeError):
         result = unavailable('invalid_arguments')
     data = encode(result) + b'\n'

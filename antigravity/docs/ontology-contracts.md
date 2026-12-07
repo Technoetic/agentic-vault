@@ -14,7 +14,7 @@ changed. Active installation updates and real-vault configuration are separate.
 ## A fictitious example
 
 The complete small vault is in
-[`tests/fixtures/ontology_contracts`](https://github.com/Technoetic/agentic-vault/tree/v0.68.1/tests/fixtures/ontology_contracts).
+[`tests/fixtures/ontology_contracts`](https://github.com/Technoetic/agentic-vault/tree/v0.69.0/tests/fixtures/ontology_contracts).
 All names, definitions and dates are fictitious. Its Markdown says Machine Alpha
 is located in Factory One; good output counts accepted pieces while planned
 output counts planned pieces. Both metrics have the alias `production`.
@@ -191,5 +191,20 @@ The upstream [coverage implementation](https://github.com/NVIDIA/auto-ontology/b
 measures entity-hit coverage, not answer correctness. This helper emits no such
 score. Synthetic tests and the fictitious example establish code contracts;
 they do not measure model search quality, hallucination reduction, company
-data quality or production effectiveness. See [release scope](https://github.com/Technoetic/agentic-vault/blob/v0.68.1/docs/releases/v0.41.0.md)
-and [verification](https://github.com/Technoetic/agentic-vault/blob/v0.68.1/docs/verification/v0.41.0.md) for recorded gate status.
+data quality or production effectiveness. See [release scope](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/releases/v0.41.0.md)
+and [verification](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/v0.41.0.md) for recorded gate status.
+
+## Opt-in evidence tiers and miss diagnostics (v0.69.0)
+
+`vault_ontology_cli.py` and `vault_ontology_query.py` accept two opt-in flags that keep default output byte-identical when omitted:
+
+```text
+python skills/agentic-vault/scripts/vault_ontology_cli.py --vault PATH check --registry 00-meta/ontology/registry.json --evidence-tiers
+python skills/agentic-vault/scripts/vault_ontology_cli.py --vault PATH get-term --registry 00-meta/ontology/registry.json --id factory_city --evidence-tiers --miss-diagnostics
+python skills/agentic-vault/scripts/vault_ontology_cli.py --vault PATH search-terms --registry 00-meta/ontology/registry.json --text "Factry" --miss-diagnostics
+python skills/agentic-vault/scripts/vault_ontology_cli.py --vault PATH check-answerable --registry 00-meta/ontology/registry.json --input plan.json --evidence-tiers --miss-diagnostics
+```
+
+- `--evidence-tiers` (`include_evidence_tiers=True`): adds `evidence_summary` with `tier_histogram` (`reviewed_multi_source`, `reviewed_single_source`, `candidate_unreviewed`), `n_direct`, `n_transitive`, explicit `counts_include` (`direct_matches_only`, `direct_and_transitive_dependencies`, or `whole_registry_records`), and `obsolete_checked` / `obsolete_records` for superseding/replacement link predicates.
+- `--miss-diagnostics` (`include_miss_diagnostics=True`): on `not_found` or unknown plan references, adds bounded `miss_diagnostics` (`why`, up to 5 reviewed-only `near_keys` — never exposing unreviewed `candidate` drafts — and explicit `not_answered` disclaiming non-existence) while keeping `context: []`.
+- Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (`/go` tier histogram & direct/transitive count disclosure, `/pubchem_preferred` `near_keys`/`why`/`not_answered`); clean-room stdlib implementation with zero external code copied.

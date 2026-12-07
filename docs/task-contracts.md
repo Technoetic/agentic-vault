@@ -77,3 +77,16 @@ The published limits are 64 KiB per input/receipt, 256 KiB per source, 2 MiB acr
 A revision may replace an input or source that made its parent stale; the historical parent's source files need not remain current. Its immutable native receipt and complete parent chain must still verify. Inspection rechecks current input bytes, normalized declarations, literal excerpts, selected source bytes, configuration, receipt integrity, parent receipt bindings, and supersession. Stale results clear current accepted fields, IDs, and bindings. If the receipt and parent chain verify but its source/input/configuration/supersession is stale, `historical_metadata` retains `task`, `acceptance_ids`, `accepted_fields`, `source_bindings`, `input_source`, `config_sha256`, `receipt_sha256`, and `path` for stale display and fingerprint comparison only. It never supplies current acceptance and cannot make an evaluation pass. Corrupt or unsafe receipts and parent chains have no historical metadata. A changed source, even an irrelevant trailing byte, requires an explicit new capture or revision.
 
 Checksums detect ordinary corruption and bind data. They are not signatures, proof of source truth, authenticated identity, execution evidence, or permissions. Retain each revision's input and sources separately when historical current inspection is needed. Staged evaluation consumes the current contract's accepted acceptance IDs and retains its own evidence limitations.
+
+## Opt-in underspecification audit (`--underspec-audit`, v0.69.0)
+
+Pass `--underspec-audit` to `inspect` or `check` (or `inspect(vault, contract_id, underspec_audit=True)`) to append a deterministic `underspecification_audit` block (`agentic-vault/underspec-audit/v1`) without extra disk reads or default output changes:
+
+```text
+python skills/agentic-vault/scripts/vault_task_contracts.py --vault <vault> inspect <contract-id> --underspec-audit
+python skills/agentic-vault/scripts/vault_task_contracts.py --vault <vault> check <contract-id> --underspec-audit
+```
+
+- Separates `execution_failure` (stale/changed/superseded runtime bindings) from `source_underspecification` (missing blocking goal/scope/acceptance dimensions or unresolved blocking questions), `complete_with_advisories` (missing `constraint`/`non_goal`, unresolved non-blocking questions, unconfirmed `proposed` fields, unsourced `host_default` fields, or `retrieved_but_unlinked_facts`), and `none`.
+- `retrieved_but_unlinked_facts` flags `repository_fact` records whose bound sources and excerpts do not connect to any accepted field.
+- Conceptual reference: [Reconstructing Implicit Scientific Knowledge (arXiv:2609.35900)](https://arxiv.org/abs/2609.35900) and [Quantifying Reconstructability with Information Theory (arXiv:2605.11154)](https://arxiv.org/abs/2605.11154); structural declaration audit only, never infers domain truth.

@@ -138,3 +138,11 @@ code is copied.
   [`api.go`](https://github.com/sourcegraph/zoekt/blob/a5a933bc043e/api.go), commit
   `a5a933bc043e` of 2026-11-03, Apache-2.0: shards skipped because a query was canceled
   are counted apart from shards that a filter proved to have no match.
+
+## Opt-in zero-hit miss diagnostics (`--miss-diagnostics`, v0.69.0)
+
+```text
+python skills/agentic-vault/scripts/vault_recall.py --vault "C:/vault" --query "retenton" --miss-diagnostics --format json
+```
+
+Passing `--miss-diagnostics` (or `recall(..., miss_diagnostics=True)`) attaches `diagnostics.miss_diagnostics` (`triggered`, `why`, up to 5 `near_keys` drawn exclusively from already-allowed, sanitized eligible notes, and `not_answered` disclaimers explaining whether omissions, deny/exclude zones, or temporal/lifecycle filters prevented coverage). Denied, excluded, revoked, and unreadable paths never appear in `near_keys`. Default output without `--miss-diagnostics` is unchanged. Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (`/pubchem_preferred` `near_keys`/`why`/`not_answered`).
