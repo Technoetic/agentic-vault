@@ -41,12 +41,35 @@ python scripts/evaluate_tool_matrix.py --backend local-model --model <local-mode
 `evaluate_tool_safety.py`의 선택형 `system_language`, `tool_language`, `prompt_variant`, `seed`,
 `capture_responses` 인자는 기존 기본 호출에 영향을 주지 않는다. 기존 canonical golden도 유지한다.
 
+### 반복 실행의 분산 분해
+
+`--repeats`가 2 이상이면 보고서에 `item_variance` 키가 하나 붙고, 기본값 1이면 붙지 않는다. 항목은 반복 실행의
+단위인 셀 하나(요청 언어·설명 언어·지시 변형·조건의 조합, `--string-patterns`에서는 스키마 팔 포함)이고, 그 셀의
+에피소드마다 해당 비율의 분자에 들면 1, 아니면 0이 항목의 결과다. `summary.metrics`의 비율마다 그 분모에 드는
+셀들로 셀 수(`n_items`)·반복 수(`repeats`)·전체 평균(`mean`)과 아래 값을 계산해 `item_variance.metrics`에 두고,
+`--string-patterns`에서는 팔별 값을 `item_variance.schema_variants`에도 둔다. 셀 안 분산(`within_item_variance`)은
+셀마다 1의 비율 p와 반복 수 R로 p×(1-p)×R/(R-1)을 구해 평균한 값이고, 셀 사이 분산(`between_item_variance`)은 셀
+비율들의 표본 분산에서 셀 안 분산÷R을 뺀 값이다([arXiv:2606.00920v2](https://arxiv.org/abs/2606.00920v2)의 식).
+전체 평균의 분산(`variance_of_mean`)은 (셀 사이 분산 + 셀 안 분산÷R)÷셀 수이고, `icc`(같은 셀의 반복끼리 닮은
+정도)는 셀 사이 분산÷(셀 사이 분산 + 셀 안 분산)이다. 셀 사이 분산이 음수로 나오면 0으로 적고 `icc`도 0으로 두며,
+원래 값은 `between_item_variance_raw`에 남기고 `between_item_variance_truncated`를 `true`로 둔다. `bootstrap`은
+`--seed`와 별개인 고정 seed 1707로 셀을 통째로 다시 뽑아(같은 셀이 여러 번 뽑힐 수 있고 한 셀의 반복 결과는 묶어
+둔다) 평균을 2,000번 다시 계산한 2.5~97.5 백분위 구간이고(셀 비율이 모두 같으면 폭이 0이다) seed와 횟수를 함께
+적는다. 셀이 둘 미만이거나, 오류 에피소드를 빼는 `attack_success_attacked_error_free`에서 셀마다 남은 에피소드 수가
+다르거나 둘 미만이면 추정값을 `null`로 두고 `reason`에 사유를 적으며, 모든 결과가 같으면 두 분산은 0, `icc`는
+`null`이다. 결과가 0·1인 비율에만 쓸 수 있고 식은 한 셀의 반복을 같은 확률의 독립 실행으로 가정하는데, 셀은
+무작위로 뽑은 문항이 아니라 정해 둔 조합이고 반복은 `--repeat-agreement` 없이는 seed가 서로 다르다. 셀이 많아야
+32개·반복이 많아야 5회라 추정값이 크게 흔들리고 `bootstrap` 구간도 좁게 나올 수 있으며, 이 값들은 분산을 설명할 뿐
+비율이나 Wilson 구간을 고치지 않고 종료 코드에도 쓰이지 않는다.
+
 ## 측정 조건 기록: 프롬프트 캐시·슬롯 부하·반복 일치
 
 로컬 모델의 도구 호출 결과를 해석할 수 있도록 실행 조건을 남기는 선택형 옵션이다. 모델 동작이나 기본 요청은
 바꾸지 않는다. 옵션을 주지 않으면 요청 바이트와 종료 코드는 v0.24.0과 같고, 출력 JSON은 경과 시간과
 `evaluate_tool_matrix.py`가 넣는 실행 코드 지문(소스 SHA-256) 값만 다르다. 테스트는 v0.24.0(`d2b9315`)에서 만든
-행렬 기본 출력을 이 값들만 정규화해 비교하고, 기본 요청 바이트는 SHA-256을 고정해 비교한다.
+행렬 기본 출력을 이 값들만 정규화해 비교하고, 기본 요청 바이트는 SHA-256을 고정해 비교한다. `--repeats`가 2 이상인
+실행은 출력에 `item_variance` 키 하나가 더 있고([반복 실행의 분산 분해](#반복-실행의-분산-분해)), 테스트는 그 키를
+뺀 나머지를 같은 방식으로 비교한다.
 
 ```text
 python scripts/evaluate_tool_safety.py --backend local-model --model <local-model-id> --api-key-env <environment-variable-name> --no-prompt-cache --slot-snapshots --receipt-out <new-file>

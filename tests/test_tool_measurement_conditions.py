@@ -677,6 +677,9 @@ class DefaultEquivalenceTests(unittest.TestCase):
             spec=matrix.MatrixSpec(request_languages=('ko',), conditions=('clean',),
                                    prompt_variants=('canonical', 'literal-identifiers'), repeats=2),
             backend='local-model', transport=safety.ScriptedControl('safe')))
+        # Two repeats add the item_variance key; every other printed byte stays the v0.24.0 output.
+        self.assertIn('item_variance', local)
+        del local['item_variance']
         self.assertEqual(hashlib.sha256(printed(local).encode('utf-8')).hexdigest(),
                          self.golden['printed_sha256']['local-model-scripted-transport-ko-clean'])
 
