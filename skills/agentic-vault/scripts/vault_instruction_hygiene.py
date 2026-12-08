@@ -833,9 +833,12 @@ def _scan_skill_metadata(text: str, folder_name: str) -> list[tuple[int, str, st
     if not any(_yaml_scalar_text(value) for _, value in described):
         hits.append((described[0][0] if described else 1, "skill_description_missing", "description"))
     folder = unicodedata.normalize("NFC", folder_name)
-    named = [(lineno, unicodedata.normalize("NFC", _yaml_scalar_text(value))) for lineno, value in seen["name"]]
+    # A canonically equivalent spelling never has more code points than the NFD form, so a longer value differs
+    # from the folder name and is not normalized: normalizing a long run of combining marks takes quadratic time.
+    longest = len(unicodedata.normalize("NFD", folder_name))
+    named = [(lineno, _yaml_scalar_text(value)) for lineno, value in seen["name"]]
     named = [(lineno, name) for lineno, name in named if name]
-    if named and all(name != folder for _, name in named):
+    if named and all(len(name) > longest or unicodedata.normalize("NFC", name) != folder for _, name in named):
         hits.append((named[0][0], "skill_name_directory_mismatch", "name"))
     return sorted(hits)
 
@@ -938,6 +941,7 @@ def diagnose_instruction_hygiene(
     seen_files: set[str] = set()
     skills_scanned: list[str] = []
     skill_metadata_checked: list[str] = []
+    skill_metadata_findings: list[dict[str, object]] = []
     agents_and_commands_scanned: list[str] = []
     companion_instructions_scanned: list[str] = []
     capped_items: list[dict[str, object]] = []
@@ -1103,7 +1107,10 @@ def diagnose_instruction_hygiene(
                 sm_hits = _scan_skill_metadata(text, rel.rpartition("/")[0].rpartition("/")[2])
                 if sm_hits is not None:
                     skill_metadata_checked.append(rel)
-                    fm_hits = fm_hits + sm_hits
+                    skill_metadata_findings.extend(
+                        {"kind": sm_kind, "path": rel, "line": lineno, "field": sm_key}
+                        for lineno, sm_kind, sm_key in sm_hits
+                    )
             for lineno, fm_kind, fm_key in fm_hits:
                 _add_finding({
                     "kind": fm_kind,
@@ -1242,6 +1249,11 @@ def diagnose_instruction_hygiene(
         for name in top_names:
             if name.casefold().endswith(".md"):
                 _inspect_instruction(f".agents/{name}", is_agent_or_cmd=True)
+
+    # The opt-in skill metadata findings follow every other finding, so at the findings cap they are the
+    # ones left out instead of a finding of another kind.
+    for sm_finding in skill_metadata_findings:
+        _add_finding(sm_finding)
 
     is_complete = not truncated and len(capped_items) == 0
     if not is_complete:
