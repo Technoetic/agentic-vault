@@ -339,6 +339,9 @@ class DescriptionFormTests(unittest.TestCase):
             )
             self.assertFalse(report["completeness_ledger"]["complete"])
             self.assertEqual(report["status"], "findings")
+            # The entry that marks the run incomplete comes after the findings of the opt-in check.
+            kinds = [finding["kind"] for finding in report["findings"]]
+            self.assertEqual(kinds[-2:], [MISSING, "instruction_scan_incomplete"])
 
 
 class BundledSkillTests(unittest.TestCase):
