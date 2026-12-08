@@ -21,7 +21,9 @@ fails that test is walked as usual, with its zones still closed.
 The rule between the SHARED WORKTREE RULE markers is copied verbatim into
 assets/adapters/deny-guard/deny-guard.py and vault_healthcheck.py, which run
 alone from a vault's 00-meta/scripts and cannot import this file;
-tests/test_vault_worktrees.py fails if they drift.
+tests/test_vault_worktrees.py fails if they drift. vault_healthcheck.py also
+keeps a verbatim copy of git_executable for the same reason;
+tests/test_v0700_git_absolute_path.py fails if that copy drifts.
 """
 from __future__ import annotations
 

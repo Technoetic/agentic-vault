@@ -714,12 +714,37 @@ def _ensure_config_health_report_contained(vault: Path, output: Path) -> Path:
     return _ensure_vault_path(vault, output, "health_report")
 
 
+# Verbatim copy of vault_worktrees.git_executable: this file is copied into vaults and
+# run alone by the pre-commit hook, so it cannot import vault_worktrees.py;
+# tests/test_v0700_git_absolute_path.py fails if the copies drift.
+def git_executable() -> str | None:
+    """The absolute path of git on PATH, or None.
+
+    A bare ['git', ...] can run a git.exe from the current folder on Windows, and a
+    vault root is a common current folder. This takes the first match on PATH, as
+    the bare name does, and adds no implicit folder: an empty entry is skipped and
+    the current folder counts only when PATH names it.
+    """
+    name = "git.exe" if os.name == "nt" else "git"
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        entry = entry.strip('"')
+        if not entry:
+            continue
+        candidate = os.path.join(os.path.abspath(entry), name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def _run_git_bytes(
     vault: Path,
     *args: str,
     allowed_returncodes: tuple[int, ...] = (0,),
 ) -> bytes:
-    command = ["git", "-c", "core.quotepath=false", *args]
+    executable = git_executable()
+    if executable is None:
+        raise HealthcheckError("git command could not run: git was not found on PATH")
+    command = [executable, "-c", "core.quotepath=false", *args]
     try:
         result = subprocess.run(
             command,
@@ -876,8 +901,11 @@ def _git(vault: Path, *args: str, strip: bool = True) -> str | None:
     """git 명령 1회 실행. 실패(비리포·미설치·해석불가·타임아웃)면 None —
     조용히 넘기지 않고 호출부가 리포트에 사유를 남긴다. strip=False면 출력의 앞뒤 공백을
     남긴다(파일 내용을 그대로 읽을 때)."""
+    executable = git_executable()
+    if executable is None:
+        return None
     try:
-        r = subprocess.run(["git", "-c", "core.quotepath=false", *args],
+        r = subprocess.run([executable, "-c", "core.quotepath=false", *args],
                            cwd=vault, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=15)
     except (OSError, subprocess.TimeoutExpired):

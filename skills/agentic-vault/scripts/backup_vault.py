@@ -33,6 +33,7 @@ if _SCRIPTS_DIR not in sys.path:
 from vault_evidence import fs_path, plain_path, rel_posix  # noqa: E402
 from vault_paths import relative_parts  # noqa: E402  single source of the segment rule
 from vault_worktrees import WorktreeScope  # noqa: E402  a linked tree is a copy, not more notes
+from vault_worktrees import git_executable  # noqa: E402  git on PATH, never the current folder alone
 
 
 CONFIG_REL = "00-meta/vault-config.json"
@@ -274,7 +275,7 @@ def _make_bundle(vault, stage):
         return None
     if not git_dir.is_dir():
         raise BackupError("Git worktree/submodule .git files are unsupported for history backup")
-    git = shutil.which("git")
+    git = git_executable()
     if git is None:
         raise BackupError("Git is required to back up this repository's history")
     result = subprocess.run(
