@@ -208,3 +208,73 @@ python skills/agentic-vault/scripts/vault_ontology_cli.py --vault PATH check-ans
 - `--evidence-tiers` (`include_evidence_tiers=True`): adds `evidence_summary` with `tier_histogram` (`reviewed_multi_source`, `reviewed_single_source`, `candidate_unreviewed`), `n_direct`, `n_transitive`, explicit `counts_include` (`direct_matches_only`, `direct_and_transitive_dependencies`, or `whole_registry_records`), and `obsolete_checked` / `obsolete_records` for superseding/replacement link predicates.
 - `--miss-diagnostics` (`include_miss_diagnostics=True`): on `not_found` or unknown plan references, adds bounded `miss_diagnostics` (`why`, up to 5 reviewed-only `near_keys` — never exposing unreviewed `candidate` drafts — and explicit `not_answered` disclaiming non-existence) while keeping `context: []`.
 - Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (`/go` tier histogram & direct/transitive count disclosure, `/pubchem_preferred` `near_keys`/`why`/`not_answered`); clean-room stdlib implementation with zero external code copied.
+
+## Source path counts and replacement chain ends (v0.70.0)
+
+`--evidence-tiers` (`include_evidence_tiers=True`) also returns the keys below.
+Output without the flag is unchanged. With the flag, every key and value that
+v0.69.0 returned is unchanged; keys are only added. If the report with the added
+keys would not fit the generic JSON bounds above (for example the 64 KiB size),
+all of them are left out and the report is the v0.69.0 one, so read the added
+keys only when they are present.
+
+`evidence_summary` gains three keys. They cover the reviewed records counted in
+`tier_histogram`; a `candidate` record is counted there but is neither listed
+nor counted here.
+
+- `source_path_counts`: one `{id, sources, distinct_paths}` item per reviewed
+  record, sorted by `id`. `sources` is the number of sources the record lists and
+  `distinct_paths` the number of different `path` values among them, compared as
+  the strings captured in the registry.
+- `same_path_multi_quote`: the number of `reviewed_multi_source` records whose
+  `distinct_paths` is 1. A record that lists the same source twice is one of them.
+- `exact_duplicate_sources`: the number of sources that repeat the `path`, `line`
+  and `quote` of an earlier source of the same record. `expected_sha256` is not
+  compared, and the same quote on another line is not a repeat.
+
+A path count is not independence. Two files can copy one origin, and one file
+can hold independent observations; the helper does not know where a quote came
+from. Tier names and tier counts keep the v0.69.0 rule: a reviewed record with
+two or more listed sources is `reviewed_multi_source` whatever their paths.
+
+Each `obsolete_records` entry keeps `id`, `predicate`, `replaced_by` and
+`link_id` and gains `final_id`, `hops`, `cycle` and `chain_status`. The walk
+starts at `id` and follows replacement links from subject to object, the
+direction `replaced_by` already reports. It follows only links that
+`obsolete_records` can list: reviewed links with a replacement predicate whose
+subject, predicate and object are all reviewed. It is not limited to the records
+the query selected, so `final_id` can name a reviewed record that is not in
+`context`. `cycle` is `true` only when `chain_status` is `cycle`.
+
+| `chain_status` | When | `final_id` | `hops` |
+|---|---|---|---|
+| `resolved` | the chain ends at a reviewed record that has no reviewed replacement link | id of that record | links from `id` to `final_id` |
+| `cycle` | the chain comes back to a record it already passed | `null` | links followed until a record repeats |
+| `ambiguous` | a record on the chain has more than one listed replacement link | `null` | links followed before that record |
+| `unresolved` | a record on the chain has a reviewed replacement link whose predicate or object is unreviewed | `null` | links followed before that record |
+| `capped` | none of the above was reached within the hop cap | `null` | 16 |
+
+- The walk follows at most 16 links. A longer chain, or a loop that needs more
+  than 16 links before a record repeats, is `capped`.
+- No link is picked at a fork. Links are counted, not objects: two listed links
+  from one record to the same object through two predicates are `ambiguous`. A
+  record that has several listed links and also a link with an unreviewed
+  predicate or object is `ambiguous`.
+- For `unresolved`, the summary does not name the unreviewed record, and the
+  reviewed records behind it are not offered as an end. A `candidate` link is
+  not followed and does not stop a chain; it changes none of the added keys.
+- A record that names itself is a `cycle` with `hops` 1, and a record that leads
+  into a loop without being part of it is a `cycle` too.
+- The end of a chain and its loops come from the traversal that the
+  [note lifecycle audit](note-lifecycle.md) uses for `terminal_replacement` and
+  `in_cycle`. That audit reports a note that names itself as an unresolved
+  target, not as a loop.
+- Replacement predicates are still matched by name only (`obsolet`, `supersed`,
+  `replac`, `deprecat`, case-insensitive). A predicate named in the opposite
+  direction, such as `replaces`, is read from subject to object like the others.
+  `final_id` is the end of the declared links; it is not a check that the final
+  record is current or correct.
+
+Design-pattern reference only: [BioQ API documentation](https://bioq.bio/docs)
+(reporting independent evidence origins; resolving a retired identifier to the
+end of its replacement chain). No code, data or service call comes from it.
