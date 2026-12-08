@@ -8,12 +8,16 @@ a verbatim copy of the function instead of importing it.
 These tests pin that copy and its two holders, read every engine source for a
 git command or lookup written with the bare name, and check the three call
 sites. PATH, the file checks and subprocess.run are stand-ins: no git is needed
-and no program file is created on any system.
+and no program file is created on any system. A process without a PATH
+variable is checked for both kinds of system on every runner, with the os
+module of each holder as a stand-in.
 
-Limits of the source gate: it reads list and tuple literals and which() calls.
-A name that reaches subprocess through a variable, a default argument or text
-built at run time is not seen. scripts/ and tests/ are outside the gate and
-call git by name.
+Limits of the source gate: it reads list and tuple literals, which() calls and
+a command written as one text constant in a call named like the subprocess and
+os functions that start a program. A name that reaches subprocess through a
+variable, a default argument, an 'or "git"' fallback or text put together at
+run time (split, join, format) is not seen. scripts/ and tests/ are outside
+the gate and call git by name.
 """
 from __future__ import annotations
 
@@ -22,12 +26,15 @@ import contextlib
 import functools
 import inspect
 import io
+import ntpath
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -39,6 +46,10 @@ HEALTHCHECK = "skills/agentic-vault/scripts/vault_healthcheck.py"
 WORKTREES = "skills/agentic-vault/scripts/vault_worktrees.py"
 BACKUP = "skills/agentic-vault/scripts/backup_vault.py"
 GIT_WORDS = frozenset({"git", "git.exe"})
+# Calls that start a program, by the last part of their name, and the keywords that can
+# carry the program or the whole command line.
+COMMAND_CALLS = frozenset({"run", "Popen", "call", "check_call", "check_output", "system", "popen"})
+COMMAND_KEYWORDS = frozenset({"args", "executable", "command", "cmd"})
 # Tables of program names that start with "git", as (file, second entry). They are
 # matched against file names and command text and never run, so the gate lets them
 # pass. It fails when one of them is gone, so this list cannot outlive what it excuses.
@@ -83,31 +94,41 @@ finally:
     sys.path.remove(str(SCRIPTS))
 
 
-def _git_word(node: ast.AST) -> bool:
-    """True for the constant git or git.exe, as text or bytes, in any letter case."""
+def _git_word(node: ast.AST, line: bool = False) -> bool:
+    """True for the constant git or git.exe, as text or bytes, in any letter case.
+
+    With line, a command line whose first word is one of them counts as well.
+    """
     value = node.value if isinstance(node, ast.Constant) else None
     if isinstance(value, bytes):
         value = value.decode("ascii", "replace")
-    return isinstance(value, str) and value.casefold() in GIT_WORDS
+    if not isinstance(value, str):
+        return False
+    if line:
+        value = (value.split(None, 1) or [""])[0].strip("\"'")
+    return value.casefold() in GIT_WORDS
 
 
 class Reading:
     """What one source text holds and how much of it was inspected."""
 
     def __init__(self) -> None:
-        self.findings: list[tuple[int, str, object]] = []  # (line, "literal" or "which", second entry)
+        self.findings: list[tuple[int, str, object]] = []  # (line, "literal", "which" or "text", second entry)
         self.literals = 0  # list and tuple literals inspected
         self.lookups = 0  # which() calls inspected
+        self.commands = 0  # calls named in COMMAND_CALLS inspected
         self.definitions = 0  # functions named git_executable
 
 
 def read_source(source: str | bytes, name: str = "<source>") -> Reading:
     """Find git written with the bare name in one source text.
 
-    A finding is a list or tuple literal whose first entry is git or git.exe, which
-    is a command whether it is passed to subprocess at once or held in a variable
-    first, or a which() call that asks for one of those names: shutil.which, a
-    .which attribute of any other name, or a name imported from shutil.
+    A finding is one of three things. A list or tuple literal whose first entry is
+    git or git.exe: that is a command whether it is passed to subprocess at once or
+    held in a variable first. A which() call that asks for one of those names:
+    shutil.which, a .which attribute of any other name, or a name imported from
+    shutil. A call named in COMMAND_CALLS whose first argument or program keyword
+    is one text constant with one of those names as its first word.
     """
     tree = ast.parse(source, filename=name)
     reading = Reading()
@@ -130,6 +151,12 @@ def read_source(source: str | bytes, name: str = "<source>") -> Reading:
                 asked = [*node.args[:1], *(keyword.value for keyword in node.keywords if keyword.arg == "cmd")]
                 if any(_git_word(argument) for argument in asked):
                     reading.findings.append((node.lineno, "which", None))
+            elif getattr(called, "attr", getattr(called, "id", None)) in COMMAND_CALLS:
+                reading.commands += 1
+                asked = [*node.args[:1],
+                         *(keyword.value for keyword in node.keywords if keyword.arg in COMMAND_KEYWORDS)]
+                if any(_git_word(argument, line=True) for argument in asked):
+                    reading.findings.append((node.lineno, "text", None))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "git_executable":
             reading.definitions += 1
     reading.findings.sort(key=lambda finding: finding[:2])
@@ -145,17 +172,33 @@ def read_engine() -> dict:
 
 
 @contextlib.contextmanager
-def stand_in(search_path: str, *present: str):
-    """PATH and the two file checks of git_executable as stand-ins: present names the only files."""
-    with mock.patch.dict(os.environ, {"PATH": search_path}), \
+def stand_in(search_path: str | None, *present: str):
+    """PATH and the two file checks of git_executable as stand-ins: present names the only files.
+
+    None as search_path leaves the process without a PATH variable.
+    """
+    with mock.patch.dict(os.environ), \
             mock.patch.object(os.path, "isfile", side_effect=lambda path: path in present), \
             mock.patch.object(os, "access", return_value=True):
+        os.environ.pop("PATH", None)
+        if search_path is not None:
+            os.environ["PATH"] = search_path
         yield
 
 
 def here() -> str:
     """Where a git in the current folder would be."""
     return os.path.join(os.path.abspath(os.curdir), GIT_NAME)
+
+
+ABSPATH = os.path.abspath
+
+
+def current_folder_gone(entry: str) -> str:
+    """os.path.abspath as it fails on a relative entry once the current folder is removed."""
+    if not os.path.isabs(entry):
+        raise FileNotFoundError(2, "No such file or directory")
+    return ABSPATH(entry)
 
 
 class GitExecutableSourceTests(unittest.TestCase):
@@ -181,6 +224,7 @@ class GitExecutableSourceTests(unittest.TestCase):
 
     def test_both_holders_give_the_same_answer(self) -> None:
         other = os.path.join(OTHER_BIN, GIT_NAME)
+        defaults = tuple(os.path.join(os.path.abspath(entry), GIT_NAME) for entry in os.defpath.split(os.pathsep))
         cases = (
             ("the current folder is not searched on its own", BIN, (GIT, here()), GIT),
             ("an empty entry is not the current folder", os.pathsep, (here(),), None),
@@ -190,6 +234,8 @@ class GitExecutableSourceTests(unittest.TestCase):
              os.pathsep.join((f'"{BIN}"', OTHER_BIN)), (GIT, other), GIT),
             ("a later entry is reached", os.pathsep.join((BIN, OTHER_BIN)), (other,), other),
             ("no match", BIN, (), None),
+            ("no PATH variable: nothing is searched on Windows, the default elsewhere",
+             None, (here(), *defaults), None if os.name == "nt" else defaults[0]),
         )
         for label, search_path, present, expected in cases:
             with self.subTest(case=label):
@@ -198,6 +244,41 @@ class GitExecutableSourceTests(unittest.TestCase):
                 self.assertEqual(answers, (expected, expected))
                 if expected is not None:
                     self.assertTrue(os.path.isabs(expected))
+
+    def test_no_path_variable_is_no_folder_on_windows_and_the_default_elsewhere(self) -> None:
+        # Both kinds of system on every runner. Python's default search path starts with the
+        # current folder on Windows, where the bare name never reads it; elsewhere it names
+        # two system folders and the bare name reads it.
+        for system, flavour, name in (("nt", ntpath, "git.exe"), ("posix", posixpath, "git")):
+            defaults = tuple(flavour.join(flavour.abspath(entry), name)
+                             for entry in flavour.defpath.split(flavour.pathsep))
+            current = flavour.join(flavour.abspath(flavour.curdir), name)
+            files = frozenset((current, *defaults))
+            stand = types.SimpleNamespace(
+                name=system, environ={}, defpath=flavour.defpath, pathsep=flavour.pathsep, X_OK=os.X_OK,
+                access=lambda path, mode: True,
+                path=types.SimpleNamespace(abspath=flavour.abspath, join=flavour.join, isfile=files.__contains__))
+            with self.subTest(system=system):
+                self.assertEqual(current in defaults, system == "nt")
+                expected = None if system == "nt" else defaults[0]
+                self.assertEqual(self.answers(stand), (expected, expected))
+                # The stand-in is live: the same file is found once PATH names its folder.
+                stand.environ["PATH"] = flavour.curdir
+                self.assertEqual(self.answers(stand), (current, current))
+
+    @staticmethod
+    def answers(stand: types.SimpleNamespace) -> tuple:
+        """What the two holders answer when stand is the os module each of them sees."""
+        with mock.patch.object(vault_worktrees, "os", stand), mock.patch.object(vault_healthcheck, "os", stand):
+            return vault_worktrees.git_executable(), vault_healthcheck.git_executable()
+
+    def test_an_entry_that_cannot_be_made_absolute_is_skipped(self) -> None:
+        # The bare name passes over such an entry and reaches the next one.
+        with stand_in(os.pathsep.join(("relative", BIN)), GIT), \
+                mock.patch.object(os.path, "abspath", side_effect=current_folder_gone) as absolute:
+            answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
+        self.assertEqual(answers, (GIT, GIT))
+        self.assertEqual([call.args[0] for call in absolute.call_args_list], ["relative", BIN] * 2)
 
 
 class BareGitGateTests(unittest.TestCase):
@@ -210,27 +291,34 @@ class BareGitGateTests(unittest.TestCase):
         self.assertEqual([name for name in readings if name.startswith(("antigravity/", "tests/", "scripts/"))], [])
         self.assertGreater(sum(reading.literals for reading in readings.values()), 0)
         self.assertGreater(sum(reading.lookups for reading in readings.values()), 0)
+        self.assertGreater(sum(reading.commands for reading in readings.values()), 0)
         found = [(name, line, kind, second) for name, reading in sorted(readings.items())
                  for line, kind, second in reading.findings]
         tables = {(name, second) for name, _line, kind, second in found if kind == "literal"} & NAME_TABLES
         self.assertEqual(tables, NAME_TABLES, "a listed name table is gone: remove it from NAME_TABLES")
         self.assertEqual([finding for finding in found
-                          if finding[2] == "which" or (finding[0], finding[3]) not in NAME_TABLES], [])
+                          if finding[2] != "literal" or (finding[0], finding[3]) not in NAME_TABLES], [])
 
     def test_the_gate_finds_each_bare_form_in_a_sample(self) -> None:
         # The negative control: a bare command, a command held in a variable and a lookup.
         reading = read_source(SAMPLE)
         self.assertEqual(reading.findings, [(6, "literal", "status"), (10, "literal", "-c"), (15, "which", None)])
-        self.assertEqual((reading.literals, reading.lookups, reading.definitions), (5, 2, 0))
+        self.assertEqual((reading.literals, reading.lookups, reading.commands, reading.definitions), (5, 2, 3, 0))
 
     def test_the_gate_reads_other_spellings_and_passes_other_names(self) -> None:
         for source in ('x = ["git.exe", "status"]', 'x = ("GIT",)', 'x = [b"git", b"status"]',
                        'x = ["git"] + arguments', 'from shutil import which as find\nfind("git")',
-                       'import shutil as tools\ntools.which(cmd="git.exe")', 'which("Git.EXE")'):
+                       'import shutil as tools\ntools.which(cmd="git.exe")', 'which("Git.EXE")',
+                       'subprocess.run("git status", shell=True)', 'subprocess.run("git")',
+                       'os.system("git.exe status")', 'os.popen(b"GIT log")', 'system(\'"git" status\')',
+                       'subprocess.Popen(arguments, executable="git")',
+                       'check_output(args="git rev-parse HEAD", shell=True)'):
             with self.subTest(source=source):
                 self.assertEqual(len(read_source(source).findings), 1)
         for source in ('x = ["status", "git"]', 'x = {"git", "ssh"}', 'x = "git"', 'x = [git, "status"]',
-                       'run([executable, "status"])', 'shutil.which("node")', 'shutil.which(name)'):
+                       'run([executable, "status"])', 'shutil.which("node")', 'shutil.which(name)',
+                       'os.system("gitk --all")', 'subprocess.run(command, shell=True)', 'print("git status")',
+                       'subprocess.run("status git", shell=True)', 'subprocess.run(arguments, cwd="git")'):
             with self.subTest(clean=source):
                 self.assertEqual(read_source(source).findings, [])
         self.assertEqual(read_source("def git_executable():\n    return None\n").definitions, 1)
@@ -276,13 +364,28 @@ class HealthcheckCallSiteTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_a_git_in_the_current_folder_alone_is_not_run(self) -> None:
-        for search_path in (os.pathsep, BIN):
+        for search_path in (None, os.pathsep, BIN):  # None: no PATH variable
             with self.subTest(path=search_path), stand_in(search_path, here()), \
                     mock.patch.object(vault_healthcheck.subprocess, "run") as run:
                 self.assertIsNone(vault_healthcheck._git(self.VAULT, "rev-parse", "HEAD"))
                 with self.assertRaisesRegex(vault_healthcheck.HealthcheckError, "^git command could not run: "):
                     vault_healthcheck._run_git_bytes(self.VAULT, "show", ":note.md")
                 run.assert_not_called()
+
+    def test_a_path_entry_that_cannot_be_read_is_no_error_of_its_own(self) -> None:
+        # A lookup that raised would leave _git, which answers None on every failure.
+        done = subprocess.CompletedProcess([], 0, stdout="value\n", stderr="")
+        with stand_in(os.pathsep.join(("relative", BIN)), GIT), \
+                mock.patch.object(os.path, "abspath", side_effect=current_folder_gone), \
+                mock.patch.object(vault_healthcheck.subprocess, "run", return_value=done) as run:
+            self.assertEqual(vault_healthcheck._git(self.VAULT, "rev-parse", "HEAD"), "value")
+        self.assertEqual(run.call_args.args[0][0], GIT)
+        with stand_in("relative", GIT), mock.patch.object(os.path, "abspath", side_effect=current_folder_gone), \
+                mock.patch.object(vault_healthcheck.subprocess, "run") as run:
+            self.assertIsNone(vault_healthcheck._git(self.VAULT, "rev-parse", "HEAD"))
+            with self.assertRaisesRegex(vault_healthcheck.HealthcheckError, "^git command could not run: "):
+                vault_healthcheck._run_git_bytes(self.VAULT, "show", ":note.md")
+        run.assert_not_called()
 
     def test_a_git_that_cannot_start_is_reported_as_before(self) -> None:
         # The branches for a program that fails to start stay as they were.
@@ -339,7 +442,7 @@ class BackupCallSiteTests(unittest.TestCase):
 
     def test_a_git_in_the_current_folder_alone_is_not_run(self) -> None:
         # shutil.which can answer with a git in the current folder; the backup no longer asks it.
-        for search_path in (os.pathsep, BIN):
+        for search_path in (None, os.pathsep, BIN):  # None: no PATH variable
             with self.subTest(path=search_path), stand_in(search_path, here()), \
                     mock.patch.object(backup_vault.shutil, "which", return_value=here()) as which, \
                     mock.patch.object(backup_vault.subprocess, "run") as run:

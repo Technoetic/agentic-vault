@@ -723,14 +723,20 @@ def git_executable() -> str | None:
     A bare ['git', ...] can run a git.exe from the current folder on Windows, and a
     vault root is a common current folder. This takes the first match on PATH, as
     the bare name does, and adds no implicit folder: an empty entry is skipped and
-    the current folder counts only when PATH names it.
+    the current folder counts only when PATH names it. Without a PATH variable the
+    default path (os.defpath) is searched, except on Windows: that default starts
+    with the current folder there, so git counts as missing.
     """
     name = "git.exe" if os.name == "nt" else "git"
-    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+    default = "" if os.name == "nt" else os.defpath
+    for entry in os.environ.get("PATH", default).split(os.pathsep):
         entry = entry.strip('"')
         if not entry:
             continue
-        candidate = os.path.join(os.path.abspath(entry), name)
+        try:
+            candidate = os.path.join(os.path.abspath(entry), name)
+        except OSError:  # a relative entry while the current folder is gone
+            continue
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return None
