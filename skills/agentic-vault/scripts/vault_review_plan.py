@@ -151,6 +151,19 @@ def _build_change_digest(observed, claims_results, inv, now_utc, since_days):
         for c in claims_results
         if c['status'] == 'review_required' or bool(claim_paths[c['claim_id']] & recent_set)
     })
+    # Split the listed claims by what the direct check compared, not by a guess about mtime.
+    # changed: an own file was read and its path/sha256/size differs from the inventory binding.
+    # mtime only: plan status current, so every own file equals its binding and no ancestor
+    # requires review; the claim is listed only because an own mtime is inside the window.
+    # Neither: review is required without an own changed file (missing, blocked or inherited).
+    by_id = {c['claim_id']: c for c in claims_results}
+    changed, mtime_only = [], []
+    for ident in recently_affected:
+        direct = by_id[ident]['direct']
+        if 'changed' in (direct['note_status'], *(s['status'] for s in direct['sources'])):
+            changed.append(ident)
+        elif by_id[ident]['status'] == 'current':
+            mtime_only.append(ident)
     return {
         'schema': CHANGE_DIGEST_SCHEMA,
         'window_days': since_days,
@@ -159,6 +172,10 @@ def _build_change_digest(observed, claims_results, inv, now_utc, since_days):
         'recently_modified_paths': recent_paths,
         'total_recently_modified': len(recent_paths),
         'recently_affected_claims': recently_affected,
+        'changed_since_capture': changed,
+        'total_changed_since_capture': len(changed),
+        'mtime_only_since_capture': mtime_only,
+        'total_mtime_only_since_capture': len(mtime_only),
     }
 
 
