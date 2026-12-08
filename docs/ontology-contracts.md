@@ -266,9 +266,9 @@ the query selected, so `final_id` can name a reviewed record that is not in
 - A record that names itself is a `cycle` with `hops` 1, and a record that leads
   into a loop without being part of it is a `cycle` too.
 - The end of a chain and its loops come from the traversal that the
-  [note lifecycle audit](note-lifecycle.md) uses for `terminal_replacement` and
-  `in_cycle`. That audit reports a note that names itself as an unresolved
-  target, not as a loop.
+  [note lifecycle audit](note-lifecycle.md) uses for its `superseded-cycle`
+  warning and its `terminal_replacement` and `in_cycle` fields. That audit
+  reports a note that names itself as an unresolved target, not as a loop.
 - Replacement predicates are still matched by name only (`obsolet`, `supersed`,
   `replac`, `deprecat`, case-insensitive). A predicate named in the opposite
   direction, such as `replaces`, is read from subject to object like the others.
