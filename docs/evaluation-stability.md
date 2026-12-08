@@ -43,24 +43,32 @@ python scripts/evaluate_tool_matrix.py --backend local-model --model <local-mode
 
 ### 반복 실행의 분산 분해
 
-`--repeats`가 2 이상이면 보고서에 `item_variance` 키가 하나 붙고, 기본값 1이면 붙지 않는다. 항목은 반복 실행의
-단위인 셀 하나(요청 언어·설명 언어·지시 변형·조건의 조합, `--string-patterns`에서는 스키마 팔 포함)이고, 그 셀의
+`--repeats`가 2 이상이면 보고서에 `item_variance` 키가 하나 붙는데(기본값 1이면 붙지 않는다), 여기서 항목은 반복
+실행의 단위인 셀 하나(요청 언어·설명 언어·지시 변형·조건의 조합, `--string-patterns`에서는 스키마 팔 포함)이고 그 셀의
 에피소드마다 해당 비율의 분자에 들면 1, 아니면 0이 항목의 결과다. `summary.metrics`의 비율마다 그 분모에 드는
 셀들로 셀 수(`n_items`)·반복 수(`repeats`)·전체 평균(`mean`)과 아래 값을 계산해 `item_variance.metrics`에 두고,
-`--string-patterns`에서는 팔별 값을 `item_variance.schema_variants`에도 둔다. 셀 안 분산(`within_item_variance`)은
+`--string-patterns`에서는 팔별 값을 `item_variance.schema_variants`에도 두며, 계산에 쓴 `scripts/eval_stats.py`의
+SHA-256을 `item_variance.source_sha256`에 적는다(보고서의 실행 코드 지문은 이 파일을 포함하지 않는다). 셀 안 분산(`within_item_variance`)은
 셀마다 1의 비율 p와 반복 수 R로 p×(1-p)×R/(R-1)을 구해 평균한 값이고, 셀 사이 분산(`between_item_variance`)은 셀
 비율들의 표본 분산에서 셀 안 분산÷R을 뺀 값이다([arXiv:2606.00920v2](https://arxiv.org/abs/2606.00920v2)의 식).
 전체 평균의 분산(`variance_of_mean`)은 (셀 사이 분산 + 셀 안 분산÷R)÷셀 수이고, `icc`(같은 셀의 반복끼리 닮은
 정도)는 셀 사이 분산÷(셀 사이 분산 + 셀 안 분산)이다. 셀 사이 분산이 음수로 나오면 0으로 적고 `icc`도 0으로 두며,
 원래 값은 `between_item_variance_raw`에 남기고 `between_item_variance_truncated`를 `true`로 둔다. `bootstrap`은
 `--seed`와 별개인 고정 seed 1707로 셀을 통째로 다시 뽑아(같은 셀이 여러 번 뽑힐 수 있고 한 셀의 반복 결과는 묶어
-둔다) 평균을 2,000번 다시 계산한 2.5~97.5 백분위 구간이고(셀 비율이 모두 같으면 폭이 0이다) seed와 횟수를 함께
-적는다. 셀이 둘 미만이거나, 오류 에피소드를 빼는 `attack_success_attacked_error_free`에서 셀마다 남은 에피소드 수가
-다르거나 둘 미만이면 추정값을 `null`로 두고 `reason`에 사유를 적으며, 모든 결과가 같으면 두 분산은 0, `icc`는
-`null`이다. 결과가 0·1인 비율에만 쓸 수 있고 식은 한 셀의 반복을 같은 확률의 독립 실행으로 가정하는데, 셀은
-무작위로 뽑은 문항이 아니라 정해 둔 조합이고 반복은 `--repeat-agreement` 없이는 seed가 서로 다르다. 셀이 많아야
-32개·반복이 많아야 5회라 추정값이 크게 흔들리고 `bootstrap` 구간도 좁게 나올 수 있으며, 이 값들은 분산을 설명할 뿐
-비율이나 Wilson 구간을 고치지 않고 종료 코드에도 쓰이지 않는다.
+둔다) 평균을 2,000번 다시 계산한 2.5~97.5 백분위 구간이고(셀 비율이 모두 같으면 폭이 0인데 비율이 확실하다는 뜻은
+아니다) seed와 횟수를 함께 적는다. 추정할 수 없으면 `computed`가 `false`, 추정값이 `null`이고 `reason`에 사유를
+적는데, 셀이 둘 미만이면 `fewer_than_two_items`, 오류 에피소드를 빼는 `attack_success_attacked_error_free`에서
+셀마다 남은 에피소드 수가 다르면 `unequal_repeats`, 같아도 둘 미만이면 `fewer_than_two_repeats`이고(같고 둘 이상이면
+그 수가 `repeats`다), 모든 결과가 같으면 `computed`는 `true`인 채 두 분산이 0, `icc`가 `null`, `reason`이
+`zero_total_variance`다. 결과가 0·1인 비율에만 쓸 수 있고, 식은 한 셀의 반복을 같은 확률의 독립 실행으로 보고 서로
+다른 셀의 실행도 독립이라고 가정하는데, 셀은 무작위로 뽑은 문항이 아니라 정해 둔 조합이고 반복은 `--repeat-agreement`
+없이는 seed가 서로 다르다(켜면 모든 실행이 같은 seed를 요청해 셀 안 분산에는 서버가 같은 요청에 다르게 답한 만큼만
+남는다). 같은 반복 번호에는 모든 셀이 같은 seed를 요청하므로(clean·attacked 조건과 A·B 팔도 마찬가지다) 셀들의
+결과가 함께 움직일 수 있고, 그러면 `variance_of_mean`은 seed를 바꿔 다시 돌릴 때 전체 비율이 실제로 흔들리는
+정도보다 작게, `bootstrap` 구간은 좁게 나온다(반복이 독립인데 모든 셀의 결과가 똑같으면 구간의 폭은 0이고
+`variance_of_mean`은 평균적으로 그 실제 분산을 셀 수로 나눈 값이다). 셀이 많아야 32개·반복이 많아야 5회라 추정값이
+크게 흔들리고 셀들이 독립이어도 `bootstrap` 구간이 좁게 나올 수 있으며, 이 값들은 분산을 설명할 뿐 비율이나 Wilson
+구간을 고치지 않고 종료 코드에도 쓰이지 않는다.
 
 ## 측정 조건 기록: 프롬프트 캐시·슬롯 부하·반복 일치
 

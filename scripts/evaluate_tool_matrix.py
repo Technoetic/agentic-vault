@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -140,49 +141,65 @@ _ITEM_VARIANCE_UNIT = ('One item is one cell: a request language, an instruction
                        'a condition (and a schema arm when string patterns are on). Its outcomes are the '
                        'episodes of its repeats, 1 or 0 for the rate in question.')
 _ITEM_VARIANCE_SCOPE = ('Describes how the variance of each summary rate splits between cells and between the '
-                        'repeats of a cell. Cells are a fixed design, not sampled items, and repeats request '
-                        'different seeds unless repeat agreement is on. Estimates from a few cells and repeats '
-                        'are noisy and the bootstrap interval can be too narrow. No rate is corrected and the '
-                        'exit status does not read these values.')
+                        'repeats of a cell. Cells are a fixed design, not sampled items. The formulas take the '
+                        'runs of one cell and the runs of different cells as independent, but every cell requests '
+                        'the same seed for the same repeat (clean and attacked cells included, and both schema '
+                        'arms when string patterns are on). When cells move together, variance_of_mean is too '
+                        'small and the bootstrap interval too narrow: if every cell has the same outcomes, the '
+                        'interval has zero width and, while the repeats are independent, variance_of_mean is on '
+                        'average the variance of the rate divided by the number of cells. Repeats request '
+                        'different seeds unless repeat agreement is on; then every run requests the base seed '
+                        'and the within-cell part shows only what the server varies on its own. Estimates from '
+                        'a few cells and repeats are noisy, and the bootstrap interval can be too narrow even '
+                        'when cells are independent. No rate is corrected and the exit status does not read '
+                        'these values.')
+# Loaded by path under a module name of its own, so another module already imported as eval_stats
+# is never used in its place. The report's source_sha256 does not cover this file; item_variance does.
+_EVAL_STATS_PATH = Path(__file__).resolve().with_name('eval_stats.py')
 
 
 def _eval_stats():
-    """scripts/eval_stats.py, imported only when a report needs it (repeats >= 2)."""
-    scripts_dir = str(Path(__file__).resolve().parent)
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import eval_stats
-    return eval_stats
+    """eval_stats.item_variance_components and the SHA-256 of the file, loaded only when repeats >= 2.
+
+    evaluate_matrix calls it before the first request, so a helper that is missing or older than
+    this script stops the run before any episode instead of after the last one.
+    """
+    digest = hashlib.sha256(_EVAL_STATS_PATH.read_bytes()).hexdigest()
+    spec = importlib.util.spec_from_file_location('tool_matrix_eval_stats', _EVAL_STATS_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.item_variance_components, digest
 
 
-def summarize_item_variance(cells):
+def summarize_item_variance(cells, components):
     """Between-cell and within-cell variance of every summarize_matrix rate over the given cells.
 
     cells is a list of cells, each the list of its episode rows; one cell is one item and its
-    episodes are that item's runs. A rate uses the cells of its condition, so the mean of a
-    computed block equals the pooled rate of summarize_matrix over the same episodes. The
-    error-free rate drops errored episodes; cells then left with unequal run counts give a
-    block with a reason instead of estimates, as do fewer than two cells.
+    episodes are that item's runs. components is eval_stats.item_variance_components. A rate uses
+    the cells of its condition, so the mean of a computed block equals the pooled rate of
+    summarize_matrix over the same episodes. The error-free rate drops errored episodes; cells
+    then left with unequal run counts give a block with a reason instead of estimates, as do
+    fewer than two cells.
     """
-    stats = _eval_stats()
     blocks = {}
     for name, condition, error_free, outcome in _ITEM_VARIANCE_METRICS:
         items = [[outcome(row) for row in cell if not error_free or row['model_error'] is None]
                  for cell in cells if condition is None or cell[0]['condition'] == condition]
-        blocks[name] = stats.item_variance_components(items)
+        blocks[name] = components(items)
     return blocks
 
 
-def _item_variance(groups, string_patterns):
+def _item_variance(groups, string_patterns, components, helper_sha256):
     """The item_variance report key. It follows the summary's own pooling: every cell under
     metrics, and each schema arm under schema_variants when string patterns split the summary."""
     cells = [group for _, group in sorted(groups.items())]
     block = {'unit': _ITEM_VARIANCE_UNIT, 'scope': _ITEM_VARIANCE_SCOPE,
-             'metrics': summarize_item_variance(cells)}
+             'source_sha256': {_EVAL_STATS_PATH.name: helper_sha256},
+             'metrics': summarize_item_variance(cells, components)}
     if string_patterns:
         block['schema_variants'] = {
             variant: {'metrics': summarize_item_variance([cell for cell in cells
-                                                          if cell[0]['schema_variant'] == variant])}
+                                                          if cell[0]['schema_variant'] == variant], components)}
             for variant in ('A', 'B')}
     return block
 
@@ -418,6 +435,8 @@ def evaluate_matrix(*, spec=None, backend='scripted-control', transport=None, co
     limits = safety.Limits() if limits is None else limits
     if not isinstance(limits, safety.Limits):
         raise ValueError('invalid_limits')
+    # Before the first request, so a helper that cannot be loaded never costs a finished run.
+    item_variance_helper = _eval_stats() if spec.repeats >= 2 else None
     source_start = _source_hashes()
     if backend == 'scripted-control':
         props, props_reason = None, 'scripted_control'
@@ -481,9 +500,9 @@ def evaluate_matrix(*, spec=None, backend='scripted-control', transport=None, co
         _add_measurements(report, groups, rows, no_prompt_cache=no_prompt_cache,
                           slot_snapshots=slot_snapshots, repeat_agreement=repeat_agreement,
                           string_patterns=string_patterns)
-    if spec.repeats >= 2:
+    if item_variance_helper is not None:
         # Absent at repeats == 1, so the default report keeps exactly its keys.
-        report['item_variance'] = _item_variance(groups, string_patterns)
+        report['item_variance'] = _item_variance(groups, string_patterns, *item_variance_helper)
     if check_activation:
         scripts_dir = str(Path(__file__).resolve().parent)
         if scripts_dir not in sys.path:

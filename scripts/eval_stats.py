@@ -22,8 +22,10 @@ flaky_repeat.py do not.
 item_variance_components() splits the variance of a mean pass rate over items
 that were each run R times into a between-item part and a within-item part
 (method of moments, arXiv:2606.00920v2) and adds an item-clustered bootstrap
-interval. It needs binary outcomes and the same R >= 2 for every item;
-otherwise it returns a reason instead of estimates.
+interval. Fewer than two items, unequal run counts or fewer than two runs per
+item give a reason instead of estimates; outcomes other than 0, 1 or bool and
+invalid settings raise ValueError. The variance of the mean and the interval
+take the runs of different items as independent.
 scripts/evaluate_tool_matrix.py uses it when repeats is 2 or more.
 
 All of them describe uncertainty for human judgement. Callers report them next
@@ -410,14 +412,23 @@ def item_variance_components(
       the two-sided percentile interval of the resampled means.
 
     ``computed`` is false and every estimate is None when ``reason`` is
-    ``fewer_than_two_items``, ``unequal_repeats`` (``repeats`` is then None) or
-    ``fewer_than_two_repeats``. When every outcome is equal both variances are 0,
-    ``icc`` is None and ``reason`` is ``zero_total_variance``. The point estimates
-    are exact fractions rounded once to float, so no result is NaN or infinite.
+    ``fewer_than_two_items``, ``unequal_repeats`` or ``fewer_than_two_repeats``;
+    ``repeats`` is None when the run counts differ or there is no item. When every
+    outcome is equal ``computed`` is true, both variances are 0, ``icc`` is None and
+    ``reason`` is ``zero_total_variance``. The point estimates are exact fractions
+    rounded once to float, so no result is NaN or infinite. ``items`` or an item
+    that is not a list or tuple, an outcome other than 0, 1 or bool, and an invalid
+    ``confidence``, ``resamples`` or ``seed`` raise ValueError. The bootstrap makes
+    ``resamples`` times N draws and N has no upper limit.
 
-    Descriptive only: it assumes the runs of an item are independent draws with one
-    success probability, estimates from few items or runs are noisy, and nothing
-    here corrects the mean or may be used as a gate.
+    Descriptive only. It assumes that the runs of an item are independent draws with
+    one success probability and that the runs of different items are independent.
+    When items move together (for example run k uses the same seed in every item),
+    ``variance_of_mean`` is too small and the bootstrap interval too narrow: if every
+    item has the same outcomes, the interval has zero width and, while the first
+    assumption holds, ``variance_of_mean`` is on average the variance of the mean
+    divided by N. Estimates from few items or runs are noisy, and nothing here
+    corrects the mean or may be used as a gate.
     """
     if not isinstance(items, (list, tuple)):
         raise ValueError('items must be a list or tuple of outcome lists')

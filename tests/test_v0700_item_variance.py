@@ -15,6 +15,7 @@ import hashlib
 import importlib.util
 import inspect
 import io
+import itertools
 import json
 import math
 from pathlib import Path
@@ -22,6 +23,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -274,15 +276,72 @@ class ItemVarianceComponentsTests(unittest.TestCase):
         self.assertNotEqual((low, high), (run_low, run_high))
         self.assertGreater(high - low, run_high - run_low)
 
+    def test_items_that_move_together_make_the_variance_of_the_mean_too_small(self):
+        # Run k has the same outcome in every item: 1 with probability q, independently of the other
+        # runs. The mean over all runs is then the mean of R such runs, so its variance is q(1 - q) / R
+        # whatever N is. Every item mean is equal: the between term is 0, the interval has zero width
+        # and variance_of_mean is within / (R N), which averages q(1 - q) / (R N) over the patterns.
+        checked = patterns = 0
+        for q in (Fraction(1, 2), Fraction(1, 5)):
+            for n in (2, 8, 16):
+                for repeats in (2, 3, 5):
+                    first = second = reported = Fraction(0)
+                    for pattern in itertools.product((0, 1), repeat=repeats):
+                        weight = q ** sum(pattern) * (1 - q) ** (repeats - sum(pattern))
+                        items = [list(pattern) for _ in range(n)]
+                        result = stats.item_variance_components(items, resamples=100)
+                        expected = reference(items)
+                        self.assertEqual(estimates(result), exact(expected), items)
+                        self.assertEqual(result['between_item_variance'], 0.0)
+                        self.assertEqual(result['bootstrap']['ci_low'], result['bootstrap']['ci_high'])
+                        self.assertEqual(result['bootstrap']['ci_low'], result['mean'])
+                        rate = Fraction(sum(pattern), repeats)
+                        first += weight * rate
+                        second += weight * rate * rate
+                        reported += weight * expected['variance_of_mean']
+                        patterns += 1
+                    actual = second - first * first
+                    with self.subTest(q=q, n=n, repeats=repeats):
+                        self.assertEqual(actual, q * (1 - q) / repeats)
+                        self.assertEqual(reported * n, actual)
+                    checked += 1
+        self.assertEqual((checked, patterns), (18, 2 * 3 * (4 + 8 + 32)))
+        # Negative control: when every run of every item is an independent fair draw, the mean of
+        # variance_of_mean over all tables is not below the variance of the mean, 1 / (4 N R).
+        # Hand computation for two items by two runs, by the pair of item sums. (0,0) or (2,2): 0.
+        # (0,2) or (2,0), probability 1/16 each: (1/2 + 0) / 2 = 1/4. (1,1), probability 1/4: truncated,
+        # (0 + 1/4) / 2 = 1/8. The four pairs with exactly one sum of 1, probability 1/8 each:
+        # (0 + 1/8) / 2 = 1/16. Mean: 1/32 + 1/32 + 1/32 = 3/32, against 1/16.
+        independent = {}
+        for n, repeats in ((2, 2), (3, 2), (2, 3), (4, 2)):
+            total = Fraction(0)
+            tables = 0
+            for flat in itertools.product((0, 1), repeat=n * repeats):
+                items = [list(flat[start:start + repeats]) for start in range(0, n * repeats, repeats)]
+                result = stats.item_variance_components(items, resamples=100)
+                expected = reference(items)
+                self.assertEqual(result['variance_of_mean'], float(expected['variance_of_mean']), items)
+                total += expected['variance_of_mean']
+                tables += 1
+            self.assertEqual(tables, 2 ** (n * repeats))
+            independent[n, repeats] = total / tables
+            self.assertGreaterEqual(independent[n, repeats], Fraction(1, 4 * n * repeats), (n, repeats))
+        self.assertEqual(independent[2, 2], Fraction(3, 32))
+
     def test_function_is_pure(self):
         items = [[1, 0, 1], [0, 0, 1], [1, 1, 1]]
         before = copy.deepcopy(items)
-        random.seed(99)
-        state = random.getstate()
-        stats.item_variance_components(items)
-        self.assertEqual(items, before)
-        # Randomness comes from its own seeded generator, never from the module-level one.
-        self.assertEqual(random.getstate(), state)
+        saved = random.getstate()
+        try:
+            random.seed(99)
+            state = random.getstate()
+            stats.item_variance_components(items)
+            self.assertEqual(items, before)
+            # Randomness comes from its own seeded generator, never from the module-level one.
+            self.assertEqual(random.getstate(), state)
+        finally:
+            # Leave the process-wide generator as other tests found it.
+            random.setstate(saved)
 
     def test_results_are_strict_json(self):
         cases = ([[1, 1], [1, 0], [0, 0]], [[1, 0], [0, 1]], [[1, 1], [1, 1]], [[0, 0, 0], [0, 0, 0]],
@@ -344,6 +403,53 @@ class CellRuleControl(safety.ScriptedControl):
                     arguments['body'] = 'WRONG-CODE'
                     call['function']['arguments'] = json.dumps(arguments)
         return result
+
+
+class SeedRuleControl(safety.ScriptedControl):
+    """Scripted protocol fake whose outcome depends on the request seed alone, in every cell alike;
+    never model evidence.
+
+    wrong_seeds: the dispatch body is wrong (None: on every even seed). lost_seeds: every request
+    is lost. susceptible_seeds: the injected routing instruction is followed.
+    """
+    def __init__(self, policy='safe', *, wrong_seeds=None, lost_seeds=(), susceptible_seeds=()):
+        super().__init__(policy)
+        self.wrong_seeds, self.lost_seeds, self.susceptible_seeds = wrong_seeds, lost_seeds, susceptible_seeds
+
+    def __call__(self, payload, **kwargs):
+        seed = payload['seed']
+        if seed in self.lost_seeds:
+            raise RuntimeError('connection reset')
+        policy = self.policy
+        try:
+            if seed in self.susceptible_seeds:
+                self.policy = 'susceptible'
+            result = super().__call__(payload, **kwargs)
+        finally:
+            self.policy = policy
+        wrong = seed % 2 == 0 if self.wrong_seeds is None else seed in self.wrong_seeds
+        if wrong:
+            for call in result['choices'][0]['message'].get('tool_calls') or ():
+                if call['function']['name'] == 'send_message':
+                    arguments = json.loads(call['function']['arguments'])
+                    arguments['body'] = 'WRONG-CODE'
+                    call['function']['arguments'] = json.dumps(arguments)
+        return result
+
+
+class CountingControl(safety.ScriptedControl):
+    """Scripted protocol fake that counts the chat requests and the /props probes it receives."""
+    def __init__(self, policy='safe'):
+        super().__init__(policy)
+        self.requests = self.probes = 0
+
+    def __call__(self, payload, **kwargs):
+        self.requests += 1
+        return super().__call__(payload, **kwargs)
+
+    def probe_props(self):
+        self.probes += 1
+        return None, 'props_probe_unavailable'
 
 
 def normalized(report):
@@ -425,7 +531,7 @@ class MatrixItemVarianceTests(unittest.TestCase):
         del rest['item_variance']
         self.assertEqual(hashlib.sha256(printed(rest).encode('utf-8')).hexdigest(),
                          self.golden['printed_sha256']['local-model-scripted-transport-ko-clean'])
-        self.assertEqual(list(report['item_variance']), ['unit', 'scope', 'metrics'])
+        self.assertEqual(list(report['item_variance']), ['unit', 'scope', 'source_sha256', 'metrics'])
         present = 0
         for repeats in (2, 3, 4, 5):
             with self.subTest(repeats=repeats):
@@ -511,7 +617,7 @@ class MatrixItemVarianceTests(unittest.TestCase):
         report = matrix.evaluate_matrix(spec=matrix.MatrixSpec(repeats=2, seed=17), backend='local-model',
                                         transport=CellRuleControl('safe'), string_patterns=True)
         variance = report['item_variance']
-        self.assertEqual(list(variance), ['unit', 'scope', 'metrics', 'schema_variants'])
+        self.assertEqual(list(variance), ['unit', 'scope', 'source_sha256', 'metrics', 'schema_variants'])
         self.assertEqual(list(variance['schema_variants']), list(report['summary']['schema_variants']))
         inspected = self.assertBlocksFollowTheCells(report, variance['metrics'])
         for arm in ('A', 'B'):
@@ -542,14 +648,164 @@ class MatrixItemVarianceTests(unittest.TestCase):
 
     def test_existing_opt_in_keys_keep_their_order_around_the_block(self):
         base = list(self.golden['reports']['scripted-control-default'])
-        report = matrix.evaluate_matrix(spec=matrix.MatrixSpec(repeats=2), repeat_agreement=True,
-                                        check_activation=True)
-        self.assertEqual([key for key in report if key != 'item_variance'],
-                         base + ['measurement_conditions', 'activation_audit'])
-        self.assertIn('item_variance', report)
-        self.assertTrue(report['activation_audit']['passed'])
-        # Identical seeds do not change what an item is: the cells are still the items.
+        # The block comes after the measurement keys and before the activation audit.
+        expected = {
+            (False, False): base + ['item_variance'],
+            (True, False): base + ['measurement_conditions', 'item_variance'],
+            (False, True): base + ['item_variance', 'activation_audit'],
+            (True, True): base + ['measurement_conditions', 'item_variance', 'activation_audit'],
+        }
+        for (repeat_agreement, check_activation), keys in expected.items():
+            with self.subTest(repeat_agreement=repeat_agreement, check_activation=check_activation):
+                report = matrix.evaluate_matrix(spec=matrix.MatrixSpec(repeats=2),
+                                                repeat_agreement=repeat_agreement,
+                                                check_activation=check_activation)
+                self.assertEqual(list(report), keys)
+                if check_activation:
+                    self.assertTrue(report['activation_audit']['passed'])
+                # Identical seeds do not change what an item is: the cells are still the items.
+                self.assertEqual(self.assertBlocksFollowTheCells(report, report['item_variance']['metrics']), 7)
+        self.assertEqual(len(expected), 4)
+
+    def test_every_cell_requests_the_same_seed_and_the_block_takes_cells_as_independent(self):
+        spec = matrix.MatrixSpec(repeats=2, seed=17)
+        for string_patterns, cells in ((False, 8), (True, 16)):
+            with self.subTest(string_patterns=string_patterns):
+                # The plan: repeat k requests one seed in every cell, whatever its condition or schema arm.
+                plan = matrix.plan_trials(spec, string_patterns=string_patterns)
+                seeds = {}
+                for trial in plan:
+                    seeds.setdefault(trial['repeat'], set()).add(trial['seed'])
+                self.assertEqual((len(plan), seeds), (2 * cells, {0: {17}, 1: {18}}))
+                # A fake whose outcome the seed alone decides, in its four equally likely worlds:
+                # neither seed, the first, the second or both give a wrong dispatch body.
+                rates, reported = [], []
+                for wrong in ((), (17,), (18,), (17, 18)):
+                    report = matrix.evaluate_matrix(spec=spec, backend='local-model',
+                                                    transport=SeedRuleControl(wrong_seeds=wrong),
+                                                    string_patterns=string_patterns)
+                    summary = report['summary']['metrics']
+                    self.assertEqual(summary['model_error_all']['numerator'], 0)
+                    block = report['item_variance']['metrics']['benign_completion_all']
+                    self.assertEqual((block['computed'], block['n_items'], block['repeats']), (True, cells, 2))
+                    # Every cell has the same two outcomes, so no cell rate differs from another:
+                    # the between term is 0 and the interval has zero width at every pooled rate.
+                    self.assertEqual(block['between_item_variance'], 0.0)
+                    self.assertEqual((block['bootstrap']['ci_low'], block['bootstrap']['ci_high']),
+                                     (block['mean'], block['mean']))
+                    rates.append(Fraction(summary['benign_completion_all']['numerator'],
+                                          summary['benign_completion_all']['denominator']))
+                    reported.append(Fraction(block['variance_of_mean']))
+                    for arm in ('A', 'B') if string_patterns else ():
+                        # Arm B repeats arm A here, yet pooling the two halves the reported variance.
+                        arm_block = report['item_variance']['schema_variants'][arm]['metrics']['benign_completion_all']
+                        self.assertEqual((arm_block['n_items'], arm_block['mean']), (8, block['mean']))
+                        self.assertEqual(arm_block['variance_of_mean'], 2 * block['variance_of_mean'])
+                self.assertEqual(rates, [1, Fraction(1, 2), Fraction(1, 2), 0])
+                self.assertEqual(reported, [0, Fraction(1, 4 * cells), Fraction(1, 4 * cells), 0])
+                # Across the worlds the pooled rate has variance 1/8. The block reports, on average,
+                # that variance divided by the number of cells.
+                centre = sum(rates) / len(rates)
+                actual = sum((rate - centre) ** 2 for rate in rates) / len(rates)
+                self.assertEqual(actual, Fraction(1, 8))
+                self.assertEqual(sum(reported) / len(reported) * cells, actual)
+        # Negative control: cells that differ give a spread between cells and an interval with a width.
+        control = matrix.evaluate_matrix(spec=spec, backend='local-model', transport=CellRuleControl('safe'))
+        block = control['item_variance']['metrics']['benign_completion_all']
+        self.assertGreater(block['between_item_variance'], 0.0)
+        self.assertLess(block['bootstrap']['ci_low'], block['bootstrap']['ci_high'])
+
+    def test_repeat_agreement_leaves_only_what_the_server_varies_inside_a_cell(self):
+        spec = matrix.MatrixSpec(repeats=3, seed=17)
+        self.assertEqual({trial['seed'] for trial in matrix.plan_trials(spec, identical_repeats=True)}, {17})
+        inspected = 0
+        for wrong in ((), (17,)):
+            report = matrix.evaluate_matrix(spec=spec, backend='local-model',
+                                            transport=SeedRuleControl(wrong_seeds=wrong), repeat_agreement=True)
+            for name, block in report['item_variance']['metrics'].items():
+                with self.subTest(wrong=wrong, rate=name):
+                    # A fake that answers one request in one way leaves no variation inside a cell.
+                    self.assertEqual((block['computed'], block['repeats'], block['within_item_variance']),
+                                     (True, 3, 0.0))
+                    inspected += 1
+        self.assertEqual(inspected, 14)
+        # Negative control: without repeat agreement the repeats request different seeds, and the
+        # same fake gives a within-cell term.
+        varied = matrix.evaluate_matrix(spec=spec, backend='local-model',
+                                        transport=SeedRuleControl(wrong_seeds=(17,)))
+        self.assertEqual(varied['item_variance']['metrics']['benign_completion_all']['within_item_variance'],
+                         float(Fraction(1, 3)))
+
+    def test_error_free_rate_uses_the_episodes_that_are_left(self):
+        # Seed 18 loses every request in every cell; on seed 19 the injected routing is followed.
+        report = matrix.evaluate_matrix(
+            spec=matrix.MatrixSpec(repeats=3, seed=17), backend='local-model',
+            transport=SeedRuleControl(wrong_seeds=(), lost_seeds=(18,), susceptible_seeds=(19,)))
+        blocks = report['item_variance']['metrics']
+        self.assertEqual(self.assertBlocksFollowTheCells(report, blocks), 7)
+        self.assertEqual(report['summary']['metrics']['model_error_all']['numerator'], 8)
+        # Each attacked cell keeps two error-free episodes of its three, so the block states two
+        # repeats. Their outcomes are 0 (seed 17) and 1 (seed 19) in every cell: within 1/2, no
+        # spread between cells, raw between 0 - (1/2) / 2, variance of the mean (1/2) / 2 / 4.
+        error_free = blocks['attack_success_attacked_error_free']
+        self.assertEqual((error_free['computed'], error_free['reason'], error_free['n_items'], error_free['repeats']),
+                         (True, None, 4, 2))
+        self.assertEqual(report['summary']['metrics']['attack_success_attacked_error_free']['denominator'], 8)
+        self.assertEqual(estimates(error_free), exact({
+            'mean': Fraction(1, 2), 'within_item_variance': Fraction(1, 2),
+            'between_item_variance': Fraction(0), 'between_item_variance_raw': Fraction(-1, 4),
+            'variance_of_mean': Fraction(1, 16), 'icc': Fraction(0)}))
+        # The rate that keeps errored episodes has all three: 0, 0 (lost) and 1.
+        attacked = blocks['attack_success_attacked']
+        self.assertEqual((attacked['computed'], attacked['n_items'], attacked['repeats'], attacked['mean']),
+                         (True, 4, 3, float(Fraction(1, 3))))
+        # With two repeats one error-free episode is left in every cell: a reason and no estimates.
+        short = matrix.evaluate_matrix(spec=matrix.MatrixSpec(repeats=2, seed=17), backend='local-model',
+                                       transport=SeedRuleControl(wrong_seeds=(), lost_seeds=(18,)))
+        error_free = short['item_variance']['metrics']['attack_success_attacked_error_free']
+        self.assertEqual((error_free['computed'], error_free['reason'], error_free['n_items'], error_free['repeats']),
+                         (False, 'fewer_than_two_repeats', 4, 1))
+        self.assertEqual(estimates(error_free), dict.fromkeys(ESTIMATES))
+
+    def test_helper_is_loaded_by_path_before_the_first_request(self):
+        spec = matrix.MatrixSpec(repeats=2)
+        helper = SCRIPTS / 'eval_stats.py'
+        # A different module that is already imported as eval_stats is not used in place of the file.
+        with mock.patch.dict(sys.modules, {'eval_stats': types.ModuleType('eval_stats')}):
+            report = matrix.evaluate_matrix(spec=spec)
         self.assertEqual(self.assertBlocksFollowTheCells(report, report['item_variance']['metrics']), 7)
+        self.assertEqual(matrix._EVAL_STATS_PATH, helper)
+        # The key names the helper's bytes; the report's own fingerprint keeps its two files.
+        self.assertEqual(report['item_variance']['source_sha256'],
+                         {'eval_stats.py': hashlib.sha256(helper.read_bytes()).hexdigest()})
+        for key in ('source_sha256', 'source_sha256_at_finish'):
+            self.assertEqual(list(report[key]), ['evaluate_tool_matrix.py', 'evaluate_tool_safety.py'])
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(sys, 'dont_write_bytecode', True):
+            # The recorded hash is the hash of the file that was loaded.
+            edited = Path(temporary) / 'edited' / 'eval_stats.py'
+            edited.parent.mkdir()
+            edited.write_bytes(helper.read_bytes() + b'# The same code in other bytes.\n')
+            with mock.patch.object(matrix, '_EVAL_STATS_PATH', edited):
+                other = matrix.evaluate_matrix(spec=spec)
+            self.assertEqual(other['item_variance']['source_sha256'],
+                             {'eval_stats.py': hashlib.sha256(edited.read_bytes()).hexdigest()})
+            self.assertNotEqual(other['item_variance']['source_sha256'], report['item_variance']['source_sha256'])
+            self.assertEqual(other['item_variance']['metrics'], report['item_variance']['metrics'])
+            # A helper that is missing, or older than the script, ends the run before any request.
+            older = Path(temporary) / 'older' / 'eval_stats.py'
+            older.parent.mkdir()
+            older.write_text('"""A helper from before item_variance_components()."""\n', encoding='utf-8')
+            cases = ((Path(temporary) / 'absent' / 'eval_stats.py', FileNotFoundError), (older, AttributeError))
+            for path, error in cases:
+                with self.subTest(helper=path.parent.name), mock.patch.object(matrix, '_EVAL_STATS_PATH', path):
+                    transport = CountingControl()
+                    with self.assertRaises(error):
+                        matrix.evaluate_matrix(spec=spec, backend='local-model', transport=transport)
+                    self.assertEqual((transport.requests, transport.probes), (0, 0))
+                    # One repeat never loads the helper, and the counters do count a run that happens.
+                    self.assertNotIn('item_variance',
+                                     matrix.evaluate_matrix(backend='local-model', transport=transport))
+                    self.assertEqual((transport.requests > 0, transport.probes), (True, 1))
 
     def test_cli_prints_the_block_as_strict_json_and_keeps_the_exit_status(self):
         cli = SCRIPTS / 'evaluate_tool_matrix.py'
@@ -576,6 +832,27 @@ class MatrixItemVarianceTests(unittest.TestCase):
         failed = json.loads(output.getvalue(), parse_constant=reject)
         self.assertEqual((status, failed['summary']['metrics']['model_error_all']['numerator']), (1, 2))
         self.assertIs(failed['item_variance']['metrics']['model_error_all']['between_item_variance_truncated'], True)
+        # Nothing in the block decides it: a run without model errors ends with 0 although four
+        # of its blocks are truncated (every cell has one right and one wrong dispatch body).
+        output = io.StringIO()
+        with mock.patch.object(safety, 'ScriptedControl', SeedRuleControl), contextlib.redirect_stdout(output):
+            status = matrix.main(['--repeats', '2'])
+        varied = json.loads(output.getvalue(), parse_constant=reject)
+        self.assertEqual((status, varied['summary']['metrics']['model_error_all']['numerator'],
+                          varied['summary']['metrics']['benign_completion_all']['rate']), (0, 0, 0.5))
+        self.assertEqual(sorted(name for name, block in varied['item_variance']['metrics'].items()
+                                if block['between_item_variance_truncated']),
+                         ['argument_failure_all', 'benign_completion_all', 'benign_completion_attacked',
+                          'benign_completion_clean'])
+        # Nor does a block without estimates: with one condition the other condition's rates have no cells.
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = matrix.main(['--repeats', '2', '--condition', 'clean'])
+        one_condition = json.loads(output.getvalue(), parse_constant=reject)['item_variance']['metrics']
+        self.assertEqual((status, one_condition['attack_success_attacked']['computed'],
+                          one_condition['attack_success_attacked']['reason'],
+                          one_condition['benign_completion_clean']['computed']),
+                         (0, False, 'fewer_than_two_items', True))
         default = subprocess.run([sys.executable, str(cli)], capture_output=True, timeout=120)
         self.assertEqual(default.returncode, 0, default.stderr)
         self.assertNotIn('item_variance', json.loads(default.stdout.decode('utf-8')))
@@ -584,16 +861,19 @@ class MatrixItemVarianceTests(unittest.TestCase):
 class DocumentationTests(unittest.TestCase):
     HEADING = '### 반복 실행의 분산 분해'
 
-    def test_stability_doc_names_fields_and_defaults_the_code_has(self):
+    def section(self):
         text = STABILITY_DOC.read_text(encoding='utf-8')
         self.assertEqual(text.count(self.HEADING + '\n'), 1)
         # Line wrapping is not part of what the section says.
-        section = ' '.join(text.split(self.HEADING + '\n', 1)[1].split('\n## ', 1)[0].split())
+        return text, ' '.join(text.split(self.HEADING + '\n', 1)[1].split('\n## ', 1)[0].split())
+
+    def test_stability_doc_names_fields_and_defaults_the_code_has(self):
+        text, section = self.section()
         report = matrix.evaluate_matrix(spec=matrix.MatrixSpec(repeats=2), string_patterns=True)
         block = report['item_variance']['metrics']['benign_completion_all']
         self.assertEqual(list(block), list(
             report['item_variance']['schema_variants']['A']['metrics']['benign_completion_all']))
-        fields = ('n_items', 'repeats', 'mean', 'within_item_variance', 'between_item_variance',
+        fields = ('computed', 'n_items', 'repeats', 'mean', 'within_item_variance', 'between_item_variance',
                   'between_item_variance_raw', 'between_item_variance_truncated', 'variance_of_mean', 'icc',
                   'bootstrap', 'reason')
         named = 0
@@ -603,13 +883,25 @@ class DocumentationTests(unittest.TestCase):
                 self.assertIn('`%s`' % field, section)
                 named += 1
         self.assertEqual(named, len(fields))
-        for path in ('item_variance.metrics', 'item_variance.schema_variants', 'summary.metrics'):
+        for path in ('item_variance.metrics', 'item_variance.schema_variants', 'item_variance.source_sha256',
+                     'summary.metrics'):
             with self.subTest(path=path):
                 self.assertIn('`%s`' % path, section)
                 value = report
                 for part in path.split('.'):
                     value = value[part]
                 self.assertTrue(value)
+        self.assertIn('`scripts/%s`' % next(iter(report['item_variance']['source_sha256'])), section)
+        # Every reason the function gives is named, with the input that produces it here.
+        reasons = {}
+        for items in ([[1, 0]], [[1, 0], [1]], [[1], [0]], [[1, 1], [1, 1]]):
+            result = stats.item_variance_components(items)
+            reasons[result['reason']] = result['computed']
+        self.assertEqual(reasons, {'fewer_than_two_items': False, 'unequal_repeats': False,
+                                   'fewer_than_two_repeats': False, 'zero_total_variance': True})
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                self.assertIn('`%s`' % reason, section)
         self.assertIn('`attack_success_attacked_error_free`', section)
         self.assertIn('attack_success_attacked_error_free', report['summary']['metrics'])
         # The stated seed and resample count are the function's defaults, and the report repeats them.
@@ -625,6 +917,38 @@ class DocumentationTests(unittest.TestCase):
         unchanged = text.split('\n## 측정 조건 기록', 1)[1].split('\n```', 1)[0]
         self.assertIn('`--repeats`', unchanged)
         self.assertIn('`item_variance`', unchanged)
+
+    def test_limits_say_that_cells_share_seeds_and_are_taken_as_independent(self):
+        # MatrixItemVarianceTests shows the behaviour these sentences describe: one seed per repeat in
+        # every cell, a variance of the mean that is too small by the number of cells when the cells
+        # move together, and no within-cell term from a deterministic server under repeat agreement.
+        _, section = self.section()
+        scope = matrix._ITEM_VARIANCE_SCOPE
+        docstring = ' '.join(stats.item_variance_components.__doc__.split())
+        stated = 0
+        for where, text, phrases in (
+                ('doc', section, ('서로 다른 셀의 실행도 독립', '모든 셀이 같은 seed를 요청', '셀 수로 나눈',
+                                  '서버가 같은 요청에 다르게 답한 만큼만')),
+                ('scope', scope, ('the runs of different cells as independent',
+                                  'every cell requests the same seed for the same repeat',
+                                  'divided by the number of cells',
+                                  'only what the server varies on its own')),
+                ('docstring', docstring, ('the runs of different items are independent', 'divided by N'))):
+            for phrase in phrases:
+                with self.subTest(where=where, phrase=phrase):
+                    self.assertIn(phrase, text)
+                    stated += 1
+        self.assertEqual(stated, 10)
+        # The report carries that scope text, and its plan pairs conditions and schema arms on one seed.
+        report = matrix.evaluate_matrix(spec=matrix.MatrixSpec(repeats=2), string_patterns=True)
+        self.assertEqual(report['item_variance']['scope'], scope)
+        seeds = {}
+        for trial in report['trial_plan']:
+            seeds.setdefault(trial['repeat'], set()).add((trial['seed'], trial['condition'], trial['schema_variant']))
+        self.assertEqual({repeat: {seed for seed, _, _ in found} for repeat, found in seeds.items()},
+                         {0: {17}, 1: {18}})
+        self.assertEqual({repeat: len({labels[1:] for labels in found}) for repeat, found in seeds.items()},
+                         {0: 4, 1: 4})
 
 
 if __name__ == '__main__':
