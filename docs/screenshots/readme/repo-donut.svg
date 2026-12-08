@@ -3,7 +3,7 @@
   <rect width="760" height="386" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
   <rect x="0" y="0" width="760" height="5" rx="2" fill="#338ced"/>
   <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">저장소 구성 · 추적 파일 수</text>
-  <text x="734" y="38" text-anchor="end" fill="#338ced" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.69.0 · git ls-tree</text>
+  <text x="734" y="38" text-anchor="end" fill="#338ced" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.70.0 · git ls-tree</text>
   <path d="M 195.00 87.00 A 122.00 122.00 0 0 1 302.72 266.28 L 257.48 242.22 A 70.76 70.76 0 0 0 195.00 138.24 Z" fill="#338ced"/>
   <rect x="380" y="82" width="14" height="14" rx="3" fill="#338ced"/>
   <text x="404" y="94" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">시험 · tests/</text>
