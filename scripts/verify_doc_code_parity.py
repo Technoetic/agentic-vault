@@ -77,7 +77,7 @@ CORE_CLI_SCRIPTS: tuple[str, ...] = (
 # Folders whose CLI scripts are counted against CORE_CLI_SCRIPTS (report only).
 CLI_ENUMERATION_SCOPES: tuple[tuple[str, str], ...] = (
     ("engine", "skills/agentic-vault/scripts"),
-    ("scripts", "scripts"),
+    ("tools", "scripts"),
 )
 
 REQUIRED_SECURITY_SURFACES: tuple[tuple[str, str], ...] = (
@@ -248,6 +248,11 @@ def enumerate_cli_scripts(
     A file in ``compared`` counts as found and compared without consulting the rule.
     Every other ``.py`` file under the folder, subfolders included, is classified by
     ``classify_cli_script``. Report only: nothing here feeds a verdict.
+
+    ``compared`` is matched as text against the walked paths: ``./`` and backslashes
+    are normalised, letter case is not, and only ``.py`` files are walked. An entry
+    in another case or without that suffix is not counted here even where the flag
+    check can open it.
     """
     compared_paths = {_normalize_coverage_path(rel) for rel in compared}
     report: dict[str, Any] = {}

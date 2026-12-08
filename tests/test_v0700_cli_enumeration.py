@@ -8,6 +8,7 @@ rule finds, how many of them the gate compares and which it does not.
 Synthetic trees in temporary folders pin the rule. On the repository tree only
 relations between the counts are checked, so a new script does not break a test.
 The verdict, the exit codes and the earlier report keys stay as they were.
+The doc's pattern reference is held to what the page it cites documents.
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ import verify_doc_code_parity as doc_parity  # noqa: E402
 
 ENGINE_DIR = "skills/agentic-vault/scripts"
 TOOLS_DIR = "scripts"
-SCOPES = (("engine", ENGINE_DIR), ("scripts", TOOLS_DIR))
+SCOPES = (("engine", ENGINE_DIR), ("tools", TOOLS_DIR))
 ENUMERATION_KEY = "cli_script_enumeration"
 SCOPE_KEYS = {"directory", "python_files", "found", "compared", "not_compared", "unparsed"}
 # The keys of cli_flag_parity and of the whole report as published in v0.69.0.
@@ -123,11 +124,11 @@ def _run_main(argv: list[str]) -> tuple[int, str]:
 
 
 def _summary_line(enumeration: dict) -> str:
-    engine, tools = enumeration["engine"], enumeration["scripts"]
+    engine, tools = enumeration["engine"], enumeration["tools"]
     return (
         f"cli_script_enumeration(engine_found={engine['found']}, engine_compared={engine['compared']}, "
-        f"engine_not_compared={len(engine['not_compared'])}, scripts_found={tools['found']}, "
-        f"scripts_compared={tools['compared']}, scripts_not_compared={len(tools['not_compared'])}, "
+        f"engine_not_compared={len(engine['not_compared'])}, tools_found={tools['found']}, "
+        f"tools_compared={tools['compared']}, tools_not_compared={len(tools['not_compared'])}, "
         f"unparsed={len(engine['unparsed']) + len(tools['unparsed'])})"
     )
 
@@ -157,6 +158,7 @@ def _synthetic_tree(root: Path) -> None:
         "Upper.py": _cli(DIRECT_CALL),                             # sorts before tool.py by code point
         "listed_without_guard.py": WITH_FLAG.format(flag="gamma"),  # compared, although the rule does not match
         "helper.py": LIBRARY,
+        "broken_tool.py": SYNTAX_ERROR,                            # each folder holds a file that does not parse
     }
     for name, data in engine.items():
         _write(root, f"{ENGINE_DIR}/{name}", data)
@@ -179,11 +181,11 @@ SYNTHETIC_ENGINE = {
 }
 SYNTHETIC_TOOLS = {
     "directory": TOOLS_DIR,
-    "python_files": 4,
+    "python_files": 5,
     "found": 3,
     "compared": 1,
     "not_compared": [f"{TOOLS_DIR}/Upper.py", f"{TOOLS_DIR}/tool.py"],
-    "unparsed": [],
+    "unparsed": [f"{TOOLS_DIR}/broken_tool.py"],
 }
 
 
@@ -269,9 +271,9 @@ class SyntheticTreeTests(unittest.TestCase):
 
     def test_enumeration_counts_found_compared_and_lists_the_rest(self) -> None:
         report = doc_parity.enumerate_cli_scripts(self.root, compared=SYNTHETIC_COMPARED)
-        self.assertEqual(list(report), ["engine", "scripts"])
+        self.assertEqual(list(report), ["engine", "tools"])
         self.assertEqual(report["engine"], SYNTHETIC_ENGINE)
-        self.assertEqual(report["scripts"], SYNTHETIC_TOOLS)
+        self.assertEqual(report["tools"], SYNTHETIC_TOOLS)
         # The expectation itself is sorted and adds up, so the equality above is not vacuous.
         for scope in (SYNTHETIC_ENGINE, SYNTHETIC_TOOLS):
             self.assertEqual(scope["not_compared"], sorted(scope["not_compared"]))
@@ -288,7 +290,17 @@ class SyntheticTreeTests(unittest.TestCase):
     def test_compared_paths_are_matched_after_normalisation(self) -> None:
         spelled = ("./" + SYNTHETIC_COMPARED[0], SYNTHETIC_COMPARED[1].replace("/", "\\"))
         report = doc_parity.enumerate_cli_scripts(self.root, compared=spelled)
-        self.assertEqual(report, {"engine": SYNTHETIC_ENGINE, "scripts": SYNTHETIC_TOOLS})
+        self.assertEqual(report, {"engine": SYNTHETIC_ENGINE, "tools": SYNTHETIC_TOOLS})
+
+    def test_compared_paths_are_matched_as_text(self) -> None:
+        # Another letter case, or a listed file that is not a .py file, is not counted as compared,
+        # whether or not the file system would open it for the flag check.
+        self.assertTrue((self.root / ENGINE_DIR / "notes.txt").is_file())
+        spelled = (SYNTHETIC_COMPARED[0].replace("core_tool", "Core_Tool"), f"{ENGINE_DIR}/notes.txt")
+        engine = doc_parity.enumerate_cli_scripts(self.root, compared=spelled)["engine"]
+        self.assertEqual(engine["compared"], 0)
+        self.assertEqual(engine["found"], SYNTHETIC_ENGINE["found"])
+        self.assertIn(SYNTHETIC_COMPARED[0], engine["not_compared"])
 
     def test_nothing_compared_lists_every_cli_script(self) -> None:
         report = doc_parity.enumerate_cli_scripts(self.root, compared=())
@@ -296,8 +308,8 @@ class SyntheticTreeTests(unittest.TestCase):
         self.assertEqual(report["engine"]["found"], 7)
         self.assertIn(f"{ENGINE_DIR}/core_tool.py", report["engine"]["not_compared"])
         # Without the compared list the rule alone decides: no main guard, so not a CLI script.
-        self.assertEqual(report["scripts"]["found"], 2)
-        self.assertNotIn(f"{TOOLS_DIR}/listed_without_guard.py", report["scripts"]["not_compared"])
+        self.assertEqual(report["tools"]["found"], 2)
+        self.assertNotIn(f"{TOOLS_DIR}/listed_without_guard.py", report["tools"]["not_compared"])
         # A compared script outside both folders is counted in neither.
         self.assertTrue((self.root / "hooks" / "outside.py").is_file())
         self.assertEqual(doc_parity.enumerate_cli_scripts(self.root, compared=("hooks/outside.py",)), report)
@@ -319,7 +331,7 @@ class SyntheticTreeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             report = doc_parity.enumerate_cli_scripts(Path(tmp))
         empty = {"python_files": 0, "found": 0, "compared": 0, "not_compared": [], "unparsed": []}
-        nothing = {"engine": {"directory": ENGINE_DIR, **empty}, "scripts": {"directory": TOOLS_DIR, **empty}}
+        nothing = {"engine": {"directory": ENGINE_DIR, **empty}, "tools": {"directory": TOOLS_DIR, **empty}}
         self.assertEqual(report, nothing)
         # The same holds for folders that exist and cannot be listed.
         with mock.patch.object(doc_parity.os, "scandir", side_effect=OSError("unreadable")) as scandir:
@@ -330,10 +342,11 @@ class SyntheticTreeTests(unittest.TestCase):
     def test_uncompared_and_unparsed_scripts_do_not_change_the_flag_verdict(self) -> None:
         result = doc_parity.check_cli_flag_parity(self.root, scripts=SYNTHETIC_COMPARED)
         self.assertEqual(set(result), EARLIER_CLI_KEYS | {ENUMERATION_KEY})
-        self.assertEqual(result[ENUMERATION_KEY], {"engine": SYNTHETIC_ENGINE, "scripts": SYNTHETIC_TOOLS})
-        # tool.py declares --undocumented and three files do not parse; none of them is compared.
+        self.assertEqual(result[ENUMERATION_KEY], {"engine": SYNTHETIC_ENGINE, "tools": SYNTHETIC_TOOLS})
+        # tool.py declares --undocumented and four files do not parse; none of them is compared.
         self.assertGreater(len(result[ENUMERATION_KEY]["engine"]["unparsed"]), 0)
-        self.assertIn(f"{TOOLS_DIR}/tool.py", result[ENUMERATION_KEY]["scripts"]["not_compared"])
+        self.assertGreater(len(result[ENUMERATION_KEY]["tools"]["unparsed"]), 0)
+        self.assertIn(f"{TOOLS_DIR}/tool.py", result[ENUMERATION_KEY]["tools"]["not_compared"])
         earlier = {key: result[key] for key in EARLIER_CLI_KEYS}
         self.assertEqual(earlier, {
             "ok": True, "scripts_checked": 2, "docs_checked": 1, "invocations_checked": 0,
@@ -343,9 +356,11 @@ class SyntheticTreeTests(unittest.TestCase):
     def test_the_summary_line_carries_the_counts_of_the_scanned_tree(self) -> None:
         code, out = _run_main(["--repo", str(self.root)])
         self.assertEqual(code, 1)  # none of the core scripts exists in this tree, so nothing is compared
+        # unparsed is the total of both folders: three files under the engine folder and one under scripts/.
+        self.assertEqual((len(SYNTHETIC_ENGINE["unparsed"]), len(SYNTHETIC_TOOLS["unparsed"])), (3, 1))
         self.assertEqual(out.splitlines()[1], (
             "cli_script_enumeration(engine_found=7, engine_compared=0, engine_not_compared=7, "
-            "scripts_found=2, scripts_compared=0, scripts_not_compared=2, unparsed=3)"))
+            "tools_found=2, tools_compared=0, tools_not_compared=2, unparsed=4)"))
 
     def test_the_flag_verdict_still_fails_for_the_earlier_reasons(self) -> None:
         listed = SYNTHETIC_COMPARED + (f"{TOOLS_DIR}/tool.py", f"{TOOLS_DIR}/absent.py")
@@ -354,7 +369,7 @@ class SyntheticTreeTests(unittest.TestCase):
         self.assertEqual(result["missing_scripts"], [f"{TOOLS_DIR}/absent.py"])
         self.assertEqual(result["undocumented_flags"], [{"script": f"{TOOLS_DIR}/tool.py", "flag": "--undocumented"}])
         # A listed path that is missing is not counted; tool.py moved from not_compared to compared.
-        self.assertEqual(result[ENUMERATION_KEY]["scripts"],
+        self.assertEqual(result[ENUMERATION_KEY]["tools"],
                          {**SYNTHETIC_TOOLS, "compared": 2, "not_compared": [f"{TOOLS_DIR}/Upper.py"]})
 
 
@@ -486,7 +501,7 @@ class CommandLineTests(unittest.TestCase):
             "[FAIL] cli_flags(scripts=0, invocations=0, undocumented=0, phantom=0) "
             "security_claims(paths=0, broken=0, missing_docs=0, missing_tests=0)",
             "cli_script_enumeration(engine_found=0, engine_compared=0, engine_not_compared=0, "
-            "scripts_found=0, scripts_compared=0, scripts_not_compared=0, unparsed=0)",
+            "tools_found=0, tools_compared=0, tools_not_compared=0, unparsed=0)",
         ])
         report = json.loads(json_out)
         self.assertEqual(report["status"], "fail")
@@ -552,6 +567,49 @@ class StaticOnlyTests(unittest.TestCase):
             "importlib.import_module('candidate')\nexec('pass')\nos.spawnl(0, 'candidate')\n")
         self.assertEqual(inspected, 5)
         self.assertEqual(hits, ["importlib", "subprocess", "import_module", "exec", "spawnl"])
+
+
+PROTOCOL_DOC = REPO_ROOT / "docs" / "security-audit-protocol.md"
+CITED_SITE = "://bioq.bio/"
+# What the cited page documents for the pattern, as read on 2026-12-08: an endpoint that asks every
+# layer and a field that lists the layers that searched nothing. It states no number of entries.
+DOCUMENTED_ON_THE_PAGE = ("`/whereis`", "`summary.unavailable_or_incomplete`")
+WITHDRAWN_REFERENCE = (
+    "Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) "
+    "(stating how many registry entries an enumeration covers); "
+    "clean-room stdlib implementation with zero external code copied."
+)
+
+
+def _reference_problems(line: str) -> list[str]:
+    """What a pattern reference leaves out of, or adds to, what the cited page documents."""
+    problems = [f"does not name {item}" for item in DOCUMENTED_ON_THE_PAGE if item not in line]
+    if re.search(r"\bhow many\b|\bnumber of\b", line):
+        problems.append("attributes a count to the page")
+    return problems
+
+
+class PatternReferenceTests(unittest.TestCase):
+    """The doc attributes to the page it cites only what that page documents.
+
+    A test cannot read the page. It holds the reference to the endpoint and the field read
+    there, so the first wording, a count the page does not state, cannot return unnoticed.
+    """
+
+    def test_the_reference_names_the_endpoint_and_the_field_the_page_documents(self) -> None:
+        text = PROTOCOL_DOC.read_text(encoding="utf-8")
+        references = [line for line in text.splitlines() if CITED_SITE in line]
+        self.assertEqual(len(references), 1, references)
+        self.assertIn("(https://bioq.bio/docs)", references[0])
+        self.assertEqual(_reference_problems(references[0]), [])
+
+    def test_the_check_rejects_the_withdrawn_wording(self) -> None:
+        self.assertIn(CITED_SITE, WITHDRAWN_REFERENCE)
+        self.assertEqual(_reference_problems(WITHDRAWN_REFERENCE), [
+            "does not name `/whereis`",
+            "does not name `summary.unavailable_or_incomplete`",
+            "attributes a count to the page",
+        ])
 
 
 if __name__ == "__main__":

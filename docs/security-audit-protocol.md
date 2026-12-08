@@ -44,7 +44,7 @@ Every audit checks both directions mechanically (backed by `scripts/verify_doc_c
 
 ### CLI Script Enumeration (Report Only)
 
-The CLI flag check compares the scripts listed in `CORE_CLI_SCRIPTS`, not every script in the repository. To state how much of the CLI surface that list covers, the `cli_flag_parity` report carries `cli_script_enumeration` with one entry per scanned folder: `engine` (`skills/agentic-vault/scripts/`) and `scripts` (`scripts/`).
+The CLI flag check compares the scripts listed in `CORE_CLI_SCRIPTS`, not every script in the repository. To state how much of the CLI surface that list covers, the `cli_flag_parity` report carries `cli_script_enumeration` with one entry per scanned folder: `engine` (`skills/agentic-vault/scripts/`) and `tools` (`scripts/`).
 
 | Key | Meaning |
 | --- | --- |
@@ -55,7 +55,7 @@ The CLI flag check compares the scripts listed in `CORE_CLI_SCRIPTS`, not every 
 | `not_compared` | Sorted repository-relative paths of the CLI scripts that are not listed; `found` equals `compared` plus the length of this list. |
 | `unparsed` | Sorted paths of files that could not be read or parsed; they are not classified. |
 
-A file counts as a CLI script when it is listed in `CORE_CLI_SCRIPTS`, or when its syntax tree has both a module-level `if __name__ == "__main__":` statement and an argparse marker: a call to `ArgumentParser`, a class that subclasses `ArgumentParser`, or a call to a method named `add_argument`. The scan parses files with `ast` and never imports or runs them. Without `--json`, the tool prints the counts on a second output line that starts with `cli_script_enumeration(`.
+A file counts as a CLI script when it is listed in `CORE_CLI_SCRIPTS`, or when its syntax tree has both a module-level `if __name__ == "__main__":` statement and an argparse marker: a call to `ArgumentParser`, a class that subclasses `ArgumentParser`, or a call to a method named `add_argument`. The scan parses files with `ast` and never imports or runs them. Without `--json`, the tool prints the counts on a second output line that starts with `cli_script_enumeration(`: `<entry>_found`, `<entry>_compared` and `<entry>_not_compared` for each entry, then `unparsed` as the total of both entries.
 
 Limits:
 
@@ -64,8 +64,9 @@ Limits:
 - The rule matches names as written and does not resolve imports. A script that reads `sys.argv` or standard input without argparse, has no module-level main guard, or builds its whole parser in another module is not counted.
 - Only the two folders are scanned. Scripts elsewhere (for example under `hooks/`) are not enumerated, and a `CORE_CLI_SCRIPTS` entry outside both folders would be counted in neither.
 - The scan reads the working tree, so an untracked `.py` file in either folder is counted as well.
+- The scan walks each folder with `os.walk` and reads each `.py` entry it classifies in full; it does not check that the entry is a regular file and applies no size limit. On Windows the walk descends into directory junctions (observed on Python 3.12), so a junction that leads back into a scanned folder lists the same files again at each level until the path length limit ends the walk.
 
-Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (stating how many registry entries an enumeration covers); clean-room stdlib implementation with zero external code copied.
+Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (`/whereis` asks every database layer at once, and its `summary.unavailable_or_incomplete` field lists the layers that searched nothing); clean-room stdlib implementation with zero external code copied.
 
 ## 5. Three-State Coverage Matrix
 
