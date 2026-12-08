@@ -42,6 +42,31 @@ Every audit checks both directions mechanically (backed by `scripts/verify_doc_c
 - **Forward (`docs` / `SECURITY.md` → `code` + `tests`)**: Every documented CLI flag, hook guarantee, and security scope item maps to an existing file, parser option, and regression test.
 - **Reverse (`code` → `docs` / `SECURITY.md`)**: Every public CLI flag on core tools and every security-critical module is documented without stale or missing entries.
 
+### CLI Script Enumeration (Report Only)
+
+The CLI flag check compares the scripts listed in `CORE_CLI_SCRIPTS`, not every script in the repository. To state how much of the CLI surface that list covers, the `cli_flag_parity` report carries `cli_script_enumeration` with one entry per scanned folder: `engine` (`skills/agentic-vault/scripts/`) and `scripts` (`scripts/`).
+
+| Key | Meaning |
+| --- | --- |
+| `directory` | The folder that was scanned. |
+| `python_files` | Number of `.py` files under the folder, subfolders included. |
+| `found` | Number of CLI scripts among them. |
+| `compared` | Number of those listed in `CORE_CLI_SCRIPTS`. |
+| `not_compared` | Sorted repository-relative paths of the CLI scripts that are not listed; `found` equals `compared` plus the length of this list. |
+| `unparsed` | Sorted paths of files that could not be read or parsed; they are not classified. |
+
+A file counts as a CLI script when it is listed in `CORE_CLI_SCRIPTS`, or when its syntax tree has both a module-level `if __name__ == "__main__":` statement and an argparse marker: a call to `ArgumentParser`, a class that subclasses `ArgumentParser`, or a call to a method named `add_argument`. The scan parses files with `ast` and never imports or runs them. Without `--json`, the tool prints the counts on a second output line that starts with `cli_script_enumeration(`.
+
+Limits:
+
+- The enumeration is report-only. It does not change `ok`, `status`, or the exit code, and a path in `not_compared` or `unparsed` does not fail the gate.
+- `unparsed` holds only files outside `CORE_CLI_SCRIPTS`. A listed script that does not parse stops the flag check with an error before the enumeration runs.
+- The rule matches names as written and does not resolve imports. A script that reads `sys.argv` or standard input without argparse, has no module-level main guard, or builds its whole parser in another module is not counted.
+- Only the two folders are scanned. Scripts elsewhere (for example under `hooks/`) are not enumerated, and a `CORE_CLI_SCRIPTS` entry outside both folders would be counted in neither.
+- The scan reads the working tree, so an untracked `.py` file in either folder is counted as well.
+
+Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (stating how many registry entries an enumeration covers); clean-room stdlib implementation with zero external code copied.
+
 ## 5. Three-State Coverage Matrix
 
 Every review report must explicitly partition the audited surface into three disjoint sets:
