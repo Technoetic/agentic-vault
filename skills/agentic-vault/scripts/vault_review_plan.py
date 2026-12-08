@@ -16,6 +16,8 @@ ERRORS = (EvidenceError, HealthcheckError, OSError, ValueError, TypeError, KeyEr
 MAX_SINCE_DAYS = 3650
 FRESHNESS_SCHEMA = 'agentic-vault/review-freshness/v1'
 CHANGE_DIGEST_SCHEMA = 'agentic-vault/review-change-digest/v1'
+SPLIT_KEYS = ('changed_since_capture', 'total_changed_since_capture',
+              'mtime_only_since_capture', 'total_mtime_only_since_capture')
 
 
 def unavailable(reason='invalid_or_changed_plan'):
@@ -225,6 +227,10 @@ def plan_review(
             result['freshness'] = _build_freshness(observed, now_utc)
         if since_days is not None:
             result['change_digest'] = _build_change_digest(observed, results, inv, now_utc, since_days)
+            # The split repeats identifiers the plan already holds. When it does not fit, leave
+            # all four keys out, so a plan that fits without them (the v0.69.0 result) is kept.
+            if len(encode(result))+2>MAX_JSON_BYTES:
+                for key in SPLIT_KEYS: del result['change_digest'][key]
         if len(encode(result))+2>MAX_JSON_BYTES: raise EvidenceError('output_too_large')
         second, observed2=observe(vault,inv)
         if observed!=observed2 or first.config_info!=second.config_info or first.config_mark!=second.config_mark:

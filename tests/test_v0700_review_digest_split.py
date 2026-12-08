@@ -12,6 +12,10 @@ key and value of ``change_digest`` and adds, for the claims already listed in
 
 A listed claim in neither list requires review without a ``changed`` file of its
 own: a file is missing or blocked, or the requirement is inherited.
+
+When the plan with the four keys would exceed the output limit, the keys are left
+out together and the result is the v0.69.0 result: a plan that v0.69.0 returned is
+still returned, and one that is too large without the keys stays unavailable.
 """
 from __future__ import annotations
 
@@ -65,6 +69,12 @@ NEW_DIGEST_KEYS = frozenset({
 # again only when a release changes that output on purpose.
 V0690_DEFAULT_OUTPUT_SHA256 = "658fec2a484f8a84b197bc76677a15b7f7442d7fc6cfe6ba7c16d60a9884e5ae"
 V0690_SINCE_DAYS_OUTPUT_SHA256 = "541dcad20178a0326e0bb9efbff67346ed184546d42e8f4d6bdb5c12863b5c9d"
+# The same for the vaults of DigestSplitOutputLimitTests whose v0.69.0 output fits the
+# 64 KiB limit and whose output with the four keys does not (since_days=7 at REFERENCE).
+V0690_TOUCHED_NEAR_LIMIT_OUTPUT_SHA256 = "fecef0994b06c0d31dfbf9f6ca74ec300b54286c0a799647a814efd75a991d78"
+V0690_REWRITTEN_NEAR_LIMIT_OUTPUT_SHA256 = "00efdf186c7f0b5eb4371cf4ac7fa58abeacb1d128bf837c84dc2e47c467a161"
+OUTPUT_LIMIT = 64 * 1024
+LIMIT_CLAIMS = 100
 
 
 def _put(path: Path, data: bytes, mtime: float) -> Path:
@@ -93,6 +103,51 @@ def _digest_without_new_keys(result: dict) -> dict:
 
 def _sha256_of_output(result: dict) -> str:
     return hashlib.sha256(vault_evidence.encode(result)).hexdigest()
+
+
+def _printed_size(result: dict) -> int:
+    """The bytes that the planner compares with the limit: the JSON and a CRLF."""
+    return len(vault_evidence.encode(result)) + 2
+
+
+def _derived_split(result: dict) -> dict:
+    """The four keys as a caller can derive them from the rest of the same output."""
+    in_review = set(result["review_order"])
+    changed = sorted(claim["claim_id"] for claim in result["claims"] if "changed" in _own_statuses(claim))
+    mtime_only = [claim_id for claim_id in result["change_digest"]["recently_affected_claims"]
+                  if claim_id not in in_review]
+    return {
+        "changed_since_capture": changed, "total_changed_since_capture": len(changed),
+        "mtime_only_since_capture": mtime_only, "total_mtime_only_since_capture": len(mtime_only),
+    }
+
+
+def _limit_vault(case: unittest.TestCase, id_bytes: int, *, rewrite: bool,
+                 inside: float = INSIDE, outside: float = OUTSIDE) -> tuple[Path, dict, dict, list[str]]:
+    """One owning note and one source shared by LIMIT_CLAIMS claims with long identifiers.
+
+    The source is rewritten (every claim changed) or only touched (every claim mtime-only).
+    """
+    tmp = tempfile.TemporaryDirectory(prefix="av-v0700-rd-")
+    case.addCleanup(tmp.cleanup)
+    vault = Path(tmp.name).resolve()
+    _put(vault / "00-meta/vault-config.json", CONFIG_BYTES, outside)
+    _put(vault / "notes/owner.md", b"owning note", outside)
+    _put(vault / "notes/source.md", b"shared source", outside)
+    claim_ids = [f"{index:03d}".rjust(id_bytes, "c") for index in range(LIMIT_CLAIMS)]
+    inventory = vault_impact.capture_inventory(vault, {
+        "schema_version": 1,
+        "claims": [{"claim_id": claim_id, "note": "notes/owner.md", "sources": ["notes/source.md"]}
+                   for claim_id in claim_ids],
+    })
+    case.assertEqual(inventory["type"], "knowledge_dependency_inventory")
+    graph = {"schema_version": 1,
+             "dependencies": [{"claim_id": claim_id, "depends_on": []} for claim_id in claim_ids]}
+    if rewrite:
+        _put(vault / "notes/source.md", b"rewritten source", inside)
+    else:
+        _touch(vault / "notes/source.md", inside)
+    return vault, inventory, graph, claim_ids
 
 
 class DigestSplitTests(unittest.TestCase):
@@ -153,9 +208,6 @@ class DigestSplitTests(unittest.TestCase):
 
     def plan(self, **options) -> dict:
         return vault_review_plan.plan_review(self.vault, self.inv, self.graph, **options)
-
-    def windowed_status(self) -> str:
-        return self.plan(since_days=WINDOW_DAYS, reference_time=REFERENCE)["status"]
 
     def windowed(self) -> dict:
         result = self.plan(since_days=WINDOW_DAYS, reference_time=REFERENCE)
@@ -294,18 +346,41 @@ class DigestSplitTests(unittest.TestCase):
         self.assertNotIn("quiet", listed)
         self.assertNotIn("quiet", changed + mtime_only)
 
-    def test_new_keys_count_toward_the_existing_output_limit(self) -> None:
+    def test_derivable_lists_equal_the_reported_split(self) -> None:
         result = self.windowed()
-        new_size = len(vault_evidence.encode(result))
-        old_size = len(vault_evidence.encode(_digest_without_new_keys(result)))
+        digest_block = result["change_digest"]
+        self.assertEqual(sorted(vault_review_plan.SPLIT_KEYS), sorted(NEW_DIGEST_KEYS))
+        self.assertEqual({key: digest_block[key] for key in NEW_DIGEST_KEYS}, _derived_split(result))
+        self.assertGreater(digest_block["total_changed_since_capture"], 0)
+        self.assertGreater(digest_block["total_mtime_only_since_capture"], 0)
+
+    def test_split_is_left_out_exactly_when_it_does_not_fit_the_output_limit(self) -> None:
+        full = self.windowed()
+        without_split = _digest_without_new_keys(full)
+        base = self.plan()
+        new_size, old_size = _printed_size(full), _printed_size(without_split)
         self.assertGreater(new_size, old_size)
-        self.assertLess(len(vault_evidence.encode(self.inv)), old_size)
-        # The limit that the v0.69.0 output of this vault just fits: no partial digest is returned.
-        with mock.patch.object(vault_review_plan, "MAX_JSON_BYTES", old_size + 2):
-            self.assertEqual(self.plan()["status"], "review_required")
-            self.assertEqual(self.windowed_status(), "unavailable")
-        with mock.patch.object(vault_review_plan, "MAX_JSON_BYTES", new_size + 2):
-            self.assertEqual(self.windowed_status(), "review_required")
+        # The inputs stay below every limit used here, so only the output check decides.
+        self.assertLess(_printed_size(self.inv), old_size - 1)
+        self.assertLess(_printed_size(self.graph), old_size - 1)
+        self.assertEqual(_sha256_of_output(without_split), V0690_SINCE_DAYS_OUTPUT_SHA256)
+
+        def at(limit: int) -> dict:
+            with mock.patch.object(vault_review_plan, "MAX_JSON_BYTES", limit):
+                self.assertEqual(self.plan(), base)
+                return self.plan(since_days=WINDOW_DAYS, reference_time=REFERENCE)
+
+        # The result with the four keys fits exactly: the split is reported.
+        self.assertEqual(at(new_size), full)
+        # One byte less, down to the size of the v0.69.0 result: the four keys are left out
+        # together and the bytes are those that v0.69.0 prints. The plan is not lost.
+        for limit in (new_size - 1, old_size):
+            result = at(limit)
+            self.assertEqual(result["status"], "review_required", f"limit {limit}")
+            self.assertEqual(vault_evidence.encode(result), vault_evidence.encode(without_split))
+            self.assertEqual(set(result["change_digest"]), V0690_DIGEST_KEYS)
+        # The v0.69.0 result does not fit either: unavailable, and no partial digest.
+        self.assertEqual(at(old_size - 1), vault_review_plan.unavailable())
 
 
 STATES = ("untouched", "mtime", "changed", "missing", "blocked")
@@ -394,6 +469,7 @@ class DigestSplitRelationMatrixTests(unittest.TestCase):
         self.assertEqual(set(result["review_order"]), review)
         self.assertEqual(set(digest_block["recently_affected_claims"])
                          - set(digest_block["mtime_only_since_capture"]), set(result["review_order"]))
+        self.assertEqual({key: digest_block[key] for key in NEW_DIGEST_KEYS}, _derived_split(result))
 
         claims = {claim["claim_id"]: claim for claim in result["claims"]}
         for claim_id in digest_block["changed_since_capture"]:
@@ -510,6 +586,67 @@ class DigestSplitDeniedSourceTests(unittest.TestCase):
         self.assertEqual(digest_block["total_mtime_only_since_capture"], 1)
 
 
+class DigestSplitComparisonLimitTests(unittest.TestCase):
+    """``changed_since_capture`` repeats the binding comparison; it is not "content changed"."""
+
+    REJECTED = {
+        "bare-cr": b"line one\rline two",
+        "invalid-utf8": b"\xff",
+        "too-large": b"x" * (512 * 1024 + 1),
+    }
+    CLAIMS = ("case-renamed", "quiet", *REJECTED)
+
+    def test_rejected_bytes_are_in_neither_list_and_a_case_only_rename_is_a_path_difference(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="av-v0700-rd-")
+        self.addCleanup(tmp.cleanup)
+        vault = Path(tmp.name).resolve()
+        _put(vault / "00-meta/vault-config.json", CONFIG_BYTES, OUTSIDE)
+        for claim_id in self.CLAIMS:
+            _put(vault / "notes" / f"{claim_id}.md", f"note of {claim_id}".encode("ascii"), OUTSIDE)
+            _put(vault / "notes" / f"{claim_id}-src.md", f"source of {claim_id}".encode("ascii"), OUTSIDE)
+        inventory = vault_impact.capture_inventory(vault, {
+            "schema_version": 1,
+            "claims": [{"claim_id": claim_id, "note": f"notes/{claim_id}.md",
+                        "sources": [f"notes/{claim_id}-src.md"]} for claim_id in self.CLAIMS],
+        })
+        self.assertEqual(inventory["type"], "knowledge_dependency_inventory")
+        graph = {"schema_version": 1,
+                 "dependencies": [{"claim_id": claim_id, "depends_on": []} for claim_id in self.CLAIMS]}
+        # Content that changed into bytes the reader rejects: no bytes are compared.
+        for claim_id, data in self.REJECTED.items():
+            _put(vault / "notes" / f"{claim_id}-src.md", data, INSIDE)
+        # A rename that changes only letter case: the bytes and the mtime stay as they were.
+        renamed = vault / "notes" / "CASE-RENAMED-src.md"
+        os.rename(vault / "notes" / "case-renamed-src.md", renamed)
+        _touch(renamed, OUTSIDE)
+        self.assertEqual(renamed.read_bytes(), b"source of case-renamed")
+
+        result = vault_review_plan.plan_review(
+            vault, inventory, graph, since_days=WINDOW_DAYS, reference_time=REFERENCE,
+        )
+        self.assertEqual(result["status"], "review_required")
+        claims = {claim["claim_id"]: claim for claim in result["claims"]}
+        digest_block = result["change_digest"]
+        listed = digest_block["recently_affected_claims"]
+        changed = digest_block["changed_since_capture"]
+        mtime_only = digest_block["mtime_only_since_capture"]
+
+        self.assertEqual(len(self.REJECTED), 3)
+        for claim_id in self.REJECTED:
+            self.assertEqual(_own_statuses(claims[claim_id]), ["current", "blocked"], claim_id)
+            self.assertIn(claim_id, listed)
+            self.assertNotIn(claim_id, changed + mtime_only)
+        self.assertEqual(digest_block["recently_modified_paths"], [])
+
+        renamed_status = claims["case-renamed"]["direct"]["sources"][0]["status"]
+        if os.name == "nt":
+            # Read under its new name: the path differs from the binding, the bytes do not.
+            self.assertEqual(renamed_status, "changed")
+        self.assertEqual("case-renamed" in changed, renamed_status == "changed")
+        self.assertNotIn("case-renamed", mtime_only)
+        self.assertNotIn("quiet", listed)
+
+
 class DigestSplitCommandLineTests(unittest.TestCase):
     """The command reads the clock itself, so the mtimes are set relative to now."""
 
@@ -565,6 +702,127 @@ class DigestSplitCommandLineTests(unittest.TestCase):
         self.assertEqual(digest_block["total_changed_since_capture"], 1)
         self.assertEqual(digest_block["mtime_only_since_capture"], ["cli-touched"])
         self.assertEqual(digest_block["total_mtime_only_since_capture"], 1)
+
+
+class DigestSplitOutputLimitTests(unittest.TestCase):
+    """At the real 64 KiB limit: the four keys never cost a plan that v0.69.0 returned."""
+
+    def plan(self, built: tuple, **options) -> dict:
+        vault, inventory, graph, _claim_ids = built
+        return vault_review_plan.plan_review(vault, inventory, graph, **options)
+
+    def windowed(self, built: tuple, **options) -> dict:
+        return self.plan(built, since_days=WINDOW_DAYS, reference_time=REFERENCE, **options)
+
+    def unbounded(self, built: tuple, **options) -> dict:
+        """What the planner builds before the limit is applied; used to measure sizes only."""
+        with mock.patch.object(vault_review_plan, "MAX_JSON_BYTES", 16 * OUTPUT_LIMIT):
+            return self.windowed(built, **options)
+
+    def test_split_is_left_out_when_only_the_v0690_result_fits(self) -> None:
+        self.assertEqual(vault_review_plan.MAX_JSON_BYTES, OUTPUT_LIMIT)
+        cases = (
+            # every file only touched: the case that the split was added for
+            ("touched", False, "current", 90, 120, V0690_TOUCHED_NEAR_LIMIT_OUTPUT_SHA256),
+            # every source rewritten
+            ("rewritten", True, "review_required", 50, 60, V0690_REWRITTEN_NEAR_LIMIT_OUTPUT_SHA256),
+        )
+        for label, rewrite, status, fitting_bytes, near_limit_bytes, published in cases:
+            with self.subTest(label):
+                # Control: with shorter identifiers the whole result fits and the split is there.
+                small = _limit_vault(self, fitting_bytes, rewrite=rewrite)
+                result = self.windowed(small)
+                self.assertEqual(result["status"], status)
+                self.assertLessEqual(_printed_size(result), OUTPUT_LIMIT)
+                digest_block = result["change_digest"]
+                self.assertEqual(set(digest_block), V0690_DIGEST_KEYS | NEW_DIGEST_KEYS)
+                totals = (digest_block["total_changed_since_capture"],
+                          digest_block["total_mtime_only_since_capture"])
+                self.assertEqual(totals, (LIMIT_CLAIMS, 0) if rewrite else (0, LIMIT_CLAIMS))
+                self.assertEqual(result, self.unbounded(small))
+
+                # Longer identifiers: the v0.69.0 result fits, the result with the four keys does not.
+                built = _limit_vault(self, near_limit_bytes, rewrite=rewrite)
+                whole = self.unbounded(built)
+                self.assertEqual(set(whole["change_digest"]), V0690_DIGEST_KEYS | NEW_DIGEST_KEYS)
+                self.assertGreater(_printed_size(whole), OUTPUT_LIMIT)
+                self.assertLessEqual(_printed_size(_digest_without_new_keys(whole)), OUTPUT_LIMIT)
+
+                result = self.windowed(built)
+                # The plan is returned as v0.69.0 returns it, byte for byte, without the four keys.
+                self.assertEqual(result["status"], status)
+                self.assertEqual(set(result["change_digest"]), V0690_DIGEST_KEYS)
+                self.assertEqual(result, _digest_without_new_keys(whole))
+                self.assertEqual(_sha256_of_output(result), published)
+                plan_part = {key: value for key, value in result.items() if key != "change_digest"}
+                self.assertEqual(plan_part, self.plan(built))
+                # Nothing is lost: every claim is still listed, and the lists left out are
+                # those that the rest of the output gives.
+                listed = result["change_digest"]["recently_affected_claims"]
+                self.assertEqual(listed, sorted(built[3]))
+                self.assertEqual(len(listed), LIMIT_CLAIMS)
+                self.assertEqual(
+                    _derived_split(result), {key: whole["change_digest"][key] for key in NEW_DIGEST_KEYS},
+                )
+
+                # The same rule with the freshness table in the same output.
+                fresh = self.windowed(built, include_freshness=True)
+                self.assertEqual(fresh["status"], status)
+                self.assertEqual(len(fresh["freshness"]["layers"]), 2)
+                self.assertEqual(set(fresh["change_digest"]), V0690_DIGEST_KEYS)
+                whole_fresh = self.unbounded(built, include_freshness=True)
+                self.assertEqual(fresh, _digest_without_new_keys(whole_fresh))
+
+    def test_result_too_large_without_the_split_stays_unavailable(self) -> None:
+        built = _limit_vault(self, 66, rewrite=True)
+        # The plan alone fits; the v0.69.0 digest already makes it too large.
+        base = self.plan(built)
+        self.assertEqual(base["status"], "review_required")
+        self.assertEqual(len(base["review_order"]), LIMIT_CLAIMS)
+        self.assertLessEqual(_printed_size(base), OUTPUT_LIMIT)
+        whole = self.unbounded(built)
+        self.assertGreater(_printed_size(_digest_without_new_keys(whole)), OUTPUT_LIMIT)
+        self.assertGreater(_printed_size(whole), _printed_size(_digest_without_new_keys(whole)))
+
+        result = self.windowed(built)
+        self.assertEqual(result, vault_review_plan.unavailable())
+        self.assertNotIn("change_digest", result)
+        self.assertEqual(result["review_order"], [])
+
+    def test_command_line_keeps_the_plan_when_the_split_does_not_fit(self) -> None:
+        now = time.time()
+        vault, inventory, graph, claim_ids = _limit_vault(
+            self, 120, rewrite=False, inside=now - 3600, outside=now - 400 * 86400,
+        )
+        (vault / "inv.json").write_bytes(vault_evidence.encode(inventory))
+        (vault / "graph.json").write_bytes(vault_evidence.encode(graph))
+
+        def run_command(*extra: str) -> tuple[int, str]:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = vault_review_plan.main([
+                    "--vault", str(vault), "--inventory", "inv.json", "--graph", "graph.json", *extra,
+                ])
+            return code, out.getvalue()
+
+        code, text = run_command()
+        self.assertEqual(code, 0)
+        default = json.loads(text)
+        self.assertEqual(default["status"], "current")
+
+        code, text = run_command("--since-days", "7")
+        self.assertEqual(code, 0)
+        self.assertLessEqual(len(text.encode("ascii")) + 1, OUTPUT_LIMIT)
+        windowed = json.loads(text)
+        self.assertEqual({key: value for key, value in windowed.items() if key != "change_digest"}, default)
+        digest_block = windowed["change_digest"]
+        self.assertEqual(set(digest_block), V0690_DIGEST_KEYS)
+        self.assertEqual(digest_block["recently_modified_paths"], ["notes/source.md"])
+        self.assertEqual(digest_block["recently_affected_claims"], sorted(claim_ids))
+        self.assertEqual(len(digest_block["recently_affected_claims"]), LIMIT_CLAIMS)
+        # With the four keys the same output would not fit.
+        self.assertGreater(len(vault_evidence.encode(
+            {**windowed, "change_digest": {**digest_block, **_derived_split(windowed)}})) + 2, OUTPUT_LIMIT)
 
 
 if __name__ == "__main__":
