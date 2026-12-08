@@ -24,6 +24,7 @@ import os
 import re
 import stat
 import sys
+import unicodedata
 from pathlib import Path
 
 from vault_healthcheck import HealthcheckError, validate_config
@@ -210,6 +211,10 @@ _UNRESTRICTED_TOOL_TOKENS = frozenset({
     "shell(**)",
 })
 _MAX_FRONTMATTER_LINES = 2048
+# Opt-in skill metadata check (--skill-metadata): a YAML block scalar header (`|` or `>` with optional
+# chomping and indentation indicators) and the plain scalars a YAML loader reads as null.
+_YAML_BLOCK_SCALAR_RE = re.compile(r"[|>](?:([1-9])[+-]?|[+-]([1-9])?)?")
+_YAML_NULL_SCALARS = frozenset({"~", "null", "Null", "NULL"})
 
 
 def _is_reparse(st: os.stat_result) -> bool:
@@ -744,14 +749,106 @@ def _scan_frontmatter_risks(text: str) -> list[tuple[int, str, str]]:
     return _scan_frontmatter_risks_ex(text)[0]
 
 
+def _yaml_scalar_text(parts: list[str]) -> str:
+    """Text of one top-level frontmatter value: ``parts`` holds its same-line value, then its continuation lines."""
+    if parts and _YAML_BLOCK_SCALAR_RE.fullmatch(parts[0]):
+        return ("\n" if parts[0][0] == "|" else " ").join(parts[1:]).strip()
+    joined = " ".join(parts)
+    if joined in _YAML_NULL_SCALARS:
+        return ""
+    return _unquote_yaml_scalar(joined).strip()
+
+
+def _scan_skill_metadata(text: str, folder_name: str) -> list[tuple[int, str, str]] | None:
+    """Opt-in structural check of a skill file's frontmatter ``description`` and ``name``.
+
+    Reads a small line-based YAML subset only: ``key: value`` lines at the root indentation of the
+    first ``---`` block, block scalars and continuation lines. Returns ``(line, kind, field)`` hits and
+    never a value, or ``None`` when the block is longer than the frontmatter line cap, in which case
+    the file is not judged. Motivation: arXiv:2608.08453 (a study of skill files).
+    """
+    lines = text.splitlines()
+    end_idx: int | None = None
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() in ("---", "..."):
+                end_idx = idx
+                break
+    if end_idx is None:
+        return [(1, "skill_description_missing", "description")]
+    if end_idx > _MAX_FRONTMATTER_LINES:
+        return None
+    seen: dict[str, list[tuple[int, list[str]]]] = {"description": [], "name": []}
+    parts: list[str] | None = None  # value of the open tracked key: its same-line value, then continuation lines
+    in_block = False
+    block_indent: int | None = None
+    root_indent: int | None = None
+    for idx in range(1, end_idx):
+        raw = lines[idx]
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        is_comment = stripped.startswith("#")
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        if root_indent is None:
+            if is_comment:
+                continue
+            root_indent = indent
+        deeper = indent > root_indent
+        if parts is not None and in_block:
+            # A block scalar keeps every line indented at least as far as its first text line, comments included.
+            if deeper and block_indent is None:
+                block_indent = indent
+            if deeper and indent >= block_indent:
+                parts.append(stripped)
+                continue
+            parts = None
+        if deeper or (indent == root_indent and (stripped == "-" or stripped.startswith(("- ", "-\t")))):
+            # A more indented line, or a sequence item at the root indentation, belongs to the open key.
+            if parts is None or is_comment:
+                continue
+            token = _strip_yaml_inline_comment(stripped)
+        elif is_comment:
+            continue
+        else:
+            root_indent = indent
+            parts = None
+            parsed = _parse_yaml_mapping_kv(stripped)
+            if parsed is None or parsed[0] not in seen:
+                continue
+            parts, in_block = [], False
+            seen[parsed[0]].append((idx + 1, parts))
+            token = _strip_yaml_inline_comment(parsed[1])
+            if not token:
+                continue
+        parts.append(token)
+        if len(parts) == 1:
+            # A value may start with a block scalar header, on the line of its key or on the line after it.
+            header = _YAML_BLOCK_SCALAR_RE.fullmatch(token)
+            in_block = header is not None
+            digit = (header.group(1) or header.group(2)) if header else None
+            block_indent = root_indent + int(digit) if digit else None
+    hits: list[tuple[int, str, str]] = []
+    described = seen["description"]
+    if not any(_yaml_scalar_text(value) for _, value in described):
+        hits.append((described[0][0] if described else 1, "skill_description_missing", "description"))
+    folder = unicodedata.normalize("NFC", folder_name)
+    named = [(lineno, unicodedata.normalize("NFC", _yaml_scalar_text(value))) for lineno, value in seen["name"]]
+    named = [(lineno, name) for lineno, name in named if name]
+    if named and all(name != folder for _, name in named):
+        hits.append((named[0][0], "skill_name_directory_mismatch", "name"))
+    return sorted(hits)
+
+
 def diagnose_instruction_hygiene(
     vault: Path,
     config: dict | None = None,
     *,
     bloat_line_threshold: int = DEFAULT_BLOAT_LINE_THRESHOLD,
+    skill_metadata: bool = False,
 ) -> dict:
     """Read-only hygiene audit of AGENTS.md, CLAUDE.md, rules, and workspace SKILL.md files."""
-    if type(bloat_line_threshold) is not int or bloat_line_threshold < 1:
+    if type(bloat_line_threshold) is not int or bloat_line_threshold < 1 or type(skill_metadata) is not bool:
         return {
             "schema": SCHEMA,
             "status": "error",
@@ -840,6 +937,7 @@ def diagnose_instruction_hygiene(
     scanned_files: list[str] = []
     seen_files: set[str] = set()
     skills_scanned: list[str] = []
+    skill_metadata_checked: list[str] = []
     agents_and_commands_scanned: list[str] = []
     companion_instructions_scanned: list[str] = []
     capped_items: list[dict[str, object]] = []
@@ -1001,6 +1099,11 @@ def diagnose_instruction_hygiene(
             fm_hits, fm_truncated = _scan_frontmatter_risks_ex(text)
             if fm_truncated:
                 _record_cap(rel, "frontmatter_line_limit_exceeded")
+            if skill_metadata and is_skill:
+                sm_hits = _scan_skill_metadata(text, rel.rpartition("/")[0].rpartition("/")[2])
+                if sm_hits is not None:
+                    skill_metadata_checked.append(rel)
+                    fm_hits = fm_hits + sm_hits
             for lineno, fm_kind, fm_key in fm_hits:
                 _add_finding({
                     "kind": fm_kind,
@@ -1190,7 +1293,7 @@ def diagnose_instruction_hygiene(
     else:
         status = "clean"
         reason_code = "no_hygiene_findings"
-    return {
+    report = {
         "schema": SCHEMA,
         "status": status,
         "reason_code": reason_code,
@@ -1207,13 +1310,17 @@ def diagnose_instruction_hygiene(
         "completeness_ledger": completeness_ledger,
         "findings": findings,
     }
+    if skill_metadata:
+        # Present only when the opt-in check ran: the number of skill files it judged.
+        report["skill_metadata_checked"] = len(skill_metadata_checked)
+    return report
 
 
 def text_lines(report: dict) -> list[str]:
     counts = report.get("finding_counts") or {}
     ledger = report.get("completeness_ledger")
     completeness = "complete" if (not isinstance(ledger, dict) or ledger.get("complete", True)) else "capped"
-    return [
+    lines = [
         f"instruction_hygiene: {report.get('status', 'unknown')} ({report.get('reason_code', 'unknown')})",
         f"instruction_hygiene_root_files: {len(report.get('root_instructions') or [])}",
         f"instruction_hygiene_files_scanned: {report.get('files_scanned', 0)}",
@@ -1231,6 +1338,13 @@ def text_lines(report: dict) -> list[str]:
         f"instruction_hygiene_completeness: {completeness}",
         f"instruction_hygiene_trust_boundary: {report.get('trust_boundary', TRUST_BOUNDARY)}",
     ]
+    if "skill_metadata_checked" in report:
+        lines.extend([
+            f"instruction_hygiene_skill_metadata_checked: {report['skill_metadata_checked']}",
+            f"instruction_hygiene_skill_description_missing: {counts.get('skill_description_missing', 0)}",
+            f"instruction_hygiene_skill_name_mismatch: {counts.get('skill_name_directory_mismatch', 0)}",
+        ])
+    return lines
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1242,9 +1356,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault", required=True, type=Path)
     parser.add_argument("--bloat-lines", type=int, default=DEFAULT_BLOAT_LINE_THRESHOLD)
+    parser.add_argument(
+        "--skill-metadata",
+        action="store_true",
+        help="also check each workspace SKILL.md for a non-empty description and a name equal to its folder name",
+    )
     parser.add_argument("--format", choices=("text", "json"), default="json")
     args = parser.parse_args(argv)
-    report = diagnose_instruction_hygiene(args.vault, bloat_line_threshold=args.bloat_lines)
+    report = diagnose_instruction_hygiene(
+        args.vault,
+        bloat_line_threshold=args.bloat_lines,
+        skill_metadata=args.skill_metadata,
+    )
     if args.format == "json":
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     else:
