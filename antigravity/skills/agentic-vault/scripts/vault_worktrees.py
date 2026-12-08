@@ -21,7 +21,9 @@ fails that test is walked as usual, with its zones still closed.
 The rule between the SHARED WORKTREE RULE markers is copied verbatim into
 assets/adapters/deny-guard/deny-guard.py and vault_healthcheck.py, which run
 alone from a vault's 00-meta/scripts and cannot import this file;
-tests/test_vault_worktrees.py fails if they drift.
+tests/test_vault_worktrees.py fails if they drift. vault_healthcheck.py also
+keeps a verbatim copy of git_executable for the same reason;
+tests/test_v0700_git_absolute_path.py fails if that copy drifts.
 """
 from __future__ import annotations
 
@@ -176,14 +178,20 @@ def git_executable() -> str | None:
     A bare ['git', ...] can run a git.exe from the current folder on Windows, and a
     vault root is a common current folder. This takes the first match on PATH, as
     the bare name does, and adds no implicit folder: an empty entry is skipped and
-    the current folder counts only when PATH names it.
+    the current folder counts only when PATH names it. Without a PATH variable the
+    default path (os.defpath) is searched, except on Windows: that default starts
+    with the current folder there, so git counts as missing.
     """
     name = "git.exe" if os.name == "nt" else "git"
-    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+    default = "" if os.name == "nt" else os.defpath
+    for entry in os.environ.get("PATH", default).split(os.pathsep):
         entry = entry.strip('"')
         if not entry:
             continue
-        candidate = os.path.join(os.path.abspath(entry), name)
+        try:
+            candidate = os.path.join(os.path.abspath(entry), name)
+        except OSError:  # a relative entry while the current folder is gone
+            continue
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return None
