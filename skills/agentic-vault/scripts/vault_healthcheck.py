@@ -747,13 +747,12 @@ def _run_git_bytes(
     *args: str,
     allowed_returncodes: tuple[int, ...] = (0,),
 ) -> bytes:
-    executable = git_executable()
-    if executable is None:
-        raise HealthcheckError("git command could not run: git was not found on PATH")
-    command = [executable, "-c", "core.quotepath=false", *args]
     try:
+        executable = git_executable()
+        if executable is None:
+            raise FileNotFoundError("git was not found on PATH")
         result = subprocess.run(
-            command,
+            [executable, "-c", "core.quotepath=false", *args],
             cwd=vault,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -907,10 +906,10 @@ def _git(vault: Path, *args: str, strip: bool = True) -> str | None:
     """git 명령 1회 실행. 실패(비리포·미설치·해석불가·타임아웃)면 None —
     조용히 넘기지 않고 호출부가 리포트에 사유를 남긴다. strip=False면 출력의 앞뒤 공백을
     남긴다(파일 내용을 그대로 읽을 때)."""
-    executable = git_executable()
-    if executable is None:
-        return None
     try:
+        executable = git_executable()
+        if executable is None:
+            return None
         r = subprocess.run([executable, "-c", "core.quotepath=false", *args],
                            cwd=vault, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=15)

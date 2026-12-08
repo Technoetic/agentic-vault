@@ -359,7 +359,22 @@ class HealthcheckCallSiteTests(unittest.TestCase):
     def test_run_git_bytes_keeps_its_could_not_run_error_without_git(self) -> None:
         with mock.patch.object(vault_healthcheck, "git_executable", return_value=None), \
                 mock.patch.object(vault_healthcheck.subprocess, "run") as run:
-            with self.assertRaisesRegex(vault_healthcheck.HealthcheckError, "^git command could not run: "):
+            with self.assertRaisesRegex(vault_healthcheck.HealthcheckError,
+                                        "^git command could not run: git was not found on PATH$"):
+                vault_healthcheck._run_git_bytes(self.VAULT, "show", ":note.md")
+        run.assert_not_called()
+
+    def test_a_lookup_that_raises_stays_inside_the_error_paths(self) -> None:
+        # _git answers None on every failure and section 14c never raises; neither relies on
+        # the lookup having no failing step.
+        gone = FileNotFoundError(2, "No such file or directory")
+        with mock.patch.object(vault_healthcheck, "git_executable", side_effect=gone), \
+                mock.patch.object(vault_healthcheck.subprocess, "run") as run:
+            self.assertIsNone(vault_healthcheck._git(self.VAULT, "rev-parse", "HEAD"))
+            count, lines = vault_healthcheck.scan_worktree_heads(self.VAULT)
+            self.assertEqual((count, len(lines)), (0, 1))
+            with self.assertRaisesRegex(vault_healthcheck.HealthcheckError,
+                                        "^git command could not run: .*No such file"):
                 vault_healthcheck._run_git_bytes(self.VAULT, "show", ":note.md")
         run.assert_not_called()
 
