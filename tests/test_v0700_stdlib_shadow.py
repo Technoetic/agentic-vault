@@ -488,6 +488,12 @@ class StdlibShadowStatusTests(unittest.TestCase):
                 lines.index("policy_drift_workspace_exec_risks: 1") + 1,
             )
 
+            # The finding is live: a newly recorded baseline does not clear it.
+            rc, out = _run_main(["record", *common])
+            self.assertEqual(rc, 0, out)
+            rc, out = _run_main(["check", *common, "--format", "json"])
+            self.assertEqual((rc, json.loads(out)["status"]), (1, "drift_detected"))
+
             shadow.unlink()
             rc, out = _run_main(["check", *common, "--format", "json"])
             self.assertEqual((rc, json.loads(out)["status"]), (0, "clean"))
