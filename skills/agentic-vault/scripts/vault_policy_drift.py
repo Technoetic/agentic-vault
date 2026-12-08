@@ -3513,8 +3513,9 @@ def _classify_stdlib_shadow_name(entry_name: str) -> str | None:
 
     The module name is the text before the first dot and must be in ``sys.stdlib_module_names``
     (compared case-sensitively). A name without a dot is a package-folder candidate; the caller
-    checks ``__init__.py``. Otherwise the text after the first dot must be a source, bytecode or
-    extension-module suffix, in any ASCII letter case (Python on Windows accepts ``json.PY``).
+    examines the entry and, below a plain folder only, ``__init__.py``. Otherwise the text after
+    the first dot must be a source, bytecode or extension-module suffix, in any ASCII letter case
+    (Python on Windows accepts ``json.PY``).
     """
     stem, dot, rest = entry_name.partition(".")
     if stem not in sys.stdlib_module_names:
@@ -3575,10 +3576,14 @@ def _scan_stdlib_shadow_modules(resolved_vault: Path) -> dict:
         form = _classify_stdlib_shadow_name(name)
         if form is None:
             continue
-        # A module file is probed itself; a package folder only through its ``__init__.py``.
-        probe = folder / name if form == "module_file" else folder / name / "__init__.py"
         try:
-            st = os.lstat(_fs_str(probe))
+            st = os.lstat(_fs_str(folder / name))
+            if form == "package_dir" and not (stat.S_ISLNK(st.st_mode) or _is_reparse(st)):
+                if not stat.S_ISDIR(st.st_mode):
+                    continue
+                # Only a plain folder is looked into, and only for ``__init__.py``. A linked entry
+                # keeps its own ``st`` and is reported by name below without a look behind the link.
+                st = os.lstat(_fs_str(folder / name / "__init__.py"))
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, ValueError):
