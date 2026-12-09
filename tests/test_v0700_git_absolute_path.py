@@ -345,7 +345,8 @@ class GitExecutableSourceTests(unittest.TestCase):
         # The bare name joins an entry and the file name and then makes the whole path absolute, so
         # the entry's last name is read as a folder inside a path. os.path.abspath of the entry alone
         # reads that name as the end of a path, where Windows removes every final dot and space (an
-        # entry made only of spaces is kept) and a drive alone (C:) stands for that drive's current
+        # entry made only of spaces, which Windows rejects, is kept by os.path.abspath's fallback to the
+        # current folder) and a drive alone (C:) stands for that drive's current
         # folder. So on Windows the entry and the file name reach abspath together; elsewhere each entry
         # is made absolute on its own. A joined path that starts with \\?\ or \??\, written with
         # backslashes, does not reach abspath: Windows opens and searches such a path as written, so its
