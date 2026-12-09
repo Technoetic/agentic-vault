@@ -344,23 +344,35 @@ class GitExecutableSourceTests(unittest.TestCase):
     def test_on_windows_the_entry_and_the_name_are_joined_before_the_path_is_made_absolute(self) -> None:
         # The bare name joins an entry and the file name and then makes the whole path absolute, so
         # the entry's last name is read as a folder inside a path. os.path.abspath of the entry alone
-        # reads that name as the end of a path, where Windows removes every final dot and space and a
-        # drive alone (C:) stands for that drive's current folder. So on Windows the entry and the file
-        # name reach abspath together; elsewhere each entry is made absolute on its own. Both kinds of
-        # system run on every runner; an entry that holds the POSIX separator is two entries there and
-        # is left to the Windows run.
+        # reads that name as the end of a path, where Windows removes every final dot and space (a name
+        # made only of spaces is kept) and a drive alone (C:) stands for that drive's current folder.
+        # So on Windows the entry and the file name reach abspath together; elsewhere each entry is
+        # made absolute on its own. A joined path that starts with \\?\ or \??\, written with
+        # backslashes, does not reach abspath: Windows passes such a path on unchanged, so its dots and
+        # slashes are not read as folders. Other spellings of those prefixes (//?/, \\?/, \??/, /??/)
+        # and \\.\ are normalized by Windows and do reach abspath. Both kinds of system run on every
+        # runner; an entry that holds the POSIX separator is two entries there and is left to the
+        # Windows run.
         entries = ("...", "....", " .", ". ", " ..", ".. ", "  ", "C: ", "C:...", "...\\", "x\\...", "x/...",
                    "x\\ .", "x ", "x. ", "x..", '"..."', "...\\.", ".../.", "...\\.\\", "...\\.\\.", "...\\x\\..",
                    " .\\.", ". \\.", "x \\.", "x..\\.", " ..\\.", ".. \\.", "x \\y\\..", "C:...\\.", "C: \\.",
                    '"...\\."', "...\\..\\...", "  \\.", ".", "..", "x", "x.", "x\\", "x\\.", "x\\..", "x/.", "x/",
                    "C:.", "C:x", "C:x.", "\\", "C:\\", "C:/", "...\\x", "x\\...\\y", "x\\y\\..", "...\\..",
-                   "x \\..", "x.\\.", "..\\..", "x\\.\\.", "C:", "c:")
+                   "x \\..", "x.\\.", "..\\..", "x\\.\\.", "C:", "c:",
+                   "\\\\?\\C:\\x", "\\\\?\\C:\\x\\", "\\\\?\\C:\\x\\.", "\\\\?\\C:\\x/", "\\\\?\\C:\\x.",
+                   "\\\\?\\C:\\y\\x\\..\\z", "\\\\?\\UNC\\server\\share\\x\\.", "\\\\?", "\\\\?\\",
+                   '"\\\\?\\C:\\x\\."', "\\??\\C:\\x", "\\??\\C:\\x\\.", "\\??\\UNC\\server\\share\\x\\.",
+                   "//?/C:/x/.", "\\\\?/C:\\x\\.", "\\??/C:\\x\\.", "/??/C:/x/.", "\\\\.\\C:\\x\\.")
+        literals = []
         for system, flavour, name in (("nt", ntpath, "git.exe"), ("posix", posixpath, "git")):
             for entry in entries:
                 if flavour.pathsep in entry:
                     continue
                 used = entry[1:-1] if entry[:1] == '"' else entry
                 given = handed(used, system, name)
+                literal = system == "nt" and given.startswith(("\\\\?\\", "\\??\\"))
+                if literal:
+                    literals.append(entry)
                 made_absolute = []
 
                 def absolute(path: str, flavour=flavour, made_absolute=made_absolute) -> str:
@@ -372,9 +384,14 @@ class GitExecutableSourceTests(unittest.TestCase):
                     X_OK=os.X_OK, access=lambda path, mode: True,
                     path=types.SimpleNamespace(abspath=absolute, join=flavour.join, isfile=lambda path: True))
                 with self.subTest(system=system, entry=entry):
-                    expected = flavour.abspath(given) if system == "nt" else flavour.join(flavour.abspath(used), name)
+                    if system != "nt":
+                        expected = flavour.join(flavour.abspath(used), name)
+                    else:
+                        expected = given if literal else flavour.abspath(given)
                     self.assertEqual(self.answers(stand), (expected, expected))
-                    self.assertEqual(made_absolute, [given] * 2)
+                    self.assertEqual(made_absolute, [] if literal else [given] * 2)
+        # Thirteen entries start with \\?\ or \??\ once joined; the five other spellings reach abspath.
+        self.assertEqual(len(literals), 13)
 
     @unittest.skipUnless(os.name == "nt", "the Windows reading of a folder name inside a path")
     def test_on_windows_a_folder_name_is_read_as_the_bare_name_reads_it(self) -> None:
@@ -403,6 +420,29 @@ class GitExecutableSourceTests(unittest.TestCase):
                 with stand_in(entry, root):
                     answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
                 self.assertEqual(answers, (root, root))
+        # Windows passes a path that starts with \\?\ or \??\ (backslashes only) on unchanged: under
+        # such an entry SearchPathW finds a file only where the entry names its folder as written, and
+        # with a final '\\.', '/' or '.', or with 'x\\..' inside, it finds nothing. abspath would remove
+        # those, and would put a \??\ path under the current drive, so such a path is looked up as
+        # written. Other spellings, such as //?/ and \\.\, are normalized as SearchPathW normalizes them.
+        parent, last = os.path.split(current)
+        plain = os.path.join(current, GIT_NAME)
+        for prefix in ("\\\\?\\", "\\??\\"):
+            exact = prefix + plain
+            for entry, expected in ((prefix + current, exact), (prefix + current + "\\", exact),
+                                    (prefix + current + "\\.", None), (prefix + current + "/", None),
+                                    (prefix + current + ".", None),
+                                    (prefix + os.path.join(parent, "x", "..", last), None)):
+                with self.subTest(entry=entry):
+                    with stand_in(entry, plain, "\\\\?\\" + plain, exact):
+                        answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
+                    self.assertEqual(answers, (expected, expected))
+        for entry, expected in (("//?/" + current + "\\.", "\\\\?\\" + plain),
+                                ("\\\\.\\" + current + "\\.", "\\\\.\\" + plain)):
+            with self.subTest(entry=entry):
+                with stand_in(entry, plain, expected):
+                    answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
+                self.assertEqual(answers, (expected, expected))
 
 
 class BareGitGateTests(unittest.TestCase):
