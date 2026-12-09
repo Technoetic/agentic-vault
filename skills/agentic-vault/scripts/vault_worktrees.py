@@ -194,14 +194,18 @@ def git_executable() -> str | None:
     backslash, or a backslash, two question marks and a backslash) is looked up as
     written, as the bare name looks it up. Windows cannot start a program by a path
     with the second prefix, so a git found there cannot run, as with the bare name.
-    Every other joined path goes through os.path.abspath, whose reading of a device
-    path can differ from Windows' own where a .. climbs over its drive part.
+    Every other joined path is made absolute by GetFullPathNameW, Windows' own
+    reading, which os.path holds as _getfullpathname; the bare name reads it so
+    too, and a path that it refuses is skipped. os.path.abspath, used only where
+    os.path has no _getfullpathname, first normalizes a path on its own and so
+    reads C:./.. as that drive's current folder, not its parent (Python 3.12).
     Without a PATH variable the default path (os.defpath) is searched, except on
     Windows: that default starts with the current folder there, so git counts as
     missing.
     """
     name = "git.exe" if os.name == "nt" else "git"
     default = "" if os.name == "nt" else os.defpath
+    full_path = getattr(os.path, "_getfullpathname", os.path.abspath)  # GetFullPathNameW on Windows
     entries = os.environ.get("PATH", default).split(os.pathsep)
     whole = [len(entry) >= 2 and entry[0] == entry[-1] == '"' for entry in entries]
     ends = [index for index, entry in enumerate(entries) if entry.endswith('"') and not whole[index]]
@@ -221,10 +225,10 @@ def git_executable() -> str | None:
                 joined = entry + ("" if entry.endswith(("\\", "/")) else "\\") + name
                 # Windows opens and searches a path that starts with \\?\ or \??\ as written.
                 literal = joined.startswith(("\\\\?\\", "\\??\\"))
-                candidate = joined if literal else os.path.abspath(joined)
+                candidate = joined if literal else full_path(joined)
             else:
                 candidate = os.path.join(os.path.abspath(entry), name)
-        except OSError:  # a relative entry while the current folder is gone
+        except (OSError, ValueError):  # a path Windows refuses, or a relative entry with the current folder gone
             continue
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
