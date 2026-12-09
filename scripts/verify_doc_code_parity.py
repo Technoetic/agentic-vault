@@ -38,6 +38,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import sys
 import unicodedata
 import warnings
@@ -79,6 +80,8 @@ CLI_ENUMERATION_SCOPES: tuple[tuple[str, str], ...] = (
     ("engine", "skills/agentic-vault/scripts"),
     ("tools", "scripts"),
 )
+# The enumeration reads only a regular file up to this size; any other entry is listed as unparsed.
+CLI_ENUMERATION_MAX_FILE_BYTES = 4 * 1024 * 1024
 
 REQUIRED_SECURITY_SURFACES: tuple[tuple[str, str], ...] = (
     ("hooks/session_start.py", "session_start.py"),
@@ -216,9 +219,15 @@ def classify_cli_script(py_path: Path) -> bool | None:
     argparse marker: a call to ``ArgumentParser``, a class that subclasses it, or a
     call to a method named ``add_argument`` (the call ``extract_cli_flags`` reads).
     Names are matched as written and imports are not resolved. The file is parsed
-    only; it is never imported or run.
+    only; it is never imported or run. A path that ``os.stat`` (which follows links)
+    does not show as a regular file of at most ``CLI_ENUMERATION_MAX_FILE_BYTES`` is
+    not read and gives ``None``, so a FIFO or a link to a device cannot block the
+    scan or fill its memory.
     """
     try:
+        st = os.stat(py_path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > CLI_ENUMERATION_MAX_FILE_BYTES:
+            return None
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             tree = ast.parse(py_path.read_bytes())

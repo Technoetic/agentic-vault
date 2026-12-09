@@ -15,7 +15,9 @@ from __future__ import annotations
 import ast
 import io
 import json
+import os
 import re
+import stat
 import sys
 import tempfile
 import unittest
@@ -109,6 +111,14 @@ def _write(root: Path, rel: str, data: str | bytes) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
     return path
+
+
+def _stat_as(real: os.stat_result, mode: int, size: int) -> os.stat_result:
+    """A stand-in for os.stat: the real result with another file type and size."""
+    values = list(real)
+    values[stat.ST_MODE] = mode
+    values[stat.ST_SIZE] = size
+    return os.stat_result(values)
 
 
 def _python_files(root: Path, directory: str) -> list[str]:
@@ -241,6 +251,58 @@ class CliScriptRuleTests(unittest.TestCase):
                 self.assertIsNone(self._classify(data))
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(doc_parity.classify_cli_script(Path(tmp) / "absent.py"))
+
+    def test_only_a_regular_file_of_at_most_4_mib_is_read(self) -> None:
+        # Reading a FIFO blocks until a writer appears, and reading a link to a device such as
+        # /dev/zero does not end, so the entry is checked with os.stat (which follows links) first.
+        # The file types and sizes are stand-ins: no FIFO, device or large file is created.
+        limit = 4 * 1024 * 1024
+        self.assertEqual(doc_parity.CLI_ENUMERATION_MAX_FILE_BYTES, limit)
+        real_read_bytes = Path.read_bytes
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write(Path(tmp), "candidate.py", _cli(DIRECT_CALL))
+            real = os.stat(path)
+            self.assertIs(doc_parity.classify_cli_script(path), True)  # control: the file is a CLI script
+            cases = (
+                ("FIFO", stat.S_IFIFO | 0o644, 0, None),
+                ("character device", stat.S_IFCHR | 0o666, 0, None),
+                ("socket", stat.S_IFSOCK | 0o755, 0, None),
+                ("folder", stat.S_IFDIR | 0o755, 4096, None),
+                ("regular file one byte over the limit", stat.S_IFREG | 0o644, limit + 1, None),
+                ("regular file at the limit", stat.S_IFREG | 0o644, limit, True),
+            )
+            for label, mode, size, expected in cases:
+                with self.subTest(entry=label):
+                    with mock.patch.object(doc_parity.os, "stat", return_value=_stat_as(real, mode, size)) as checked, \
+                            mock.patch.object(Path, "read_bytes", autospec=True,
+                                              side_effect=real_read_bytes) as read:
+                        self.assertIs(doc_parity.classify_cli_script(path), expected)
+                    checked.assert_called_once_with(path)
+                    self.assertEqual(read.call_count, 0 if expected is None else 1)
+
+    def test_an_entry_that_is_not_a_regular_file_is_listed_as_unparsed(self) -> None:
+        # Through the enumeration: the stand-in FIFO is not read and lands in unparsed instead of
+        # not_compared; every other count and list is the one of the plain synthetic tree.
+        real_stat = os.stat
+        with tempfile.TemporaryDirectory(prefix="av0700_cli_") as tmp:
+            root = Path(tmp)
+            _synthetic_tree(root)
+            fifo = root / ENGINE_DIR / "direct.py"
+
+            def stat_with_a_fifo(path, *args, **kwargs):
+                result = real_stat(path, *args, **kwargs)
+                if Path(path) == fifo:
+                    return _stat_as(result, stat.S_IFIFO | 0o644, 0)
+                return result
+
+            with mock.patch.object(doc_parity.os, "stat", side_effect=stat_with_a_fifo):
+                report = doc_parity.enumerate_cli_scripts(root, compared=SYNTHETIC_COMPARED)
+        engine = dict(SYNTHETIC_ENGINE)
+        engine["found"] -= 1
+        engine["not_compared"] = [rel for rel in engine["not_compared"] if rel != f"{ENGINE_DIR}/direct.py"]
+        engine["unparsed"] = sorted(engine["unparsed"] + [f"{ENGINE_DIR}/direct.py"])
+        self.assertEqual(report["engine"], engine)
+        self.assertEqual(report["tools"], SYNTHETIC_TOOLS)
 
     def test_every_parser_failure_counts_as_unparsed(self) -> None:
         # Which error a null byte or too deep nesting raises depends on the Python version.
