@@ -344,12 +344,12 @@ class GitExecutableSourceTests(unittest.TestCase):
     def test_on_windows_the_entry_and_the_name_are_joined_before_the_path_is_made_absolute(self) -> None:
         # The bare name joins an entry and the file name and then makes the whole path absolute, so
         # the entry's last name is read as a folder inside a path. os.path.abspath of the entry alone
-        # reads that name as the end of a path, where Windows removes every final dot and space (a name
-        # made only of spaces is kept) and a drive alone (C:) stands for that drive's current folder.
-        # So on Windows the entry and the file name reach abspath together; elsewhere each entry is
-        # made absolute on its own. A joined path that starts with \\?\ or \??\, written with
-        # backslashes, does not reach abspath: Windows passes such a path on unchanged, so its dots and
-        # slashes are not read as folders. Other spellings of those prefixes (//?/, \\?/, \??/, /??/)
+        # reads that name as the end of a path, where Windows removes every final dot and space (an
+        # entry made only of spaces is kept) and a drive alone (C:) stands for that drive's current
+        # folder. So on Windows the entry and the file name reach abspath together; elsewhere each entry
+        # is made absolute on its own. A joined path that starts with \\?\ or \??\, written with
+        # backslashes, does not reach abspath: Windows opens and searches such a path as written, so its
+        # dots and slashes are not read as folders. Other spellings of those prefixes (//?/, \\?/, \??/, /??/)
         # and \\.\ are normalized by Windows and do reach abspath. Both kinds of system run on every
         # runner; an entry that holds the POSIX separator is two entries there and is left to the
         # Windows run.
@@ -358,7 +358,7 @@ class GitExecutableSourceTests(unittest.TestCase):
                    " .\\.", ". \\.", "x \\.", "x..\\.", " ..\\.", ".. \\.", "x \\y\\..", "C:...\\.", "C: \\.",
                    '"...\\."', "...\\..\\...", "  \\.", ".", "..", "x", "x.", "x\\", "x\\.", "x\\..", "x/.", "x/",
                    "C:.", "C:x", "C:x.", "\\", "C:\\", "C:/", "...\\x", "x\\...\\y", "x\\y\\..", "...\\..",
-                   "x \\..", "x.\\.", "..\\..", "x\\.\\.", "C:", "c:",
+                   "x \\..", "x.\\.", "..\\..", "x\\.\\.", "C:", "c:", "x\\ ", "x\\  ",
                    "\\\\?\\C:\\x", "\\\\?\\C:\\x\\", "\\\\?\\C:\\x\\.", "\\\\?\\C:\\x/", "\\\\?\\C:\\x.",
                    "\\\\?\\C:\\y\\x\\..\\z", "\\\\?\\UNC\\server\\share\\x\\.", "\\\\?", "\\\\?\\",
                    '"\\\\?\\C:\\x\\."', "\\??\\C:\\x", "\\??\\C:\\x\\.", "\\??\\UNC\\server\\share\\x\\.",
@@ -399,13 +399,14 @@ class GitExecutableSourceTests(unittest.TestCase):
         # whose names end in dots or spaces (an ordinary mkdir with a trailing separator makes them).
         # Here os.path.abspath is Windows' own GetFullPathNameW, so these answers are Windows' reading
         # of the joined path. Inside a path Windows removes one dot that ends a name after a character
-        # other than a dot (x. is x) and keeps the rest: ... and x.. stay, and so do final spaces. Made
-        # absolute alone, '...', '...\\.', '...\\x\\..', ' .\\.' and '. \\.' would name the current
-        # folder and 'x \\.' the folder x; none of them names those folders for the bare name.
+        # other than a dot (x. is x) and keeps the rest: ... and x.. stay, and so do final spaces and
+        # names made only of spaces. Made absolute alone, '...', '...\\.', '...\\x\\..', ' .\\.' and
+        # '. \\.' would name the current folder, and 'x \\.', 'x\\ ' and 'x\\  ' the folder x; none of
+        # them names those folders for the bare name.
         cases = (("...", ("...",)), ("...\\.", ("...",)), (".../.", ("...",)), ("...\\x\\..", ("...",)),
                  (" .\\.", (" ",)), (". \\.", (". ",)), (" ..\\.", (" ..",)), (".. \\.", (".. ",)),
                  ("  ", ("  ",)), ("x \\.", ("x ",)), ("x..\\.", ("x..",)), ("x.", ("x",)),
-                 ("x\\..", ()), ("...\\..", ()))
+                 ("x\\ ", ("x", " ")), ("x\\  ", ("x", "  ")), ("x\\..", ()), ("...\\..", ()))
         current = os.getcwd()
         for entry, parts in cases:
             expected = os.path.join(current, *parts, GIT_NAME)
@@ -420,11 +421,13 @@ class GitExecutableSourceTests(unittest.TestCase):
                 with stand_in(entry, root):
                     answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
                 self.assertEqual(answers, (root, root))
-        # Windows passes a path that starts with \\?\ or \??\ (backslashes only) on unchanged: under
-        # such an entry SearchPathW finds a file only where the entry names its folder as written, and
-        # with a final '\\.', '/' or '.', or with 'x\\..' inside, it finds nothing. abspath would remove
-        # those, and would put a \??\ path under the current drive, so such a path is looked up as
-        # written. Other spellings, such as //?/ and \\.\, are normalized as SearchPathW normalizes them.
+        # Windows opens and searches a path that starts with \\?\ or \??\ (backslashes only) as written:
+        # under such an entry SearchPathW finds a file only where the entry names its folder as written,
+        # and with a final '\\.', '/' or '.', or with 'x\\..' inside, it finds nothing. abspath would
+        # remove those, and would put a \??\ path under the current drive, so such a path is looked up as
+        # written. Other spellings, such as //?/ and \\.\, are normalized as SearchPathW normalizes them,
+        # except where a .. climbs over the drive part of such a device path: os.path.abspath keeps the
+        # drive part there and Windows removes it (a documented limit).
         parent, last = os.path.split(current)
         plain = os.path.join(current, GIT_NAME)
         for prefix in ("\\\\?\\", "\\??\\"):

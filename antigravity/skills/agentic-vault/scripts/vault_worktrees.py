@@ -180,19 +180,25 @@ def git_executable() -> str | None:
     PATH entries, as the bare name does among them, and adds no implicit folder: an
     empty entry is skipped and the current folder counts only when PATH names it.
     Double quotes around a whole entry are removed, and an entry that still holds a
-    double quote after that is skipped. A quoted entry that held the separator falls
-    into pieces when PATH is split: the first piece starts with a quote and the last
-    ends with one, and every piece from the first to the last is skipped. A piece
-    wrapped whole in quotes neither starts nor ends such a run, and any other piece
-    that holds a double quote is skipped on its own. On Windows the entry and the
-    file name are joined before the path is made absolute, as the bare name joins
-    them: made absolute alone, an entry such as C: or ... could name another folder,
-    often the current one. A joined path that starts with one of the two prefixes
-    Windows passes on unchanged (two backslashes, a question mark and a backslash,
-    or a backslash, two question marks and a backslash) is looked up as written, as
-    the bare name looks it up. Without a PATH variable the default path (os.defpath)
-    is searched, except on Windows: that default starts with the current folder
-    there, so git counts as missing.
+    double quote after that is skipped. On Windows the bare name keeps such quotes
+    and finds nothing under a quoted entry, while this lookup searches the folder
+    inside them. A quoted entry that held the separator falls into pieces when PATH
+    is split: the first piece starts with a quote and the last ends with one, and
+    every piece from the first to the last is skipped. A piece wrapped whole in
+    quotes neither starts nor ends such a run, and any other piece that holds a
+    double quote is skipped on its own. On Windows the entry and the file name are
+    joined before the path is made absolute, as the bare name joins them: made
+    absolute alone, an entry such as C: or ... could name another folder, often the
+    current one. A joined path that starts with one of the two prefixes Windows
+    opens and searches as written (two backslashes, a question mark and a
+    backslash, or a backslash, two question marks and a backslash) is looked up as
+    written, as the bare name looks it up. Windows cannot start a program by a path
+    with the second prefix, so a git found there cannot run, as with the bare name.
+    Every other joined path goes through os.path.abspath, whose reading of a device
+    path can differ from Windows' own where a .. climbs over its drive part.
+    Without a PATH variable the default path (os.defpath) is searched, except on
+    Windows: that default starts with the current folder there, so git counts as
+    missing.
     """
     name = "git.exe" if os.name == "nt" else "git"
     default = "" if os.name == "nt" else os.defpath
@@ -213,7 +219,7 @@ def git_executable() -> str | None:
         try:
             if os.name == "nt":
                 joined = entry + ("" if entry.endswith(("\\", "/")) else "\\") + name
-                # Windows does not normalize a path that starts with \\?\ or \??\.
+                # Windows opens and searches a path that starts with \\?\ or \??\ as written.
                 literal = joined.startswith(("\\\\?\\", "\\??\\"))
                 candidate = joined if literal else os.path.abspath(joined)
             else:
