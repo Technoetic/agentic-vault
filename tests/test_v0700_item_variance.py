@@ -75,15 +75,18 @@ def percentile_interval(means, confidence=Fraction(19, 20)):
             ordered[math.ceil((1 - half) * (len(ordered) - 1))])
 
 
-def item_level_interval(items, seed, resamples):
-    """Draw whole items with replacement; a drawn item keeps all of its runs."""
+def item_level_interval(items, seed, resamples, confidence=0.95):
+    """Draw whole items with replacement; a drawn item keeps all of its runs.
+
+    The confidence is read from its decimal text, as the code under test reads it (0.95 -> 19/20).
+    """
     rng = random.Random(seed)
     means = []
     for _ in range(resamples):
         drawn = [items[rng.randrange(len(items))] for _ in items]
         runs = [value for item in drawn for value in item]
         means.append(sum(runs) / len(runs))
-    return percentile_interval(means)
+    return percentile_interval(means, Fraction(repr(confidence)))
 
 
 def run_level_interval(items, seed, resamples):
@@ -264,6 +267,28 @@ class ItemVarianceComponentsTests(unittest.TestCase):
                 self.assertEqual(estimates(result), estimates(default))
                 checked += 1
         self.assertEqual(checked, 3)
+        # The confidence sets the interval and is reported with it; the estimates do not depend on it.
+        default_interval = (default['bootstrap']['ci_low'], default['bootstrap']['ci_high'])
+        self.assertEqual(default_interval, item_level_interval(items, 1707, 2000))
+        intervals = {}
+        for confidence in (0.8, 0.9, 0.99):
+            with self.subTest(confidence=confidence):
+                result = stats.item_variance_components(items, confidence=confidence)
+                interval = (result['bootstrap']['ci_low'], result['bootstrap']['ci_high'])
+                self.assertEqual(interval, item_level_interval(items, 1707, 2000, confidence))
+                self.assertEqual(result['bootstrap'], {'confidence': confidence, 'resamples': 2000, 'seed': 1707,
+                                                       'ci_low': interval[0], 'ci_high': interval[1]})
+                self.assertEqual(estimates(result), estimates(default))
+                intervals[confidence] = interval
+        self.assertEqual(len(intervals), 3)
+        # A wider confidence never gives a narrower interval, and the settings do not all give the
+        # 0.95 interval: an implementation that ignored the argument would fail here.
+        ordered = [intervals[0.8], intervals[0.9], default_interval, intervals[0.99]]
+        for narrower, wider in zip(ordered, ordered[1:]):
+            self.assertLessEqual(wider[0], narrower[0])
+            self.assertGreaterEqual(wider[1], narrower[1])
+        self.assertNotEqual(intervals[0.8], default_interval)
+        self.assertNotEqual(intervals[0.99], default_interval)
         # Items that always pass or always fail: a whole-item draw can only give a multiple of 1/N,
         # and the interval is wider than the one a run-level draw gives (the negative control).
         clustered = [[1, 1, 1, 1]] * 3 + [[0, 0, 0, 0]] * 3

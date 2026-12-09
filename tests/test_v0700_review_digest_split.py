@@ -472,6 +472,21 @@ class DigestSplitRelationMatrixTests(unittest.TestCase):
         self.assertEqual({key: digest_block[key] for key in NEW_DIGEST_KEYS}, _derived_split(result))
 
         claims = {claim["claim_id"]: claim for claim in result["claims"]}
+        # A claim that inherits a review requirement and has a changed file of its own is listed in
+        # changed_since_capture; an inherited requirement is never reported as mtime-only.
+        inherited = {claim_id for claim_id, claim in claims.items() if claim["inherited_status"] == "review_required"}
+        self.assertEqual(inherited, {self.ids(parent_state, child_state)[1]
+                                     for parent_state in DIRECT_REVIEW for child_state in STATES})
+        for parent_state in sorted(DIRECT_REVIEW):
+            child = self.ids(parent_state, "changed")[1]
+            self.assertEqual(claims[child]["inherited_status"], "review_required")
+            self.assertIn(child, digest_block["changed_since_capture"])
+            touched = self.ids(parent_state, "mtime")[1]  # listed, and only through the inherited requirement
+            self.assertIn(touched, digest_block["recently_affected_claims"])
+            self.assertNotIn(touched, digest_block["mtime_only_since_capture"])
+        self.assertEqual(inherited & set(digest_block["mtime_only_since_capture"]), set())
+        self.assertEqual(sorted(inherited & set(digest_block["changed_since_capture"])),
+                         ["child-blocked-changed", "child-changed-changed", "child-missing-changed"])
         for claim_id in digest_block["changed_since_capture"]:
             self.assertIn("changed", _own_statuses(claims[claim_id]))
         for claim_id in digest_block["mtime_only_since_capture"]:
