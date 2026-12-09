@@ -176,17 +176,21 @@ def git_executable() -> str | None:
     """The absolute path of git on PATH, or None.
 
     A bare ['git', ...] can run a git.exe from the current folder on Windows, and a
-    vault root is a common current folder. This takes the first match on PATH, as
-    the bare name does, and adds no implicit folder: an empty entry is skipped and
-    the current folder counts only when PATH names it. Without a PATH variable the
-    default path (os.defpath) is searched, except on Windows: that default starts
-    with the current folder there, so git counts as missing.
+    vault root is a common current folder. This takes the first match among the
+    PATH entries, as the bare name does among them, and adds no implicit folder: an
+    empty entry is skipped and the current folder counts only when PATH names it.
+    Double quotes around a whole entry are removed; an entry that holds any other
+    double quote (such as either half of a quoted entry that held the separator)
+    is skipped. Without a PATH variable the default path (os.defpath) is searched,
+    except on Windows: that default starts with the current folder there, so git
+    counts as missing.
     """
     name = "git.exe" if os.name == "nt" else "git"
     default = "" if os.name == "nt" else os.defpath
     for entry in os.environ.get("PATH", default).split(os.pathsep):
-        entry = entry.strip('"')
-        if not entry:
+        if len(entry) >= 2 and entry[0] == entry[-1] == '"':
+            entry = entry[1:-1]
+        if not entry or '"' in entry:
             continue
         try:
             candidate = os.path.join(os.path.abspath(entry), name)

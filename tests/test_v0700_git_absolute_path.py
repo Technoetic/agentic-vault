@@ -13,11 +13,15 @@ variable is checked for both kinds of system on every runner, with the os
 module of each holder as a stand-in.
 
 Limits of the source gate: it reads list and tuple literals, which() calls and
-a command written as one text constant in a call named like the subprocess and
-os functions that start a program. A name that reaches subprocess through a
-variable, a default argument, an 'or "git"' fallback or text put together at
-run time (split, join, format) is not seen. scripts/ and tests/ are outside
-the gate and call git by name.
+a command written as one text constant in a call named run, Popen, call,
+check_call, check_output, system or popen. A name that reaches subprocess
+through a variable, a default argument, an 'or "git"' fallback or text put
+together at run time (split, join, format) is not seen. Calls with other names
+are not read either: subprocess.getoutput and getstatusoutput, the os.exec*,
+os.spawn* and os.posix_spawn* functions, the asyncio subprocess helpers, and a
+function imported under another name (from subprocess import run as sh). A git
+command given to them is seen only as a list or tuple literal that starts with
+git. scripts/ and tests/ are outside the gate and call git by name.
 """
 from __future__ import annotations
 
@@ -245,6 +249,34 @@ class GitExecutableSourceTests(unittest.TestCase):
                 if expected is not None:
                     self.assertTrue(os.path.isabs(expected))
 
+    def test_quotes_are_removed_only_around_a_whole_entry(self) -> None:
+        # PATH is split at the separator before quotes are looked at, so a quoted entry that held
+        # the separator falls into two halves. Each half keeps one quote and is skipped: neither
+        # half is read as a folder, and <current folder>/rel is never searched.
+        relative = os.path.join(os.path.abspath("rel"), GIT_NAME)
+        other = os.path.join(OTHER_BIN, GIT_NAME)
+        cases = (
+            ("the halves of a quoted entry that held the separator are skipped",
+             f'"{OTHER_BIN}{os.pathsep}rel"', (relative,), None, []),
+            ("an entry with only a leading quote is skipped", f'"{BIN}', (GIT,), None, []),
+            ("an entry with only a trailing quote is skipped", f'{BIN}"', (GIT,), None, []),
+            ("a quote inside an entry is skipped", f'{BIN}"x', (GIT,), None, []),
+            ("quotes around quotes leave a quote and are skipped", f'""{BIN}""', (GIT,), None, []),
+            ("a fully quoted entry is still found", f'"{BIN}"', (GIT,), GIT, [BIN]),
+            ("a lone quote and an empty quoted entry are passed over",
+             os.pathsep.join(('"', '""', BIN)), (GIT,), GIT, [BIN]),
+            ("a skipped entry does not stop the search",
+             os.pathsep.join((f'"{BIN}', f'"{OTHER_BIN}"')), (GIT, other), other, [OTHER_BIN]),
+        )
+        for label, search_path, present, expected, made_absolute in cases:
+            with self.subTest(case=label):
+                with stand_in(search_path, *present), \
+                        mock.patch.object(os.path, "abspath", side_effect=ABSPATH) as absolute:
+                    answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
+                self.assertEqual(answers, (expected, expected))
+                # Only entries that are used as folders reach abspath, once in each holder.
+                self.assertEqual([call.args[0] for call in absolute.call_args_list], made_absolute * 2)
+
     def test_no_path_variable_is_no_folder_on_windows_and_the_default_elsewhere(self) -> None:
         # Both kinds of system on every runner. Python's default search path starts with the
         # current folder on Windows, where the bare name never reads it; elsewhere it names
@@ -349,6 +381,18 @@ class HealthcheckCallSiteTests(unittest.TestCase):
         run.assert_called_once()
         self.assertEqual(run.call_args.kwargs["cwd"], self.VAULT)
 
+    def test_the_path_git_runs_even_when_the_current_folder_holds_one(self) -> None:
+        # On Windows the bare name could start a git.exe in the current folder (the vault root under
+        # the pre-commit hook) ahead of the git on PATH. Both call sites now run the PATH git.
+        text = subprocess.CompletedProcess([], 0, stdout="value\n", stderr="")
+        data = subprocess.CompletedProcess([], 0, stdout=b"value\n", stderr=b"")
+        self.assertNotEqual(here(), GIT)
+        with stand_in(BIN, here(), GIT), \
+                mock.patch.object(vault_healthcheck.subprocess, "run", side_effect=[text, data]) as run:
+            self.assertEqual(vault_healthcheck._git(self.VAULT, "rev-parse", "HEAD"), "value")
+            self.assertEqual(vault_healthcheck._run_git_bytes(self.VAULT, "show", ":note.md"), b"value\n")
+        self.assertEqual([call.args[0][0] for call in run.call_args_list], [GIT, GIT])
+
     def test_git_answers_none_without_git(self) -> None:
         with mock.patch.object(vault_healthcheck, "git_executable", return_value=None), \
                 mock.patch.object(vault_healthcheck.subprocess, "run") as run:
@@ -446,6 +490,21 @@ class BackupCallSiteTests(unittest.TestCase):
             self.assertTrue(os.path.isabs(argv[0]))
             self.assertEqual(argv[0], backup_vault.git_executable())
         run.assert_called_once()
+
+    def test_the_path_git_runs_even_when_the_current_folder_holds_one(self) -> None:
+        # shutil.which, which v0.69.0 asked, could answer with a git.exe in the current folder on
+        # Windows. The backup now runs the PATH git and does not ask which() at all.
+        done = subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
+        record = {"size": 0, "sha256": "0" * 64}
+        self.assertNotEqual(here(), GIT)
+        with stand_in(BIN, here(), GIT), \
+                mock.patch.object(backup_vault.shutil, "which", return_value=here()) as which, \
+                mock.patch.object(backup_vault.subprocess, "run", return_value=done) as run, \
+                mock.patch.object(backup_vault, "_digest", return_value=record):
+            self.assertEqual(backup_vault._make_bundle(self.vault, self.stage), record)
+        which.assert_not_called()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][0], GIT)
 
     def test_bundle_keeps_its_git_is_required_error_without_git(self) -> None:
         with mock.patch.object(backup_vault, "git_executable", return_value=None), \
