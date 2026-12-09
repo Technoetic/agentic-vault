@@ -2,7 +2,9 @@
 
 The pre-commit hook runs ``python <vault>/00-meta/scripts/vault_healthcheck.py``, so that folder
 is the first ``sys.path`` entry of the health check and a direct child that is importable under a
-standard-library module name can be loaded in place of that module.
+standard-library module name can be loaded in place of that module. A folder with a bare module
+name is reported with or without ``__init__.py``: Python imports a plain folder as a namespace
+package when the running platform lacks that module, and the scan never looks below an entry.
 
 Extension-module names (``.pyd``, ``.so``) and ``.pyc``/``.pyw`` names reach the code only as
 strings: no such file is created on disk. Positive controls use names that
@@ -229,17 +231,70 @@ class StdlibShadowScanTests(unittest.TestCase):
             self.assertEqual(report["stdlib_shadow_risk_findings"], 1)
             self.assertEqual(report["workspace_exec_risk_findings"], 1)
 
-    def test_package_folder_with_init_is_reported_by_name(self) -> None:
+    def test_package_folder_is_reported_by_name_with_or_without_init(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av0700_ss_") as td:
             vault = _make_vault(Path(td))
             package = vault / "00-meta" / "scripts" / "json"
             package.mkdir()
-            self.assertEqual(_scan(vault)["risk_findings"], [])
+            expected = [{"kind": "stdlib_shadow_module", "source": "json"}]
+            self.assertEqual(_scan(vault)["risk_findings"], expected)
             (package / "__init__.py").write_text("", encoding="utf-8")
-            self.assertEqual(_scan(vault)["risk_findings"], [{"kind": "stdlib_shadow_module", "source": "json"}])
+            self.assertEqual(_scan(vault)["risk_findings"], expected)
             report = vault_policy_drift.diagnose_policy_drift(vault, plugin_root=REPO_ROOT)
-            self.assertEqual(_shadow_findings(report), [{"kind": "stdlib_shadow_module", "source": "json"}])
+            self.assertEqual(_shadow_findings(report), expected)
             self.assertEqual(report["stdlib_shadow_risk_findings"], 1)
+
+    def test_plain_folder_without_init_is_reported_and_never_looked_into(self) -> None:
+        # Python imports a plain folder as a namespace package when the running platform lacks the
+        # module, and an import from it runs a file in that folder: with Python 3.12 on Windows,
+        # posixpath runs "from posix import _path_normpath", which loads posix/_path_normpath.py.
+        # msvcrt/ does the same on Linux and macOS. json/ loses to the standard library and is
+        # reported all the same: the rule reads names only.
+        with tempfile.TemporaryDirectory(prefix="av0700_ss_") as td:
+            vault = _make_vault(Path(td))
+            scripts = vault / "00-meta" / "scripts"
+            (scripts / "posix").mkdir()
+            (scripts / "posix" / "_path_normpath.py").write_text("X = 1\n", encoding="utf-8")
+            (scripts / "json").mkdir()
+            (scripts / "json" / "helper.py").write_text("X = 1\n", encoding="utf-8")
+            (scripts / "msvcrt").mkdir()
+            for name in ("json", "msvcrt", "posix"):
+                self.assertIn(name, sys.stdlib_module_names)
+                self.assertFalse((scripts / name / "__init__.py").exists())
+            expected = [{"kind": "stdlib_shadow_module", "source": name} for name in ("json", "msvcrt", "posix")]
+            resolved, _state = vault_policy_drift._check_safe_root(vault)
+            real_lstat, real_scandir = os.lstat, os.scandir
+            seen: list[str] = []
+            listed: list[str] = []
+
+            def recording_lstat(path, *args, **kwargs):
+                seen.append(_rel(path, resolved))
+                return real_lstat(path, *args, **kwargs)
+
+            def recording_scandir(path, *args, **kwargs):
+                listed.append(_rel(path, resolved))
+                return real_scandir(path, *args, **kwargs)
+
+            with mock.patch.object(os, "lstat", side_effect=recording_lstat), \
+                    mock.patch.object(os, "scandir", side_effect=recording_scandir):
+                surface = vault_policy_drift._scan_stdlib_shadow_modules(resolved)
+            self.assertEqual(surface["state"], "ok")
+            self.assertEqual(surface["scanned"], 8)
+            self.assertEqual(surface["risk_findings"], expected)
+            # Each entry is examined by itself: only the script folder is listed, and nothing below
+            # the three folders is looked up, __init__.py included.
+            self.assertEqual(listed, ["00-meta/scripts"])
+            for name in ("json", "msvcrt", "posix"):
+                self.assertIn(f"00-meta/scripts/{name}", seen)
+            below = ("00-meta/scripts/json/", "00-meta/scripts/msvcrt/", "00-meta/scripts/posix/")
+            self.assertEqual([path for path in seen if path.startswith(below)], [])
+
+            vault_policy_drift.record_policy_baseline(vault, plugin_root=REPO_ROOT)
+            report = vault_policy_drift.diagnose_policy_drift(vault, plugin_root=REPO_ROOT)
+            self.assertEqual(report["status"], "drift_detected")
+            self.assertEqual(report["reason_code"], "stdlib_shadow_risk_detected")
+            self.assertEqual(_shadow_findings(report), expected)
+            self.assertEqual(report["stdlib_shadow_risk_findings"], 3)
 
     def test_several_hits_are_listed_in_name_order(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av0700_ss_") as td:
@@ -282,30 +337,26 @@ class StdlibShadowScanTests(unittest.TestCase):
             scripts = vault / "00-meta" / "scripts"
             (scripts / "JSON.py").write_text("X = 1\n", encoding="utf-8")
             (scripts / "json.txt").write_text("x\n", encoding="utf-8")
-            (scripts / "json").mkdir()  # no __init__.py: a namespace portion
-            (scripts / "json" / "helper.py").write_text("X = 1\n", encoding="utf-8")
             (scripts / "os.py").mkdir()  # a folder is not a module file
+            (scripts / "os.py" / "helper.py").write_text("X = 1\n", encoding="utf-8")
             (scripts / "calendar").write_text("x\n", encoding="utf-8")  # a file is not a package folder
             surface = _scan(vault)
             self.assertEqual(surface["state"], "ok")
-            self.assertEqual(surface["scanned"], 10)
+            self.assertEqual(surface["scanned"], 9)
             self.assertEqual(sorted(os.listdir(scripts)), sorted([
-                "JSON.py", "calendar", "git-hooks", "json", "json.txt", "notes.txt", "os.py",
+                "JSON.py", "calendar", "git-hooks", "json.txt", "notes.txt", "os.py",
                 "resources", "vault_healthcheck.py", "vault_x.py",
             ]))
             self.assertEqual(surface["risk_findings"], [])
             report = vault_policy_drift.diagnose_policy_drift(vault, plugin_root=REPO_ROOT)
             self.assertEqual(report["stdlib_shadow_risk_findings"], 0)
             self.assertEqual(report["workspace_exec_risk_findings"], 0)
-            # Below a plain folder only __init__.py is looked for; below a file with a bare module name, nothing.
+            # The two candidate entries are examined by themselves; nothing below either is looked up.
             resolved, _state = vault_policy_drift._check_safe_root(vault)
             seen, _surface = _scan_recording_lstat(resolved)
-            self.assertEqual(
-                [path for path in seen if path.startswith("00-meta/scripts/json/")],
-                ["00-meta/scripts/json/__init__.py"],
-            )
-            self.assertIn("00-meta/scripts/calendar", seen)
-            self.assertEqual([path for path in seen if path.startswith("00-meta/scripts/calendar/")], [])
+            for entry in ("calendar", "os.py"):
+                self.assertIn(f"00-meta/scripts/{entry}", seen)
+                self.assertEqual([path for path in seen if path.startswith(f"00-meta/scripts/{entry}/")], [])
 
     def test_clean_vault_has_no_finding_and_stays_clean(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av0700_ss_") as td:
@@ -521,7 +572,7 @@ class StdlibShadowScanTests(unittest.TestCase):
                     os.symlink(outside, scripts / "json", target_is_directory=True)
             except (OSError, NotImplementedError):
                 self.skipTest("folder links cannot be created here")
-            (scripts / "os").mkdir()  # control: a plain package folder, which the scan does look into
+            (scripts / "os").mkdir()  # control: a plain package folder, reported by name in the same way
             (scripts / "os" / "__init__.py").write_text("", encoding="utf-8")
             resolved, _state = vault_policy_drift._check_safe_root(vault)
             for target_holds_init in (False, True):
@@ -536,8 +587,9 @@ class StdlibShadowScanTests(unittest.TestCase):
                         {"kind": "stdlib_shadow_module", "source": "os"},
                     ])
                     self.assertIn("00-meta/scripts/json", seen)
-                    self.assertIn("00-meta/scripts/os/__init__.py", seen)
-                    self.assertEqual([path for path in seen if path.startswith("00-meta/scripts/json/")], [])
+                    self.assertIn("00-meta/scripts/os", seen)
+                    below = ("00-meta/scripts/json/", "00-meta/scripts/os/")
+                    self.assertEqual([path for path in seen if path.startswith(below)], [])
                     self.assertEqual([path for path in seen if "outside" in path], [])
             report = vault_policy_drift.diagnose_policy_drift(vault, plugin_root=REPO_ROOT)
             self.assertIn({"kind": "stdlib_shadow_module", "source": "json"}, _shadow_findings(report))
@@ -547,11 +599,13 @@ class StdlibShadowScanTests(unittest.TestCase):
             vault = _make_vault(Path(td))
             scripts = vault / "00-meta" / "scripts"
             for name in ("json", "calendar", "os"):
-                (scripts / name).mkdir()  # plain folders without __init__.py: nothing to report
+                (scripts / name).mkdir()  # plain folders without __init__.py: each is reported by name
             resolved, _state = vault_policy_drift._check_safe_root(vault)
+            expected = [{"kind": "stdlib_shadow_module", "source": name} for name in ("calendar", "json", "os")]
+            below = ("00-meta/scripts/json/", "00-meta/scripts/calendar/", "00-meta/scripts/os/")
             seen, surface = _scan_recording_lstat(resolved)
-            self.assertEqual(surface["risk_findings"], [])
-            self.assertIn("00-meta/scripts/json/__init__.py", seen)
+            self.assertEqual(surface["risk_findings"], expected)
+            self.assertEqual([path for path in seen if path.startswith(below)], [])
             real_lstat = os.lstat
             seen = []
 
@@ -569,22 +623,19 @@ class StdlibShadowScanTests(unittest.TestCase):
 
             with mock.patch.object(os, "lstat", side_effect=lstat_with_links):
                 surface = vault_policy_drift._scan_stdlib_shadow_modules(resolved)
-            self.assertEqual(surface["risk_findings"], [
-                {"kind": "stdlib_shadow_module", "source": "calendar"},
-                {"kind": "stdlib_shadow_module", "source": "json"},
-            ])
-            # Control: the plain folder is still looked into; nothing below the two links is.
-            self.assertIn("00-meta/scripts/os/__init__.py", seen)
-            below = ("00-meta/scripts/json/", "00-meta/scripts/calendar/")
+            self.assertEqual(surface["risk_findings"], expected)
+            # Nothing below the two links or the plain folder is looked up.
+            for name in ("json", "calendar", "os"):
+                self.assertIn(f"00-meta/scripts/{name}", seen)
             self.assertEqual([path for path in seen if path.startswith(below)], [])
 
     def test_entry_that_cannot_be_examined_fails_closed_without_exception_text(self) -> None:
         cases = (
-            ("module file", "json.py", "00-meta/scripts/json.py"),
-            ("package entry", "os", "00-meta/scripts/os"),
-            ("__init__.py below a plain folder", "calendar", "00-meta/scripts/calendar/__init__.py"),
+            ("module file", "json.py", "00-meta/scripts/json.py", False),
+            ("package folder", "os", "00-meta/scripts/os", True),
+            ("plain folder without __init__.py", "calendar", "00-meta/scripts/calendar", False),
         )
-        for label, entry, refused in cases:
+        for label, entry, refused, with_init in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory(prefix="av0700_ss_") as td:
                 vault = _make_vault(Path(td))
                 scripts = vault / "00-meta" / "scripts"
@@ -592,7 +643,8 @@ class StdlibShadowScanTests(unittest.TestCase):
                     (scripts / entry).write_text("X = 1\n", encoding="utf-8")
                 else:
                     (scripts / entry).mkdir()
-                    (scripts / entry / "__init__.py").write_text("", encoding="utf-8")
+                    if with_init:
+                        (scripts / entry / "__init__.py").write_text("", encoding="utf-8")
                 resolved, _state = vault_policy_drift._check_safe_root(vault)
                 vault_policy_drift.record_policy_baseline(vault, plugin_root=REPO_ROOT)
                 readable = vault_policy_drift._scan_stdlib_shadow_modules(resolved)

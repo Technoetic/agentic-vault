@@ -3512,8 +3512,10 @@ def _classify_stdlib_shadow_name(entry_name: str) -> str | None:
     """Pure name rule for one script-folder entry: ``"module_file"``, ``"package_dir"`` or ``None``.
 
     The module name is the text before the first dot and must be in ``sys.stdlib_module_names``
-    (compared case-sensitively). A name without a dot is a package-folder candidate; the caller
-    examines the entry and, below a plain folder only, ``__init__.py``. Otherwise the text after
+    (compared case-sensitively). A name without a dot is a package-folder candidate: the caller
+    reports a folder, a symbolic link or a junction with that name, with or without
+    ``__init__.py`` and without a look below it, because Python imports a plain folder as a
+    namespace package when the running platform lacks that module. Otherwise the text after
     the first dot must be a source, bytecode or extension-module suffix, in any ASCII letter case
     (Python on Windows accepts ``json.PY``).
     """
@@ -3578,12 +3580,6 @@ def _scan_stdlib_shadow_modules(resolved_vault: Path) -> dict:
             continue
         try:
             st = os.lstat(_fs_str(folder / name))
-            if form == "package_dir" and not (stat.S_ISLNK(st.st_mode) or _is_reparse(st)):
-                if not stat.S_ISDIR(st.st_mode):
-                    continue
-                # Only a plain folder is looked into, and only for ``__init__.py``. A linked entry
-                # keeps its own ``st`` and is reported by name below without a look behind the link.
-                st = os.lstat(_fs_str(folder / name / "__init__.py"))
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, ValueError):
@@ -3593,8 +3589,15 @@ def _scan_stdlib_shadow_modules(resolved_vault: Path) -> dict:
                 "reason": "unreadable",
             })
             continue
-        if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode) and not _is_reparse(st):
-            continue
+        # Only the entry itself is examined, never anything below it. A symbolic link or a
+        # junction is reported by name without a look behind it. A plain folder with a bare
+        # module name is reported with or without ``__init__.py``: without it Python imports
+        # the folder as a namespace package when the running platform lacks that module.
+        if not (stat.S_ISLNK(st.st_mode) or _is_reparse(st)):
+            if form == "package_dir" and not stat.S_ISDIR(st.st_mode):
+                continue  # a file without a suffix is neither a module nor a package
+            if form == "module_file" and stat.S_ISDIR(st.st_mode):
+                continue  # a folder named like a module file (``os.py/``) is not a module
         findings.append({
             "kind": "stdlib_shadow_module",
             "source": name,
