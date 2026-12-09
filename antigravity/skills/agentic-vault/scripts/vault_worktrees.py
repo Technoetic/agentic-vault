@@ -180,44 +180,37 @@ def git_executable() -> str | None:
     PATH entries, as the bare name does among them, and adds no implicit folder: an
     empty entry is skipped and the current folder counts only when PATH names it.
     Double quotes around a whole entry are removed. A quoted entry that held the
-    separator falls into pieces when PATH is split: every piece from the one that
-    opens the quote to the one that closes it is skipped, and so is a piece whose
-    quote has no partner and any entry that holds another double quote. On Windows
-    the bare name joins an entry and the file name: a drive alone (C:) stands for
-    the root of that drive, and one final dot of the entry's last name is removed.
-    An entry whose last name still ends in a dot or a space after that (such as
-    ... or ' .', but not . or ..) is skipped, because os.path.abspath would remove
-    those characters and could name another folder, often the current one. Without
-    a PATH variable the default path (os.defpath) is searched,
-    except on Windows: that default starts with the current folder there, so git
-    counts as missing.
+    separator falls into pieces when PATH is split: the first piece starts with a
+    quote and the last ends with one, and every piece from the first to the last is
+    skipped. A piece wrapped whole in quotes neither starts nor ends such a run, and
+    any other piece that holds a double quote is skipped on its own. On Windows the
+    entry and the file name are joined before the path is made absolute, as the
+    bare name joins them: made absolute alone, an entry such as C: or ... could
+    name another folder, often the current one. Without a PATH variable the default
+    path (os.defpath) is searched, except on Windows: that default starts with the
+    current folder there, so git counts as missing.
     """
     name = "git.exe" if os.name == "nt" else "git"
     default = "" if os.name == "nt" else os.defpath
     entries = os.environ.get("PATH", default).split(os.pathsep)
-    # The first and the last piece of a split quoted entry hold an odd number of quotes.
-    # Pair such pieces in order and skip each pair with every piece between them.
-    odd = [index for index, entry in enumerate(entries) if entry.count('"') % 2]
-    skipped = set(odd)
-    for start, end in zip(odd[::2], odd[1::2]):
-        skipped.update(range(start, end + 1))
+    whole = [len(entry) >= 2 and entry[0] == entry[-1] == '"' for entry in entries]
+    ends = [index for index, entry in enumerate(entries) if entry.endswith('"') and not whole[index]]
+    last = -1  # the last piece of the split quoted entry being skipped
     for index, entry in enumerate(entries):
-        if index in skipped:
+        if index <= last:
             continue
-        if len(entry) >= 2 and entry[0] == entry[-1] == '"':
+        if whole[index]:
             entry = entry[1:-1]
+        elif entry.startswith('"'):
+            last = next((end for end in ends if end > index), index)
+            continue
         if not entry or '"' in entry:
             continue
-        if os.name == "nt":
-            rest = entry[2:] if entry[1:2] == ":" else entry
-            last = rest.replace("/", "\\").rstrip("\\").rsplit("\\", 1)[-1]
-            kept = last[:-1] if last.endswith(".") else last
-            if not rest:
-                entry += "\\"
-            elif last not in (".", "..") and kept.endswith((".", " ")):
-                continue
         try:
-            candidate = os.path.join(os.path.abspath(entry), name)
+            if os.name == "nt":
+                candidate = os.path.abspath(entry + ("" if entry.endswith(("\\", "/")) else "\\") + name)
+            else:
+                candidate = os.path.join(os.path.abspath(entry), name)
         except OSError:  # a relative entry while the current folder is gone
             continue
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):

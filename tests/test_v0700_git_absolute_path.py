@@ -205,6 +205,17 @@ def current_folder_gone(entry: str) -> str:
     return ABSPATH(entry)
 
 
+def handed(entry: str, system: str = os.name, name: str = GIT_NAME) -> str:
+    """What git_executable gives os.path.abspath for an entry it uses as a folder.
+
+    On Windows the entry and the file name are joined first, as the bare name joins them;
+    elsewhere the entry is made absolute on its own.
+    """
+    if system != "nt":
+        return entry
+    return entry + ("" if entry.endswith(("\\", "/")) else "\\") + name
+
+
 class GitExecutableSourceTests(unittest.TestCase):
     def test_healthcheck_carries_a_verbatim_copy_of_git_executable(self) -> None:
         # The health check is copied into vaults and run alone by the pre-commit hook, so
@@ -251,9 +262,11 @@ class GitExecutableSourceTests(unittest.TestCase):
 
     def test_quotes_are_removed_only_around_a_whole_entry(self) -> None:
         # PATH is split at the separator before quotes are looked at, so a quoted entry that held
-        # the separator falls into pieces. The first and the last keep one quote; they are paired and
-        # skipped with every piece between them, so no piece is read as a folder and
-        # <current folder>/rel is never searched, however many separators the entry held.
+        # the separator falls into pieces: the first starts with a quote and the last ends with one.
+        # Every piece from the first to the last is skipped, so no piece is read as a folder and
+        # <current folder>/rel is never searched, however many separators the entry held. A piece
+        # wrapped whole in quotes neither starts nor ends such a run, and any other piece that holds
+        # a quote is skipped on its own, so the entries between two stray quotes are still searched.
         relative = os.path.join(os.path.abspath("rel"), GIT_NAME)
         other = os.path.join(OTHER_BIN, GIT_NAME)
         cases = (
@@ -263,8 +276,12 @@ class GitExecutableSourceTests(unittest.TestCase):
              f'"{OTHER_BIN}{os.pathsep}rel{os.pathsep}{BIN}"', (relative, GIT), None, []),
             ("the search goes on after a quoted entry that held two separators",
              os.pathsep.join((f'"{OTHER_BIN}', "rel", f'{OTHER_BIN}"', BIN)), (relative, GIT), GIT, [BIN]),
-            ("two quoted entries that held the separator are paired in order",
+            ("two quoted entries that held the separator are read in order",
              os.pathsep.join((f'"{OTHER_BIN}', 'rel"', BIN, f'"{OTHER_BIN}', 'rel"')), (relative, GIT), GIT, [BIN]),
+            ("an entry between two stray quotes is searched",
+             os.pathsep.join((f'{OTHER_BIN}"', BIN, f'"{OTHER_BIN}')), (GIT,), GIT, [BIN]),
+            ("a relative entry between two stray quotes is searched like any relative entry",
+             os.pathsep.join((f'{OTHER_BIN}"', "rel", f'"{OTHER_BIN}')), (relative,), relative, ["rel"]),
             ("an entry with only a leading quote is skipped", f'"{BIN}', (GIT,), None, []),
             ("an entry with only a trailing quote is skipped", f'{BIN}"', (GIT,), None, []),
             ("a quote inside an entry is skipped", f'{BIN}"x', (GIT,), None, []),
@@ -274,6 +291,10 @@ class GitExecutableSourceTests(unittest.TestCase):
              os.pathsep.join(('"', '""', BIN)), (GIT,), GIT, [BIN]),
             ("a skipped entry does not stop the search",
              os.pathsep.join((f'"{BIN}', f'"{OTHER_BIN}"')), (GIT, other), other, [OTHER_BIN]),
+            ("a lone quote can end a run",
+             os.pathsep.join((f'"{OTHER_BIN}', "rel", '"', BIN)), (relative, GIT), GIT, [BIN]),
+            ("a run reaches past a fully quoted piece to the next end",
+             os.pathsep.join((f'"{OTHER_BIN}', f'"{BIN}"', 'rel"', BIN)), (relative, GIT), GIT, [BIN]),
         )
         for label, search_path, present, expected, made_absolute in cases:
             with self.subTest(case=label):
@@ -282,7 +303,8 @@ class GitExecutableSourceTests(unittest.TestCase):
                     answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
                 self.assertEqual(answers, (expected, expected))
                 # Only entries that are used as folders reach abspath, once in each holder.
-                self.assertEqual([call.args[0] for call in absolute.call_args_list], made_absolute * 2)
+                self.assertEqual([call.args[0] for call in absolute.call_args_list],
+                                 [handed(entry) for entry in made_absolute] * 2)
 
     def test_no_path_variable_is_no_folder_on_windows_and_the_default_elsewhere(self) -> None:
         # Both kinds of system on every runner. Python's default search path starts with the
@@ -317,29 +339,28 @@ class GitExecutableSourceTests(unittest.TestCase):
                 mock.patch.object(os.path, "abspath", side_effect=current_folder_gone) as absolute:
             answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
         self.assertEqual(answers, (GIT, GIT))
-        self.assertEqual([call.args[0] for call in absolute.call_args_list], ["relative", BIN] * 2)
+        self.assertEqual([call.args[0] for call in absolute.call_args_list], [handed("relative"), handed(BIN)] * 2)
 
-    def test_on_windows_an_entry_is_read_as_the_bare_name_reads_it(self) -> None:
-        # Measured with SearchPathW, which looks a bare command name up along PATH: Windows joins
-        # an entry and the file name, so a drive alone stands for the root of that drive and only
-        # one final dot of the entry's last name is removed. os.path.abspath makes a drive alone
-        # that drive's current folder and removes every final dot and space of the last name, so
-        # an entry where the two differ is skipped on Windows. Elsewhere each entry is an ordinary
-        # folder name. Both kinds of system run on every runner; an entry that holds the POSIX
-        # separator is two entries there and is left to the Windows run.
-        skipped_on_windows = ("...", "....", " .", ". ", " ..", ".. ", "  ", "C: ", "C:...", "...\\",
-                              "x\\...", "x/...", "x\\ .", "x ", "x. ", "x..", '"..."')
-        searched = (".", "..", "x", "x.", "x\\", "x\\.", "x\\..", "x/.", "C:.", "C:x", "C:x.", "\\", "C:\\",
-                    "...\\x", "x\\...\\y")
-        drives = ("C:", "c:")
+    def test_on_windows_the_entry_and_the_name_are_joined_before_the_path_is_made_absolute(self) -> None:
+        # The bare name joins an entry and the file name and then makes the whole path absolute, so
+        # the entry's last name is read as a folder inside a path. os.path.abspath of the entry alone
+        # reads that name as the end of a path, where Windows removes every final dot and space and a
+        # drive alone (C:) stands for that drive's current folder. So on Windows the entry and the file
+        # name reach abspath together; elsewhere each entry is made absolute on its own. Both kinds of
+        # system run on every runner; an entry that holds the POSIX separator is two entries there and
+        # is left to the Windows run.
+        entries = ("...", "....", " .", ". ", " ..", ".. ", "  ", "C: ", "C:...", "...\\", "x\\...", "x/...",
+                   "x\\ .", "x ", "x. ", "x..", '"..."', "...\\.", ".../.", "...\\.\\", "...\\.\\.", "...\\x\\..",
+                   " .\\.", ". \\.", "x \\.", "x..\\.", " ..\\.", ".. \\.", "x \\y\\..", "C:...\\.", "C: \\.",
+                   '"...\\."', "...\\..\\...", "  \\.", ".", "..", "x", "x.", "x\\", "x\\.", "x\\..", "x/.", "x/",
+                   "C:.", "C:x", "C:x.", "\\", "C:\\", "C:/", "...\\x", "x\\...\\y", "x\\y\\..", "...\\..",
+                   "x \\..", "x.\\.", "..\\..", "x\\.\\.", "C:", "c:")
         for system, flavour, name in (("nt", ntpath, "git.exe"), ("posix", posixpath, "git")):
-            for entry in (*skipped_on_windows, *searched, *drives):
+            for entry in entries:
                 if flavour.pathsep in entry:
                     continue
                 used = entry[1:-1] if entry[:1] == '"' else entry
-                if system == "nt" and entry in drives:
-                    used += "\\"
-                skip = system == "nt" and entry in skipped_on_windows
+                given = handed(used, system, name)
                 made_absolute = []
 
                 def absolute(path: str, flavour=flavour, made_absolute=made_absolute) -> str:
@@ -351,9 +372,37 @@ class GitExecutableSourceTests(unittest.TestCase):
                     X_OK=os.X_OK, access=lambda path, mode: True,
                     path=types.SimpleNamespace(abspath=absolute, join=flavour.join, isfile=lambda path: True))
                 with self.subTest(system=system, entry=entry):
-                    expected = None if skip else flavour.join(flavour.abspath(used), name)
+                    expected = flavour.abspath(given) if system == "nt" else flavour.join(flavour.abspath(used), name)
                     self.assertEqual(self.answers(stand), (expected, expected))
-                    self.assertEqual(made_absolute, [] if skip else [used] * 2)
+                    self.assertEqual(made_absolute, [given] * 2)
+
+    @unittest.skipUnless(os.name == "nt", "the Windows reading of a folder name inside a path")
+    def test_on_windows_a_folder_name_is_read_as_the_bare_name_reads_it(self) -> None:
+        # Measured with SearchPathW, which looks a bare command name up along PATH, against folders
+        # whose names end in dots or spaces (an ordinary mkdir with a trailing separator makes them).
+        # Here os.path.abspath is Windows' own GetFullPathNameW, so these answers are Windows' reading
+        # of the joined path. Inside a path Windows removes one dot that ends a name after a character
+        # other than a dot (x. is x) and keeps the rest: ... and x.. stay, and so do final spaces. Made
+        # absolute alone, '...', '...\\.', '...\\x\\..', ' .\\.' and '. \\.' would name the current
+        # folder and 'x \\.' the folder x; none of them names those folders for the bare name.
+        cases = (("...", ("...",)), ("...\\.", ("...",)), (".../.", ("...",)), ("...\\x\\..", ("...",)),
+                 (" .\\.", (" ",)), (". \\.", (". ",)), (" ..\\.", (" ..",)), (".. \\.", (".. ",)),
+                 ("  ", ("  ",)), ("x \\.", ("x ",)), ("x..\\.", ("x..",)), ("x.", ("x",)),
+                 ("x\\..", ()), ("...\\..", ()))
+        current = os.getcwd()
+        for entry, parts in cases:
+            expected = os.path.join(current, *parts, GIT_NAME)
+            with self.subTest(entry=entry):
+                with stand_in(entry, expected):
+                    answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
+                self.assertEqual(answers, (expected, expected))
+        # A drive alone stands for the root of that drive, not for that drive's current folder.
+        root = os.path.splitdrive(current)[0] + "\\" + GIT_NAME
+        for entry in (os.path.splitdrive(current)[0], os.path.splitdrive(current)[0] + "\\"):
+            with self.subTest(entry=entry):
+                with stand_in(entry, root):
+                    answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
+                self.assertEqual(answers, (root, root))
 
 
 class BareGitGateTests(unittest.TestCase):
