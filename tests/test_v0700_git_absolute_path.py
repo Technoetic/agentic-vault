@@ -460,6 +460,16 @@ class GitExecutableSourceTests(unittest.TestCase):
                 with stand_in(entry, expected, os.path.join(current, GIT_NAME)):
                     answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
                 self.assertEqual(answers, (expected, expected))
+        # Windows' own search skips an entry whose joined path, counting the current folder in front of a
+        # relative entry, is 260 characters or longer before its . and .. parts are removed, when long
+        # paths are not enabled (measured with SearchPathW). This lookup makes the joined path absolute
+        # first and searches the folder that it names, here the current folder.
+        entry, expected = "\\".join(["."] * 140), os.path.join(current, GIT_NAME)
+        self.assertGreaterEqual(len(os.path.join(current, entry, GIT_NAME)), 260)
+        with self.subTest(entry="140 parts of ."):
+            with stand_in(entry, expected):
+                answers = (vault_worktrees.git_executable(), vault_healthcheck.git_executable())
+            self.assertEqual(answers, (expected, expected))
         # Windows opens and searches a path that starts with \\?\ or \??\ (backslashes only) as written:
         # under such an entry SearchPathW finds a file only where the entry names its folder as written,
         # and with a final '\\.', '/' or '.', or with 'x\\..' inside, it finds nothing. GetFullPathNameW

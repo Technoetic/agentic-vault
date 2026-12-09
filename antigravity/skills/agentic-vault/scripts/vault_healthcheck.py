@@ -741,9 +741,12 @@ def git_executable() -> str | None:
     with the second prefix, so a git found there cannot run, as with the bare name.
     Every other joined path is made absolute by GetFullPathNameW, Windows' own
     reading, which os.path holds as _getfullpathname; the bare name reads it so
-    too, and a path that it refuses is skipped. os.path.abspath, used only where
-    os.path has no _getfullpathname, first normalizes a path on its own and so
-    reads C:./.. as that drive's current folder, not its parent (Python 3.12).
+    too, and a path that it refuses is skipped. Windows' own search, unlike this
+    lookup, skips a joined path of 260 characters or more before normalizing
+    (counting the current folder in front of a relative entry) when long paths
+    are not enabled. os.path.abspath, used only where os.path has no
+    _getfullpathname, first normalizes a path on its own and so reads C:./.. as
+    that drive's current folder, not its parent (Python 3.12).
     Without a PATH variable the default path (os.defpath) is searched, except on
     Windows: that default starts with the current folder there, so git counts as
     missing.
