@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# agentic-vault:healthcheck engine=0.69.0
+# agentic-vault:healthcheck engine=0.70.0
 """범용 볼트 무결성 검증 엔진 — agentic-vault 플러그인 (표준 라이브러리만 사용, 의존성 0).
 
 설계 원칙: 플러그인 = 엔진, 볼트 = 데이터.
@@ -109,7 +109,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-ENGINE_VERSION = "0.69.0"
+ENGINE_VERSION = "0.70.0"
 HEALTHCHECK_SUMMARY_SCHEMA = "agentic-vault/healthcheck-summary/v1"
 CONFIG_RELPATH = "00-meta/vault-config.json"
 ENGINE_RUNTIME_RELPATH = "00-meta/.agentic-vault/runtime"
@@ -714,15 +714,86 @@ def _ensure_config_health_report_contained(vault: Path, output: Path) -> Path:
     return _ensure_vault_path(vault, output, "health_report")
 
 
+# Verbatim copy of vault_worktrees.git_executable: this file is copied into vaults and
+# run alone by the pre-commit hook, so it cannot import vault_worktrees.py;
+# tests/test_v0700_git_absolute_path.py fails if the copies drift.
+def git_executable() -> str | None:
+    """The absolute path of git on PATH, or None.
+
+    A bare ['git', ...] can run a git.exe from the current folder on Windows, and a
+    vault root is a common current folder. This takes the first match among the
+    PATH entries, as the bare name does among them, and adds no implicit folder: an
+    empty entry is skipped and the current folder counts only when PATH names it.
+    Double quotes around a whole entry are removed, and an entry that still holds a
+    double quote after that is skipped. On Windows the bare name keeps such quotes
+    and finds nothing under a quoted entry, while this lookup searches the folder
+    inside them. A quoted entry that held the separator falls into pieces when PATH
+    is split: the first piece starts with a quote and the last ends with one, and
+    every piece from the first to the last is skipped. A piece wrapped whole in
+    quotes neither starts nor ends such a run, and any other piece that holds a
+    double quote is skipped on its own. On Windows the entry and the file name are
+    joined before the path is made absolute, as the bare name joins them: made
+    absolute alone, an entry such as C: or ... could name another folder, often the
+    current one. A joined path that starts with one of the two prefixes Windows
+    opens and searches as written (two backslashes, a question mark and a
+    backslash, or a backslash, two question marks and a backslash) is looked up as
+    written, as the bare name looks it up. Windows cannot start a program by a path
+    with the second prefix, so a git found there cannot run, as with the bare name.
+    Every other joined path is made absolute by GetFullPathNameW, Windows' own
+    reading, which os.path holds as _getfullpathname; the bare name reads it so
+    too, and a path that it refuses is skipped. Windows' own search, unlike this
+    lookup, skips a joined path of 260 characters or more before normalizing
+    (counting the current folder in front of a relative entry) when long paths
+    are not enabled. os.path.abspath, used only where os.path has no
+    _getfullpathname, first normalizes a path on its own and so reads C:./.. as
+    that drive's current folder, not its parent (Python 3.12).
+    Without a PATH variable the default path (os.defpath) is searched, except on
+    Windows: that default starts with the current folder there, so git counts as
+    missing.
+    """
+    name = "git.exe" if os.name == "nt" else "git"
+    default = "" if os.name == "nt" else os.defpath
+    full_path = getattr(os.path, "_getfullpathname", os.path.abspath)  # GetFullPathNameW on Windows
+    entries = os.environ.get("PATH", default).split(os.pathsep)
+    whole = [len(entry) >= 2 and entry[0] == entry[-1] == '"' for entry in entries]
+    ends = [index for index, entry in enumerate(entries) if entry.endswith('"') and not whole[index]]
+    last = -1  # the last piece of the split quoted entry being skipped
+    for index, entry in enumerate(entries):
+        if index <= last:
+            continue
+        if whole[index]:
+            entry = entry[1:-1]
+        elif entry.startswith('"'):
+            last = next((end for end in ends if end > index), index)
+            continue
+        if not entry or '"' in entry:
+            continue
+        try:
+            if os.name == "nt":
+                joined = entry + ("" if entry.endswith(("\\", "/")) else "\\") + name
+                # Windows opens and searches a path that starts with \\?\ or \??\ as written.
+                literal = joined.startswith(("\\\\?\\", "\\??\\"))
+                candidate = joined if literal else full_path(joined)
+            else:
+                candidate = os.path.join(os.path.abspath(entry), name)
+        except (OSError, ValueError):  # a path Windows refuses, or a relative entry with the current folder gone
+            continue
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def _run_git_bytes(
     vault: Path,
     *args: str,
     allowed_returncodes: tuple[int, ...] = (0,),
 ) -> bytes:
-    command = ["git", "-c", "core.quotepath=false", *args]
     try:
+        executable = git_executable()
+        if executable is None:
+            raise FileNotFoundError("git was not found on PATH")
         result = subprocess.run(
-            command,
+            [executable, "-c", "core.quotepath=false", *args],
             cwd=vault,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -877,7 +948,10 @@ def _git(vault: Path, *args: str, strip: bool = True) -> str | None:
     조용히 넘기지 않고 호출부가 리포트에 사유를 남긴다. strip=False면 출력의 앞뒤 공백을
     남긴다(파일 내용을 그대로 읽을 때)."""
     try:
-        r = subprocess.run(["git", "-c", "core.quotepath=false", *args],
+        executable = git_executable()
+        if executable is None:
+            return None
+        r = subprocess.run([executable, "-c", "core.quotepath=false", *args],
                            cwd=vault, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=15)
     except (OSError, subprocess.TimeoutExpired):

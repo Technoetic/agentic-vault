@@ -109,6 +109,16 @@ WORKSPACE_SHADOWED_BINARIES = frozenset(
 )
 _MAX_ROOT_ENTRIES = 2048
 _WORKSPACE_ROOT_BINARIES_KEY = "<workspace-root-binaries>"
+# The pre-commit hook runs ``python <vault>/00-meta/scripts/vault_healthcheck.py``, so that
+# folder is the first ``sys.path`` entry of the health check: a direct child importable under a
+# standard-library module name can be loaded in place of that module. The key sorts after
+# ``_WORKSPACE_ROOT_BINARIES_KEY`` so these findings follow the earlier workspace-exec findings.
+_STDLIB_SHADOW_DIR_REL = HEALTHCHECK_REL.rpartition("/")[0]
+_STDLIB_SHADOW_KEY = "<workspace-scripts-stdlib-shadow>"
+_STDLIB_SHADOW_SUFFIX_RE = re.compile(
+    r"(?:py|pyw|pyc|(?:[a-z0-9_-]+\.)*(?:pyd|so))",
+    re.ASCII | re.IGNORECASE,
+)
 # VCS and tool-autoload workspace execution surfaces audited live (content-free,
 # read-only) on every check without adding noisy branch-switch baseline drift
 # (CVE-2026-26268, CVE-2025-48384, CVE-2025-59828).
@@ -3498,10 +3508,122 @@ def _scan_workspace_root_binaries(resolved_vault: Path) -> dict:
     }
 
 
+def _classify_stdlib_shadow_name(entry_name: str) -> str | None:
+    """Pure name rule for one script-folder entry: ``"module_file"``, ``"package_dir"`` or ``None``.
+
+    The module name is the text before the first dot and must be in ``sys.stdlib_module_names``
+    (compared case-sensitively). A name without a dot is a package-folder candidate: the caller
+    reports a folder, a symbolic link or a junction with that name, with or without
+    ``__init__.py`` and without a look below it, because Python imports a plain folder as a
+    namespace package when the running platform lacks that module. Otherwise the text after
+    the first dot must be a source, bytecode or extension-module suffix, in any ASCII letter case
+    (Python on Windows accepts ``json.PY``).
+    """
+    stem, dot, rest = entry_name.partition(".")
+    if stem not in sys.stdlib_module_names:
+        return None
+    if not dot:
+        return "package_dir"
+    if _STDLIB_SHADOW_SUFFIX_RE.fullmatch(rest) is not None:
+        return "module_file"
+    return None
+
+
+def _scan_stdlib_shadow_modules(resolved_vault: Path) -> dict:
+    """Content-free scan of the health check's script folder for standard-library module shadowing."""
+    findings: list[dict[str, object]] = []
+    truncated = False
+    scanned = 0
+    names: list[str] = []
+    folder = resolved_vault
+    reason: str | None = None
+    try:
+        for part in _STDLIB_SHADOW_DIR_REL.split("/"):
+            folder = folder / part
+            st = os.lstat(_fs_str(folder))
+            if stat.S_ISLNK(st.st_mode) or _is_reparse(st) or not stat.S_ISDIR(st.st_mode):
+                reason = "unsafe_path"
+                break
+        if reason is None:
+            with os.scandir(_fs_str(folder)) as scan:
+                for entry in scan:
+                    if scanned >= _MAX_ROOT_ENTRIES:
+                        truncated = True
+                        break
+                    scanned += 1
+                    names.append(entry.name)
+    except FileNotFoundError:
+        return {
+            "source": _STDLIB_SHADOW_KEY,
+            "present": False,
+            "state": "missing",
+            "truncated": False,
+            "scanned": 0,
+            "risk_findings": [],
+            "error": None,
+        }
+    except (OSError, ValueError):
+        reason = "unreadable"
+    if reason is not None:
+        return {
+            "source": _STDLIB_SHADOW_KEY,
+            "present": True,
+            "state": "error",
+            "truncated": False,
+            "scanned": 0,
+            "risk_findings": [{"kind": "workspace_exec_unreadable", "source": _STDLIB_SHADOW_KEY, "reason": reason}],
+            "error": {"source": _STDLIB_SHADOW_KEY, "reason": reason},
+        }
+    for name in sorted(names):
+        form = _classify_stdlib_shadow_name(name)
+        if form is None:
+            continue
+        try:
+            st = os.lstat(_fs_str(folder / name))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError):
+            findings.append({
+                "kind": "workspace_exec_unreadable",
+                "source": _STDLIB_SHADOW_KEY,
+                "reason": "unreadable",
+            })
+            continue
+        # Only the entry itself is examined, never anything below it. A symbolic link or a
+        # junction is reported by name without a look behind it. A plain folder with a bare
+        # module name is reported with or without ``__init__.py``: without it Python imports
+        # the folder as a namespace package when the running platform lacks that module.
+        if not (stat.S_ISLNK(st.st_mode) or _is_reparse(st)):
+            if form == "package_dir" and not stat.S_ISDIR(st.st_mode):
+                continue  # a file without a suffix is neither a module nor a package
+            if form == "module_file" and stat.S_ISDIR(st.st_mode):
+                continue  # a folder named like a module file (``os.py/``) is not a module
+        findings.append({
+            "kind": "stdlib_shadow_module",
+            "source": name,
+        })
+    if truncated:
+        findings.append({
+            "kind": "stdlib_shadow_entry_limit_exceeded",
+            "source": _STDLIB_SHADOW_KEY,
+            "limit": _MAX_ROOT_ENTRIES,
+        })
+    return {
+        "source": _STDLIB_SHADOW_KEY,
+        "present": True,
+        "state": "ok",
+        "truncated": truncated,
+        "scanned": scanned,
+        "risk_findings": findings,
+        "error": None,
+    }
+
+
 def _scan_workspace_exec_surfaces(resolved_vault: Path) -> dict[str, dict]:
-    """Scan all VCS, tool-autoload, and root binary-planting execution surfaces live without mutating files."""
+    """Scan all VCS, tool-autoload, root binary-planting, and script-folder module-shadowing surfaces live without mutating files."""
     surfaces = {rel: _scan_one_workspace_exec(resolved_vault, rel) for rel in WORKSPACE_EXEC_RELS}
     surfaces[_WORKSPACE_ROOT_BINARIES_KEY] = _scan_workspace_root_binaries(resolved_vault)
+    surfaces[_STDLIB_SHADOW_KEY] = _scan_stdlib_shadow_modules(resolved_vault)
     return surfaces
 
 
@@ -4016,6 +4138,8 @@ def _build_completeness_ledger(
             we_err = we.get("error")
             if rel == _WORKSPACE_ROOT_BINARIES_KEY:
                 reason = "workspace_root_entry_limit_exceeded"
+            elif rel == _STDLIB_SHADOW_KEY:
+                reason = "stdlib_shadow_entry_limit_exceeded"
             elif isinstance(we_err, dict) and we_err.get("reason") == "too_large":
                 reason = "too_large"
             else:
@@ -4094,6 +4218,9 @@ def diagnose_policy_drift(
     live_workspace_exec_risks: list[dict[str, object]] = []
     for rel in sorted(live_workspace_exec):
         live_workspace_exec_risks.extend(live_workspace_exec[rel]["risk_findings"])
+    # Script-folder module-shadowing findings are part of the list above; they are also kept
+    # apart so that the reason codes of the earlier surfaces keep their precedence.
+    live_stdlib_shadow_risks = live_workspace_exec[_STDLIB_SHADOW_KEY]["risk_findings"]
     all_live_security = live_dangerous + live_mcp_risks + live_host_risks + live_workspace_exec_risks
     security_truncated = len(all_live_security) > MAX_REPORTED_DRIFT
     live_security_findings = all_live_security[:MAX_REPORTED_DRIFT]
@@ -4137,6 +4264,7 @@ def diagnose_policy_drift(
             "host_config_drift": 0,
             "host_config_risk_findings": len(live_host_risks),
             "workspace_exec_risk_findings": len(live_workspace_exec_risks),
+            "stdlib_shadow_risk_findings": len(live_stdlib_shadow_risks),
             "completeness_ledger": ledger,
             "live_security_findings": live_security_findings,
             "settings_errors": live["settings_errors"][:MAX_REPORTED_DRIFT],
@@ -4424,7 +4552,7 @@ def diagnose_policy_drift(
         elif live_host_risks:
             reason_code = "host_config_risk_detected"
             next_action = "inspect_workspace_host_config_permissions_and_mcp_servers"
-        elif live_workspace_exec_risks:
+        elif len(live_workspace_exec_risks) > len(live_stdlib_shadow_risks):
             reason_code = "workspace_exec_risk_detected"
             next_action = "inspect_workspace_git_and_autoload_exec_configs"
         elif hooks_missing > 0:
@@ -4436,9 +4564,12 @@ def diagnose_policy_drift(
         elif live["hook_target_overflow"]:
             reason_code = "hook_target_limit_exceeded"
             next_action = "reduce_or_audit_hook_targets_above_cap"
-        else:
+        elif untracked_hooks:
             reason_code = "untracked_hook_target"
             next_action = "review_new_hooks_and_re_record_baseline"
+        else:
+            reason_code = "stdlib_shadow_risk_detected"
+            next_action = "inspect_vault_scripts_folder_for_stdlib_module_names"
     else:
         status = "clean"
         reason_code = "all_recorded_deny_rules_and_hooks_intact"
@@ -4477,6 +4608,7 @@ def diagnose_policy_drift(
         "host_config_drift": host_config_drift,
         "host_config_risk_findings": len(live_host_risks),
         "workspace_exec_risk_findings": len(live_workspace_exec_risks),
+        "stdlib_shadow_risk_findings": len(live_stdlib_shadow_risks),
         "completeness_ledger": ledger,
         "settings_errors": live["settings_errors"][:MAX_REPORTED_DRIFT],
         "drift_findings": drift_findings,
@@ -4505,6 +4637,7 @@ def text_lines(report: dict) -> list[str]:
         f"policy_drift_host_config_drift: {report.get('host_config_drift', 0)}",
         f"policy_drift_host_config_risks: {report.get('host_config_risk_findings', 0)}",
         f"policy_drift_workspace_exec_risks: {report.get('workspace_exec_risk_findings', 0)}",
+        f"policy_drift_stdlib_shadow_risks: {report.get('stdlib_shadow_risk_findings', 0)}",
         f"policy_drift_completeness: {completeness}",
         f"policy_drift_trust_boundary: {report.get('trust_boundary', TRUST_BOUNDARY)}",
     ]

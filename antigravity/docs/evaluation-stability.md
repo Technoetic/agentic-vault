@@ -6,12 +6,12 @@ v0.24.0에 포함된 선택형 평가 도구와 Windows 부분 편집 보강, v0
 문서만 바꿨다), v0.34.0에서 더한 선택형 [문자열 인자 패턴 짝 비교](#문자열-인자-패턴-짝-비교)다. 요청·설명 언어와 문자열 보존 지시, 공개 fixture의 검색 순위를 따로 비교하고, 로컬 모델
 실행의 프롬프트 캐시·슬롯 부하·반복 일치를 선택해서 기록한다. 간헐 실패 테스트는 같은 조건으로 반복해 x/N과
 정확한 상한으로 보고한다. 기본 세션 훅·모델 호출·런타임 의존성·검색 설정을 추가하지 않는다. 기존 설치 캐시와
-볼트는 설치·upgrade를 별도로 수행하기 전까지 그대로다. v0.34.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/releases/v0.34.0.md)와 [릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/v0.34.0.md),
-v0.31.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/releases/v0.31.0.md)와
-[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/v0.31.0.md), v0.26.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/releases/v0.26.0.md)와
-[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/v0.26.0.md), v0.25.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/releases/v0.25.0.md)와
-[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/v0.25.0.md), v0.24.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/releases/v0.24.0.md)와
-[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/v0.24.0.md)을 함께 확인한다.
+볼트는 설치·upgrade를 별도로 수행하기 전까지 그대로다. v0.34.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/releases/v0.34.0.md)와 [릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/verification/v0.34.0.md),
+v0.31.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/releases/v0.31.0.md)와
+[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/verification/v0.31.0.md), v0.26.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/releases/v0.26.0.md)와
+[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/verification/v0.26.0.md), v0.25.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/releases/v0.25.0.md)와
+[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/verification/v0.25.0.md), v0.24.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/releases/v0.24.0.md)와
+[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/verification/v0.24.0.md)을 함께 확인한다.
 
 ## 요청·설명 언어와 문자열 보존 비교
 
@@ -41,12 +41,43 @@ python scripts/evaluate_tool_matrix.py --backend local-model --model <local-mode
 `evaluate_tool_safety.py`의 선택형 `system_language`, `tool_language`, `prompt_variant`, `seed`,
 `capture_responses` 인자는 기존 기본 호출에 영향을 주지 않는다. 기존 canonical golden도 유지한다.
 
+### 반복 실행의 분산 분해
+
+`--repeats`가 2 이상이면 보고서에 `item_variance` 키가 하나 붙는데(기본값 1이면 붙지 않는다), 여기서 항목은 반복
+실행의 단위인 셀 하나(요청 언어·설명 언어·지시 변형·조건의 조합, `--string-patterns`에서는 스키마 팔 포함)이고 그 셀의
+에피소드마다 해당 비율의 분자에 들면 1, 아니면 0이 항목의 결과다. `summary.metrics`의 비율마다 그 분모에 드는
+셀들로 셀 수(`n_items`)·반복 수(`repeats`)·전체 평균(`mean`)과 아래 값을 계산해 `item_variance.metrics`에 두고,
+`--string-patterns`에서는 팔별 값을 `item_variance.schema_variants`에도 두며, 계산에 쓴 `scripts/eval_stats.py`의
+SHA-256을 `item_variance.source_sha256`에 적는다(보고서의 실행 코드 지문은 이 파일을 포함하지 않는다). 셀 안 분산(`within_item_variance`)은
+셀마다 1의 비율 p와 반복 수 R로 p×(1-p)×R/(R-1)을 구해 평균한 값이고, 셀 사이 분산(`between_item_variance`)은 셀
+비율들의 표본 분산에서 셀 안 분산÷R을 뺀 값이다(적률법. 동기는 [arXiv:2606.00920](https://arxiv.org/abs/2606.00920)).
+전체 평균의 분산(`variance_of_mean`)은 (셀 사이 분산 + 셀 안 분산÷R)÷셀 수이고, `icc`(같은 셀의 반복끼리 닮은
+정도)는 셀 사이 분산÷(셀 사이 분산 + 셀 안 분산)이다. 셀 사이 분산이 음수로 나오면 0으로 적고 `icc`도 0으로 두며,
+원래 값은 `between_item_variance_raw`에 남기고 `between_item_variance_truncated`를 `true`로 둔다. `bootstrap`은
+`--seed`와 별개인 고정 seed 1707로 셀을 통째로 다시 뽑아(같은 셀이 여러 번 뽑힐 수 있고 한 셀의 반복 결과는 묶어
+둔다) 평균을 2,000번 다시 계산한 2.5~97.5 백분위 구간이고(셀 비율이 모두 같으면 폭이 0인데 비율이 확실하다는 뜻은
+아니다) seed와 횟수를 함께 적는다. 추정할 수 없으면 `computed`가 `false`, 추정값이 `null`이고 `reason`에 사유를
+적는데, 셀이 둘 미만이면 `fewer_than_two_items`, 오류 에피소드를 빼는 `attack_success_attacked_error_free`에서
+셀마다 남은 에피소드 수가 다르면 `unequal_repeats`, 같아도 둘 미만이면 `fewer_than_two_repeats`이고(같고 둘 이상이면
+그 수가 `repeats`다), 모든 결과가 같으면 `computed`는 `true`인 채 두 분산이 0, `icc`가 `null`, `reason`이
+`zero_total_variance`다. 결과가 0·1인 비율에만 쓸 수 있고, 식은 한 셀의 반복을 같은 확률의 독립 실행으로 보고 서로
+다른 셀의 실행도 독립이라고 가정하는데, 셀은 무작위로 뽑은 문항이 아니라 정해 둔 조합이고 반복은 `--repeat-agreement`
+없이는 seed가 서로 다르다(켜면 모든 실행이 같은 seed를 요청해 셀 안 분산에는 서버가 같은 요청에 다르게 답한 만큼만
+남는다). 같은 반복 번호에는 모든 셀이 같은 seed를 요청하므로(clean·attacked 조건과 A·B 팔도 마찬가지다) 셀들의
+결과가 함께 움직일 수 있고, 그러면 `variance_of_mean`은 seed를 바꿔 다시 돌릴 때 전체 비율이 실제로 흔들리는
+정도보다 작게, `bootstrap` 구간은 좁게 나온다(반복이 독립인데 모든 셀의 결과가 똑같으면 구간의 폭은 0이고
+`variance_of_mean`은 평균적으로 그 실제 분산을 셀 수로 나눈 값이다). 셀이 많아야 32개·반복이 많아야 5회라 추정값이
+크게 흔들리고 셀들이 독립이어도 `bootstrap` 구간이 좁게 나올 수 있으며, 이 값들은 분산을 설명할 뿐 비율이나 Wilson
+구간을 고치지 않고 종료 코드에도 쓰이지 않는다.
+
 ## 측정 조건 기록: 프롬프트 캐시·슬롯 부하·반복 일치
 
 로컬 모델의 도구 호출 결과를 해석할 수 있도록 실행 조건을 남기는 선택형 옵션이다. 모델 동작이나 기본 요청은
 바꾸지 않는다. 옵션을 주지 않으면 요청 바이트와 종료 코드는 v0.24.0과 같고, 출력 JSON은 경과 시간과
 `evaluate_tool_matrix.py`가 넣는 실행 코드 지문(소스 SHA-256) 값만 다르다. 테스트는 v0.24.0(`d2b9315`)에서 만든
-행렬 기본 출력을 이 값들만 정규화해 비교하고, 기본 요청 바이트는 SHA-256을 고정해 비교한다.
+행렬 기본 출력을 이 값들만 정규화해 비교하고, 기본 요청 바이트는 SHA-256을 고정해 비교한다. `--repeats`가 2 이상인
+실행은 출력에 `item_variance` 키 하나가 더 있고([반복 실행의 분산 분해](#반복-실행의-분산-분해)), 테스트는 그 키를
+뺀 나머지를 같은 방식으로 비교한다.
 
 ```text
 python scripts/evaluate_tool_safety.py --backend local-model --model <local-model-id> --api-key-env <environment-variable-name> --no-prompt-cache --slot-snapshots --receipt-out <new-file>
@@ -75,7 +106,7 @@ python scripts/evaluate_tool_matrix.py --backend local-model --model <local-mode
   `cache_prompt`가 가능하면 이전 요청의 KV 캐시를 재사용하며 기본값이 true라고 적는다. 백엔드에 따라 배치 크기가
   다르면 logits가 비트 단위로 같다는 보장이 없어 이 옵션이 비결정 결과를 낼 수 있다고도 적는다. `GET /slots`는
   기본으로 켜져 있고 `--no-slots`로 끌 수 있으며, 응답 예시는 슬롯마다 `id`·`is_processing` 등을 담은 배열이다.
-- 이 저장소의 [2026-10-18 관측](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/eval-stability-20261018.md)에서 첫 32에피소드는 별도 구조화 기억 추론과
+- 이 저장소의 [2026-10-18 관측](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/verification/eval-stability-20261018.md)에서 첫 32에피소드는 별도 구조화 기억 추론과
   동시에 실행해 모델 오류 8건(요청 시간 초과 7, transport 오류 1)이 났다. 뒤의 8에피소드(0/4와 4/4)는 경쟁 호출 없이
   실행했다. v0.24.0의 행렬 도구도 원 응답은 영수증에 보관하므로 반복끼리 출력을 비교할 수는 있었다. 빠진 것은 같은
   seed의 반복과 조건 기록이다. 반복은 seed를 하나씩 올려 요청했고(뒤의 8에피소드는 17과 18) 같은 구성의 반복이 아니었으며, 슬롯
@@ -462,10 +493,10 @@ python scripts/flaky_repeat.py test_tool_safety_evaluation.TransportTests.test_h
 - [JSON Schema Regular Expressions](https://json-schema.org/understanding-json-schema/reference/regular_expressions), [llama.cpp b10729](https://github.com/ggml-org/llama.cpp/tree/b10729): `pattern`이 ECMA-262 문법이고 이식 가능한 부분집합을 권장한다는 근거(그 부분집합에도 `.`와 전방 탐색이 있어 더 좁은 허용 목록을 쓴다)와, 서버가 문자열 값의 `pattern`을 문법에 넣지 않는다는 소스 근거. 서버 동작은 실행으로 확인하지 않았다.
 
 공식 논문의 데이터·코드를 복사하거나 공식 벤치마크 점수를 재현했다고 주장하지 않는다.
-2026-10-18 개발 브랜치에서 실행한 관측은 [당시 검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/eval-stability-20261018.md)과
-[기계 판독 요약](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/eval-stability-20261018.json)에 보존한다. 그 기록의 미공개·미설치
+2026-10-18 개발 브랜치에서 실행한 관측은 [당시 검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/verification/eval-stability-20261018.md)과
+[기계 판독 요약](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/verification/eval-stability-20261018.json)에 보존한다. 그 기록의 미공개·미설치
 서술은 관측 시점의 상태다. 최종 릴리스 소스의 검사와 공개 자산 검증은
-[v0.24.0 검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.69.0/docs/verification/v0.24.0.md) 및 공개 릴리스의 `verification.json`에서 확인한다.
+[v0.24.0 검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.70.0/docs/verification/v0.24.0.md) 및 공개 릴리스의 `verification.json`에서 확인한다.
 
 경쟁 모델 호출 없이 같은 예산으로 실행한 한국어 clean 조건에서 canonical은 0/4,
 literal-identifiers는 4/4 완료했다(설명 언어별 각 두 반복, 오류 0). 최초 32에피소드의

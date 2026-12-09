@@ -40,6 +40,7 @@ A test compares each copy with its source and fails on any difference. All paths
 | `vault_paths.fold_path_part` and `vault_paths.zone_matches` | `assets/adapters/deny-guard/deny-guard.py`, between `# --- BEGIN SHARED ZONE RULE` and `# --- END SHARED ZONE RULE ---` | the source of the two functions, joined by one blank line | `tests/test_rule_sources.py`: `PathRuleSourceTests.test_deny_guard_carries_verbatim_copies_of_fold_path_part_and_zone_matches` |
 | `vault_paths.fold_path_part` | `fold_path_part` in `vault_healthcheck.py` and in `vault_lint_extensions.py` (no markers) | the function source (ASCII) | `tests/test_rule_sources.py`: `PathRuleSourceTests.test_fold_path_part_has_one_source_and_verbatim_copies` |
 | `vault_worktrees.py`, between `# --- BEGIN SHARED WORKTREE RULE` and `# --- END SHARED WORKTREE RULE ---` | `vault_healthcheck.py` and `assets/adapters/deny-guard/deny-guard.py`, same markers | the text after the BEGIN line up to the END line | `tests/test_vault_worktrees.py`: `SharedBlockTests.test_the_guard_and_the_healthcheck_carry_a_verbatim_copy` |
+| `vault_worktrees.git_executable` | `git_executable` in `vault_healthcheck.py` (no markers) | the function source | `tests/test_v0700_git_absolute_path.py`: `GitExecutableSourceTests.test_healthcheck_carries_a_verbatim_copy_of_git_executable` |
 | `vault_ssot.py`, between `# --- BEGIN ATX HEADING (verbatim copy) ---` and `# --- END ATX HEADING (verbatim copy) ---` | `vault_state.py`, same markers | the bytes from the BEGIN marker up to the END marker | `tests/test_rule_sources.py`: `AtxHeadingSourceTests.test_state_carries_a_verbatim_copy_of_the_ledger_heading_rule` |
 
 The same tests also fix who may hold each rule (`test_no_other_script_reimplements_the_segment_rule`,
@@ -49,17 +50,19 @@ The same tests also fix who may hold each rule (`test_no_other_script_reimplemen
 being copies: the deny guard's fallback zones equal the health check's default zones
 (`PathRuleSourceTests.test_deny_guard_fallback_zones_match_the_healthcheck_default`), and `ps-parse.ps1`
 carries the same stamp as `deny-guard.py` (`tests/test_vault_adapters.py`:
-`test_deny_guard_parser_is_ascii_and_stamped_like_the_guard`). `lesson-cues.py` and `aside-up.ps1` also run
-alone but hold no copy.
+`test_deny_guard_parser_is_ascii_and_stamped_like_the_guard`). Only `vault_worktrees.py` and
+`vault_healthcheck.py` may define `git_executable` (`tests/test_v0700_git_absolute_path.py`:
+`GitExecutableSourceTests.test_no_other_engine_file_defines_git_executable`). `lesson-cues.py` and
+`aside-up.ps1` also run alone but hold no copy.
 
 To change a copied rule:
 
 1. Change the source.
 2. Copy the changed block or function into every copy byte for byte. Copy the text; do not retype or
    reformat it, and keep LF line ends (`*.py text eol=lf` in `.gitattributes`).
-3. Run `python -m unittest tests.test_rule_sources tests.test_vault_worktrees -v` and the tests of the
-   behaviour you changed (for zones: `tests.test_zone_normalization`, `tests.test_deny_guard`,
-   `tests.test_vault_lint_extensions`).
+3. Run `python -m unittest tests.test_rule_sources tests.test_vault_worktrees tests.test_v0700_git_absolute_path -v`
+   and the tests of the behaviour you changed (for zones: `tests.test_zone_normalization`,
+   `tests.test_deny_guard`, `tests.test_vault_lint_extensions`).
 4. If a copy or its source is one of the certificate-bound files (below), the certificate changes as well.
 5. If `deny-guard.py` changed, its stamp and the stamp of `ps-parse.ps1` move to the release version together.
 

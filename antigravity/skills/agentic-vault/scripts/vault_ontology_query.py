@@ -28,6 +28,9 @@ _TRIPLE = ("subject", "predicate", "object")
 _MAX_NEAR_KEYS = 5
 _MIN_NEAR_SIMILARITY = 0.35
 _OBSOLETE_PREDICATE_RE = re.compile(r"obsolet|supersed|replac|deprecat", re.IGNORECASE)
+_MAX_REPLACEMENT_HOPS = 16
+_ADDED_SUMMARY_KEYS = ("source_path_counts", "same_path_multi_quote", "exact_duplicate_sources")
+_ADDED_OBSOLETE_KEYS = ("final_id", "hops", "cycle", "chain_status")
 
 
 def _id(value):
@@ -98,7 +101,22 @@ def _report(registry, status, *, context=None, matches=None, gaps=None, extra=No
     }
     if extra:
         payload.update(extra)
+        if "evidence_summary" in extra:
+            try:
+                bounded_json(payload)
+            except EvidenceError:
+                # The added keys never cost a report that fits without them.
+                payload["evidence_summary"] = _without_added_keys(extra["evidence_summary"])
     return payload
+
+
+def _without_added_keys(summary):
+    """The evidence summary with the v0.69.0 keys only."""
+    kept = {key: value for key, value in summary.items() if key not in _ADDED_SUMMARY_KEYS}
+    kept["obsolete_records"] = [
+        {key: value for key, value in entry.items() if key not in _ADDED_OBSOLETE_KEYS}
+        for entry in summary["obsolete_records"]]
+    return kept
 
 
 def _tier_for_record(record):
@@ -109,9 +127,84 @@ def _tier_for_record(record):
     return "reviewed_single_source"
 
 
+def _source_path_counts(records, closure_ids):
+    """Count sources and distinct source paths per reviewed record of the summary.
+
+    A path count is not independence: two files can copy one origin and one
+    file can hold independent observations. Candidate ids are never listed.
+    """
+    listed, same_path, duplicates = [], 0, 0
+    for rec_id in sorted(closure_ids):
+        entry = records.get(rec_id)
+        tier = "candidate_unreviewed" if entry is None else _tier_for_record(entry[1])
+        if tier == "candidate_unreviewed":
+            continue
+        sources = entry[1].get("sources") or ()
+        paths = {source["path"] for source in sources}
+        listed.append({"id": rec_id, "sources": len(sources), "distinct_paths": len(paths)})
+        if tier == "reviewed_multi_source" and len(paths) == 1:
+            same_path += 1
+        duplicates += len(sources) - len(
+            {(source["path"], source["line"], source["quote"]) for source in sources})
+    return listed, same_path, duplicates
+
+
+def _replacement_chains(registry, records):
+    """Return a lookup from a record id to the end of its reviewed replacement chain.
+
+    Only the links that ``obsolete_records`` lists are followed. A record with
+    more than one such link, or with a reviewed replacement link whose predicate
+    or object is unreviewed, is where the walk stops. The end and the loops come
+    from the traversal behind the note lifecycle ``terminal_replacement`` and
+    ``in_cycle`` fields; this function only builds its edges and counts links.
+    """
+    from vault_lifecycle import _resolve_superseded_chains  # opt-in path only
+
+    def reviewed(term_id):
+        entry = records.get(term_id)
+        return entry is not None and entry[1].get("review") == "reviewed"
+
+    listed, stops = {}, {}
+    for link in registry.get("links") or ():
+        if (link.get("review") != "reviewed" or not reviewed(link["subject"])
+                or not _OBSOLETE_PREDICATE_RE.search(link["predicate"])):
+            continue
+        if reviewed(link["predicate"]) and reviewed(link["object"]):
+            listed.setdefault(link["subject"], []).append(link["object"])
+        else:
+            stops[link["subject"]] = "unresolved"
+    for subject, objects in listed.items():
+        if len(objects) > 1:
+            stops[subject] = "ambiguous"
+    edges = {subject: None for subject in stops}
+    edges.update((subject, objects[0]) for subject, objects in listed.items()
+                 if subject not in stops)
+    terminal, looping, lengths = _resolve_superseded_chains(edges)
+
+    def chain(start):
+        if start in looping:
+            hops = min(lengths[start], _MAX_REPLACEMENT_HOPS)
+            status = "cycle" if lengths[start] <= _MAX_REPLACEMENT_HOPS else "capped"
+        else:
+            hops, node = 0, start
+            while edges.get(node) is not None and hops < _MAX_REPLACEMENT_HOPS:
+                hops, node = hops + 1, edges[node]
+            status = "capped" if edges.get(node) is not None else stops.get(node, "resolved")
+        return {
+            "final_id": terminal.get(start) if status == "resolved" else None,
+            "hops": hops,
+            "cycle": status == "cycle",
+            "chain_status": status,
+        }
+
+    return chain
+
+
 def _build_evidence_summary(registry, direct_ids, closure_ids, *, counts_include):
     """Opt-in BioQ-style epistemic tier histogram and direct vs transitive breakdown."""
     records = _index(registry)
+    path_counts, same_path, duplicates = _source_path_counts(records, closure_ids)
+    chain = _replacement_chains(registry, records)
     histogram = {
         "reviewed_multi_source": 0,
         "reviewed_single_source": 0,
@@ -141,6 +234,7 @@ def _build_evidence_summary(registry, direct_ids, closure_ids, *, counts_include
             "predicate": link["predicate"],
             "replaced_by": link["object"],
             "link_id": link["id"],
+            **chain(link["subject"]),
         })
     return {
         "tier_histogram": histogram,
@@ -149,6 +243,9 @@ def _build_evidence_summary(registry, direct_ids, closure_ids, *, counts_include
         "counts_include": counts_include,
         "obsolete_checked": True,
         "obsolete_records": sorted(obsolete_records, key=lambda item: (item["id"], item["link_id"])),
+        "source_path_counts": path_counts,
+        "same_path_multi_quote": same_path,
+        "exact_duplicate_sources": duplicates,
     }
 
 

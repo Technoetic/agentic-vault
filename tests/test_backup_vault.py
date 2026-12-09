@@ -293,8 +293,8 @@ class SnapshotTests(unittest.TestCase):
 
     def test_missing_git_is_a_failure_when_history_is_required(self):
         (self.vault / ".git").mkdir()
-        with mock.patch.object(backup.shutil, "which", return_value=None):
-            with self.assertRaisesRegex(ValueError, "Git"):
+        with mock.patch.object(backup, "git_executable", return_value=None):
+            with self.assertRaisesRegex(ValueError, "Git is required"):
                 backup.create_backup(self.vault, self.target)
         self.assertEqual(list((self.target / "snapshots").iterdir()), [])
 

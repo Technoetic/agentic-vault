@@ -19,6 +19,15 @@ against alpha taken from the decimal text of the confidence, so no float CDF
 is involved. scripts/real_vault_audit.py uses it; evaluate_recall.py and
 flaky_repeat.py do not.
 
+item_variance_components() splits the variance of a mean pass rate over items
+that were each run R times into a between-item part and a within-item part
+(method of moments; motivated by arXiv:2606.00920) and adds an item-clustered bootstrap
+interval. Fewer than two items, unequal run counts or fewer than two runs per
+item give a reason instead of estimates; outcomes other than 0, 1 or bool and
+invalid settings raise ValueError. The variance of the mean and the interval
+take the runs of different items as independent.
+scripts/evaluate_tool_matrix.py uses it when repeats is 2 or more.
+
 All of them describe uncertainty for human judgement. Callers report them next
 to the existing metrics and never turn them into gates.
 """
@@ -50,6 +59,10 @@ JEFFREYS_E_VALUE_METHOD = (
     '(Grunwald et al. 2024; Ramdas et al. 2023; Howard et al. 2021)'
 )
 SEQUENTIAL_E_PROCESS_SCHEMA = 'agentic-vault/sequential-e-process/v1'
+ITEM_VARIANCE_SCHEMA = 'agentic-vault/item-variance/v1'
+ITEM_VARIANCE_METHOD = ('method of moments for a mean of binary outcomes over items run R times: unbiased '
+                        'within-item term, between-item term truncated at zero; item-clustered percentile '
+                        'bootstrap with a deterministic seed')
 HOLM_MAX_HYPOTHESES = 10000
 E_PROCESS_MAX_OBSERVATIONS = 100000
 
@@ -369,6 +382,122 @@ def paired_bootstrap_ci(
             'ci_low': s_low,
             'ci_high': s_high,
         }
+    return result
+
+
+def item_variance_components(
+    items,
+    *,
+    confidence: float = 0.95,
+    resamples: int = 2000,
+    seed: int = 1707,
+) -> dict:
+    """Between-item and within-item variance of a mean of binary outcomes over items run R times.
+
+    ``items`` is a list or tuple of items; each item is the list or tuple of its
+    outcomes (0, 1 or bool), one per run. With N items, R runs per item and p_i
+    the mean of item i (method of moments; motivated by arXiv:2606.00920):
+
+    - ``mean`` is the mean of the p_i, which equals the pooled rate because R is the same for every item.
+    - ``within_item_variance`` is the mean over items of p_i * (1 - p_i) * R / (R - 1);
+      the factor makes each term unbiased for the variance of one run of that item.
+    - ``between_item_variance_raw`` is the sample variance of the p_i (divisor N - 1)
+      minus within_item_variance / R. Noise can make it negative; then
+      ``between_item_variance`` is 0, ``between_item_variance_truncated`` is true and
+      ``icc`` is 0.
+    - ``variance_of_mean`` is (between_item_variance + within_item_variance / R) / N.
+    - ``icc`` is between_item_variance / (between_item_variance + within_item_variance).
+    - ``bootstrap`` draws N items with replacement ``resamples`` times from
+      random.Random(seed), keeps the R outcomes of a drawn item together and gives
+      the two-sided percentile interval of the resampled means.
+
+    ``computed`` is false and every estimate is None when ``reason`` is
+    ``fewer_than_two_items``, ``unequal_repeats`` or ``fewer_than_two_repeats``;
+    ``repeats`` is None when the run counts differ or there is no item. When every
+    outcome is equal ``computed`` is true, both variances are 0, ``icc`` is None and
+    ``reason`` is ``zero_total_variance``. The point estimates are exact fractions
+    rounded once to float, so no result is NaN or infinite. ``items`` or an item
+    that is not a list or tuple, an outcome other than 0, 1 or bool, and an invalid
+    ``confidence``, ``resamples`` or ``seed`` raise ValueError. The bootstrap makes
+    ``resamples`` times N draws and N has no upper limit.
+
+    Descriptive only. It assumes that the runs of an item are independent draws with
+    one success probability and that the runs of different items are independent.
+    When items move together (for example run k uses the same seed in every item),
+    ``variance_of_mean`` is too small and the bootstrap interval too narrow: if every
+    item has the same outcomes, the interval has zero width and, while the first
+    assumption holds, ``variance_of_mean`` is on average the variance of the mean
+    divided by N. Estimates from few items or runs are noisy, and nothing here
+    corrects the mean or may be used as a gate.
+    """
+    if not isinstance(items, (list, tuple)):
+        raise ValueError('items must be a list or tuple of outcome lists')
+    confidence_alpha(confidence)
+    if type(resamples) is not int or not 100 <= resamples <= 20000:
+        raise ValueError('resamples must be an integer between 100 and 20000')
+    if type(seed) is not int:
+        raise ValueError('seed must be an integer')
+    successes: list[int] = []
+    for item in items:
+        if not isinstance(item, (list, tuple)):
+            raise ValueError('every item must be a list or tuple of outcomes')
+        if any(type(value) is not bool and (type(value) is not int or value not in (0, 1)) for value in item):
+            raise ValueError('outcomes must contain only 0, 1, or bool values')
+        successes.append(sum(1 for value in item if value))
+    n = len(items)
+    run_counts = {len(item) for item in items}
+    repeats = next(iter(run_counts)) if len(run_counts) == 1 else None
+    result = {
+        'schema': ITEM_VARIANCE_SCHEMA,
+        'method': ITEM_VARIANCE_METHOD,
+        'computed': False,
+        'reason': None,
+        'n_items': n,
+        'repeats': repeats,
+        'mean': None,
+        'within_item_variance': None,
+        'between_item_variance': None,
+        'between_item_variance_raw': None,
+        'between_item_variance_truncated': None,
+        'variance_of_mean': None,
+        'icc': None,
+        'bootstrap': {'confidence': confidence, 'resamples': resamples, 'seed': seed,
+                      'ci_low': None, 'ci_high': None},
+    }
+    if n < 2:
+        result['reason'] = 'fewer_than_two_items'
+    elif repeats is None:
+        result['reason'] = 'unequal_repeats'
+    elif repeats < 2:
+        result['reason'] = 'fewer_than_two_repeats'
+    if result['reason'] is not None:
+        return result
+
+    # Integer sums keep every estimate an exact fraction until the final float.
+    total = sum(successes)
+    squares = sum(count * count for count in successes)
+    mean = Fraction(total, n * repeats)
+    within = Fraction(repeats * total - squares, n * repeats * (repeats - 1))
+    item_mean_variance = Fraction(n * squares - total * total, n * (n - 1) * repeats * repeats)
+    raw_between = item_mean_variance - within / repeats
+    between = max(raw_between, Fraction(0))
+    spread = between + within
+    runs = n * repeats
+    rng = random.Random(seed)
+    means = [sum(successes[rng.randrange(n)] for _ in range(n)) / runs for _ in range(resamples)]
+    ci_low, ci_high = _percentile_ci(means, confidence)
+    result.update({
+        'computed': True,
+        'reason': None if spread else 'zero_total_variance',
+        'mean': float(mean),
+        'within_item_variance': float(within),
+        'between_item_variance': float(between),
+        'between_item_variance_raw': float(raw_between),
+        'between_item_variance_truncated': raw_between < 0,
+        'variance_of_mean': float((between + within / repeats) / n),
+        'icc': float(between / spread) if spread else None,
+    })
+    result['bootstrap'].update({'ci_low': ci_low, 'ci_high': ci_high})
     return result
 
 

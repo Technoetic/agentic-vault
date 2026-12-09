@@ -22,6 +22,10 @@ Adapted from the bidirectional documentation verification pattern in
    finding contract, mandatory self-refutation, global sibling-path variant
    hunting, bidirectional claim checks, and pairwise-disjoint three-state
    coverage matrix (``read_clean`` / ``not_read`` / ``out_of_scope``).
+4. ``enumerate_cli_scripts`` states how much of the CLI surface check 1 covers:
+   for the engine folder and for the maintainer folder it counts the CLI scripts
+   a static AST rule finds, how many of them check 1 compares, and lists the
+   rest. Report only: it never changes the verdict or the exit code.
 
 Python standard library only; zero network calls; zero code execution of
 inspected modules.
@@ -31,10 +35,13 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import posixpath
 import re
+import stat
 import sys
 import unicodedata
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +74,14 @@ CORE_CLI_SCRIPTS: tuple[str, ...] = (
     "scripts/verify_doc_code_parity.py",
     "scripts/eval_integrity.py",
 )
+
+# Folders whose CLI scripts are counted against CORE_CLI_SCRIPTS (report only).
+CLI_ENUMERATION_SCOPES: tuple[tuple[str, str], ...] = (
+    ("engine", "skills/agentic-vault/scripts"),
+    ("tools", "scripts"),
+)
+# The enumeration reads only a regular file up to this size; any other entry is listed as unparsed.
+CLI_ENUMERATION_MAX_FILE_BYTES = 4 * 1024 * 1024
 
 REQUIRED_SECURITY_SURFACES: tuple[tuple[str, str], ...] = (
     ("hooks/session_start.py", "session_start.py"),
@@ -174,6 +189,111 @@ def extract_cli_flags(py_path: Path) -> set[str]:
 
     _visit(tree, {})
     return flags
+
+
+def _spelled(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _is_main_guard(node: ast.AST) -> bool:
+    if not isinstance(node, ast.If):
+        return False
+    test = node.test
+    if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)):
+        return False
+    sides = (test.left, test.comparators[0])
+    return any(isinstance(side, ast.Name) and side.id == "__name__" for side in sides) and any(
+        isinstance(side, ast.Constant) and isinstance(side.value, str) and side.value == "__main__"
+        for side in sides
+    )
+
+
+def classify_cli_script(py_path: Path) -> bool | None:
+    """Statically classify one file: ``True`` CLI script, ``False`` not, ``None`` unreadable or unparsable.
+
+    A CLI script has a module-level ``if __name__ == "__main__":`` statement and an
+    argparse marker: a call to ``ArgumentParser``, a class that subclasses it, or a
+    call to a method named ``add_argument`` (the call ``extract_cli_flags`` reads).
+    Names are matched as written and imports are not resolved. The file is parsed
+    only; it is never imported or run. A path that ``os.stat`` (which follows links)
+    does not show as a regular file of at most ``CLI_ENUMERATION_MAX_FILE_BYTES`` is
+    not read and gives ``None``, so a FIFO or a link to a device cannot block the
+    scan or fill its memory.
+    """
+    try:
+        st = os.stat(py_path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > CLI_ENUMERATION_MAX_FILE_BYTES:
+            return None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(py_path.read_bytes())
+    # ValueError: null bytes before Python 3.12. RecursionError, MemoryError: source nested too deeply.
+    except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    if not any(_is_main_guard(node) for node in tree.body):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if _spelled(node.func) == "ArgumentParser":
+                return True
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
+                return True
+        elif isinstance(node, ast.ClassDef) and any(_spelled(base) == "ArgumentParser" for base in node.bases):
+            return True
+    return False
+
+
+def enumerate_cli_scripts(
+    repo_root: Path,
+    *,
+    compared: tuple[str, ...] = CORE_CLI_SCRIPTS,
+) -> dict[str, Any]:
+    """Count the CLI scripts under each scope folder and list those outside ``compared``.
+
+    A file in ``compared`` counts as found and compared without consulting the rule.
+    Every other ``.py`` file under the folder, subfolders included, is classified by
+    ``classify_cli_script``. Report only: nothing here feeds a verdict.
+
+    ``compared`` is matched as text against the walked paths: ``./`` and backslashes
+    are normalised, letter case is not, and only ``.py`` files are walked. An entry
+    in another case or without that suffix is not counted here even where the flag
+    check can open it.
+    """
+    compared_paths = {_normalize_coverage_path(rel) for rel in compared}
+    report: dict[str, Any] = {}
+    for name, directory in CLI_ENUMERATION_SCOPES:
+        # os.walk skips a folder it cannot list instead of raising.
+        rels = sorted(
+            (Path(folder) / file_name).relative_to(repo_root).as_posix()
+            for folder, _subfolders, file_names in os.walk(repo_root / directory)
+            for file_name in file_names
+            if file_name.endswith(".py")
+        )
+        compared_count = 0
+        not_compared: list[str] = []
+        unparsed: list[str] = []
+        for rel in rels:
+            if rel in compared_paths:
+                compared_count += 1
+                continue
+            verdict = classify_cli_script(repo_root / rel)
+            if verdict is None:
+                unparsed.append(rel)
+            elif verdict:
+                not_compared.append(rel)
+        report[name] = {
+            "directory": directory,
+            "python_files": len(rels),
+            "found": compared_count + len(not_compared),
+            "compared": compared_count,
+            "not_compared": not_compared,
+            "unparsed": unparsed,
+        }
+    return report
 
 
 def _active_docs(repo_root: Path) -> list[Path]:
@@ -311,6 +431,7 @@ def check_cli_flag_parity(
         "missing_scripts": missing_scripts,
         "undocumented_flags": undocumented_flags,
         "phantom_doc_flags": phantom_doc_flags,
+        "cli_script_enumeration": enumerate_cli_scripts(repo_root, compared=scripts),
     }
 
 
@@ -692,6 +813,16 @@ def main(argv: list[str] | None = None) -> int:
             f"phantom={len(cli['phantom_doc_flags'])}) "
             f"security_claims(paths={sec['checked_paths']}, broken={len(sec['broken_security_paths'])}, "
             f"missing_docs={len(sec['missing_surface_docs'])}, missing_tests={len(sec['missing_surface_tests'])})"
+        )
+        scopes = cli["cli_script_enumeration"]
+        print(
+            "cli_script_enumeration("
+            + "".join(
+                f"{name}_found={scope['found']}, {name}_compared={scope['compared']}, "
+                f"{name}_not_compared={len(scope['not_compared'])}, "
+                for name, scope in scopes.items()
+            )
+            + f"unparsed={sum(len(scope['unparsed']) for scope in scopes.values())})"
         )
     return 0 if report["status"] == "pass" else 1
 
