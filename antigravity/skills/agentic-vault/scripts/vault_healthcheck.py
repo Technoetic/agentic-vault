@@ -727,8 +727,13 @@ def git_executable() -> str | None:
     Double quotes around a whole entry are removed. A quoted entry that held the
     separator falls into pieces when PATH is split: every piece from the one that
     opens the quote to the one that closes it is skipped, and so is a piece whose
-    quote has no partner and any entry that holds another double quote. Without a
-    PATH variable the default path (os.defpath) is searched,
+    quote has no partner and any entry that holds another double quote. On Windows
+    the bare name joins an entry and the file name: a drive alone (C:) stands for
+    the root of that drive, and one final dot of the entry's last name is removed.
+    An entry whose last name still ends in a dot or a space after that (such as
+    ... or ' .', but not . or ..) is skipped, because os.path.abspath would remove
+    those characters and could name another folder, often the current one. Without
+    a PATH variable the default path (os.defpath) is searched,
     except on Windows: that default starts with the current folder there, so git
     counts as missing.
     """
@@ -748,6 +753,14 @@ def git_executable() -> str | None:
             entry = entry[1:-1]
         if not entry or '"' in entry:
             continue
+        if os.name == "nt":
+            rest = entry[2:] if entry[1:2] == ":" else entry
+            last = rest.replace("/", "\\").rstrip("\\").rsplit("\\", 1)[-1]
+            kept = last[:-1] if last.endswith(".") else last
+            if not rest:
+                entry += "\\"
+            elif last not in (".", "..") and kept.endswith((".", " ")):
+                continue
         try:
             candidate = os.path.join(os.path.abspath(entry), name)
         except OSError:  # a relative entry while the current folder is gone

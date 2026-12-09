@@ -319,6 +319,42 @@ class GitExecutableSourceTests(unittest.TestCase):
         self.assertEqual(answers, (GIT, GIT))
         self.assertEqual([call.args[0] for call in absolute.call_args_list], ["relative", BIN] * 2)
 
+    def test_on_windows_an_entry_is_read_as_the_bare_name_reads_it(self) -> None:
+        # Measured with SearchPathW, which looks a bare command name up along PATH: Windows joins
+        # an entry and the file name, so a drive alone stands for the root of that drive and only
+        # one final dot of the entry's last name is removed. os.path.abspath makes a drive alone
+        # that drive's current folder and removes every final dot and space of the last name, so
+        # an entry where the two differ is skipped on Windows. Elsewhere each entry is an ordinary
+        # folder name. Both kinds of system run on every runner; an entry that holds the POSIX
+        # separator is two entries there and is left to the Windows run.
+        skipped_on_windows = ("...", "....", " .", ". ", " ..", ".. ", "  ", "C: ", "C:...", "...\\",
+                              "x\\...", "x/...", "x\\ .", "x ", "x. ", "x..", '"..."')
+        searched = (".", "..", "x", "x.", "x\\", "x\\.", "x\\..", "x/.", "C:.", "C:x", "C:x.", "\\", "C:\\",
+                    "...\\x", "x\\...\\y")
+        drives = ("C:", "c:")
+        for system, flavour, name in (("nt", ntpath, "git.exe"), ("posix", posixpath, "git")):
+            for entry in (*skipped_on_windows, *searched, *drives):
+                if flavour.pathsep in entry:
+                    continue
+                used = entry[1:-1] if entry[:1] == '"' else entry
+                if system == "nt" and entry in drives:
+                    used += "\\"
+                skip = system == "nt" and entry in skipped_on_windows
+                made_absolute = []
+
+                def absolute(path: str, flavour=flavour, made_absolute=made_absolute) -> str:
+                    made_absolute.append(path)
+                    return flavour.abspath(path)
+
+                stand = types.SimpleNamespace(
+                    name=system, environ={"PATH": entry}, defpath=flavour.defpath, pathsep=flavour.pathsep,
+                    X_OK=os.X_OK, access=lambda path, mode: True,
+                    path=types.SimpleNamespace(abspath=absolute, join=flavour.join, isfile=lambda path: True))
+                with self.subTest(system=system, entry=entry):
+                    expected = None if skip else flavour.join(flavour.abspath(used), name)
+                    self.assertEqual(self.answers(stand), (expected, expected))
+                    self.assertEqual(made_absolute, [] if skip else [used] * 2)
+
 
 class BareGitGateTests(unittest.TestCase):
     def test_no_engine_source_names_git_bare(self) -> None:
