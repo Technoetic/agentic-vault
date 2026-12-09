@@ -21,7 +21,7 @@ flaky_repeat.py do not.
 
 item_variance_components() splits the variance of a mean pass rate over items
 that were each run R times into a between-item part and a within-item part
-(method of moments, arXiv:2606.00920v2) and adds an item-clustered bootstrap
+(method of moments; motivated by arXiv:2606.00920) and adds an item-clustered bootstrap
 interval. Fewer than two items, unequal run counts or fewer than two runs per
 item give a reason instead of estimates; outcomes other than 0, 1 or bool and
 invalid settings raise ValueError. The variance of the mean and the interval
@@ -396,7 +396,7 @@ def item_variance_components(
 
     ``items`` is a list or tuple of items; each item is the list or tuple of its
     outcomes (0, 1 or bool), one per run. With N items, R runs per item and p_i
-    the mean of item i (arXiv:2606.00920v2, Eq. 1 and the estimators below it):
+    the mean of item i (method of moments; motivated by arXiv:2606.00920):
 
     - ``mean`` is the mean of the p_i, which equals the pooled rate because R is the same for every item.
     - ``within_item_variance`` is the mean over items of p_i * (1 - p_i) * R / (R - 1);

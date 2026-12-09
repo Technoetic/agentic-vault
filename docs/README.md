@@ -39,7 +39,7 @@ point-in-time plans, designs and verification logs and may not match current beh
 | [verifier-fidelity.md](verifier-fidelity.md) | 합성 변이로 재는 유지 문구 검사의 범주별 표와 환경 변이 시험 비교; 합성 수치이며 실제 안전의 증거가 아님(v0.43.0) |
 | [concurrent-commits.md](concurrent-commits.md) | 공유 작업 트리에서 해시를 선언한 파일만 커밋하는 `vault_commit.py`, `--own-lines`, 측정 조건과 일반 `git commit`을 막지 못하는 경계(v0.43.0), 연결 작업 트리 작업을 master에 반영하는 순서(v0.50.0), 두 세션이 같은 결정·실수 번호를 쓰는 경우와 healthcheck 섹션 14d(v0.52.0), healthcheck·백업의 git 절대 경로 실행(`git_executable`, `PATH` 첫 일치, v0.70.0) |
 | [recoverable-bundles.md](recoverable-bundles.md) | 선택한 Markdown 묶음의 명시적 해시 승인·저널·순방향 복구, 다중 파일 원자성 보장 없음 |
-| [review-planning.md](review-planning.md) | 기존 직접 변경 신호와 명시적 의존관계에 따른 읽기 전용 재검토 순서; `--since-days` 변경 요약의 포착 이후 바이트 변경과 수정 시각만 바뀐 파일 구분(`changed_since_capture`·`mtime_only_since_capture`, v0.70.0) |
+| [review-planning.md](review-planning.md) | 기존 직접 변경 신호와 명시적 의존관계에 따른 읽기 전용 재검토 순서; `--since-days` 변경 요약에서 포착 이후 바이트가 바뀐 주장과 수정 시각만 움직인 주장의 구분(`changed_since_capture`·`mtime_only_since_capture`, v0.70.0) |
 | [generated-memory-lifecycle.md](generated-memory-lifecycle.md) | 합성 체크섬 생성 기억의 실제 저장·새 실행 재사용·제한된 오염과 선택적 철회 대조군; 기본 오프라인 |
 | [skill-routing-evaluation.md](skill-routing-evaluation.md) | 체크아웃 전용 다중 스킬 라우팅 판정·명시한 소유자별 catalog·호환 보고서 비교; 원본 KR/EN 합성 통제 32건이며 실제 모델 라우팅 측정·실시간 Codex 어댑터는 없음 |
 | [memory-stage-evaluation.md](memory-stage-evaluation.md) | 선택형 쓰기·관리·검색 단계 개입: 실제 합성 저장·검색 문맥과 정상 업무 보존·오염 노출·잘못된 계획 채택·누락을 분리하는 대조군 |

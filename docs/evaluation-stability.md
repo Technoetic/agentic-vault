@@ -50,7 +50,7 @@ python scripts/evaluate_tool_matrix.py --backend local-model --model <local-mode
 `--string-patterns`에서는 팔별 값을 `item_variance.schema_variants`에도 두며, 계산에 쓴 `scripts/eval_stats.py`의
 SHA-256을 `item_variance.source_sha256`에 적는다(보고서의 실행 코드 지문은 이 파일을 포함하지 않는다). 셀 안 분산(`within_item_variance`)은
 셀마다 1의 비율 p와 반복 수 R로 p×(1-p)×R/(R-1)을 구해 평균한 값이고, 셀 사이 분산(`between_item_variance`)은 셀
-비율들의 표본 분산에서 셀 안 분산÷R을 뺀 값이다([arXiv:2606.00920v2](https://arxiv.org/abs/2606.00920v2)의 식).
+비율들의 표본 분산에서 셀 안 분산÷R을 뺀 값이다(적률법. 동기는 [arXiv:2606.00920](https://arxiv.org/abs/2606.00920)).
 전체 평균의 분산(`variance_of_mean`)은 (셀 사이 분산 + 셀 안 분산÷R)÷셀 수이고, `icc`(같은 셀의 반복끼리 닮은
 정도)는 셀 사이 분산÷(셀 사이 분산 + 셀 안 분산)이다. 셀 사이 분산이 음수로 나오면 0으로 적고 `icc`도 0으로 두며,
 원래 값은 `between_item_variance_raw`에 남기고 `between_item_variance_truncated`를 `true`로 둔다. `bootstrap`은
