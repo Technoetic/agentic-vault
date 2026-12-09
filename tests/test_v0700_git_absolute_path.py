@@ -251,13 +251,20 @@ class GitExecutableSourceTests(unittest.TestCase):
 
     def test_quotes_are_removed_only_around_a_whole_entry(self) -> None:
         # PATH is split at the separator before quotes are looked at, so a quoted entry that held
-        # the separator falls into two halves. Each half keeps one quote and is skipped: neither
-        # half is read as a folder, and <current folder>/rel is never searched.
+        # the separator falls into pieces. The first and the last keep one quote; they are paired and
+        # skipped with every piece between them, so no piece is read as a folder and
+        # <current folder>/rel is never searched, however many separators the entry held.
         relative = os.path.join(os.path.abspath("rel"), GIT_NAME)
         other = os.path.join(OTHER_BIN, GIT_NAME)
         cases = (
             ("the halves of a quoted entry that held the separator are skipped",
              f'"{OTHER_BIN}{os.pathsep}rel"', (relative,), None, []),
+            ("the middle piece of a quoted entry that held two separators is skipped",
+             f'"{OTHER_BIN}{os.pathsep}rel{os.pathsep}{BIN}"', (relative, GIT), None, []),
+            ("the search goes on after a quoted entry that held two separators",
+             os.pathsep.join((f'"{OTHER_BIN}', "rel", f'{OTHER_BIN}"', BIN)), (relative, GIT), GIT, [BIN]),
+            ("two quoted entries that held the separator are paired in order",
+             os.pathsep.join((f'"{OTHER_BIN}', 'rel"', BIN, f'"{OTHER_BIN}', 'rel"')), (relative, GIT), GIT, [BIN]),
             ("an entry with only a leading quote is skipped", f'"{BIN}', (GIT,), None, []),
             ("an entry with only a trailing quote is skipped", f'{BIN}"', (GIT,), None, []),
             ("a quote inside an entry is skipped", f'{BIN}"x', (GIT,), None, []),

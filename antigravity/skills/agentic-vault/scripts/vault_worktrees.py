@@ -179,15 +179,26 @@ def git_executable() -> str | None:
     vault root is a common current folder. This takes the first match among the
     PATH entries, as the bare name does among them, and adds no implicit folder: an
     empty entry is skipped and the current folder counts only when PATH names it.
-    Double quotes around a whole entry are removed; an entry that holds any other
-    double quote (such as either half of a quoted entry that held the separator)
-    is skipped. Without a PATH variable the default path (os.defpath) is searched,
+    Double quotes around a whole entry are removed. A quoted entry that held the
+    separator falls into pieces when PATH is split: every piece from the one that
+    opens the quote to the one that closes it is skipped, and so is a piece whose
+    quote has no partner and any entry that holds another double quote. Without a
+    PATH variable the default path (os.defpath) is searched,
     except on Windows: that default starts with the current folder there, so git
     counts as missing.
     """
     name = "git.exe" if os.name == "nt" else "git"
     default = "" if os.name == "nt" else os.defpath
-    for entry in os.environ.get("PATH", default).split(os.pathsep):
+    entries = os.environ.get("PATH", default).split(os.pathsep)
+    # The first and the last piece of a split quoted entry hold an odd number of quotes.
+    # Pair such pieces in order and skip each pair with every piece between them.
+    odd = [index for index, entry in enumerate(entries) if entry.count('"') % 2]
+    skipped = set(odd)
+    for start, end in zip(odd[::2], odd[1::2]):
+        skipped.update(range(start, end + 1))
+    for index, entry in enumerate(entries):
+        if index in skipped:
+            continue
         if len(entry) >= 2 and entry[0] == entry[-1] == '"':
             entry = entry[1:-1]
         if not entry or '"' in entry:
