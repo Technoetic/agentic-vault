@@ -46,7 +46,7 @@ hot=2000, handoff=4000을 사용한다. 새 볼트 템플릿은 hot=2500을 명�
 (노트가 읽기 한도도 넘었으면 `source_byte_limit`이 먼저다). 상한은 고정값이라 예산을 올려도
 풀리지 않으므로, 이 경고의 다음 조치는 노트를 줄이는 것이다.
 
-훅은 노트 글을 섹션에 넣기 전에 두 단계로 고친다. 먼저 `jev_client._matches_sensitive`에 걸리는
+훅은 노트 글을 섹션에 넣기 전에 두 단계로 고친다. 먼저 `secret_filter._matches_sensitive`에 걸리는
 자격 증명 줄과 PEM 개인키 블록을 마스킹 문구 `[REDACTED: …]` 한 줄로 바꾼다(v0.51.0). 이어서 앞의
 공백 문자(`str.isspace()`가 참인 유니코드 공백)와 폭 없는 문자(U+200B~U+200D·U+2060·U+FEFF)를 건너뛴
 줄이 이 훅의 머리글(`=== SESSION HANDOFF`·`=== HOT CONTEXT`·`=== FIXED CONSTRAINTS`)로
@@ -380,7 +380,7 @@ what its runs did. That record is what `--session-evidence` reads.
 ### SessionStart 훅 실측 절차 (아직 실행하지 않음)
 
 > 이 절차는 작성만 했고 아직 실행하지 않았다. 이 절차의 측정값(훅 소요 시간·resume 재주입)은 아직 없다.
-> 실행하면 결과를 날짜·버전과 함께 [검증 기록](https://github.com/Technoetic/agentic-vault/tree/v0.71.0/docs/verification)에 따로 남긴다.
+> 실행하면 결과를 날짜·버전과 함께 [검증 기록](https://github.com/Technoetic/agentic-vault/tree/v0.72.0/docs/verification)에 따로 남긴다.
 
 훅별 소요 시간은 Claude Code 2.1.296 이상의 디버그 로그에 남는다. 같은 변경 기록의 2.1.296 항목:
 "Improved `--debug` output for hooks: command hooks on tool calls, prompts, SessionStart and

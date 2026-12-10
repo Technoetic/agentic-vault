@@ -34,7 +34,7 @@ import vault_task_contracts
 import vault_warning_policy
 
 
-CHECKER_SHA256_V0550 = "3754f606efe8d48c55d5a835bf78552dc9deb6379673d883c5cb9eb56010e79d"
+CHECKER_SHA256_V0720 = "5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f"
 
 
 def _load_script(relpath: str, name: str):
@@ -922,11 +922,11 @@ class GlobalEvidenceLedgerTests(unittest.TestCase):
 
 
 class V0690ParityAndCertificateTests(unittest.TestCase):
-    def test_checker_sha256_remains_unchanged_and_parity_covers_23_scripts(self) -> None:
-        self.assertEqual(vault_warning_policy.checker_sha256(), CHECKER_SHA256_V0550)
+    def test_checker_sha256_matches_v0720_and_parity_covers_21_scripts(self) -> None:
+        self.assertEqual(vault_warning_policy.checker_sha256(), CHECKER_SHA256_V0720)
         parity = _load_script("scripts/verify_doc_code_parity.py", "verify_parity_v0690")
         report = parity.run_parity_gate(REPO_ROOT)
-        self.assertGreaterEqual(report["cli_flag_parity"]["scripts_checked"], 23)
+        self.assertGreaterEqual(report["cli_flag_parity"]["scripts_checked"], 21)
         self.assertEqual(report["cli_flag_parity"]["phantom_doc_flags"], [])
         self.assertEqual(report["cli_flag_parity"]["undocumented_flags"], [], report["cli_flag_parity"])
         self.assertEqual(report["status"], "pass")

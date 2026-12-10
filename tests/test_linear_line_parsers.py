@@ -4,7 +4,7 @@ The former patterns live only here, as oracles: the lazy-suffix heading and
 frontmatter-line patterns, the backtick code-span, wiki-link (lint,
 healthcheck and privileged-note), Markdown-link and
 frontmatter-block patterns that the scanners replaced, and the credential
-pattern jev_client.SENSITIVE before four of its fragments were rewritten in
+pattern secret_filter.SENSITIVE before four of its fragments were rewritten in
 place (callers use only whether it matches). The acceptance gates
 borrow the two tiers of VULCANBOOST (Li et al., "VULCANBOOST: Boosting ReDoS Fixes through
 Symbolic Representation and Feature Normalization", USENIX Security 2025), not
@@ -39,11 +39,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'skills' / 'agentic-vault' / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
-import jev_ask  # noqa: E402
-import jev_client  # noqa: E402
+import secret_filter  # noqa: E402
 import vault_egress  # noqa: E402  (lint also loads it lazily)
 import vault_healthcheck  # noqa: E402
-import vault_judge  # noqa: E402
 import vault_links  # noqa: E402
 import vault_lint_extensions as lint  # noqa: E402
 import vault_provenance  # noqa: E402
@@ -75,9 +73,9 @@ OLD_FRONTMATTER = re.compile(r'^---\s*\n(.*?)\n---\s*\n?', re.DOTALL)       # va
 OLD_CODE_SPAN = re.compile(r'(`+)(.+?)\1')                                  # vault_ssot.py:70 (CODE_SPAN_RE)
 OLD_WIKILINK = re.compile(r'\[\[((?:[^\]|#]|\](?!\]))+)(?:[#|][^\]]*)?\]\]')  # vault_healthcheck.py:796 (WIKILINK_RE)
 OLD_PRIVILEGED_LINK = re.compile(r'\[\[([^\]\n]+)\]\]')                     # vault_provenance.py:520 (finditer)
-# jev_client.py:29 (SENSITIVE), the whole v0.31.0 credential pattern. Every
-# caller uses only whether search() finds a match (jev_client._matches_sensitive;
-# jev_ask and vault_judge hold the same object), so verdicts are compared.
+# secret_filter.py:29 (SENSITIVE), the whole v0.31.0 credential pattern. Every
+# caller uses only whether search() finds a match (secret_filter._matches_sensitive),
+# so verdicts are compared.
 OLD_SENSITIVE = re.compile(
     r"apikey_[a-f0-9]{32}_[a-f0-9]{64}|"
     r"\b(?:sk[-_][a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|"
@@ -192,7 +190,7 @@ def former_verdict(text):
 
 
 def verdict(text):
-    return jev_client.SENSITIVE.search(text) is not None
+    return secret_filter.SENSITIVE.search(text) is not None
 
 
 # One code point of each kind of whitespace a split line can still hold: ASCII
@@ -700,32 +698,6 @@ def egress_notes(texts=CREDENTIAL_TEXTS, per_note=4):
     return notes
 
 
-def ask_request(text):
-    return json.dumps({'schema_version': 1, 'context': {'kind': 'selected_text', 'text': text},
-                       'questions': [{'id': 'claim', 'type': 'choice', 'instructions': 'Is it supported?',
-                                      'criteria': {'yes': 'Supported', 'unknown': 'Insufficient evidence'},
-                                      'abstain': 'unknown'}]}, ensure_ascii=False).encode('utf-8')
-
-
-def judge_request(excerpt, instructions='Is it supported?'):
-    return {'schema_version': 1, 'task': 'support',
-            'sources': [{'path': '20-knowledge/evidence.md', 'excerpt': excerpt}],
-            'questions': [{'id': 'claim', 'instructions': instructions,
-                           'choices': {'yes': 'Supported', 'unknown': 'Insufficient evidence'}, 'abstain': 'unknown'}]}
-
-
-def judge_vault(root, texts):
-    """A vault whose evidence note holds each text on its own lines."""
-    return write_vault(root, {'00-meta/vault-config.json': json.dumps({'vault_name': 'Detector vault'}),
-                              '20-knowledge/evidence.md': '# Evidence\n' + '\n'.join(texts) + '\n'})
-
-
-def excerpts(texts):
-    """The texts vault_judge accepts as excerpts: not blank, no control characters but tab and line feed."""
-    return [text for text in texts if text.strip() and len(text) <= 8192
-            and not any(ord(char) < 32 and char not in '\n\t' or ord(char) == 127 for char in text)]
-
-
 @contextmanager
 def recorded(test, pair):
     """Record what a caller passes to the new helper and hold it to the oracle."""
@@ -755,9 +727,8 @@ def oracles(*names):
     with ExitStack() as stack:
         for name in names:
             if name == DETECTOR:
-                # _matches_sensitive reads the module global on every call; the
-                # aliases in jev_ask and vault_judge are never searched.
-                stack.enter_context(mock.patch.object(jev_client, 'SENSITIVE', OLD_SENSITIVE))
+                # _matches_sensitive reads the module global on every call.
+                stack.enter_context(mock.patch.object(secret_filter, 'SENSITIVE', OLD_SENSITIVE))
                 continue
             pair = PAIR[name]
             stack.enter_context(mock.patch.object(pair.module, pair.attr, pair.oracle))
@@ -767,14 +738,14 @@ def oracles(*names):
 @contextmanager
 def recorded_detector(test):
     """Record what the callers search with the credential pattern and hold each verdict to the oracle."""
-    real, calls = jev_client.SENSITIVE, []
+    real, calls = secret_filter.SENSITIVE, []
 
     class Recording:
         def search(self, text):
             calls.append(text)
             return real.search(text)
 
-    with mock.patch.object(jev_client, 'SENSITIVE', Recording()):
+    with mock.patch.object(secret_filter, 'SENSITIVE', Recording()):
         yield calls
     test.assertTrue(calls, 'the caller never searched with SENSITIVE')
     test.assertEqual([text for text in calls if verdict(text) != former_verdict(text)], [])
@@ -977,10 +948,10 @@ def verdict_mismatches(texts, limit=5):
 
 
 class CredentialDetectorEquivalenceTests(unittest.TestCase):
-    """The rewritten jev_client.SENSITIVE finds a match in exactly the texts the former one did.
+    """The rewritten secret_filter.SENSITIVE finds a match in exactly the texts the former one did.
 
     A missed text would let a credential leave the machine; an extra one would
-    change egress warnings and Jev refusals. Callers use only the verdict.
+    change egress warnings and secret-filter refusals. Callers use only the verdict.
     """
 
     @classmethod
@@ -1002,7 +973,7 @@ class CredentialDetectorEquivalenceTests(unittest.TestCase):
         self.assertEqual(self.chars[r'[a-z0-9+.-]'] - word, {'+', '.', '-'})
         self.assertEqual(self.chars[r'[a-zA-Z0-9_-]'] - word, {'-'})
         self.assertLessEqual(self.chars['e|y|j'], self.chars[r'[a-zA-Z0-9_-]'] & word)
-        self.assertEqual(jev_client.SENSITIVE.flags, OLD_SENSITIVE.flags)
+        self.assertEqual(secret_filter.SENSITIVE.flags, OLD_SENSITIVE.flags)
 
     def test_fixed_cases_keep_the_former_verdicts(self):
         for text, expected in CREDENTIAL_CASES:
@@ -1037,11 +1008,11 @@ class CredentialDetectorEquivalenceTests(unittest.TestCase):
         # splitters, and contains_sensitive every string of a JSON-like value.
         texts = ('pass\u200bword=abcd1234', '\uff53\uff4b-' + 'a' * 16, '\uff50assword\uff1aabcd') + CREDENTIAL_TEXTS
         values = [{'a': [text], text: 1} for text in texts[:100]] + [{'password': text} for text in texts[:20]]
-        current = ([jev_client._matches_sensitive(text) for text in texts],
-                   [jev_client.contains_sensitive(value) for value in values])
+        current = ([secret_filter._matches_sensitive(text) for text in texts],
+                   [secret_filter.contains_sensitive(value) for value in values])
         with oracles(DETECTOR):
-            former = ([jev_client._matches_sensitive(text) for text in texts],
-                      [jev_client.contains_sensitive(value) for value in values])
+            former = ([secret_filter._matches_sensitive(text) for text in texts],
+                      [secret_filter.contains_sensitive(value) for value in values])
         self.assertEqual(current, former)
         self.assertTrue(any(current[0]) and not all(current[0]))
         self.assertTrue(any(raw != normalized for raw, normalized in zip(
@@ -1209,9 +1180,9 @@ class CallerPreconditionTests(unittest.TestCase):
             lint.analyze_notes(notes, config)
         self.assertEqual(calls, privileged)
 
-    def test_egress_lint_and_jev_paths_search_with_the_detector(self):
+    def test_egress_lint_paths_search_with_the_detector(self):
         # The egress scan searches each line, then the whole note, and the path
-        # label of a finding; jev_ask and vault_judge search each string they
+        # label of a finding. recorded_detector() holds every searched text to the oracle.
         # would send. recorded_detector() holds every searched text to the oracle.
         note = 'plain line\n' + 'a-' * 40 + '\n' + '-eyJ' * 20 + '\n암호' + ' ' * 40 + '\npassword\n= abcd1234\n'
         self.assertFalse(any(former_verdict(line) for line in note.splitlines()))
@@ -1222,19 +1193,6 @@ class CallerPreconditionTests(unittest.TestCase):
         with recorded_detector(self) as calls:
             lint.analyze_notes({'notes/a.md': note}, {})
         self.assertIn(note, calls)
-        texts = excerpts(CREDENTIAL_TEXTS[:12])
-        with recorded_detector(self) as calls:
-            for text in texts:
-                jev_ask.prepare(ask_request(text), api_key='')
-        self.assertLessEqual(set(texts), set(calls))
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = judge_vault(Path(tmp).resolve(), texts)
-            with recorded_detector(self) as calls:
-                for text in texts:
-                    vault_judge.prepare(vault, judge_request(text))
-        self.assertLessEqual(set(texts), set(calls))
-
-
 class DefaultOutputUnchangedTests(unittest.TestCase):
     """Whole caller outputs equal the same runs with the former regexes patched in."""
 
@@ -1247,6 +1205,7 @@ class DefaultOutputUnchangedTests(unittest.TestCase):
 
     def test_ledger_parse_and_check_are_unchanged(self):
         notes = [ledger_note(line) for line in LINES] + [ledger_note('# a') + ledger_note(line) for line in LINES[:80]]
+
         result = self.same_with_oracles(('ssot ATX heading',), lambda: [
             (vault_ssot.parse_ledger(text)['tables'][0]['section_status'],
              vault_ssot.check_ledger(text, path='notes/facts.md')) for text in notes])
@@ -1423,22 +1382,6 @@ class DefaultOutputUnchangedTests(unittest.TestCase):
         self.assertEqual({row['path'] for result in warnings for row in result if row['code'] == 'egress-secret'},
                          secret)
 
-    def test_jev_ask_and_vault_judge_results_are_unchanged(self):
-        # api_key='' keeps jev_ask from reading TYPESAFE_API_KEY; nothing is sent.
-        texts = excerpts(CREDENTIAL_TEXTS[:120])
-        asked = self.same_with_oracles((DETECTOR,), lambda: [jev_ask.prepare(ask_request(text), api_key='')
-                                                             for text in texts])
-        self.assertEqual({result.get('error_code', result['status']) for result in asked},
-                         {'prepared', 'sensitive_input'})
-        with tempfile.TemporaryDirectory() as tmp:
-            vault = judge_vault(Path(tmp).resolve(), texts)
-            judged = self.same_with_oracles((DETECTOR,), lambda: [
-                (vault_judge.prepare(vault, judge_request(text)),
-                 vault_judge.prepare(vault, judge_request('# Evidence', instructions='Check ' + text)))
-                for text in texts])
-        self.assertEqual({result.get('error', result['status']) for pair in judged for result in pair},
-                         {'prepared', 'sensitive_input'})
-
     def test_warning_promotion_replay_is_unchanged(self):
         # The certificate binds the bundled benign corpus results; only the
         # checker file hash may change with this work.
@@ -1527,7 +1470,7 @@ class TimingGateTests(unittest.TestCase):
     def test_credential_detector_stays_under_the_budget_up_to_64k(self):
         for shape in DETECTOR_SHAPES:
             with self.subTest(shape=shape(12)):
-                self.assertLess(self.elapsed(jev_client.SENSITIVE.search, (shape,)), TIMING_BUDGET)
+                self.assertLess(self.elapsed(secret_filter.SENSITIVE.search, (shape,)), TIMING_BUDGET)
 
     def test_credential_detector_memory_does_not_grow_with_a_run(self):
         # re keeps backtracking state for every pass of a group loop such as
@@ -1538,7 +1481,7 @@ class TimingGateTests(unittest.TestCase):
             with self.subTest(text=text[:12]):
                 tracemalloc.start()
                 try:
-                    jev_client.SENSITIVE.search(text)
+                    secret_filter.SENSITIVE.search(text)
                     peak = tracemalloc.get_traced_memory()[1]
                 finally:
                     tracemalloc.stop()
@@ -1733,7 +1676,7 @@ class SlowEquivalenceTests(unittest.TestCase):
                 OLD_SENSITIVE.search(value)
                 former = time.perf_counter() - started
                 started = time.perf_counter()
-                jev_client.SENSITIVE.search(value)
+                secret_filter.SENSITIVE.search(value)
                 new = time.perf_counter() - started
                 print(f'credential {shape(12)[:14]!r:26} N={size:>6}  former {former:9.4f} s  new {new:.6f} s',
                       file=report)

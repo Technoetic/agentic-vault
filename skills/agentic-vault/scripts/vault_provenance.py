@@ -17,7 +17,7 @@ import re
 import sys
 
 from vault_paths import relative_parts, zone_matches
-from jev_client import _normalized
+from secret_filter import _normalized
 
 
 class _LazyEvidence:

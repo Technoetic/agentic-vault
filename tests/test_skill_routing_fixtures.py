@@ -15,8 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "skill_routing"
-FROZEN_CATALOG_SHA256 = "00b950a42742491970c08698d7655b405fee0282b1180210409ee4481364d92f"
-FROZEN_SUITE_SHA256 = "fe794941403561633e2dc8857e8d483d43e184d892e0b72f04220457d2097d69"
+FROZEN_CATALOG_SHA256 = "594ef7948e31e38b62bbdad4f30ee0c641c3e2e17326c587d877dcd02235f237"
+FROZEN_SUITE_SHA256 = "1f93d1656a4ad18627febe0dcee8e1db981765dc9295c8c9badaf88de609359f"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 
@@ -62,7 +62,7 @@ class SkillRoutingFixturesTests(unittest.TestCase):
 
     def test_case_coverage_is_bilingual_and_declared(self):
         cases = self.suite["cases"]
-        self.assertEqual(len(cases), 32)
+        self.assertEqual(len(cases), 27)
         languages = {case["context"]["language"] for case in cases}
         self.assertEqual(languages, {"ko", "en"})
         for language in languages:
@@ -71,14 +71,13 @@ class SkillRoutingFixturesTests(unittest.TestCase):
         korean = [case for case in cases if case["context"]["language"] == "ko"]
         self.assertTrue(all(re.search(r"[가-힣]", case["prompt"]) for case in korean))
         self.assertEqual({case["context"]["in_vault"] for case in cases}, {True, False})
-        self.assertEqual({case["context"]["jev_first"] for case in cases}, {True, False})
         self.assertTrue({"read_only", "implementation"}.issubset(
             {case["context"]["request_mode"] for case in cases}))
         coverage = set().union(*(set(case["context"]["coverage"]) for case in cases))
         self.assertTrue({"negative", "ambiguous", "vault", "non_vault", "read_only",
-                         "implementation", "jev_authorized", "composition", "forbidden",
+                         "implementation", "composition", "forbidden",
                          "ordering", "neutral_helper", "alternative_entrypoint",
-                         "repeat", "unavailable", "missing", "error", "unexpected"}
+                         "repeat", "unavailable", "missing", "error"}
                         .issubset(coverage))
         self.assertGreaterEqual(sum(not case["expect"]["required"] for case in cases), 6)
         self.assertGreaterEqual(sum(len(case["expect"]["required"]) > 1 for case in cases), 10)
@@ -99,10 +98,10 @@ class SkillRoutingFixturesTests(unittest.TestCase):
                 self.assertEqual(trace["runtime"], {
                     "host": "scripted-control", "version": "1", "model": "none"})
 
-    def test_passing_control_scores_all_32_cases(self):
+    def test_passing_control_scores_all_27_cases(self):
         report = self.contract.evaluate(self.catalog, self.suite, self.passing)
         self.assertEqual(report["summary"], {
-            "cases": 32, "scored": 32, "unmeasured": 0, "passed": 32, "failed": 0})
+            "cases": 27, "scored": 27, "unmeasured": 0, "passed": 27, "failed": 0})
         self.assertTrue(all(case["status"] == "pass" for case in report["cases"]))
         self.assertEqual(report["source_kind"], "scripted_control")
         self.assertFalse(report["model_run_performed"])
@@ -110,14 +109,14 @@ class SkillRoutingFixturesTests(unittest.TestCase):
     def test_faulty_control_has_known_failures_and_three_unmeasured_cases(self):
         report = self.contract.evaluate(self.catalog, self.suite, self.faulty)
         self.assertEqual(report["summary"], {
-            "cases": 32, "scored": 29, "unmeasured": 3, "passed": 15, "failed": 14})
+            "cases": 27, "scored": 24, "unmeasured": 3, "passed": 12, "failed": 12})
         cases = {case["id"]: case for case in report["cases"]}
         expected_failures = {
-            "en_plain_summary", "ko_vault_recall", "en_jev_direct_inline",
+            "en_plain_summary", "ko_vault_recall",
             "en_webapp_review", "ko_vault_webapp_implementation", "en_helper_before_av",
             "en_forbidden_publish_review", "ko_no_harness_auto", "en_owned_name_selection",
             "en_complete_empty_negative", "ko_missing_composition", "en_wrong_entrypoint",
-            "ko_reverse_order", "ko_jev_vault_review",
+            "ko_reverse_order",
         }
         self.assertEqual({key for key, case in cases.items() if case["status"] == "fail"},
                          expected_failures)
@@ -128,7 +127,6 @@ class SkillRoutingFixturesTests(unittest.TestCase):
         self.assertIn("av:webapp-principles", cases["ko_missing_composition"]["missing_required"])
         self.assertTrue(cases["ko_reverse_order"]["order_violations"])
         self.assertTrue(cases["en_wrong_entrypoint"]["entrypoint_violations"])
-        self.assertIn("unknown:ghost", cases["ko_jev_vault_review"]["unexpected"])
         self.assertFalse(report["model_run_performed"])
 
     def test_neutral_helpers_alternative_entries_repeats_and_empty_negatives_pass(self):

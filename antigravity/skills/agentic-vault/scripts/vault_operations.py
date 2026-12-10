@@ -21,7 +21,7 @@ import sys
 import time
 import uuid
 
-from jev_client import contains_sensitive
+from secret_filter import contains_sensitive
 from vault_evidence import EvidenceError, decode, fs_path, plain_path, stable_read
 from vault_healthcheck import HealthcheckError
 from vault_state import (RUNTIME_DIR, StateError, _Policy, _atomic, _check_lease,

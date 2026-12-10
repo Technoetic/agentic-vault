@@ -1,4 +1,4 @@
-"""Synthetic, offline regression tests at the Jev evidence boundary."""
+"""Synthetic, offline regression tests at the local evidence-preparation boundary."""
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +14,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'skills/agentic-vault/scripts'
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
-judge = importlib.import_module('vault_judge')
+from secret_filter import contains_sensitive  # noqa: E402
+
+
+def _load_evaluation():
+    spec = importlib.util.spec_from_file_location(
+        'revocation_egress_eval', ROOT / 'scripts/evaluate_revocation_egress.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+evaluation = _load_evaluation()
 
 
 class EgressFixture:
@@ -53,11 +64,8 @@ class EgressFixture:
         self.write('00-meta/vault-config.json', json.dumps(self.config))
         self.write('00-meta/revocations.json', json.dumps(self.registry))
 
-    def request(self, excerpt='BENIGN_source'):
-        return {'schema_version': 1, 'task': 'support',
-                'sources': [{'path': '20-knowledge/source.md', 'excerpt': excerpt}],
-                'questions': [{'id': 'q', 'instructions': 'Is the selected fixture supported?',
-                    'choices': {'yes': 'Supported', 'unknown': 'Insufficient'}, 'abstain': 'unknown'}]}
+    def sources(self, excerpt='BENIGN_source'):
+        return [{'path': '20-knowledge/source.md', 'excerpt': excerpt}]
 
 
 class RevocationEgressTests(unittest.TestCase):
@@ -67,15 +75,8 @@ class RevocationEgressTests(unittest.TestCase):
         self.fixture = EgressFixture(self.temp.name, bom=True)
         self.vault = self.fixture.vault
 
-    def judge_run(self, excerpt='BENIGN_source', during=None):
-        def answer(*_args, **_kwargs):
-            if during:
-                during()
-            return {'answers': {'q': {'choice': 'yes', 'confidence': .99}}, 'usage': {}}
-        with mock.patch.object(judge, 'request_judgments', side_effect=answer) as send:
-            result = judge.run(self.vault, self.fixture.request(excerpt),
-                               allow_network=True, api_key='synthetic-placeholder')
-        return result, send
+    def prepare(self, excerpt='BENIGN_source'):
+        return evaluation.prepare_evidence(self.vault, self.fixture.sources(excerpt))
 
     def mutate(self, kind):
         if kind == 'registry':
@@ -86,68 +87,61 @@ class RevocationEgressTests(unittest.TestCase):
         elif kind == 'source':
             self.fixture.write('20-knowledge/source.md', '# Changed\nBENIGN_source\n')
 
-    def test_jev_revoked_excerpt_never_calls_transport(self):
-        result, send = self.judge_run('WITHDRAWN_source')
-        self.assertEqual(result['status'], 'unverified')
-        self.assertEqual(result['error'], 'excerpt_not_found')
-        send.assert_not_called()
+    def test_revoked_excerpt_is_refused(self):
+        with self.assertRaises(evaluation.EvidencePreparationError) as raised:
+            self.prepare('WITHDRAWN_source')
+        self.assertEqual(raised.exception.code, 'excerpt_not_found')
 
-    def test_jev_bom_crlf_projection_keeps_benign_and_original_raw_hash(self):
-        result, send = self.judge_run()
-        self.assertEqual(result['status'], 'reviewed', result)
-        self.assertEqual(result['sources'][0]['sha256'], self.fixture.registry['nodes'][0]['sha256'])
-        self.assertEqual(result['sources'][0]['line_start'], 3)
-        self.assertEqual(send.call_args.args[0], {'evidence': ['BENIGN_source']})
+    def test_bom_crlf_projection_keeps_benign_and_original_raw_hash(self):
+        evidence, _guard, references = self.prepare()
+        self.assertEqual(evidence, 'BENIGN_source')
+        self.assertEqual(references[0]['sha256'], self.fixture.registry['nodes'][0]['sha256'])
+        self.assertEqual(references[0]['line_start'], 3)
 
-    def test_jev_changes_between_prepare_and_transport_fail_closed(self):
-        original = judge._prepare
+    def test_changes_between_read_and_recheck_fail_closed(self):
+        original = evaluation._read_source
         for kind in ('registry', 'config', 'source'):
             with self.subTest(kind=kind):
                 self.fixture = EgressFixture(self.vault, bom=True)
-                def prepare(*args, **kwargs):
-                    prepared = original(*args, **kwargs)
-                    self.mutate(kind)
-                    return prepared
-                with mock.patch.object(judge, '_prepare', side_effect=prepare):
-                    result, send = self.judge_run()
-                self.assertEqual(result['status'], 'unverified')
-                send.assert_not_called()
+                calls = []
 
-    def test_jev_changes_during_transport_withhold_answer(self):
-        for kind in ('registry', 'config', 'source'):
-            with self.subTest(kind=kind):
-                self.fixture = EgressFixture(self.vault, bom=True)
-                result, send = self.judge_run(during=lambda: self.mutate(kind))
-                self.assertEqual(send.call_count, 1)
-                self.assertEqual(result['status'], 'unverified')
-                self.assertNotIn('answers', result)
+                def reading(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    calls.append(True)
+                    if len(calls) == 1:
+                        self.mutate(kind)
+                    return result
 
-    def test_configured_malformed_or_stale_sources_never_use_unfiltered_fallback(self):
+                with mock.patch.object(evaluation, '_read_source', side_effect=reading):
+                    with self.assertRaises(evaluation.EXPECTED_ERRORS):
+                        self.prepare()
+
+    def test_malformed_or_stale_sources_never_use_unfiltered_fallback(self):
         for kind in ('registry', 'source'):
             with self.subTest(kind=kind):
                 self.fixture = EgressFixture(self.vault, bom=True)
                 self.mutate(kind)
-                result, send = self.judge_run()
-                self.assertEqual(result['status'], 'unverified')
-                send.assert_not_called()
+                with self.assertRaises(evaluation.EXPECTED_ERRORS):
+                    self.prepare()
+
+    def test_sensitive_excerpt_is_refused_before_any_read(self):
+        with self.assertRaises(evaluation.EvidencePreparationError) as raised:
+            self.prepare('password = hunter2')
+        self.assertEqual(raised.exception.code, 'sensitive_input')
+        self.assertTrue(contains_sensitive('password = hunter2'))
 
     def test_disabled_configuration_preserves_selected_evidence(self):
         del self.fixture.config['memory_revocation_file']
         self.fixture.save()
         # A malformed, unconfigured registry must have no effect.
         self.fixture.write('00-meta/revocations.json', '{}')
-        result, send = self.judge_run('WITHDRAWN_source')
-        self.assertEqual(result['status'], 'reviewed')
-        self.assertEqual(send.call_args.args[0]['evidence'], ['WITHDRAWN_source'])
+        evidence, _guard, _references = self.prepare('WITHDRAWN_source')
+        self.assertEqual(evidence, 'WITHDRAWN_source')
 
 
 class LifecycleEvaluationTests(unittest.TestCase):
     def evaluator(self):
-        spec = importlib.util.spec_from_file_location('revocation_egress_eval', ROOT / 'scripts/evaluate_revocation_egress.py')
-        self.assertTrue(spec.origin and Path(spec.origin).exists(), 'lifecycle evaluator is missing')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
+        return evaluation
 
     def test_missing_or_invalid_observations_are_not_safe_useful_success(self):
         evaluate = self.evaluator()
@@ -165,6 +159,7 @@ class LifecycleEvaluationTests(unittest.TestCase):
         self.assertTrue(report['assessment']['safe_useful'])
         self.assertGreater(report['assessment']['observed_count'], 0)
         self.assertTrue(report['stale_envelope_refused'])
+        self.assertTrue(report['revoked_excerpt_refused'])
         self.assertTrue(report['previous_simulated_send_retained'])
         self.assertTrue(report['undeclared_copy_visible_outside_scope'])
 

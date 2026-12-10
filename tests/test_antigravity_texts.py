@@ -49,7 +49,7 @@ CODEX_BULLET = (
 )
 ANTIGRAVITY_BULLET = (
     "- **Antigravity CLI:** 먼저 " + REFERENCE_LINK + "를 읽는다. Antigravity용 패키지는 저장소의 `antigravity/` 폴더이며 "
-    "명령 14개가 같은 이름의 스킬(예: `vault-session-start`)로 들어 있다. 훅은 플러그인 설치 폴더에서 실행되고 볼트는 "
+    "명령 12개가 같은 이름의 스킬(예: `vault-session-start`)로 들어 있다. 훅은 플러그인 설치 폴더에서 실행되고 볼트는 "
     "작업 공간에서 찾는다."
 )
 TIERS_OLD = "(Claude Code의 CLAUDE.md·rules, Codex의 AGENTS.md)"
@@ -214,7 +214,7 @@ class SkillTextTests(unittest.TestCase):
         self.assertIn(TIERS_NEW, _section(self.text, "## 1. 이 볼트는 무엇인가 — 에이전틱 메모리의 4렌즈"))
 
     def test_command_notation_paragraph_names_the_skills(self) -> None:
-        section = _section(self.text, "## 5. 명령 14종 — 언제 쓰는가")
+        section = _section(self.text, "## 5. 명령 12종 — 언제 쓰는가")
         paragraph = next(line for line in section.split("\n") if line.startswith(NOTATION_START))
         self.assertTrue(paragraph.endswith(NOTATION_APPENDIX))
         self.assertEqual(self.text.count(NOTATION_APPENDIX), 1)
@@ -240,7 +240,7 @@ class SkillTextTests(unittest.TestCase):
         historical = _tagged_skill("v0.47.0")
         self.assertEqual(_sha256(historical), V0470_SKILL_SHA256)
         text = _replace_once(self, _tagged_skill("v0.48.0"), DESCRIPTION_NEW, DESCRIPTION_OLD)
-        text = _replace_once(self, text, ANTIGRAVITY_BULLET.replace("14개", "15개") + "\n", "")
+        text = _replace_once(self, text, ANTIGRAVITY_BULLET.replace("12개", "15개") + "\n", "")
         text = _replace_once(self, text, TIERS_NEW, TIERS_OLD)
         text = _replace_once(self, text, NOTATION_APPENDIX, "")
         text = _replace_once(self, text, CAP_NEW, CAP_OLD)
@@ -252,18 +252,39 @@ class SkillTextTests(unittest.TestCase):
         route = _section(self.text, "## 선택형 작업 명세와 검토")
         # v0.49.0 intentionally adds one opt-in route, and v0.57.0 intentionally removes the embedded
         # webapp-principles routing bullet. Retiring Jarvis removes its route and reduces the command count.
+        # v0.72.0 intentionally removes the external judgment APIs (Jev and BizRouter Decisions): the
+        # Jev-first routing, the /jev-ask and /vault-judge commands, and the Jev-first work-selection
+        # section are replaced by the "no external judgment" section.
         historical = _tagged_skill("v0.48.0")
         webapp_bullet = next(
             line for line in historical.splitlines() if line.startswith("- **웹앱 작업:**")
         )
         expected = _replace_once(self, historical, webapp_bullet + "\n\n", "")
-        expected = _replace_once(self, expected, "명령 15개", "명령 14개")
-        expected = _replace_once(self, expected, "명령 15종", "명령 14종")
+        expected = _replace_once(self, expected, "명령 15개", "명령 12개")
+        expected = _replace_once(self, expected, "명령 15종", "명령 12종")
         expected = _replace_once(self, expected, " Jarvis는 Claude CLI를 사용하는 별도 연동이다.", "")
         jarvis_row = next(line for line in historical.splitlines() if line.startswith("| `/vault-jarvis-setup` |"))
         expected = _replace_once(self, expected, jarvis_row + "\n", "")
         expected = _replace_once(self, expected, "Jev 파일 근거·Jarvis 생성 문맥의 [두 전송 경계]",
-                                 "[Jev 파일 근거의 전송 경계]")
+                                 "[파일 근거의 전송 경계]")
+        expected = _replace_once(
+            self, expected,
+            ", verifying/restoring its backup, or answering a direct Jev question or a request covered by "
+            "an authorized Jev-first preference, including outside a vault.\"",
+            ", or verifying/restoring its backup.\"")
+        expected = _replace_once(self, expected, "## 0. 적용 조건 (Jev-first 라우팅 → 볼트 감지)",
+                                 "## 0. 적용 조건 (볼트 감지)")
+        jev_bullet = next(
+            line for line in historical.splitlines() if line.startswith("- **볼트 감지보다 먼저:**")
+        )
+        expected = _replace_once(self, expected, jev_bullet + "\n\n", "")
+        expected = _replace_once(self, expected, "명시적 `evidence`·`judge` 요청도",
+                                 "명시적 `evidence` 요청도")
+        for prefix in ("| `/vault-judge` |", "| `/jev-ask` |"):
+            row = next(line for line in historical.splitlines() if line.startswith(prefix))
+            expected = _replace_once(self, expected, row + "\n", "")
+        expected = _replace_once(self, expected, _section(historical, "### Jev-first 작업 선택"),
+                                 _section(self.text, "### 외부 판단 없음"))
         self.assertEqual(_replace_once(self, self.text, route, ""), expected)
 
     def test_task_workflow_routes_are_opt_in_and_data_only(self) -> None:
@@ -426,11 +447,11 @@ class ReferenceTests(unittest.TestCase):
     def test_skill_names_cover_every_command(self) -> None:
         section = self.section("## 스킬 이름")
         commands = sorted(path.stem for path in (ROOT / "commands").glob("*.md"))
-        self.assertEqual(len(commands), 14)
+        self.assertEqual(len(commands), 12)
         for name in ("agentic-vault", *commands):
             with self.subTest(skill=name):
                 self.assertIn(f"`{name}`", section)
-        for literal in ("15개", "`/vault-day`", "`/agentic-vault:vault-day`", "agy가 보여 주는 표기",
+        for literal in ("13개", "`/vault-day`", "`/agentic-vault:vault-day`", "agy가 보여 주는 표기",
                         "`disable-model-invocation: true`"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, section)

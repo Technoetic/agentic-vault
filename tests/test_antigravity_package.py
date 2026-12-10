@@ -454,7 +454,7 @@ class PackageBuildTests(unittest.TestCase):
         self.assertEqual({path.split("/", 1)[0] for path in self.files}, TOP_LEVEL)
         self.assertEqual({path.split("/", 1)[1] for path in self.files if path.startswith("hooks/")}, HOOK_FILES)
         expected_skills = set(SHARED_SKILLS) | set(_commands())
-        self.assertEqual(len(expected_skills), 15)
+        self.assertEqual(len(expected_skills), 13)
         self.assertEqual({path.split("/")[1] for path in self.files if path.startswith("skills/")}, expected_skills)
         for name in expected_skills:
             with self.subTest(skill=name):

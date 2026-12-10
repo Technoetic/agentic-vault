@@ -501,12 +501,12 @@ class V0640InstructionHygieneExpansionTests(unittest.TestCase):
             for canary in ("SECRET_HOOK_CANARY", "SECRET_ANSI_CANARY", "SECRET_IMG_CANARY", "SECRET_LTL_CANARY"):
                 self.assertNotIn(canary, dumped)
 
-    def test_zero_false_positives_on_bundled_skills_and_unchanged_certificate_sha256(self) -> None:
+    def test_zero_false_positives_on_bundled_skills_and_v0720_certificate_sha256(self) -> None:
         skill_files = sorted(
             list((REPO_ROOT / "skills").rglob("SKILL.md"))
             + list((REPO_ROOT / "antigravity" / "skills").rglob("SKILL.md"))
         )
-        self.assertGreaterEqual(len(skill_files), 15)
+        self.assertGreaterEqual(len(skill_files), 14)
         for sf in skill_files:
             txt = sf.read_text(encoding="utf-8")
             self.assertEqual(vault_instruction_hygiene._scan_log_to_leak(txt), [], str(sf))
@@ -518,7 +518,7 @@ class V0640InstructionHygieneExpansionTests(unittest.TestCase):
 
         self.assertEqual(
             vault_warning_policy.checker_sha256(),
-            "3754f606efe8d48c55d5a835bf78552dc9deb6379673d883c5cb9eb56010e79d",
+            "5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f",
         )
 
 

@@ -30,7 +30,7 @@ import vault_warning_policy  # noqa: E402
 import verify_doc_code_parity as doc_parity  # noqa: E402
 
 
-EXPECTED_CHECKER_SHA256 = "3754f606efe8d48c55d5a835bf78552dc9deb6379673d883c5cb9eb56010e79d"
+EXPECTED_CHECKER_SHA256 = "5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f"
 
 
 def _valid_audit_report() -> dict:
@@ -444,7 +444,7 @@ class DocCodeParityAndAuditReportTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual(json.loads(buf.getvalue())["status"], "fail")
 
-    def test_warning_certificate_checker_sha256_unchanged_in_v0620(self) -> None:
+    def test_warning_certificate_checker_sha256_matches_v0720(self) -> None:
         actual = vault_warning_policy.checker_sha256()
         self.assertEqual(actual, EXPECTED_CHECKER_SHA256)
 

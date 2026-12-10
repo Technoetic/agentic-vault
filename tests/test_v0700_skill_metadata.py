@@ -351,7 +351,7 @@ class BundledSkillTests(unittest.TestCase):
         bundled = sorted(
             list((REPO_ROOT / "skills").rglob("SKILL.md")) + list((REPO_ROOT / "antigravity").rglob("SKILL.md"))
         )
-        self.assertGreaterEqual(len(bundled), 16)
+        self.assertGreaterEqual(len(bundled), 14)
         judged = 0
         with tempfile.TemporaryDirectory(prefix="av0700_b_") as td:
             for number, source in enumerate(bundled):

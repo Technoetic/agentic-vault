@@ -18,7 +18,7 @@ import re
 
 import vault_evidence as evidence
 import vault_state as state
-from jev_client import _matches_sensitive, contains_sensitive
+from secret_filter import _matches_sensitive, contains_sensitive
 from vault_healthcheck import HealthcheckError
 from vault_paths import relative_parts, zone_matches
 

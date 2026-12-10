@@ -221,28 +221,6 @@ reconcile은 `id`, 현재 영수증의 `expected_sha256`, `outcome: succeeded|no
 뒤 요청을 막는 사례도 있었다. 잠금 파일을 임의 삭제해 재실행 권한을 만들지 않는다.
 고부하 가용성이나 모든 호스트의 잠금 복구를 보장하는 도구는 아니다.
 
-## 연결 진단의 단계
-
-`vault_connectors.py`는 설치·설정·자격증명 가용성·인증 시험·실제 연산 시험을 나누어
-보고한다. 기본 진단은 오프라인이고 읽기 전용이다. 환경변수의 값이나 `.env`를
-읽어 출력하지 않는다. 키가 있다는 사실만으로 인증 성공이나 정상 운용으로 표시하지 않는다.
-
-지원하는 명시적 probe만 기존 승인 범위에서 수행한다. 시험하지 않았거나 지원하지 않는
-단계는 미확인으로 남긴다.
-
-```text
-python skills/agentic-vault/scripts/vault_connectors.py --vault PATH --format json
-python skills/agentic-vault/scripts/vault_connectors.py --vault PATH --probe jev --timeout 5 --format json
-```
-
-두 번째 명령은 승인된 전송 범위에서만 사용한다. 공개 합성 질문 한 건을 고정된 Jev
-연결로 보내며 원문 노트·개인 자료를 전송하지 않는다. 한 번의 요청만 수행하고 재시도·
-redirect는 허용하지 않는다. 인증/연산 단계에는 `checked`도 표시한다. 연결 거절은
-failed, 응답 유실·timeout·rate-limit·잘못된 응답은 인증을 unknown으로 남긴다.
-아무 probe도 하지 않은 기본 진단의 종료 코드 0은 ‘진단 완료’라는 뜻이다.
-어댑터 파일이 빠졌거나 안전하게 읽고 불러올 수 없으면 해당 연결의 설치 단계는
-missing/unknown으로 남기고 의존하는 probe를 취소한다.
-
 ## 기존 도구와 연결
 
 기존 출처 검증은 `vault_evidence.py`, 교훈 후보는 `vault_proposals.py`, 효과 관측은
