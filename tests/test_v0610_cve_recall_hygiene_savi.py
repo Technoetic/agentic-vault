@@ -309,7 +309,7 @@ class V0610InstructionHygieneTests(unittest.TestCase):
             list((REPO_ROOT / "skills").rglob("SKILL.md"))
             + list((REPO_ROOT / "antigravity" / "skills").rglob("SKILL.md"))
         )
-        self.assertGreaterEqual(len(skill_files), 15)
+        self.assertGreaterEqual(len(skill_files), 14)
         for sf in skill_files:
             text = sf.read_text(encoding="utf-8")
             hits = vault_instruction_hygiene._scan_skill_ddipe(text)
@@ -383,20 +383,26 @@ class V0610EvalStatsAnytimeEValueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             es.sequential_e_process([0, 1, 2])
 
-    def test_v0610_keeps_seven_file_certificate_hash_unchanged(self) -> None:
+    def test_v0720_certificate_binds_secret_filter_after_jev_removal(self) -> None:
+        # v0.72.0 replaces the bound jev_client.py with secret_filter.py (filter bytes
+        # unchanged); the certificate hash transitions from the v0.55.0 value.
         cert_files = (
             "vault_lint_extensions.py",
             "vault_warning_policy.py",
             "vault_provenance.py",
             "vault_egress.py",
             "vault_ssot.py",
-            "jev_client.py",
+            "secret_filter.py",
             "vault_paths.py",
         )
         # Recompute canonical checker_sha256 using vault_warning_policy's own function
         import vault_warning_policy
         digest = vault_warning_policy.checker_sha256()
         self.assertEqual(
+            digest,
+            "5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f",
+        )
+        self.assertNotEqual(
             digest,
             "3754f606efe8d48c55d5a835bf78552dc9deb6379673d883c5cb9eb56010e79d",
         )

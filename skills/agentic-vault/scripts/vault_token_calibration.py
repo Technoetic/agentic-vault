@@ -16,7 +16,7 @@ import math
 import re
 import sys
 
-from jev_client import contains_sensitive
+from secret_filter import contains_sensitive
 from vault_egress import scan_text
 from vault_healthcheck import estimate_tokens
 

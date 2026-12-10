@@ -46,7 +46,7 @@ hot=2000, handoff=4000을 사용한다. 새 볼트 템플릿은 hot=2500을 명�
 (노트가 읽기 한도도 넘었으면 `source_byte_limit`이 먼저다). 상한은 고정값이라 예산을 올려도
 풀리지 않으므로, 이 경고의 다음 조치는 노트를 줄이는 것이다.
 
-훅은 노트 글을 섹션에 넣기 전에 두 단계로 고친다. 먼저 `jev_client._matches_sensitive`에 걸리는
+훅은 노트 글을 섹션에 넣기 전에 두 단계로 고친다. 먼저 `secret_filter._matches_sensitive`에 걸리는
 자격 증명 줄과 PEM 개인키 블록을 마스킹 문구 `[REDACTED: …]` 한 줄로 바꾼다(v0.51.0). 이어서 앞의
 공백 문자(`str.isspace()`가 참인 유니코드 공백)와 폭 없는 문자(U+200B~U+200D·U+2060·U+FEFF)를 건너뛴
 줄이 이 훅의 머리글(`=== SESSION HANDOFF`·`=== HOT CONTEXT`·`=== FIXED CONSTRAINTS`)로

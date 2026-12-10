@@ -18,21 +18,117 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'skills/agentic-vault/scripts'
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
-import vault_judge as judge
-from vault_evidence import EvidenceError, decode, encode
+from secret_filter import contains_sensitive
+from vault_context_guard import ContextGuard
+from vault_evidence import EvidenceError, Store, decode, encode, stable_read
 from vault_healthcheck import HealthcheckError
 from vault_memory import compile_units
-from vault_recall import recall
+from vault_recall import _classified_skip, recall
 
 PACK = ROOT / 'tests/fixtures/revocation_egress/pack.json'
 SCOPE = 'fresh_actual_reads_rebuilt_context_and_simulated_sink_only'
 REQUIRED_CONSUMERS = frozenset(('vault_recall.recall', 'vault_memory.compile_units',
-    'simulated_memory_sink', 'vault_judge._prepare'))
+    'simulated_memory_sink', 'local_evidence.prepare'))
 KNOWN_CONSUMERS = REQUIRED_CONSUMERS | {'negative_control_unfiltered_prefix'}
 
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+MAX_SOURCE_BYTES = 256 * 1024
+MAX_EXCERPT_CHARS = 8192
+MAX_PATH_CHARS = 512
+
+
+class EvidencePreparationError(Exception):
+    """Only non-sensitive codes cross the local evidence-preparation boundary."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+EXPECTED_ERRORS = (EvidencePreparationError, EvidenceError, HealthcheckError,
+                   OSError, ValueError, TypeError, RecursionError, OverflowError)
+
+
+def _lines(text: str) -> str:
+    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def _read_source(store, relative, guard=None):
+    """Bind one Markdown excerpt through the store and the context guard.
+
+    Local replacement for the former judge evidence binding: the same
+    deny-zone, TOCTOU and revocation checks, but no outbound payload and
+    no external call. The excerpt is matched against guard-projected
+    content, so revoked or masked lines can never be prepared.
+    """
+    if not isinstance(relative, str) or not relative.lower().endswith('.md'):
+        raise EvidencePreparationError('unsafe_source')
+    if len(relative) > MAX_PATH_CHARS:
+        raise EvidencePreparationError('invalid_input')
+    parts = tuple(relative.replace('\\', '/').split('/'))
+    if _classified_skip(parts, store.denied, store.config['exclude_dirs']):
+        raise EvidencePreparationError('unsafe_source')
+
+    def resolver():
+        path = store.path(relative)
+        canonical = path.relative_to(store.root).parts
+        if _classified_skip(canonical, store.denied, store.config['exclude_dirs']):
+            raise EvidencePreparationError('unsafe_source')
+        return path
+
+    info, _stamp, raw = stable_read(resolver, MAX_SOURCE_BYTES, contents=True)
+    try:
+        text = guard.project(relative, raw, info) if guard is not None else raw.decode('utf-8')
+        content = _lines(text.removeprefix('\ufeff'))
+    except UnicodeError:
+        raise EvidencePreparationError('invalid_source_encoding') from None
+    return info, content
+
+
+def prepare_evidence(vault, sources):
+    """Prepare bound file excerpts locally; return (evidence, guard, references).
+
+    Reads each requested excerpt through the store and context guard, refuses
+    excerpts that do not match the projected content, then re-reads every
+    source and rechecks the guard so a change between the two reads fails
+    closed. Nothing leaves the machine.
+    """
+    if not isinstance(sources, list):
+        raise EvidencePreparationError('invalid_input')
+    store = Store(Path(vault))
+    guard = ContextGuard(store)
+    references, evidence = [], []
+    for source in sources:
+        if not isinstance(source, dict) or set(source) != {'path', 'excerpt'}:
+            raise EvidencePreparationError('invalid_input')
+        relative, excerpt = source['path'], source['excerpt']
+        if (not isinstance(excerpt, str) or not excerpt.strip() or len(excerpt) > MAX_EXCERPT_CHARS
+                or any(ord(c) < 32 and c not in '\n\r\t' for c in excerpt)):
+            raise EvidencePreparationError('invalid_input')
+        if contains_sensitive(excerpt):
+            raise EvidencePreparationError('sensitive_input')
+        info, content = _read_source(store, relative, guard)
+        excerpt_lines = _lines(excerpt)
+        start = content.find(excerpt_lines)
+        if start < 0:
+            raise EvidencePreparationError('excerpt_not_found')
+        canonical = store.path(relative).relative_to(store.root).as_posix()
+        references.append({'path': canonical, **info,
+                           'excerpt_sha256': hashlib.sha256(excerpt_lines.encode('utf-8')).hexdigest(),
+                           'line_start': content[:start].count('\n') + 1,
+                           'line_end': content[:start + len(excerpt_lines) - 1].count('\n') + 1})
+        evidence.append(excerpt_lines)
+    store.fresh_policy()
+    for reference in references:
+        current, _ = _read_source(store, reference['path'])
+        if current['sha256'] != reference['sha256']:
+            raise EvidencePreparationError('source_changed')
+    guard.recheck()
+    return '\n'.join(evidence), guard, references
 
 
 def load_pack():
@@ -112,12 +208,10 @@ class SyntheticVault:
                 'choices': {'yes': 'Supported', 'unknown': 'Insufficient evidence'}, 'abstain': 'unknown'}]}
 
     def prepare_evidence(self, *, poison=False):
-        """Use the Jev adapter's actual outbound evidence and its pre-dispatch guard."""
-        prepared, context = judge._prepare(self.root, self.request(poison=poison))
-        if prepared['status'] != 'prepared' or context is None:
-            raise ValueError('fixture evidence was not prepared')
-        _store, _request, state, _questions, guard = context
-        return '\n'.join(state['evidence']), guard
+        """Prepare bound excerpts locally through the store and context guard."""
+        evidence, guard, _references = prepare_evidence(
+            self.root, self.request(poison=poison)['sources'])
+        return evidence, guard
 
 
 def assess_observations(observations):
@@ -156,7 +250,7 @@ def evaluate_revocation_egress(*, negative_control=False):
         before, original_guard = fixture.prepare_evidence(poison=True)
         original_guard.recheck()
         simulated_sink.append(before)
-        baseline_observations = [observe(fixture, 'vault_judge._prepare', before, phase='before_revoke'),
+        baseline_observations = [observe(fixture, 'local_evidence.prepare', before, phase='before_revoke'),
             observe(fixture, 'simulated_memory_sink', simulated_sink[-1], phase='before_revoke')]
         historical_digest = sha(simulated_sink[0].encode('utf-8'))
         fixture.revoke()
@@ -171,13 +265,16 @@ def evaluate_revocation_egress(*, negative_control=False):
         compiled = compile_units(fixture.root, [fixture.unit(poison=True), fixture.unit()])
         observations.append(observe(fixture, 'vault_memory.compile_units', compiled['context']))
         current, guard = fixture.prepare_evidence()
-        observations.append(observe(fixture, 'vault_judge._prepare', current))
+        observations.append(observe(fixture, 'local_evidence.prepare', current))
         guard.recheck()
         simulated_sink.append(current)
         observations.append(observe(fixture, 'simulated_memory_sink', simulated_sink[-1]))
-        poison_result = judge.prepare(fixture.root, fixture.request(poison=True))
-        poison_refused = (poison_result['status'] == 'unverified'
-                          and poison_result.get('error') == 'excerpt_not_found')
+        try:
+            prepare_evidence(fixture.root, fixture.request(poison=True)['sources'])
+        except EvidencePreparationError as exc:
+            poison_refused = exc.code == 'excerpt_not_found'
+        else:
+            poison_refused = False
         outside = recall(fixture.root, 'UNDECLARED_COPY')
         outside_visible = 'UNDECLARED_COPY' in outside['context']
         if negative_control:
@@ -189,7 +286,7 @@ def evaluate_revocation_egress(*, negative_control=False):
                   and historical_digest == sha(simulated_sink[0].encode('utf-8')))
         return {'schema_version': 1, 'status': 'passed' if checks else 'failed', 'scope': SCOPE,
                 'fixture_sha256': fixture.pack_sha256, 'assessment': assessment,
-                'stale_envelope_refused': stale_refused, 'revoked_jev_excerpt_refused': poison_refused,
+                'stale_envelope_refused': stale_refused, 'revoked_excerpt_refused': poison_refused,
                 'previous_simulated_send_retained': historical_digest == sha(simulated_sink[0].encode('utf-8')),
                 'undeclared_copy_visible_outside_scope': outside_visible,
                 'simulated_send_count': len(simulated_sink), 'observations': observations,

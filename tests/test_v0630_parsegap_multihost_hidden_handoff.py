@@ -54,7 +54,7 @@ import vault_warning_policy  # noqa: E402
 import verify_doc_code_parity as doc_parity  # noqa: E402
 
 
-EXPECTED_CHECKER_SHA256 = "3754f606efe8d48c55d5a835bf78552dc9deb6379673d883c5cb9eb56010e79d"
+EXPECTED_CHECKER_SHA256 = "5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f"
 
 
 def _load_deny_guard():
@@ -3091,7 +3091,7 @@ class HandoffSummaryPolicyAndRecallLifecycleTests(unittest.TestCase):
         self.assertEqual(by_path["20-knowledge/bad-note.md"]["lifecycle_status"], "withdrawn")
         self.assertNotIn("superseded_by", by_path["20-knowledge/bad-note.md"])
 
-    def test_doc_code_parity_covers_14_scripts_and_checker_sha256_unchanged(self) -> None:
+    def test_doc_code_parity_covers_14_scripts_and_checker_sha256_matches_v0720(self) -> None:
         report = doc_parity.run_parity_gate(REPO_ROOT)
         self.assertEqual(report["status"], "pass", json.dumps(report, indent=2))
         self.assertGreaterEqual(report["cli_flag_parity"]["scripts_checked"], 14)

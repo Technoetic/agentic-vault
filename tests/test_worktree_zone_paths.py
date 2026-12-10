@@ -303,7 +303,6 @@ class EveryResolverIsChecked(unittest.TestCase):
     # (file, enclosing function) or (file, "") for a whole file: why the call has no second view.
     SITES = {
         ("vault_paths.py", ""): "the definition",
-        ("vault_connectors.py", ""): "the plugin's own script folder, not a vault",
         ("vault_ssot.py", "_inventory"): "names only, in a bound file: a documented limit, and reads use the policy",
         ("vault_worktrees.py", "checked_note_path"): "the check itself",
         ("vault_evidence.py", "Store.path"): NEXT_TO,

@@ -97,12 +97,11 @@ class CloudSyncDetectionTests(unittest.TestCase):
             non_vault = self.module.summarize_capabilities(
                 root,
                 {"status": "not_vault", "next_action": "run_with_a_vault"},
-                env={"TYPESAFE_API_KEY": "ts_dummy_secret_value_should_never_echo"},
+                env={"SOME_API_KEY": "dummy_secret_value_should_never_echo"},
             )
             self.assertEqual(non_vault["vault_status"], "not_vault")
             self.assertIn("vault_init_scaffolding", non_vault["ready_now"])
-            self.assertIn("jev_direct_judgment_credential_present", non_vault["ready_now"])
-            self.assertNotIn("ts_dummy_secret_value_should_never_echo", json.dumps(non_vault))
+            self.assertNotIn("dummy_secret_value_should_never_echo", json.dumps(non_vault))
 
             synced_vault = root / "OneDrive" / "my-vault"
             synced_vault.mkdir(parents=True)
@@ -115,7 +114,6 @@ class CloudSyncDetectionTests(unittest.TestCase):
             self.assertTrue(ready["cloud_sync_detected"])
             self.assertEqual(ready["cloud_sync_provider"], "onedrive")
             self.assertIn("review_cloud_sync_boundary_for_sensitive_notes", ready["optional_setup"])
-            self.assertIn("set_typesafe_api_key_for_optional_jev_judgments", ready["optional_setup"])
             self.assertIn("install_aside_cli_if_browser_automation_needed", ready["optional_setup"])
 
     def test_local_artifact_signals_skip_links_and_reparse_points(self) -> None:

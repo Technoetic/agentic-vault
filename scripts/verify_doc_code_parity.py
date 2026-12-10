@@ -60,8 +60,6 @@ CORE_CLI_SCRIPTS: tuple[str, ...] = (
     "skills/agentic-vault/scripts/vault_append_io.py",
     "skills/agentic-vault/scripts/vault_handoff_fold.py",
     "skills/agentic-vault/scripts/backup_vault.py",
-    "skills/agentic-vault/scripts/jev_ask.py",
-    "skills/agentic-vault/scripts/vault_judge.py",
     "skills/agentic-vault/scripts/vault_coverage.py",
     "skills/agentic-vault/scripts/vault_staged_evaluation.py",
     "skills/agentic-vault/scripts/vault_improvement_cycles.py",

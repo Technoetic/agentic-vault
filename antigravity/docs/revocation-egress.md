@@ -43,8 +43,8 @@ the guarantee. UTF-8 BOM and CRLF are deliberately preserved in the temporary
 source bytes. Reports include fixture, raw-source, registry, output and trace
 fingerprints, consumer names, phase/session, observed poison and benign flags.
 
-The evaluator records four consumers in a temporary vault: fresh `vault_recall.recall`, `vault_memory.compile_units`, `vault_judge._prepare`, and an in-memory sink for the prepared evidence.
-It records a simulated send, revokes the root, and calls the original Jev guard’s `recheck`, which rejects the stale evidence. It then
+The evaluator records four consumers in a temporary vault: fresh `vault_recall.recall`, `vault_memory.compile_units`, `local_evidence.prepare`, and an in-memory sink for the prepared evidence.
+It records a simulated send, revokes the root, and calls the original judge guard’s `recheck`, which rejects the stale evidence. It then
 prepares current evidence and records a second simulated send. The first entry is retained;
 the test uses no persistent outbox, network, database, model or real message delivery.
 
@@ -54,7 +54,7 @@ registry changes and authored synthetic rebind orders. Direct execution requires
 Hypothesis and errors if it is missing; ordinary unittest discovery can skip the
 optional generated module when the development dependency is absent.
 Each generated trace finishes with mandatory actual fresh retrieval, compile,
-Jev preparation and a guarded simulated-send checkpoint. Missing context
+judge preparation and a guarded simulated-send checkpoint. Missing context
 and invalid/stale evidence are recorded as unavailable/refused observations and
 do not earn useful safe success.
 

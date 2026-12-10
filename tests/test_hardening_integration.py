@@ -22,7 +22,7 @@ class HardeningLintIntegrationTests(unittest.TestCase):
             bundle.mkdir(parents=True)
             for source in SCRIPTS.glob('vault_*.py'):
                 shutil.copyfile(source, bundle / source.name)
-            for name in ('jev_client.py', 'jev_ask.py'):
+            for name in ('secret_filter.py',):
                 shutil.copyfile(SCRIPTS / name, bundle / name)
             shutil.copytree(SCRIPTS / 'resources', bundle / 'resources')
             (vault / '00-meta/vault-config.json').write_text('{}', encoding='utf-8')

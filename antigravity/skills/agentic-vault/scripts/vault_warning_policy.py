@@ -27,7 +27,7 @@ def checker_sha256() -> str:
     """Bind analyzer and validator bytes; installed copies compute their own hash."""
     digest = hashlib.sha256()
     for filename in ('vault_lint_extensions.py', 'vault_warning_policy.py',
-                     'vault_provenance.py', 'vault_egress.py', 'vault_ssot.py', 'jev_client.py', 'vault_paths.py'):
+                     'vault_provenance.py', 'vault_egress.py', 'vault_ssot.py', 'secret_filter.py', 'vault_paths.py'):
         digest.update(filename.encode('utf-8') + b'\0')
         digest.update((Path(__file__).resolve().parent / filename).read_bytes())
     return digest.hexdigest()
