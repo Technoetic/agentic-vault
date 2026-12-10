@@ -252,6 +252,9 @@ class SkillTextTests(unittest.TestCase):
         route = _section(self.text, "## 선택형 작업 명세와 검토")
         # v0.49.0 intentionally adds one opt-in route, and v0.57.0 intentionally removes the embedded
         # webapp-principles routing bullet. Retiring Jarvis removes its route and reduces the command count.
+        # v0.72.0 intentionally removes the external judgment APIs (Jev and BizRouter Decisions): the
+        # Jev-first routing, the /jev-ask and /vault-judge commands, and the Jev-first work-selection
+        # section are replaced by the "no external judgment" section.
         historical = _tagged_skill("v0.48.0")
         webapp_bullet = next(
             line for line in historical.splitlines() if line.startswith("- **웹앱 작업:**")
@@ -264,6 +267,24 @@ class SkillTextTests(unittest.TestCase):
         expected = _replace_once(self, expected, jarvis_row + "\n", "")
         expected = _replace_once(self, expected, "Jev 파일 근거·Jarvis 생성 문맥의 [두 전송 경계]",
                                  "[파일 근거의 전송 경계]")
+        expected = _replace_once(
+            self, expected,
+            ", verifying/restoring its backup, or answering a direct Jev question or a request covered by "
+            "an authorized Jev-first preference, including outside a vault.\"",
+            ", or verifying/restoring its backup.\"")
+        expected = _replace_once(self, expected, "## 0. 적용 조건 (Jev-first 라우팅 → 볼트 감지)",
+                                 "## 0. 적용 조건 (볼트 감지)")
+        jev_bullet = next(
+            line for line in historical.splitlines() if line.startswith("- **볼트 감지보다 먼저:**")
+        )
+        expected = _replace_once(self, expected, jev_bullet + "\n\n", "")
+        expected = _replace_once(self, expected, "명시적 `evidence`·`judge` 요청도",
+                                 "명시적 `evidence` 요청도")
+        for prefix in ("| `/vault-judge` |", "| `/jev-ask` |"):
+            row = next(line for line in historical.splitlines() if line.startswith(prefix))
+            expected = _replace_once(self, expected, row + "\n", "")
+        expected = _replace_once(self, expected, _section(historical, "### Jev-first 작업 선택"),
+                                 _section(self.text, "### 외부 판단 없음"))
         self.assertEqual(_replace_once(self, self.text, route, ""), expected)
 
     def test_task_workflow_routes_are_opt_in_and_data_only(self) -> None:
