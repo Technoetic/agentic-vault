@@ -88,12 +88,12 @@ class BloatBytesHygieneTests(unittest.TestCase):
         utf8_len = len(body.encode("utf-8"))
         self.assertEqual(utf8_len, 69)
         with tempfile.TemporaryDirectory() as tmp:
-            vault_bom = self._make_vault(tmp + "_bom", {"CLAUDE.md": b"\xef\xbb\xbf" + body.encode("utf-8")})
+            vault_bom = self._make_vault(str(Path(tmp) / "bom"), {"CLAUDE.md": b"\xef\xbb\xbf" + body.encode("utf-8")})
             rep_bom = hygiene.diagnose_instruction_hygiene(vault_bom, bloat_byte_threshold=69)
             self.assertEqual(rep_bom["status"], "clean")
             self.assertEqual(rep_bom["root_instructions"][0]["utf8_bytes"], 69)
 
-            vault_u16 = self._make_vault(tmp + "_u16", {"CLAUDE.md": b"\xff\xfe" + body.encode("utf-16-le")})
+            vault_u16 = self._make_vault(str(Path(tmp) / "u16"), {"CLAUDE.md": b"\xff\xfe" + body.encode("utf-16-le")})
             rep_u16 = hygiene.diagnose_instruction_hygiene(vault_u16, bloat_byte_threshold=68)
             self.assertEqual(rep_u16["status"], "findings")
             self.assertEqual(rep_u16["root_instructions"][0]["utf8_bytes"], 69)

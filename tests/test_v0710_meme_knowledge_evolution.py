@@ -82,6 +82,17 @@ class MemeKnowledgeEvolutionTests(unittest.TestCase):
         c4 = copy.deepcopy(spec)
         c4["checkpoints"][1]["expected_plan"]["review_order"] = ["upstream_policy", "upstream_policy"]
         cases.append(("dup_review_order", c4))
+        # 5. Windows reserved DOS device names (F-001)
+        for dev in ("CON.md", "NUL.md", "PRN.md", "AUX.md", "COM1.md"):
+            c_dev = copy.deepcopy(spec)
+            c_dev["claims"][0]["note"] = f"20-knowledge/{dev}"
+            c_dev["checkpoints"][0]["notes"][f"20-knowledge/{dev}"] = c_dev["checkpoints"][0]["notes"].pop("20-knowledge/policy.md")
+            cases.append((f"reserved_{dev}", c_dev))
+        # 6. Case-colliding note paths across claims/sources (F-001)
+        c_case = copy.deepcopy(spec)
+        c_case["claims"][1]["sources"] = ["20-knowledge/Policy.md"]
+        c_case["checkpoints"][0]["notes"]["20-knowledge/Policy.md"] = "# Policy Upper\n"
+        cases.append(("case_collision", c_case))
 
         with tempfile.TemporaryDirectory() as tmp:
             for name, obj in cases:
@@ -90,6 +101,14 @@ class MemeKnowledgeEvolutionTests(unittest.TestCase):
                     p.write_text(json.dumps(obj), encoding="utf-8")
                     with self.assertRaises(ValueError):
                         evo.load_dag_fixture(p)
+            # Duplicate JSON keys rejected fail-closed (F-002)
+            raw_dup = evo.MEME_DAG_DEFAULT.read_text(encoding="utf-8").replace(
+                '"schema_version": 2', '"schema_version": 1, "schema_version": 2', 1
+            )
+            p_dup = Path(tmp) / "dup_key.json"
+            p_dup.write_text(raw_dup, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                evo.load_dag_fixture(p_dup)
             p_cyc = Path(tmp) / "cycle.json"
             p_cyc.write_text(json.dumps(c3), encoding="utf-8")
             with self.assertRaises(ValueError):

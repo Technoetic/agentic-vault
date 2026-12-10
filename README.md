@@ -517,7 +517,7 @@ agentic-vault/
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
 ├── scripts/                           ← 저장소 도구 (Antigravity 패키지 생성·문서↔코드 대조·릴리스 재빌드·병렬 시험)
-├── tests/                             ← 시험 모듈 203개 (CI: OS 3종 × Python 3종)
+├── tests/                             ← 시험 모듈 206개 (CI: OS 3종 × Python 3종)
 ├── ci/                                ← CI 의존성 감사용 요구사항 목록
 ├── .github/workflows/tests.yml        ← CI 정의
 ├── docs/                              ← 사용자 안내·릴리스 노트·검증 기록 (색인: docs/README.md)

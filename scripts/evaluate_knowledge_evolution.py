@@ -2,13 +2,16 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'skills' / 'agentic-vault' / 'scripts'))
+from vault_paths import relative_parts
 DEFAULT = ROOT / 'tests' / 'fixtures' / 'knowledge_evolution' / 'history.json'
 MEME_DAG_DEFAULT = ROOT / 'tests' / 'fixtures' / 'knowledge_evolution' / 'meme_dag.json'
 LABELS = ('supported', 'stale', 'invented', 'unverified')
@@ -53,19 +56,41 @@ def classify_meme_claim(key, value, current, history):
     return 'invented'
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate json key')
+        result[key] = value
+    return result
+
+
+def _reject_constant(token):
+    raise ValueError(f'non-finite json constant: {token}')
+
+
 def _read_fixture_object(path):
+    lst = os.lstat(path)
+    if not stat.S_ISREG(lst.st_mode):
+        raise ValueError('fixture must be regular file')
     with path.open('rb') as handle:
+        fst = os.fstat(handle.fileno())
+        if not stat.S_ISREG(fst.st_mode) or (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino):
+            raise ValueError('fixture changed during read')
         data = handle.read(65537)
     if len(data) > 65536:
         raise ValueError('fixture too large')
-    obj = json.loads(data.decode('utf-8-sig'))
+    obj = json.loads(
+        data.decode('utf-8-sig'),
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_constant,
+    )
     if not isinstance(obj, dict):
         raise ValueError('invalid fixture')
     return obj
 
 
-def load_fixture(path):
-    obj = _read_fixture_object(path)
+def _validate_fixture_obj(obj):
     if type(obj.get('schema_version')) is not int or obj.get('schema_version') != 1:
         raise ValueError('invalid fixture')
     checkpoints = obj.get('checkpoints')
@@ -92,6 +117,10 @@ def load_fixture(path):
     if checkpoints[0]['source'] is None:
         raise ValueError('baseline source missing')
     return checkpoints
+
+
+def load_fixture(path):
+    return _validate_fixture_obj(_read_fixture_object(path))
 
 
 def evaluate(checkpoints):
@@ -149,16 +178,20 @@ def evaluate(checkpoints):
 
 
 def _valid_note_path(path):
-    return isinstance(path, str) and _NOTE_PATH_RE.fullmatch(path) is not None and '..' not in path
+    if not isinstance(path, str) or _NOTE_PATH_RE.fullmatch(path) is None or '..' in path:
+        return False
+    try:
+        parts = relative_parts(path, 'dag note')
+    except ValueError:
+        return False
+    return len(parts) == 2 and parts[0] == '20-knowledge'
 
 
 def _valid_claim_id(ident):
     return isinstance(ident, str) and _CLAIM_ID_RE.fullmatch(ident) is not None
 
 
-def load_dag_fixture(path):
-    """Validate and load a bounded schema v2 MEME DAG knowledge-evolution fixture."""
-    obj = _read_fixture_object(path)
+def _validate_dag_fixture_obj(obj):
     if (type(obj.get('schema_version')) is not int or obj.get('schema_version') != 2
             or set(obj) != {'schema_version', 'claims', 'dependencies', 'checkpoints'}):
         raise ValueError('invalid dag fixture')
@@ -178,11 +211,13 @@ def load_dag_fixture(path):
         sources = item['sources']
         if (not isinstance(sources, list) or not 1 <= len(sources) <= 8
                 or any(not _valid_note_path(s) for s in sources)
-                or len(set(sources)) != len(sources)):
+                or len({s.casefold() for s in sources}) != len(sources)):
             raise ValueError('invalid dag claim sources')
         claim_ids.append(cid)
         declared_notes.add(item['note'])
         declared_notes.update(sources)
+    if len({n.casefold() for n in declared_notes}) != len(declared_notes):
+        raise ValueError('case-colliding dag note paths')
     id_set = set(claim_ids)
     if not isinstance(deps, list) or len(deps) != len(claim_ids):
         raise ValueError('invalid dag dependencies')
@@ -268,6 +303,11 @@ def load_dag_fixture(path):
                     or len(set(cexp['upstream_roots'])) != len(cexp['upstream_roots'])):
                 raise ValueError('invalid expected_plan claim entry')
     return obj
+
+
+def load_dag_fixture(path):
+    """Validate and load a bounded schema v2 MEME DAG knowledge-evolution fixture."""
+    return _validate_dag_fixture_obj(_read_fixture_object(path))
 
 
 def evaluate_dag(spec):
@@ -429,9 +469,9 @@ def main(argv=None):
         fixture_path = MEME_DAG_DEFAULT if args.meme_dag else (args.fixture or DEFAULT)
         obj = _read_fixture_object(fixture_path)
         if type(obj.get('schema_version')) is int and obj['schema_version'] == 2:
-            result = evaluate_dag(load_dag_fixture(fixture_path))
+            result = evaluate_dag(_validate_dag_fixture_obj(obj))
         else:
-            result = evaluate(load_fixture(fixture_path))
+            result = evaluate(_validate_fixture_obj(obj))
     except (OSError, ValueError, TypeError, KeyError, IndexError, ImportError, RecursionError, json.JSONDecodeError):
         print(json.dumps({'error': 'invalid or unavailable fixture or evaluator'}))
         return 2
