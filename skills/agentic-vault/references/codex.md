@@ -49,7 +49,7 @@
 | `lesson-cues build [--write]` | [교훈 단서 컴파일](../../../assets/adapters/lesson-cues/guide.md), `scripts/vault_lesson_cues.py --vault PATH build`; `--write`일 때만 `00-meta/lesson-cues.json`을 바꾼다. 훅은 Claude Code 전용이라 Codex에는 설치하지 않고, 컴파일 도구만 같은 경로로 쓴다 |
 | `lifecycle check [--json]` | [노트 수명주기](../../../docs/note-lifecycle.md), `scripts/vault_lifecycle.py --vault PATH check`; `withdrawn`·`superseded` 메타데이터, 철회·대체 인용 경고, 의존 연쇄를 읽기 전용 감사 |
 | `policy-drift record\|check [--format text\|json]` | [정책 드리프트](../../../docs/policy-drift.md), `scripts/vault_policy_drift.py record\|check --vault PATH`; 봉인된 기준선 대비 `.claude/settings*.json` 운영자 `deny` 규칙 삭제·위험 설정·`.mcp.json` 드리프트 및 훅 스크립트 SHA-256 변조를 내용 비노출로 감사 |
-| `instruction-hygiene [--bloat-lines N] [--skill-metadata] [--format text\|json]` | [지침 위생](../../../docs/instruction-hygiene.md), `scripts/vault_instruction_hygiene.py --vault PATH`; `AGENTS.md`·`CLAUDE.md` 공존·문맥 비대·깨진 상대 경로·숨김 마크업 및 워크스페이스 `SKILL.md` DDIPE 위험을 내용 비노출로 읽기 전용 감사; 선택형 `--skill-metadata`는 스킬 파일의 설명 누락·이름과 폴더 불일치를 경로·줄·필드만으로 보고(v0.70.0) |
+| `instruction-hygiene [--bloat-lines N] [--bloat-bytes N] [--skill-metadata] [--format text\|json]` | [지침 위생](../../../docs/instruction-hygiene.md), `scripts/vault_instruction_hygiene.py --vault PATH`; `AGENTS.md`·`CLAUDE.md` 공존·문맥 비대·깨진 상대 경로·숨김 마크업 및 워크스페이스 `SKILL.md` DDIPE 위험을 내용 비노출로 읽기 전용 감사; 선택형 `--skill-metadata`는 스킬 파일의 설명 누락·이름과 폴더 불일치를 경로·줄·필드만으로 보고(v0.70.0); 선택형 `--bloat-bytes N`은 루트 지침의 UTF-8 바이트 상한 초과를 내용 비노출로 보고(v0.71.0) |
 | `append-io inspect\|recover --path FILE [--apply] [--json]` | [append-only I/O](../../../docs/append-io.md), `scripts/vault_append_io.py`; 크래시로 잘린 append-only 로그 마지막 불완전 행 검사·`--apply` 꼬리 복구 (내용 비노출) |
 | `impact capture\|check <인자>` | [변경 영향 조회](../../../docs/knowledge-impact.md), `scripts/vault_impact.py --vault PATH capture\|check --input RELATIVE.json`; 명시적 의존관계의 해시 변화·누락을 읽기 전용 검토 |
 | `okf-export <인자>` | [OKF 내보내기](../../../docs/okf-export.md), `scripts/vault_okf.py --vault PATH --note RELATIVE.md --output ABSOLUTE_PATH`; 선택 노트만 볼트 밖 새 묶음으로 변환, 원본 변경·게시 없음 |
@@ -67,7 +67,7 @@
 | `judge <고정 선택지 의미 질문>` | [vault-judge.md](../../../commands/vault-judge.md), [Jev 판단 안내](../../../docs/jev-judgments.md) |
 | `jev-ask <직접 질문 또는 선택한 텍스트>` | [jev-ask.md](../../../commands/jev-ask.md), `scripts/jev_ask.py` (볼트 불필요) |
 | `doctor` | [vault-doctor.md](../../../commands/vault-doctor.md) |
-| `proposals <하위 명령과 인자>` | [교훈 제안 절차](../../../docs/lesson-proposals.md), `scripts/vault_proposals.py` (아래 경로 규칙 적용) |
+| `proposals <하위 명령과 인자>` | [교훈 제안 절차](../../../docs/lesson-proposals.md), `scripts/vault_proposals.py` (`hidden-check` 및 선택형 `--reject-hidden-text` 포함, 아래 경로 규칙 적용) |
 | `evidence <하위 명령과 인자>` | [검증 근거 절차](../../../docs/evidence.md), `scripts/vault_evidence.py` (v0.11.0부터 제공, 아래 경로 규칙 적용) |
 | `session-end` | [vault-session-end.md](../../../commands/vault-session-end.md) |
 | `lint` | [vault-lint.md](../../../commands/vault-lint.md) |

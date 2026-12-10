@@ -93,6 +93,36 @@ v0.44.0의 선택형 `--relation-probes 00-meta/probes.json`은 작성자가 고
 복제해 가린 변경은 검토 대상으로 표시한다. 기본 출력과 적용 승인 절차는 그대로다.
 JSON 형식·입력 상한·범위 한계는 [관계 레코드 보존](relation-preservation.md)을 따른다.
 
+## 숨은 텍스트·프롬프트 주입 감사 (선택, v0.71.0)
+
+v0.71.0에 추가한 읽기 전용 `hidden-check`는 제안 영수증에 담긴 `target`·`lesson`·`summary`·`original`·`candidate`와
+기록된 이벤트 사유(`reject --reason` 등)를 `vault_hidden_text.detect_hidden_text()`로 검사해 내용 비노출
+플래그(`has_invisible_smuggling`·`has_hidden_markup`·`invisible_runs`·`has_ansi_escapes`·
+`has_external_image_exfil`·`has_dangerous_uri`)만 보고한다. 원문·요약·사유의 문구는 출력에 절대 싣지
+않는다. 볼트 파일과 제안 영수증은 바꾸지 않으며, `validate_receipt()`가 `created_at`·`events[*].at` ISO-8601
+타임스탬프와 이벤트별 허용 키·타입을 먼저 엄격히 검증하고, `preserve-check`와 같이 감사 직후 영수증 해시와 대상
+소유권을 다시 확인해 변조·경합 시 실패 닫힘(`proposal_changed`)으로 멈춘다.
+
+```text
+python skills/agentic-vault/scripts/vault_proposals.py --vault PATH hidden-check ID
+python skills/agentic-vault/scripts/vault_proposals.py --vault PATH propose --target CLAUDE.md --candidate 00-meta/candidate.md --lesson "L-001" --summary "절차 보완" --reject-hidden-text
+python skills/agentic-vault/scripts/vault_proposals.py --vault PATH reject ID --reason "기존 절차 유지" --reject-hidden-text
+```
+
+- `hidden-check`는 `target`·`lesson`·`summary`·`candidate` 또는 기록된 이벤트 사유 가운데 하나라도 숨은 텍스트가
+  있으면 `status: "findings"`와 종료 코드 1을, 모두 깨끗하면 `status: "clean"`과 종료 코드 0을 반환한다.
+  `original`에만 숨은 텍스트가 있고 `candidate`가 이를 제거한 정리 제안은 `original_has_hidden_text: true`,
+  `status: "clean"`(종료 코드 0)으로 통과한다.
+- `propose`·`reject`의 선택형 `--reject-hidden-text`는 기본 꺼짐(기존 동작 그대로)이며, 켠 경우
+  `target`·`lesson`·`summary`·`candidate`(또는 기각 `--reason`)에 숨은 텍스트가 있으면 영수증을 쓰거나 바꾸기 전에
+  `{"error": "hidden_text_detected"}`와 종료 코드 1로 거부한다.
+- **경계:** `detect_hidden_text()`는 `vault_instruction_hygiene.py`와 같은 규칙을 쓰므로
+  `<!-- agentic-vault:begin ... -->` 같은 관리 블록 HTML 주석도 `has_hidden_markup: true`로 보고한다.
+  주석 허용 목록은 은닉 우회에 악용될 수 있으므로 예외를 두지 않는다. 또한 이 검사는 정적 패턴 감사일 뿐
+  의미적 안전성이나 승인 신원을 증명하지 않는다.
+- 제안 사유·기각/사면 요청 같은 거버넌스 메타데이터에 프롬프트 주입을 심어 검토자를 속이는 위협 모델은
+  [arXiv:2612.07908](https://arxiv.org/abs/2612.07908)(§5.4)의 관찰을 동기로 삼았다.
+
 ## 승인과 적용
 
 현재 사용자가 정확한 수정안을 승인한 경우에만 적용한다. 이미 같은 수정안을

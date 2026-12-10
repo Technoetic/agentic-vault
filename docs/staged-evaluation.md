@@ -111,7 +111,15 @@ contract input/sources, native candidate, native report and native evidence logs
 Semantic and independent reviews cannot reuse the same source path. This checks
 structural separation only: distinct files, role names and execution claims do
 not authenticate reviewer independence or demonstrate actual execution. Model
-support alone always remains unverified.
+support alone always remains unverified. As external motivation for separating
+review from authorship and never trusting unauthenticated caller-supplied actor
+identifiers as binding authorization, [arXiv:2612.07908](https://arxiv.org/abs/2612.07908)
+(§§4.2, 5.3, 5.5) observes in multi-agent benchmarks that flat self-review and
+caller-supplied identity claims fail under adversarial pressure unless paired
+with independent adjudication and deterministic infrastructure enforcement; this
+adapter stays strictly data-only and offline, enforcing structural separation
+and caller `--require-independent` overrides without claiming cryptographic
+identity or runtime enforcement.
 
 ## Results and bounds
 
