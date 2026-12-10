@@ -1,8 +1,9 @@
-"""One rule, one source: the outbound secret filter and the vault path rules.
+"""One rule, one source: the shared secret filter and the vault path rules.
 
 Each safety rule used to exist in several private copies that disagreed. These
 tests feed the same inputs to every former copy and require the same verdict,
-and they pin the few differences that are intended.
+and they pin the few differences that are intended. The filter is now a local
+redaction and validation check only; no external judgment API remains.
 """
 from __future__ import annotations
 
@@ -36,10 +37,8 @@ ZONE_END = "# --- END SHARED ZONE RULE ---"
 sys.path.insert(0, str(SCRIPTS))
 try:
     import backup_vault
-    import jev_ask
-    import jev_client
+    import secret_filter
     import vault_healthcheck
-    import vault_judge
     import vault_lint_extensions
     import vault_paths
     import vault_recall
@@ -57,7 +56,7 @@ SECRETS = (
     "password = hunter2", "passwd: abcd1234", "client_secret: abcd1234efgh",
     "access_token=abcdefghijk", "refresh_token: abcd1234", 'MY_API_KEY="abcd1234"',
     "Authorization: Basic ZmFrZTpmYWtl", "Authorization: Bearer abcdefgh",
-    # Shapes only the earlier vault_judge copy caught; the union keeps them.
+    # Shapes only one earlier copy caught; the union keeps them.
     "authorization:bearerXXXXXXXX", "api_key: 'abc,defgh'",
     # Shapes both earlier copies let through (review of 0.15.1): the Telegram
     # bot token found in legacy vaults, Slack, Google, URL credentials, Korean
@@ -97,21 +96,6 @@ SYNTHETIC_CREDENTIALS = {
 }
 
 
-def _choice_questions(instructions: str) -> dict:
-    return {"claim": {"type": "choice", "instructions": instructions,
-                      "criteria": {"yes": "Supported", "unknown": "Insufficient evidence"}}}
-
-
-def _ask_request(text: str) -> bytes:
-    return json.dumps({
-        "schema_version": 1,
-        "context": {"kind": "selected_text", "text": text},
-        "questions": [{"id": "claim", "type": "choice", "instructions": "Is it supported?",
-                       "criteria": {"yes": "Supported", "unknown": "Insufficient evidence"},
-                       "abstain": "unknown"}],
-    }, ensure_ascii=False).encode("utf-8")
-
-
 class SecretFilterSourceTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -123,20 +107,7 @@ class SecretFilterSourceTests(unittest.TestCase):
         (self.vault / "20-knowledge").mkdir()
         self.note = self.vault / "20-knowledge" / "evidence.md"
 
-    def judge_request(self, *, excerpt: str, instructions: str = "Is it supported?") -> dict:
-        return {
-            "schema_version": 1, "task": "support",
-            "sources": [{"path": "20-knowledge/evidence.md", "excerpt": excerpt}],
-            "questions": [{"id": "claim", "instructions": instructions,
-                           "choices": {"yes": "Supported", "unknown": "Insufficient evidence"},
-                           "abstain": "unknown"}],
-        }
-
-    def test_every_jev_path_shares_one_pattern_object(self) -> None:
-        self.assertIs(jev_ask.SENSITIVE, jev_client.SENSITIVE)
-        self.assertIs(vault_judge.SENSITIVE, jev_client.SENSITIVE)
-
-    def test_only_jev_client_applies_the_raw_pattern(self) -> None:
+    def test_only_secret_filter_applies_the_raw_pattern(self) -> None:
         # contains_sensitive also checks the NFKC form without zero-width
         # characters; a direct SENSITIVE.search elsewhere would skip that.
         callers = sorted(
@@ -147,41 +118,40 @@ class SecretFilterSourceTests(unittest.TestCase):
             or "SENSITIVE.match" in path.read_text(encoding="utf-8")
             or "SENSITIVE.fullmatch" in path.read_text(encoding="utf-8")
         )
-        self.assertEqual(callers, ["skills/agentic-vault/scripts/jev_client.py"])
+        self.assertEqual(callers, ["skills/agentic-vault/scripts/secret_filter.py"])
 
     def test_disguised_labels_are_caught_only_after_normalization(self) -> None:
         # The raw pattern misses these; contains_sensitive must not.
         for disguised in ("password\uff1aSup3rS3cret!", "pass\u200bword=Sup3rS3cret!",
                           "api\u2060_key = abcd1234efgh"):
             with self.subTest(text=disguised):
-                self.assertIsNone(jev_client.SENSITIVE.search(disguised))
-                self.assertTrue(jev_client.contains_sensitive(disguised))
+                self.assertIsNone(secret_filter.SENSITIVE.search(disguised))
+                self.assertTrue(secret_filter.contains_sensitive(disguised))
 
     def test_hangul_fillers_cannot_split_known_credential_shapes(self) -> None:
         for family, credential in SYNTHETIC_CREDENTIALS.items():
-            self.assertTrue(jev_client.contains_sensitive(credential), family)
+            self.assertTrue(secret_filter.contains_sensitive(credential), family)
             for code_point in HANGUL_FILLERS:
                 disguised = credential[:2] + chr(code_point) + credential[2:]
                 with self.subTest(code_point=hex(code_point), family=family):
-                    self.assertIsNone(jev_client.SENSITIVE.search(disguised))
-                    self.assertTrue(jev_client.contains_sensitive({"nested": [disguised]}))
+                    self.assertIsNone(secret_filter.SENSITIVE.search(disguised))
+                    self.assertTrue(secret_filter.contains_sensitive({"nested": [disguised]}))
 
     def test_tags_and_variation_selectors_cannot_split_credential_labels(self) -> None:
         for code_point in (0xE0000, 0xE0001, 0xE0020, 0xE007F,
                            0xFE00, 0xFE07, 0xFE0F, 0xE0100, 0xE0180, 0xE01EF):
             disguised = "pass" + chr(code_point) + "word=fake-test-value-1234"
             with self.subTest(code_point=hex(code_point)):
-                self.assertIsNone(jev_client.SENSITIVE.search(disguised))
-                self.assertTrue(jev_client.contains_sensitive(disguised))
+                self.assertIsNone(secret_filter.SENSITIVE.search(disguised))
+                self.assertTrue(secret_filter.contains_sensitive(disguised))
 
     def test_other_letters_marks_and_unassigned_codepoints_are_not_discarded(self) -> None:
         for code_point in (0xD55C, 0x0338, 0x0378, 0xFE20, 0xDFFFF,
                            0xE0080, 0xE00FF, 0xE01F0):
             text = "pass" + chr(code_point) + "word=fake-test-value-1234"
             with self.subTest(code_point=hex(code_point)):
-                self.assertFalse(jev_client.contains_sensitive(text))
-                payload = jev_client.build_payload({"evidence": [text]}, _choice_questions(text))
-                self.assertEqual(json.loads(payload)["state"]["evidence"], [text])
+                self.assertFalse(secret_filter.contains_sensitive(text))
+                self.assertFalse(secret_filter.contains_sensitive({"evidence": [text]}))
 
     def test_no_other_script_defines_its_own_secret_pattern(self) -> None:
         owners = sorted(
@@ -190,49 +160,32 @@ class SecretFilterSourceTests(unittest.TestCase):
             for path in directory.glob("*.py")
             if "PRIVATE KEY" in path.read_text(encoding="utf-8")
         )
-        self.assertEqual(owners, ["skills/agentic-vault/scripts/jev_client.py"])
+        self.assertEqual(owners, ["skills/agentic-vault/scripts/secret_filter.py"])
 
-    def test_secret_rejected_by_one_outbound_path_is_rejected_by_all(self) -> None:
+    def test_secret_is_rejected_by_the_shared_filter_in_every_shape(self) -> None:
         for secret in SECRETS:
-            with self.subTest(secret=secret):
-                self.assertTrue(jev_client.contains_sensitive({"nested": [secret]}))
-                with self.assertRaises(jev_client.JevError) as raised:
-                    jev_client.build_payload({"evidence": [secret]}, _choice_questions("Check."))
-                self.assertEqual(raised.exception.code, "sensitive_input")
-                with self.assertRaises(jev_client.JevError) as raised:
-                    jev_client.build_payload({"evidence": ["ok"]}, _choice_questions(secret))
-                self.assertEqual(raised.exception.code, "sensitive_input")
-
-                asked = jev_ask.prepare(_ask_request(secret), api_key="")
-                self.assertEqual(asked.get("error_code"), "sensitive_input")
-
+            with self.subTest(secret="<redacted>"):
+                self.assertTrue(secret_filter.contains_sensitive(secret))
+                self.assertTrue(secret_filter.contains_sensitive({"nested": [secret]}))
+                self.assertTrue(secret_filter.contains_sensitive("Check " + secret))
                 self.note.write_text(f"# Evidence\n{secret}\n", encoding="utf-8")
-                from_file = vault_judge.prepare(self.vault, self.judge_request(excerpt=secret))
-                self.assertEqual(from_file.get("error"), "sensitive_input")
-                in_question = vault_judge.prepare(self.vault, self.judge_request(
-                    excerpt="# Evidence", instructions="Check " + secret))
-                self.assertEqual(in_question.get("error"), "sensitive_input")
+                self.assertTrue(secret_filter.contains_sensitive(
+                    self.note.read_text(encoding="utf-8")))
 
-                for result in (asked, from_file, in_question):
-                    self.assertNotIn(secret, json.dumps(result, ensure_ascii=False))
-
-    def test_benign_text_passes_every_outbound_path(self) -> None:
+    def test_benign_text_passes_the_shared_filter(self) -> None:
         for text in BENIGN:
             with self.subTest(text=text):
-                self.assertFalse(jev_client.contains_sensitive(text))
-                self.assertIsInstance(
-                    jev_client.build_payload({"evidence": [text]}, _choice_questions(text)), bytes)
-                self.assertEqual(jev_ask.prepare(_ask_request(text), api_key="")["status"], "prepared")
+                self.assertFalse(secret_filter.contains_sensitive(text))
+                self.assertFalse(secret_filter.contains_sensitive({"nested": [text]}))
                 self.note.write_text(f"# Evidence\n{text}\n", encoding="utf-8")
-                prepared = vault_judge.prepare(self.vault, self.judge_request(excerpt=text))
-                self.assertEqual(prepared["status"], "prepared", prepared)
+                self.assertFalse(secret_filter.contains_sensitive(
+                    self.note.read_text(encoding="utf-8")))
 
-    def test_literal_api_key_is_still_rejected_by_jev_ask(self) -> None:
+    def test_literal_api_key_is_still_rejected_by_the_shared_filter(self) -> None:
         key = "synthetic-rule-source-key"
-        self.assertFalse(jev_client.contains_sensitive("prefix " + key))
-        self.assertTrue(jev_client.contains_sensitive({"k": ["prefix " + key]}, (key,)))
-        self.assertEqual(jev_ask.prepare(_ask_request("prefix " + key), api_key=key).get("error_code"),
-                         "sensitive_input")
+        self.assertFalse(secret_filter.contains_sensitive("prefix " + key))
+        self.assertTrue(secret_filter.contains_sensitive({"k": ["prefix " + key]}, (key,)))
+        self.assertTrue(secret_filter.contains_sensitive("prefix " + key, (key,)))
 
 
 REJECTED = (

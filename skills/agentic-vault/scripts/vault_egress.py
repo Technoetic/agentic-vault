@@ -13,7 +13,7 @@ import json
 import re
 from urllib.parse import parse_qsl, urlsplit
 
-from jev_client import _normalized, _matches_sensitive
+from secret_filter import _normalized, _matches_sensitive
 from vault_paths import relative_parts, zone_matches
 
 MAX_NOTE_BYTES = 256 * 1024

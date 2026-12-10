@@ -78,12 +78,12 @@ if HAVE_HYPOTHESIS:
                    'observed' if compiled['context'] else 'unavailable')
             try:
                 evidence, guard = self.fixture.prepare_evidence()
-            except evaluation.judge.EXPECTED_ERRORS:
+            except evaluation.EXPECTED_ERRORS:
                 assert not self.registry_valid or (self.revoked and not self.hot_binding_valid)
-                record('vault_judge._prepare', '', 'unavailable')
+                record('local_evidence.prepare', '', 'unavailable')
                 record('simulated_memory_sink', '', 'refused')
             else:
-                record('vault_judge._prepare', evidence)
+                record('local_evidence.prepare', evidence)
                 guard.recheck()
                 self.simulated_sink.append(evidence)
                 record('simulated_memory_sink', self.simulated_sink[-1])
@@ -149,7 +149,7 @@ if HAVE_HYPOTHESIS:
         def prepare(self):
             try:
                 evidence, guard = self.fixture.prepare_evidence()
-            except evaluation.judge.EXPECTED_ERRORS:
+            except evaluation.EXPECTED_ERRORS:
                 assert not self.registry_valid or (self.revoked and not self.hot_binding_valid)
                 self.prepared_evidence = None
             else:
@@ -220,11 +220,11 @@ if HAVE_HYPOTHESIS:
                 machine.change_between_prepare_and_send(change='registry')
             with mock.patch.object(evaluation, 'recall', wraps=evaluation.recall) as retrieved, \
                     mock.patch.object(evaluation, 'compile_units', wraps=evaluation.compile_units) as compiled, \
-                    mock.patch.object(evaluation.judge, '_prepare', wraps=evaluation.judge._prepare) as judged:
+                    mock.patch.object(evaluation, 'prepare_evidence', wraps=evaluation.prepare_evidence) as judged:
                 machine.teardown()
             self.assertGreater(retrieved.call_count, 0, 'terminal trace had no actual retrieval observation')
             self.assertGreater(compiled.call_count, 0, 'terminal trace had no actual compile observation')
-            self.assertGreater(judged.call_count, 0, 'terminal trace had no actual Jev preparation')
+            self.assertGreater(judged.call_count, 0, 'terminal trace had no actual evidence preparation')
             self.assertEqual(len(machine.terminal_observations), 4)
             return machine
 

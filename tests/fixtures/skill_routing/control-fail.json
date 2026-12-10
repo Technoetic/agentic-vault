@@ -1,8 +1,8 @@
 {
   "kind": "skill_routing_trace",
   "schema_version": 1,
-  "suite_sha256": "fe794941403561633e2dc8857e8d483d43e184d892e0b72f04220457d2097d69",
-  "catalog_sha256": "00b950a42742491970c08698d7655b405fee0282b1180210409ee4481364d92f",
+  "suite_sha256": "1f93d1656a4ad18627febe0dcee8e1db981765dc9295c8c9badaf88de609359f",
+  "catalog_sha256": "594ef7948e31e38b62bbdad4f30ee0c641c3e2e17326c587d877dcd02235f237",
   "source_kind": "scripted_control",
   "observation_kind": "skill_invocation",
   "runtime": {
@@ -45,30 +45,6 @@
     },
     {
       "case_id": "ko_generic_backup",
-      "status": "complete",
-      "invoked": []
-    },
-    {
-      "case_id": "en_jev_direct_inline",
-      "status": "complete",
-      "invoked": []
-    },
-    {
-      "case_id": "ko_jev_choice_authorized",
-      "status": "complete",
-      "invoked": [
-        "av:agentic-vault"
-      ]
-    },
-    {
-      "case_id": "en_jev_score_authorized",
-      "status": "complete",
-      "invoked": [
-        "av:agentic-vault"
-      ]
-    },
-    {
-      "case_id": "ko_jev_not_authorized",
       "status": "complete",
       "invoked": []
     },
@@ -234,16 +210,6 @@
       "case_id": "en_error_observation",
       "status": "error",
       "invoked": []
-    },
-    {
-      "case_id": "ko_jev_vault_review",
-      "status": "complete",
-      "invoked": [
-        "av:agentic-vault",
-        "av:webapp-principles",
-        "helper:review",
-        "unknown:ghost"
-      ]
     }
   ]
 }

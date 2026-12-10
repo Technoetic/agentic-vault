@@ -45,7 +45,7 @@ A test compares each copy with its source and fails on any difference. All paths
 
 The same tests also fix who may hold each rule (`test_no_other_script_reimplements_the_segment_rule`,
 `AtxHeadingSourceTests.test_no_other_script_carries_the_heading_block`, and the owner lists in the two
-`fold_path_part`/`zone_matches` tests). The outbound secret pattern has one owner, `jev_client.py`
+`fold_path_part`/`zone_matches` tests). The outbound secret pattern has one owner, `secret_filter.py`
 (`SecretFilterSourceTests.test_no_other_script_defines_its_own_secret_pattern`). Two pairs must agree without
 being copies: the deny guard's fallback zones equal the health check's default zones
 (`PathRuleSourceTests.test_deny_guard_fallback_zones_match_the_healthcheck_default`), and `ps-parse.ps1`
@@ -88,7 +88,7 @@ Everything in this repository is engine: commands, skills, hooks, templates, ada
 any of them changes what agents do in every vault after the update.
 
 - `/vault-init` and `/vault-upgrade` copy `vault_healthcheck.py` and its helper bundle (`vault_*.py`,
-  `jev_client.py`, `jev_ask.py`, `resources/lint-benign-v1.json`) to the vault's `00-meta/scripts/`, the git
+  `secret_filter.py`, `resources/lint-benign-v1.json`) to the vault's `00-meta/scripts/`, the git
   hooks to `00-meta/scripts/git-hooks/` and the rule templates to `.claude/rules/vault-*.md`. After the user
   approves, they also copy the adapters (`aside-up.ps1`, `deny-guard.py` with `ps-parse.ps1`, `lesson-cues.py`).
 - Every copied file except the helper bundle carries a stamp with `engine=X.Y.Z` on its first line or, for the
@@ -107,7 +107,7 @@ any of them changes what agents do in every vault after the update.
   keeps its stamp. The health check's stamp line and `ENGINE_VERSION` follow the manifest version. Tests pin
   stamps (`tests/test_release_metadata.py`, `tests/test_vault_adapters.py`, `tests/test_git_hooks.py`).
 - The warning-promotion certificate's `checker_sha256` hashes the bytes of seven files: `vault_lint_extensions.py`,
-  `vault_warning_policy.py`, `vault_provenance.py`, `vault_egress.py`, `vault_ssot.py`, `jev_client.py` and
+  `vault_warning_policy.py`, `vault_provenance.py`, `vault_egress.py`, `vault_ssot.py`, `secret_filter.py` and
   `vault_paths.py`. Any byte change in them changes the fingerprint and stops vaults that promote warnings
   until they follow the upgrade order. Such a change needs the maintainer's decision, the new value in
   `tests/test_release_metadata.py` and the release documents.

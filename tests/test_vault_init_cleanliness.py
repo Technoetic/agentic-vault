@@ -171,7 +171,7 @@ class VaultInitCleanlinessTests(unittest.TestCase):
             bundle.mkdir(parents=True, exist_ok=True)
             for src in SCRIPTS.glob("vault_*.py"):
                 shutil.copyfile(src, bundle / src.name)
-            for extra in ("jev_client.py", "jev_ask.py", "bizrouter_client.py"):
+            for extra in ("secret_filter.py",):
                 shutil.copyfile(SCRIPTS / extra, bundle / extra)
             shutil.copytree(SCRIPTS / "resources", bundle / "resources")
 

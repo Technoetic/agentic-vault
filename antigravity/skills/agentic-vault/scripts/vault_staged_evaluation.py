@@ -17,7 +17,7 @@ import vault_evidence as evidence
 import vault_runs as runs
 import vault_state as state
 import vault_task_contracts as contracts
-from jev_client import _matches_sensitive, contains_sensitive
+from secret_filter import _matches_sensitive, contains_sensitive
 from vault_healthcheck import HealthcheckError
 
 AUTHORITY = 'data_only'

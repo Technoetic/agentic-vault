@@ -180,7 +180,7 @@ def _order_evidence(text: str, order: tuple[str, str]) -> tuple[int, str] | None
 
 
 def _path_matches_rule(parts: Sequence[str], rule: str) -> bool:
-    # One zone-matching rule for recall, vault_judge and resolve_note_path.
+    # One zone-matching rule for recall and resolve_note_path.
     return zone_matches(parts, rule)
 
 

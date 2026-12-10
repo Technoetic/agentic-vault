@@ -4,14 +4,14 @@ agentic-vault v0.48.0부터 저장소의 `antigravity/` 폴더에 Google Antigra
 있다. 이 폴더는 저장소의 명령·스킬·훅·엔진 스크립트로 만든 생성물이며, 저장소 루트는 지금처럼 Claude Code·Codex
 플러그인이다. 같은 볼트를 세 호스트(Claude Code·Codex·Antigravity CLI)에서 쓰도록 만든 패키지다. 이 패키지의
 자동·릴리스 검증은 약관상 실제 agy 대화 세션을 감싸 실행하지 않으며, 일부 대화 동작은 미확인이다(아래
-[확인하지 않은 것](#확인하지-않은-것)). 변경 범위는 [v0.48.0 릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/releases/v0.48.0.md)에 있다.
+[확인하지 않은 것](#확인하지-않은-것)). 변경 범위는 [v0.48.0 릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/releases/v0.48.0.md)에 있다.
 
 ## 설치
 
 터미널에서 릴리스 태그와 패키지 폴더를 고정한 주소로 설치한다.
 
 ```text
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.71.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.72.0/antigravity
 ```
 
 Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더를 지정해도 된다. 경로는 실제 위치로 바꾼다.
@@ -20,8 +20,8 @@ Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity`
 agy plugin install "C:/path/to/agentic-vault/antigravity"
 ```
 
-설치한 뒤 `agy plugin list --json`에서 `agentic-vault` 항목의 `source`가 `"antigravity"`, `version`이 `0.71.0`이고
-훅 묶음 `agentic-vault`와 스킬 15개가 보이는지 확인한다. `~/.gemini/config/plugins/agentic-vault`에 설치된
+설치한 뒤 `agy plugin list --json`에서 `agentic-vault` 항목의 `source`가 `"antigravity"`, `version`이 `0.72.0`이고
+훅 묶음 `agentic-vault`와 스킬 13개가 보이는지 확인한다. `~/.gemini/config/plugins/agentic-vault`에 설치된
 플러그인은 공식 문서 기준으로 Antigravity CLI(`agy`)뿐 아니라 같은 설정 경로를 읽는 Antigravity App·IDE와도
 자동 동기화된다(**Customizations > Installed**). 일반 사용자(VS Code Antigravity 확장·IDE·App·`agy` CLI)는
 별도 `GEMINI_API_KEY` 없이 기존 Google 로그인 그대로 사용하면 된다.
@@ -45,7 +45,7 @@ Windows에서 실행 중인 Antigravity(App·IDE·`agy` hub)가 설치 폴더 �
 | 구성 | 내용 |
 |---|---|
 | `plugin.json` | 이름 `agentic-vault`, 판, 호스트 중립 설명, 제안 프롬프트 셋 |
-| 스킬 15개 | 공용 스킬 `agentic-vault`와, 명령 14개를 같은 이름으로 바꾼 스킬(`vault-init`, `vault-upgrade`, `vault-session-start`, `vault-session-end`, `vault-recall`, `vault-lint`, `vault-day`, `vault-ingest`, `vault-process-inbox`, `vault-trace`, `vault-judge`, `jev-ask`, `vault-doctor`, `vault-harden`). 명령 스킬에는 `disable-model-invocation: true`가 붙는다 |
+| 스킬 13개 | 공용 스킬 `agentic-vault`와, 명령 12개를 같은 이름으로 바꾼 스킬(`vault-init`, `vault-upgrade`, `vault-session-start`, `vault-session-end`, `vault-recall`, `vault-lint`, `vault-day`, `vault-ingest`, `vault-process-inbox`, `vault-trace`, `vault-doctor`, `vault-harden`). 명령 스킬에는 `disable-model-invocation: true`가 붙는다 |
 | 훅 둘 | `SessionStart`(인계 주입)와 `Stop`(체크포인트). agy 목록에는 훅 묶음 `agentic-vault` 하나로 보인다 |
 | 엔진과 자료 | `skills/agentic-vault/scripts/`의 엔진 스크립트, `hooks/`의 훅 파일 넷, `assets/` 전체, 스킬이 가리키는 `docs/` 문서의 사본 |
 
@@ -230,5 +230,5 @@ v0.68.0 릴리스 검증의 agy 1.5.24와 v0.68.1 3-OS CI의 agy 1.5.25에서도
 [Settings](https://antigravity.google/docs/settings), [CLI reference](https://antigravity.google/docs/cli/reference),
 [Skills](https://antigravity.google/docs/skills), [FAQ](https://antigravity.google/docs/faq),
 [antigravity-cli README·CHANGELOG](https://github.com/google-antigravity/antigravity-cli)(2026-11-13에 읽음). 보안
-범위와 알려진 한계는 [SECURITY.md](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/SECURITY.md), Claude Code·Codex 설치는 [README](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/README.md#-설치)와
+범위와 알려진 한계는 [SECURITY.md](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/SECURITY.md), Claude Code·Codex 설치는 [README](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/README.md#-설치)와
 [Codex 안내](codex.md)에 있다.

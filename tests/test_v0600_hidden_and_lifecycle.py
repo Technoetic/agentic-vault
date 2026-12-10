@@ -24,7 +24,7 @@ import vault_retrieval
 import vault_warning_policy
 
 
-CHECKER_SHA256_V0550 = "3754f606efe8d48c55d5a835bf78552dc9deb6379673d883c5cb9eb56010e79d"
+CHECKER_SHA256_V0720 = "5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f"
 
 
 class ObsidianAndSvgHiddenMarkupTests(unittest.TestCase):
@@ -405,8 +405,8 @@ class LifecycleRecallAndHealthcheckTests(unittest.TestCase):
             )
             self.assertEqual(p_err.returncode, 1)
 
-    def test_checker_sha256_remains_byte_identical_from_v0550(self) -> None:
-        self.assertEqual(vault_warning_policy.checker_sha256(), CHECKER_SHA256_V0550)
+    def test_checker_sha256_matches_v0720_transition(self) -> None:
+        self.assertEqual(vault_warning_policy.checker_sha256(), CHECKER_SHA256_V0720)
 
 
 if __name__ == "__main__":

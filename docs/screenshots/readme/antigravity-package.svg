@@ -1,35 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="378" viewBox="0 0 800 378" role="img">
-  <title>Antigravity 생성 패키지 구성 · 193파일</title>
+  <title>Antigravity 생성 패키지 구성 · 186파일</title>
   <rect width="800" height="378" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
   <rect x="0" y="0" width="800" height="5" rx="2" fill="#FFBB54"/>
-  <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">Antigravity 생성 패키지 구성 · 193파일</text>
-  <text x="774" y="38" text-anchor="end" fill="#FFBB54" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.71.0 · antigravity/</text>
+  <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">Antigravity 생성 패키지 구성 · 186파일</text>
+  <text x="774" y="38" text-anchor="end" fill="#FFBB54" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.72.0 · antigravity/</text>
   <text x="250" y="88" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">엔진 스크립트 · scripts/</text>
   <rect x="262" y="70" width="408" height="26" rx="6" fill="#131621"/>
   <rect x="262" y="70" width="408" height="26" rx="6" fill="#00F5D4"/>
-  <text x="682" y="88" fill="#00F5D4" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">71개</text>
+  <text x="682" y="88" fill="#00F5D4" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">67개</text>
   <text x="250" y="130" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">연결 문서 사본 · docs/</text>
   <rect x="262" y="112" width="408" height="26" rx="6" fill="#131621"/>
-  <rect x="262" y="112" width="339" height="26" rx="6" fill="#38BDF8"/>
-  <text x="682" y="130" fill="#38BDF8" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">59개</text>
+  <rect x="262" y="112" width="353" height="26" rx="6" fill="#38BDF8"/>
+  <text x="682" y="130" fill="#38BDF8" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">58개</text>
   <text x="250" y="172" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">템플릿·어댑터 · assets/</text>
   <rect x="262" y="154" width="408" height="26" rx="6" fill="#131621"/>
-  <rect x="262" y="154" width="195" height="26" rx="6" fill="#FFBB54"/>
+  <rect x="262" y="154" width="207" height="26" rx="6" fill="#FFBB54"/>
   <text x="682" y="172" fill="#FFBB54" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">34개</text>
   <text x="250" y="214" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">스킬 본문 · SKILL.md</text>
   <rect x="262" y="196" width="408" height="26" rx="6" fill="#131621"/>
-  <rect x="262" y="196" width="86" height="26" rx="6" fill="#C084FC"/>
-  <text x="682" y="214" fill="#C084FC" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">15개</text>
+  <rect x="262" y="196" width="79" height="26" rx="6" fill="#C084FC"/>
+  <text x="682" y="214" fill="#C084FC" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">13개</text>
   <text x="250" y="256" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">스킬 참조 · references/</text>
   <rect x="262" y="238" width="408" height="26" rx="6" fill="#131621"/>
-  <rect x="262" y="238" width="40" height="26" rx="6" fill="#FF2E93"/>
+  <rect x="262" y="238" width="43" height="26" rx="6" fill="#FF2E93"/>
   <text x="682" y="256" fill="#FF2E93" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">7개</text>
   <text x="250" y="298" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">훅 스크립트 · hooks/</text>
   <rect x="262" y="280" width="408" height="26" rx="6" fill="#131621"/>
-  <rect x="262" y="280" width="23" height="26" rx="6" fill="#C8FF00"/>
+  <rect x="262" y="280" width="24" height="26" rx="6" fill="#C8FF00"/>
   <text x="682" y="298" fill="#C8FF00" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">4개</text>
   <text x="250" y="340" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">패키지 루트 · 3파일</text>
   <rect x="262" y="322" width="408" height="26" rx="6" fill="#131621"/>
-  <rect x="262" y="322" width="17" height="26" rx="6" fill="#94A3B8"/>
+  <rect x="262" y="322" width="18" height="26" rx="6" fill="#94A3B8"/>
   <text x="682" y="340" fill="#94A3B8" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">3개</text>
 </svg>

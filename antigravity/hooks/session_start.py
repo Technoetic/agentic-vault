@@ -20,7 +20,7 @@ SCRIPTS_DIR = PLUGIN_ROOT / "skills" / "agentic-vault" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from jev_client import _matches_sensitive
+from secret_filter import _matches_sensitive
 from vault_healthcheck import HealthcheckError, estimate_tokens, split_frontmatter, validate_config
 from vault_paths import resolve_note_path
 from vault_revocation import RevocationError, RevocationPolicy
@@ -121,7 +121,7 @@ from vault_hidden_text import (
 
 
 def _redact_sensitive_lines(text: str) -> str:
-    """Mask credential lines and PEM key blocks via jev_client._matches_sensitive while leaving benign notes byte-identical."""
+    """Mask credential lines and PEM key blocks via secret_filter._matches_sensitive while leaving benign notes byte-identical."""
     if not text or not _matches_sensitive(text):
         return text
     out: list[str] = []

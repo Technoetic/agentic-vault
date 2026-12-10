@@ -170,7 +170,6 @@ class CodexVerificationTests(unittest.TestCase):
             "skills/agentic-vault/scripts/vault_doctor.py",
             "skills/agentic-vault/scripts/vault_cloud_sync.py",
             "skills/agentic-vault/scripts/vault_coverage_matrix.py",
-            "skills/agentic-vault/scripts/bizrouter_client.py",
             "skills/agentic-vault/scripts/vault_session_evidence.py",
             "skills/agentic-vault/scripts/vault_lesson_delta.py",
             "skills/agentic-vault/scripts/vault_declarative_rules.py",
@@ -200,7 +199,6 @@ class CodexVerificationTests(unittest.TestCase):
             "scripts/eval_stats.py",
             "scripts/eval_recall_hygiene.py",
             "scripts/sync_result_tables.py",
-            "scripts/rerank_candidates.py",
             "scripts/evaluate_memory_workflows.py",
             "docs/evidence.md", "docs/link-proposals.md", "assets/templates/AGENTS-vault-stub.md",
             "skills/agentic-vault/scripts/vault_adapters.py",
@@ -394,7 +392,7 @@ class CodexVerificationTests(unittest.TestCase):
 
     def test_installed_skill_resources_must_exist_and_match(self) -> None:
         for relative in ("skills/agentic-vault/SKILL.md", "scripts/eval_recall_hygiene.py",
-                         "scripts/sync_result_tables.py", "scripts/rerank_candidates.py"):
+                         "scripts/sync_result_tables.py"):
             for mutation in ("changed", "missing"):
                 with self.subTest(resource=relative, mutation=mutation), \
                      tempfile.TemporaryDirectory() as temporary:

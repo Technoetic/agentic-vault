@@ -16,7 +16,7 @@ import vault_coverage as coverage
 import vault_evidence as evidence
 import vault_runs as runs
 import vault_staged_evaluation as staged
-from jev_client import contains_sensitive
+from secret_filter import contains_sensitive
 from vault_healthcheck import HealthcheckError
 
 

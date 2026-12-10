@@ -19,9 +19,9 @@ Codex 연결은 [codex.md](codex.md), 기억 계층은 [memory-tiers.md](memory-
 
 ## 스킬 이름
 
-스킬은 15개다. `agentic-vault`(이 스킬)와 명령 14개와 같은 이름의 스킬이다:
+스킬은 13개다. `agentic-vault`(이 스킬)와 명령 12개와 같은 이름의 스킬이다:
 `vault-init`, `vault-session-start`, `vault-session-end`, `vault-day`, `vault-ingest`, `vault-process-inbox`,
-`vault-lint`, `vault-trace`, `vault-recall`, `vault-judge`, `jev-ask`, `vault-doctor`, `vault-upgrade`,
+`vault-lint`, `vault-trace`, `vault-recall`, `vault-doctor`, `vault-upgrade`,
 `vault-harden`.
 
 - 명령 스킬에는 `disable-model-invocation: true`를 넣어 사용자가 부르는 명령으로 두었다.

@@ -219,7 +219,6 @@ def summarize_capabilities(
     optional_setup: list[str] = []
 
     if status == "not_vault":
-        ready_now.append("direct_jev_questions_if_authorized")
         ready_now.append("vault_init_scaffolding")
         optional_setup.append("initialize_vault_with_vault_init")
         next_step = "run_vault_init_to_create_a_vault_in_this_folder"
@@ -241,11 +240,6 @@ def summarize_capabilities(
             optional_setup.append("record_install_state_for_drift_tracking")
         if _read_backup_target(vault) is None:
             optional_setup.append("configure_local_backup_target")
-
-    if bool(source_env.get("TYPESAFE_API_KEY")):
-        ready_now.append("jev_direct_judgment_credential_present")
-    else:
-        optional_setup.append("set_typesafe_api_key_for_optional_jev_judgments")
 
     which_path = None if env is None else source_env.get("PATH", "")
     if shutil.which("aside", path=which_path) is not None:

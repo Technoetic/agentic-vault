@@ -14,12 +14,12 @@
 [![Claude Code 플러그인](https://img.shields.io/badge/Claude_Code-Plugin-191919?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/Technoetic/agentic-vault)
 [![Codex 플러그인](https://img.shields.io/badge/Codex-Plugin-111827?style=for-the-badge)](docs/codex.md)
 [![Antigravity CLI 패키지](https://img.shields.io/badge/Antigravity_CLI-Package-0F172A?style=for-the-badge)](docs/antigravity.md)
-[![Version](https://img.shields.io/badge/v0.71.0-10B981?style=for-the-badge)](docs/releases/v0.71.0.md)
+[![Version](https://img.shields.io/badge/v0.72.0-10B981?style=for-the-badge)](docs/releases/v0.72.0.md)
 [![라이선스 MIT](https://img.shields.io/badge/License-MIT-A855F7?style=for-the-badge)](LICENSE)
 [![지원 OS: Windows·macOS·Linux](https://img.shields.io/badge/Platform-Windows_·_macOS_·_Linux-0EA5E9?style=for-the-badge)](#-설치)
 [![Python 3.10 이상, 표준 라이브러리만](https://img.shields.io/badge/Python_3.10+-stdlib_only-3776AB?style=for-the-badge&logo=python&logoColor=white)](#%EF%B8%8F-한계-정직성)
 
-[![슬래시 명령 14종](https://img.shields.io/badge/Commands-14-F59E0B?style=for-the-badge)](commands/)
+[![슬래시 명령 12종](https://img.shields.io/badge/Commands-12-F59E0B?style=for-the-badge)](commands/)
 [![템플릿 15종과 행동 규칙 6종](https://img.shields.io/badge/Templates-15%2B6_rules-22C55E?style=for-the-badge)](assets/templates/)
 [![SessionStart 훅: 기억 자동 주입](https://img.shields.io/badge/SessionStart-기억_자동_주입-7C3AED?style=for-the-badge)](hooks/hooks.json)
 [![Healthcheck: 실패 시 차단(fail-closed)](https://img.shields.io/badge/Healthcheck-fail--closed-EF4444?style=for-the-badge)](skills/agentic-vault/scripts/vault_healthcheck.py)
@@ -76,11 +76,11 @@ flowchart TB
 
 </div>
 
-Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vault:agentic-vault session-start`, `$agentic-vault:agentic-vault recall <질의>`처럼 같은 절차를 공유 스킬로 호출한다. [Codex 설치·사용법](docs/codex.md)에 전체 대응표가 있다. Antigravity CLI용 스킬 15개는 공용 스킬 하나와 명령 14개로 구성되며, Antigravity CLI(`agy`)·App·IDE에서 `/vault-init`, `/vault-session-start`, `/vault-session-end`처럼 슬래시 명령이나 자연어로 호출한다([Antigravity CLI 안내](docs/antigravity.md)).
+Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vault:agentic-vault session-start`, `$agentic-vault:agentic-vault recall <질의>`처럼 같은 절차를 공유 스킬로 호출한다. [Codex 설치·사용법](docs/codex.md)에 전체 대응표가 있다. Antigravity CLI용 스킬 13개는 공용 스킬 하나와 명령 12개로 구성되며, Antigravity CLI(`agy`)·App·IDE에서 `/vault-init`, `/vault-session-start`, `/vault-session-end`처럼 슬래시 명령이나 자연어로 호출한다([Antigravity CLI 안내](docs/antigravity.md)).
 
 기억 단계별 평가는 [단계별 기억 개입 평가](docs/memory-stage-evaluation.md)에, 인계 실습과 재개 실험은 [첫 인계 실습](docs/first-handoff.md)·[인계 뒤 재개 평가](docs/handoff-resume.md)에, 한국어 검색·응답 관측은 [한국어 순서 질의 검색](docs/ko-order-recall.md)·[한국어 기억 응답 관측](docs/model-korean-memory.md)에, 선택형 출처 바인딩 정의는 [선택형 온톨로지 계약](docs/ontology-contracts.md)에 있다.
 
-### 슬래시 명령 14종
+### 슬래시 명령 12종
 
 | 입력 | 산출 |
 |:---|:---|
@@ -91,8 +91,6 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 | `/vault-day 오늘 미팅 요약…` | `30-journal/YYYY/MM/` 데일리 노트에 위키링크와 함께 기록 |
 | `/vault-trace 키워드` | 저널·미팅·지식·결정 노트 횡단 시계열 추적 → 진화·모순·다음 행동 내러티브 |
 | `/vault-recall 질의` | 출처 경로·행 번호가 있는 어휘 검색, 추정 컨텍스트 예산 적용 (읽기 전용) |
-| `/vault-judge 의미 질문` | 승인된 원문 발췌의 고정 선택지 판단 + 확률/확신도 + 로컬 출처 (외부 API, 참고용) |
-| `/jev-ask 1+1은?` | 볼트 없이 직접 질문·선택한 인라인 문맥을 Jev의 Noul·Choice·Score로 평가 (승인 범위 내) |
 | `/vault-doctor` | 기억 주입의 설정·파일·예산 상태와 다음 조치를 원문 없이 진단 + 도구 어댑터(Aside·deny zone 가드·교훈 단서)의 설치 상태 + 선택 점검 `--capacity`·`--plugin-scope`·`--host-version` (읽기 전용 · 플러그인 범위·세션 기록 진단은 Claude Code 기준, Antigravity 설치 상태는 `agy plugin list --json`으로 확인) |
 | `/vault-harden 작업` | 출처·공유 상태·시간 대장·교훈 델타·정제 품질·토큰 보정 등 보강 도구 한 가지를 명시적으로 실행 ([보강 도구 안내](docs/hardening.md)) |
 | `/vault-lint` | fail-closed 무결성 검사 → 치명 즉시 치유, 관리성은 사용자 확인 후 처리 |
@@ -115,7 +113,7 @@ flowchart LR
     subgraph HOSTS["호스트별 진입 · 규칙 · 훅"]
         CC["🟣 Claude Code<br/>CLAUDE.md + .claude/rules/<br/>/vault-* · SessionStart(주입·검사·compact)<br/>PreCompact·SessionEnd + 선택 PreToolUse"]:::violet
         CX["🩵 Codex<br/>생성 AGENTS.md<br/>$agentic-vault:agentic-vault<br/>/hooks 신뢰 후 SessionStart·체크포인트"]:::cyan
-        AG["🟠 Antigravity (agy · App · IDE)<br/>생성 AGENTS.md (≤24KB)<br/>/vault-* 스킬 15개 · 자연어<br/>SessionStart(동기 주입) · Stop(체크포인트)"]:::amber
+        AG["🟠 Antigravity (agy · App · IDE)<br/>생성 AGENTS.md (≤24KB)<br/>/vault-* 스킬 13개 · 자연어<br/>SessionStart(동기 주입) · Stop(체크포인트)"]:::amber
     end
     ENG["⚙️ 공통 Python 3.10+ 엔진<br/>vault_healthcheck · session_start · recall · backup"]:::lime
     VLT["💾 평문 옵시디언 볼트<br/>00-meta/vault-config.json · handoff · hot"]:::pink
@@ -135,9 +133,9 @@ flowchart LR
 | 구분 | Claude Code | Codex | Antigravity (`agy` · App · IDE) |
 |:---|:---|:---|:---|
 | **상주 규칙 파일** | `CLAUDE.md` + `.claude/rules/vault-*.md` | 생성 `AGENTS.md` | 생성 `AGENTS.md` (24,000 B 제한 내, `CLAUDE.md` 미적재) |
-| **호출 표기** | `/vault-*`, `/jev-ask` | `$agentic-vault:agentic-vault <작업>` | `/vault-*`, `/jev-ask` (스킬 15개) 또는 자연어 |
+| **호출 표기** | `/vault-*` | `$agentic-vault:agentic-vault <작업>` | `/vault-*` (스킬 13개) 또는 자연어 |
 | **자동 훅 이벤트** | `SessionStart`(주입·비동기 검사·compact 재주입) · `PreCompact` · `SessionEnd` | `/hooks` 검토·신뢰 후 `SessionStart` · `PreCompact` · `SessionEnd` | `SessionStart`(동기 `injectSteps` 주입만, compact 재주입·비동기 검사 없음) · `Stop`(`fullyIdle` 체크포인트) |
-| **설치 경로** | `/plugin install` (저장소 루트) | `codex plugin add` (저장소 루트) | `agy plugin install .../tree/v0.71.0/antigravity` (`~/.gemini/config/plugins/`, App·IDE와 동기화) |
+| **설치 경로** | `/plugin install` (저장소 루트) | `codex plugin add` (저장소 루트) | `agy plugin install .../tree/v0.72.0/antigravity` (`~/.gemini/config/plugins/`, App·IDE와 동기화) |
 | **`deny_zones` 도구 차단** | `settings-permissions.json` 병합 | 규칙·엔진 검사 기준 | 자동 이식 안 됨 — 필요 시 `/permissions`에 `read_file` deny 직접 추가 |
 | **전용 어댑터·진단** | `deny-guard`·`lesson-cues`·Aside PreToolUse 훅 + `vault-doctor --plugin-scope` | 규칙·엔진 CLI 공통 (PreToolUse 어댑터 미포함) | PreToolUse 어댑터 미포함 · 설치 확인은 `agy plugin list --json` |
 
@@ -158,7 +156,7 @@ flowchart LR
 | 🧹 지침 점검 | `AGENTS.md`·`CLAUDE.md` 공존, 문맥 비대, 깨진 경로, 낡은 스크립트 참조, 숨은 마크업을 찾는다 | [지침 점검](docs/instruction-hygiene.md) |
 | 🛂 정책 변화 감사 | 운영자의 `permissions.deny` 규칙 삭제·축소와 위험 설정·`.mcp.json` 변화를 보고한다 | [정책 변화](docs/policy-drift.md) |
 | 🧩 도구 어댑터 | Aside(AI 브라우저 CLI)·deny zone 가드·교훈 단서 훅. `/vault-init`이 하나씩 따로 묻고 승인받은 뒤에만 설치한다. `/vault-upgrade`는 Aside만 설치를 제안하고, 가드·교훈 단서 훅은 이미 설치된 낡은 스크립트만 승인받아 교체한다. `vault_adapters.py`가 설치 상태를 읽기 전용으로 보고한다 (PreToolUse 훅 3종은 Claude Code 전용, Antigravity 패키지 미포함) | [deny zone 가드](assets/adapters/deny-guard/guide.md) · [교훈 단서](assets/adapters/lesson-cues/guide.md) |
-| ⚖️ Jev 판단 | 볼트 없는 직접 질문(`/jev-ask`)과 승인된 원문 발췌의 의미 판단(`/vault-judge`)을 외부 판단 API에 맡긴다 | [Jev-first 판단](docs/jev-judgments.md) |
+| 🚫 외부 판단 없음 | 외부 판단 API는 없다. 직접 질문·파일 근거 질문은 호스트가 로컬 근거(회상·증거 바인딩)와 기존 규칙으로 답한다 | [철회와 전송 경계](docs/revocation-egress.md) |
 
 검증 근거를 조회하면 상태가 `current`·`pending`·`stale` 가운데 하나로 나온다. `current`는 파일 연결이 현재라는 뜻이지 주장이 맞다는 보증이 아니다. Codex에서는 `$agentic-vault:agentic-vault evidence handoff ID`로 명시한 기록을 조회한다.
 
@@ -170,22 +168,13 @@ Aside 어댑터는 `aside` CLI가 있을 때만 제안된다. 승인하면 CLAUD
 
 파일 읽기와 외부 판단 전송에는 경계를 둔다. 하드링크는 읽기 전에 거부하고, 구조화된 비밀값과 순환·과대 입력은 보내기 전에 막는다. 이는 OS 샌드박스나 OWASP 준수 인증이 아니다.
 
-### Jev 우선 판단
+### 외부 판단 없음
 
-[Jev-first 판단](docs/jev-judgments.md)은 직접 Jev 요청 또는 사용자가 승인해 둔 상시 선호가 있으면
-지원 가능한 질문을 먼저 Jev에 맡긴다. 직접 질문은 Jev 고유의 Noul·Choice·Score를 쓰고
-볼트 밖에서도 Jev로 보내며, `1+1`처럼 쉽거나 산술이라는 이유로 제외하지 않는다. Score는
-순서 있는 2~10개 루브릭 수준의 평가다. 파일 근거는 정해진 7개 의미 과제·출처 바인딩·정책을
+외부 판단 API는 없다. 직접 질문·선택한 텍스트·파일 근거 질문은 모두 호스트가
+로컬 근거(회상·증거 바인딩)와 기존 규칙으로 답한다. 파일 근거는 출처 바인딩·정책을
 유지하며 파일 자료를 인라인 입력으로 바꿔 경계를 우회하지 않는다. 현재 사실·환경 관측과
 글·코드·이미지 생성, 브라우저·파일·테스트 실행, 최종 종합은 호스트가 맡는다.
-
-기존 전송 승인은 범위 내에서 재사용하고 같은 질문의 현재 결과가 있으면 중복 호출하지 않는다.
-직접 CLI `jev_ask.py prepare --input -`는 오프라인이며 승인된 전송만
-`run --input - --allow-network`로 한 번 실행한다. 실제 검증 응답이면 **Jev 사용**, 미호출·
-미지원·실패이면 **호스트 대체 + 사유**를 표시하고 낮은 확신도·보류를 공개한다. 결과는
-참고용이며 PASS나 행동 승인이 아니다. SDK·설정 마이그레이션·시작 시 네트워크 호출은 없다.
-
-`jev_ask.py`와 `vault_judge.py`의 `--provider jev|bizrouter`와 `--model`은 공급자마다 고정된 모델(`jev-1.13.0`, `google/gemini-decision-1`)만 받고, 다른 값은 `invalid_arguments`로 거부한다.
+근거가 부족하면 보류·미확인으로 표시하고, 외부 전송이나 모델 호출을 새로 만들지 않는다.
 
 ---
 
@@ -205,7 +194,7 @@ flowchart LR
     accTitle: 엔진과 데이터의 분리
     accDescr: 왼쪽 플러그인(엔진)은 명령·훅·검사기·백업·템플릿·스킬을 담고, 오른쪽 볼트(데이터)는 사용자가 소유한 평문 마크다운이다. 명령은 정책을 읽고 노트를 쓰며, 훅은 볼트를 감지했을 때만 handoff와 hot을 읽어 세션에 주입한다. 검사기는 볼트를 검사하고, 백업은 볼트의 독립 스냅샷을 만든다.
     subgraph plugin["🔧 플러그인 = 엔진 (이 저장소)"]
-        CMD["commands/<br/><i>슬래시 명령 14종</i>"]
+        CMD["commands/<br/><i>슬래시 명령 12종</i>"]
         HOOK["hooks/<br/><i>SessionStart 자동 주입</i>"]
         CKP["hooks/<br/><i>PreCompact · SessionEnd<br/>체크포인트</i>"]
         HC["vault_healthcheck.py<br/><i>fail-closed 무결성</i>"]
@@ -242,7 +231,7 @@ flowchart LR
 ```
 
 기계가 검사하는 볼트 정책(deny zone·필수 프런트매터 키·Enum·로그 태그·SSOT 사실)은 `vault-config.json`에 선언된다. 노트 작성·교훈 판단·업그레이드 절차는 commands와 rules에 정의된다.
-`00-meta/vault-config.json`이 없으면 주입 훅은 **아무것도 하지 않고 조용히** 끝난다. 볼트 노트를 다루는 명령과 볼트 검사기는 볼트가 아니라는 안내 후 종료한다. 다만 `/vault-init`은 config가 없는 곳에 볼트를 만들고, `/vault-upgrade`는 `00-meta/`는 있지만 config가 없는 볼트(플러그인 없이 직접 만든 볼트)에 config 생성을 제안하며, 직접 Jev 질문(`/jev-ask`)은 볼트를 확인하기 전에 Jev로 보내므로 config가 필요 없다.
+`00-meta/vault-config.json`이 없으면 주입 훅은 **아무것도 하지 않고 조용히** 끝난다. 볼트 노트를 다루는 명령과 볼트 검사기는 볼트가 아니라는 안내 후 종료한다. 다만 `/vault-init`은 config가 없는 곳에 볼트를 만들고, `/vault-upgrade`는 `00-meta/`는 있지만 config가 없는 볼트(플러그인 없이 직접 만든 볼트)에 config 생성을 제안하며, 외부 판단 API는 없으므로 config가 필요 없는 직접 질문 경로도 없다.
 
 ---
 
@@ -396,7 +385,7 @@ graph TB
 | 3 | **연결이 복리를 만든다** | 원자 노트 + 밀집 위키링크. **고아 링크는 오류가 아니라 미래 노트의 예약** |
 | 4 | **계층으로 읽는다** | hot 500단어(캐시) → handoff(인계) → index(지도) → grep(페이징) |
 | 5 | **자율 지침은 부패한다** | 스키마·태그·링크 무결성은 산문 규칙이 아니라 fail-closed 검사기로 강제. 증거는 서술이 아니라 exit code |
-| 6 | **볼트가 아니면 침묵** | config 없는 디렉터리에선 주입 훅이 아무것도 하지 않고, 볼트 노트를 다루는 명령과 검사기는 볼트가 아니라는 안내만 한다(`/vault-init`·`/vault-upgrade`·`/jev-ask`는 예외). 설정 키를 비우면 그 기능만 꺼진다(우아한 성능 저하) |
+| 6 | **볼트가 아니면 침묵** | config 없는 디렉터리에선 주입 훅이 아무것도 하지 않고, 볼트 노트를 다루는 명령과 검사기는 볼트가 아니라는 안내만 한다(`/vault-init`·`/vault-upgrade`는 예외). 설정 키를 비우면 그 기능만 꺼진다(우아한 성능 저하) |
 
 ---
 
@@ -407,25 +396,25 @@ graph TB
 </div>
 
 <details open>
-<summary><b>📊 숫자로 보는 구성</b> — 태그 v0.71.0의 파일에서 센 값</summary>
+<summary><b>📊 숫자로 보는 구성</b> — 태그 v0.72.0의 파일에서 센 값</summary>
 <br/>
 
-<img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장: 슬래시 명령 14개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 70개, 시험 모듈 206개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
+<img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장: 슬래시 명령 12개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 66개, 시험 모듈 201개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
 
-<img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,076개의 구성 도넛 차트: 시험(tests) 363, 문서(docs) 320, Antigravity 생성 패키지(antigravity) 193, 스킬·엔진 스크립트(skills) 76, 저장소 도구(scripts) 55, 템플릿·어댑터·훅(assets) 34, 그 밖의 9곳 35"/>
+<img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,058개의 구성 도넛 차트: 시험(tests) 358, 문서(docs) 321, Antigravity 생성 패키지(antigravity) 186, 스킬·엔진 스크립트(skills) 72, 저장소 도구(scripts) 54, 템플릿·어댑터·훅(assets) 34, 그 밖의 9곳 33"/>
 
 </details>
 
 ```
 agentic-vault/
-├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.71.0 · MIT)
+├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.72.0 · MIT)
 ├── .codex-plugin/plugin.json          ← Codex 플러그인 manifest · 공통 skills 사용
 ├── .agents/plugins/marketplace.json   ← Codex용 로컬 marketplace
 ├── antigravity/                       ← Antigravity CLI용 생성 패키지 (scripts/build_antigravity_package.py가 만든다, 손으로 고치지 않음)
 ├── AGENTS.md                          ← 이 저장소를 고치는 기여자·에이전트 안내 (볼트에 설치하지 않음)
 ├── .claude/CLAUDE.md                  ← Claude Code가 위 안내를 불러오는 한 줄 (@../AGENTS.md)
 │
-├── commands/                          ← 슬래시 명령 14종
+├── commands/                          ← 슬래시 명령 12종
 │   ├── vault-harden.md                ← 출처·공유 상태·시간 대장·교훈·품질·보정
 │   ├── vault-init.md                  ← 볼트 스캐폴딩 (1회)
 │   ├── vault-session-start.md         ← 세션 복원 — handoff→hot→index 브리핑
@@ -436,8 +425,6 @@ agentic-vault/
 │   ├── vault-lint.md                  ← 무결성 검증 + 자가 치유  🛡️
 │   ├── vault-trace.md                 ← 키워드 시계열 횡단 추적
 │   ├── vault-recall.md                ← 출처·예산이 있는 읽기 전용 검색
-│   ├── vault-judge.md                 ← 선택 근거의 Jev 의미 판단 + 보류·출처 보고
-│   ├── jev-ask.md                     ← 볼트 없는 직접 질문 · 승인된 Jev-first 라우팅
 │   ├── vault-doctor.md                ← 기억 주입 상태의 읽기 전용 진단
 │   └── vault-upgrade.md               ← 기존 볼트를 현재 엔진으로 (멱등)  ⬆️
 │
@@ -455,18 +442,15 @@ agentic-vault/
 │   │   ├── codex.md                   ← Codex 작업 연결 · 경로 · 권한 · 훅 규약
 │   │   ├── linking-rules.md           ← 위키링크 규율 (고아 링크 철학 포함)
 │   │   └── memory-tiers.md            ← 계층형 메모리 + SSOT 룩업 설계
-│   └── scripts/                       ← 엔진 스크립트 70개 (아래는 주요 스크립트)
+│   └── scripts/                       ← 엔진 스크립트 66개 (아래는 주요 스크립트)
 │       ├── vault_healthcheck.py       ← fail-closed 무결성 검사기 (섹션 11: 주입 토큰 예산)  🛡️
-│       ├── bizrouter_client.py        ← 선택형 BizRouter Decisions API 어댑터 (google/gemini-decision-1)
 │       ├── backup_vault.py            ← 세대별 스냅샷 + SHA-256 검증 + 새 경로 복구
 │       ├── vault_recall.py            ← 예산·출처가 있는 어휘 검색
 │       ├── vault_retrieval.py         ← 시간·2단계 링크·BM25/RRF·선택형 외부 후보
 │       ├── vault_memory.py            ← 출처를 검증한 기억 단위·중복·충돌 (읽기 전용)
 │       ├── vault_lesson_metrics.py    ← 적용된 교훈의 성공·재발·역효과 관측
 │       ├── vault_links.py             ← 관련 노트 후보·해시·검토용 diff (읽기 전용)
-│       ├── vault_judge.py             ← 원문 발췌 바인딩 · 오프라인 prepare · 승인된 run
-│       ├── jev_ask.py                 ← 인라인 Noul·Choice·Score · prepare/run --input -
-│       ├── jev_client.py              ← Jev 고정 선택지 API (표준 라이브러리만, 한 번 호출) · 비밀 필터 단일 출처
+│       ├── secret_filter.py           ← 비밀 필터 단일 출처
 │       ├── vault_doctor.py            ← 설정·파일·예산 원인별 진단
 │       ├── vault_adapters.py          ← 선택형 도구 어댑터(Aside·deny zone 가드·교훈 단서) 상태 읽기 전용 진단
 │       ├── vault_proposals.py         ← 교훈 제안 이력 + 대상 해시 확인 후 적용
@@ -517,7 +501,7 @@ agentic-vault/
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
 ├── scripts/                           ← 저장소 도구 (Antigravity 패키지 생성·문서↔코드 대조·릴리스 재빌드·병렬 시험)
-├── tests/                             ← 시험 모듈 206개 (CI: OS 3종 × Python 3종)
+├── tests/                             ← 시험 모듈 201개 (CI: OS 3종 × Python 3종)
 ├── ci/                                ← CI 의존성 감사용 요구사항 목록
 ├── .github/workflows/tests.yml        ← CI 정의
 ├── docs/                              ← 사용자 안내·릴리스 노트·검증 기록 (색인: docs/README.md)
@@ -576,11 +560,11 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 </div>
 
-현재 버전은 **v0.71.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.71.0.md)에 있다.
+현재 버전은 **v0.72.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.72.0.md)에 있다.
 
-git 볼트의 healthcheck 스탬프는 `engine=0.71.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
+git 볼트의 healthcheck 스탬프는 `engine=0.72.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
 
-아래 GitHub 설치 ref와 [Release의 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.71.0) 경로는 v0.71.0을 가리킨다. 기능 검증과 요구 관문은 [v0.71.0 검증 기록](docs/verification/v0.71.0.md)에 있다. 최종 CI·자산·설치 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
+아래 GitHub 설치 ref와 [Release의 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.72.0) 경로는 v0.72.0을 가리킨다. 기능 검증과 요구 관문은 [v0.72.0 검증 기록](docs/verification/v0.72.0.md)에 있다. 최종 CI·자산·설치 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
 
 경고를 `fatal`로 승격해 쓰는 볼트는 플러그인을 갱신하거나 되돌리기 전에 위 ‘이번 변경·검증 범위’ 노트의 하위호환·업그레이드 절을 먼저 본다. 경고 승격 인증서가 묶는 파일이 바뀐 버전을 건널 때는 승격 단계를 `warning`으로 되돌리고, 볼트를 검사하는 엔진 사본(Claude Code·Codex·Antigravity CLI 설치본과 git 볼트의 `00-meta/scripts/`)을 모두 같은 버전으로 바꾼 뒤, 바꾼 설치본에서 `vault_warning_policy.py --certificate`로 인증서를 다시 만들어 승격한다. 인증서는 설치본의 실제 바이트를 묶으므로, 같은 버전이라도 줄바꿈 등이 다른 사본에서는 맞지 않을 수 있다. `/vault-upgrade`는 인증서를 다시 만들지 않는다.
 
@@ -625,7 +609,7 @@ Release ZIP은 풀기 전에 같은 릴리스의 `SHA256SUMS`로 대조할 수 �
 터미널에서 공개 저장소를 등록하고 플러그인을 설치한다:
 
 ```text
-codex plugin marketplace add Technoetic/agentic-vault --ref v0.71.0
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.72.0
 codex plugin add agentic-vault@agentic-vault-local
 ```
 
@@ -642,18 +626,18 @@ Windows PowerShell에서 `codex.ps1` 실행 정책 오류가 나면 위 두 명�
 터미널에서 이 릴리스 태그의 패키지 폴더를 설치한다:
 
 ```sh
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.71.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.72.0/antigravity
 ```
 
 - **로컬 설치:** Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더 경로(`agy plugin install "C:/path/to/agentic-vault/antigravity"`)를 넘겨도 된다. 저장소 루트 주소로 설치하면 agy가 Claude Code 플러그인 구조를 자동 변환해 설치하지만, 그 설치로는 인계가 주입되지 않는 것으로 보여 쓰지 않는다.
-- **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.71.0"`, 훅 묶음 `agentic-vault`, 스킬 15개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다. Windows에서 Antigravity·`agy` 프로세스가 열려 있으면 폴더 잠금으로 `Access is denied`가 날 수 있으므로 닫은 뒤 갱신한다).
+- **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.72.0"`, 훅 묶음 `agentic-vault`, 스킬 13개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다. Windows에서 Antigravity·`agy` 프로세스가 열려 있으면 폴더 잠금으로 `Access is denied`가 날 수 있으므로 닫은 뒤 갱신한다).
 - **권한·상세 안내:** 볼트의 `settings-permissions.json`은 자동 이식되지 않으므로 민감 폴더(`.env`·`.obsidian/`)는 `/permissions`에서 `read_file` deny로 직접 막는다. 일반 사용자는 별도 API 키 없이 기존 Google 로그인 그대로 사용하면 되며, 훅 동작·직접 확인 절차·검증 상세는 [Antigravity CLI 안내](docs/antigravity.md)에 있다.
 
 <details open>
-<summary><b>📦 Antigravity 생성 패키지 구성 (<code>antigravity/</code> · 193파일)</b> — 태그 v0.71.0 기준</summary>
+<summary><b>📦 Antigravity 생성 패키지 구성 (<code>antigravity/</code> · 186파일)</b> — 태그 v0.72.0 기준</summary>
 <br/>
 
-<img src="docs/screenshots/readme/antigravity-package.svg" width="100%" alt="Antigravity 생성 패키지 193파일 구성 가로 막대 차트(태그 v0.71.0): 엔진 스크립트·리소스 71개, 연결 문서 사본 59개, 템플릿·어댑터·git 훅 34개, 스킬 본문 15개, 스킬 참조 분할 문서 7개, 훅 스크립트 4개, 패키지 루트 3파일"/>
+<img src="docs/screenshots/readme/antigravity-package.svg" width="100%" alt="Antigravity 생성 패키지 186파일 구성 가로 막대 차트(태그 v0.72.0): 엔진 스크립트·리소스 67개, 연결 문서 사본 58개, 템플릿·어댑터·git 훅 34개, 스킬 본문 13개, 스킬 참조 분할 문서 7개, 훅 스크립트 4개, 패키지 루트 3파일"/>
 
 </details>
 
@@ -694,13 +678,13 @@ Python 3.10+ (표준 라이브러리만 사용 — pip 설치 0개). Windows에�
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/readme/agy-session-cycle.png">
-  <img src="docs/screenshots/readme/agy-session-cycle.gif" width="100%" alt="Antigravity 2-훅 세션 사이클 타임라인: 트랙 네 줄과 8칸. 1칸 SessionStart 동기 주입, 2~6칸 스킬 15종과 AGENTS.md 작업, 6~7칸 /vault-session-end와 pre-commit, 3·5·8칸 턴 종료 Stop(fullyIdle) 체크포인트."/>
+  <img src="docs/screenshots/readme/agy-session-cycle.gif" width="100%" alt="Antigravity 2-훅 세션 사이클 타임라인: 트랙 네 줄과 8칸. 1칸 SessionStart 동기 주입, 2~6칸 스킬 13종과 AGENTS.md 작업, 6~7칸 /vault-session-end와 pre-commit, 3·5·8칸 턴 종료 Stop(fullyIdle) 체크포인트."/>
 </picture>
 
 | 트랙 | 색 | Antigravity (`agy` · App · IDE) 동작 시점 |
 |:---|:---:|:---|
 | 🪝 `SessionStart` | 청록 | 세션 시작 1회 — `injectSteps`로 handoff·hot 동기 주입 (비동기 healthcheck·compact 재주입 없음) |
-| 🧩 스킬 15종 | 연두 | 생성 `AGENTS.md` 규칙 아래 `/vault-ingest`·`/vault-day`·`/vault-trace`·`/vault-lint` 실행 |
+| 🧩 스킬 13종 | 연두 | 생성 `AGENTS.md` 규칙 아래 `/vault-ingest`·`/vault-day`·`/vault-trace`·`/vault-lint` 실행 |
 | 📮 마감·게이트 | 주황 | `/vault-session-end`가 handoff·hot·log 갱신 후 `git pre-commit` staged 게이트 통과 |
 | 🛑 `Stop` 체크포인트 | 분홍 | 에이전트 턴 완전 종료(`fullyIdle=true`) 시 모델 없이 최소 메타 체크포인트 기록 |
 
@@ -888,8 +872,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | [기억 조립](docs/memory-assembly.md) | 원문 대장 후보 추출과 호스트 정책(권한·범위·유효기간)에 따른 현재 값 선택, 충돌·근거 부족 보류 |
 | [기억 신뢰](docs/memory-trust.md) | 역할·출처를 보존한 문맥과 주장 근거 검토 — 권한을 부여하지 않는다 |
 | [기억 철회](docs/memory-revocation.md) | 출처에 묶인 줄 단위 철회, 선언한 파생 관계, 지원하는 기억 소비자 전반의 선택적 보존 |
-| [철회와 전송 경계](docs/revocation-egress.md) | 기존 철회 설정을 Jev 파일 근거의 전송 경계에 적용하고 같은 정책·원문을 재확인 |
-| [Jev-first 판단](docs/jev-judgments.md) | 직접 질문과 파일 근거 판단의 입력·전송·결과 해석, 선택형 BizRouter Decisions 어댑터 |
+| [철회와 전송 경계](docs/revocation-egress.md) | 기존 철회 설정을 파일 근거의 전송 경계에 적용하고 같은 정책·원문을 재확인 |
 | [용량](docs/capacity.md) | 엔진 읽기·쓰기 상한 표, `--capacity` 도달 일수 추정, 선택형 staged 증가 검사 |
 | [handoff 접기](docs/handoff-fold.md) | 오래된 handoff 절의 바이트 보존 접기·복원 확인·미결 줄 끌어올리기, 강제 종료 뒤 복구 절차 |
 | [동시 커밋](docs/concurrent-commits.md) | 공유 작업 트리에서 해시를 선언한 파일만 커밋, 연결 작업 트리 반영 순서, 같은 결정·실수 번호 처리 |
@@ -975,7 +958,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | 6 | 기본 무로그인 CI는 세 호스트(Claude Code·Codex·Antigravity) 모두 실제 로그인·모델 호출 대화 E2E를 실행하지 않는다(공통 엔진 3-OS × Python 3종 검증 `tests.yml` + Antigravity는 실제 `agy` 바이너리 3-OS 설치·권한 검증 `antigravity-verify.yml`까지 자동 수행) | 실세션 동작은 호스트별 안내([공통 실측](docs/reliability.md) · [Codex](docs/codex.md) · [Antigravity](docs/antigravity.md#직접-해-보는-확인)) 절차로 확인 |
 
 > [!CAUTION]
-> `/jev-ask`·`/vault-judge`를 `--allow-network`로 실행하면 고른 질문과 발췌가 외부 판단 API로 간다. 자격증명 탐지는 모든 비밀을 찾아낸다는 보증이 아니므로, 질문과 발췌에 든 경로·개인정보·비밀은 보내기 전에 직접 뺀다([Jev-first 판단](docs/jev-judgments.md)).
+> 외부 판단 API는 없다. 자격증명 탐지는 모든 비밀을 찾아낸다는 보증이 아니므로, 질문과 발췌에 든 경로·개인정보·비밀은 외부에 보내기 전에 직접 뺀다.
 
 ---
 

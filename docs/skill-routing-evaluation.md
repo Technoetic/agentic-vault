@@ -98,7 +98,7 @@ The synthetic catalog uses the following IDs:
 
 | ID | Role in these cases |
 |---|---|
-| `av:agentic-vault` | Vault operations and explicitly authorized direct or Jev-first questions |
+| `av:agentic-vault` | Vault operations |
 | `av:webapp-principles` | Synthetic fixture ID for webapp implementation and review outside a vault (the former built-in skill moved to standalone `Technoetic/webapp6` in v0.57.0) |
 | `harness14:webapp` | Explicitly selected workflow entry or status |
 | `helper:orientation` | Optional neutral helper |
@@ -113,12 +113,12 @@ they do not claim those manifests exist or were read. Each synthetic
 `description`. This is deliberately distinct from the raw manifest digest produced
 by `catalog`.
 
-Context records `in_vault`, `jev_first`, `request_mode`, `language` and coverage
-labels. Context is input data, not an authorization mechanism. In particular, the
-Jev cases describe already authorized inline requests; replaying them calls no Jev
-API and transmits no request. Ordinary mention of Jev, a vault or a webapp includes
-negative cases. Read-only requests forbid implementation and publication. Ordinary
-app requests do not select the synthetic Harness14 workflow automatically.
+Context records `in_vault`, `request_mode`, `language` and coverage
+labels. Context is input data, not an authorization mechanism. There is no
+external judgment API, so no case transmits a request. Ordinary mention of
+a vault or a webapp includes negative cases. Read-only requests forbid
+implementation and publication. Ordinary app requests do not select the
+synthetic Harness14 workflow automatically.
 
 Each case declares disjoint `required`, `allowed` and `forbidden` ID lists.
 Invocations outside the declared acceptable set fail, including IDs unknown to

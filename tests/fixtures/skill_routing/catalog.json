@@ -6,8 +6,8 @@
     {
       "id": "av:agentic-vault",
       "name": "agentic-vault",
-      "description": "Coordinate synthetic vault operations and explicit Jev questions, including compatible decisions under an already authorized Jev-first preference outside a vault.",
-      "source_sha256": "61bb753194908b5c6fabaf256ce44e1abbd7ddb978a230f9af6ae552831df49a",
+      "description": "Coordinate synthetic vault operations.",
+      "source_sha256": "6e38f2e82be6acb244ff8ee4716aaa424bddb4fc09543c7f6df3c21678292994",
       "source_path": "synthetic/av/agentic-vault/SKILL.md"
     },
     {

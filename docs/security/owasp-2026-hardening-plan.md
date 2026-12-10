@@ -1,10 +1,10 @@
 # OWASP 2026 provided-document hardening plan
 
-> Implementation: root owns Jarvis; scoped agents own Jev and filesystem readers. Every production fix starts with a failing behavioral test and ends with review and full-suite verification.
+> Implementation: root owns Jarvis; scoped agents own filesystem readers. Every production fix starts with a failing behavioral test and ends with review and full-suite verification.
 
 **Goal:** strengthen agentic-vault boundaries against risks in the user-provided OWASP LLM Top 10 2026 PDF and produce a ten-risk applicability and verification record.
 
-**Architecture:** retain the standard-library-only plugin and existing command interfaces. Restrict unattended model sessions to host-selected context with no model tools, independently validate filesystem objects and outbound judgment data, and bound child-process input/output. Policies and model judgments remain advisory; deterministic code controls execution.
+**Architecture:** retain the standard-library-only plugin and existing command interfaces. Restrict unattended model sessions to host-selected context with no model tools, independently validate filesystem objects and local evidence data, and bound child-process input/output. Policies remain advisory; there is no external judgment API; deterministic code controls execution.
 
 **Source:** user-provided `OWASP-GenAI-LLM-Top-10-2026-v1.0.pdf`, SHA256 `ef87993a4e50ae9d83b41ff7a3d3e6320a82dfa8d4ec6bf98d0ce264b2e6108e`. The cover and revision history retain publication placeholders. This work does not certify it as the official final release.
 
@@ -27,7 +27,7 @@ Files: vault_recall.py, hooks/session_start.py (actual session reader), tests/te
 
 ## Task 2: outbound judgment input
 
-Files: skills/agentic-vault/scripts/jev_client.py and tests/test_jev_client.py (related entry-point tests only if needed).
+Files: skills/agentic-vault/scripts/secret_filter.py and tests/test_rule_sources.py (related entry-point tests only if needed).
 
 - [x] Reproduce JSON credential field/value separation and cyclic-container traversal; verify RED with no network transmission.
 - [x] Detect credential-labelled nonempty scalar values independently of textual labels, reject cycles/excessive nodes/depth and preserve bounded execution.

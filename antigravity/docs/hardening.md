@@ -20,8 +20,8 @@ align every engine copy that checks the vault (Claude Code, Codex, and the git v
 `00-meta/scripts/`) to the same bytes; run `vault_warning_policy.py --certificate` on
 that installation (including its harmless replay), then promote again.
 Returning to v0.54.1, or to any release from v0.46.0 to v0.54.1, needs the same coordination.
-See the [release note](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/releases/v0.55.0.md#하위호환업그레이드) and the
-[verification contract](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/verification/v0.55.0.md). No installed plugin or vault
+See the [release note](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/releases/v0.55.0.md#하위호환업그레이드) and the
+[verification contract](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/verification/v0.55.0.md). No installed plugin or vault
 engine copy is updated by release preparation.
 
 ## v0.46.0 source and certificate migration
@@ -43,8 +43,8 @@ align every engine copy that checks the vault (Claude Code, Codex, and the git v
 `00-meta/scripts/`) to the same bytes; run `vault_warning_policy.py --certificate` on
 that installation (including its harmless replay), then promote again.
 Returning to v0.45.1, or to any release from v0.34.0 to v0.45.1, needs the same coordination.
-See the [release note](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/releases/v0.46.0.md#하위호환업그레이드) and the
-[verification contract](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/verification/v0.46.0.md). No installed plugin or vault
+See the [release note](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/releases/v0.46.0.md#하위호환업그레이드) and the
+[verification contract](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/verification/v0.46.0.md). No installed plugin or vault
 engine copy is updated by release preparation.
 
 ## v0.35.1 source and certificate migration
@@ -62,8 +62,8 @@ coordination documented in the historical sections below. The v0.34.0 features a
 its original migration record remain available; their dated observations are not
 new v0.35.1 release measurements. Final source, CI, ZIP, draft and publication gates
 are recorded separately in `verification.json` and `post-publication.json`;
-version preparation does not certify them. See the [v0.35.1 release record](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/verification/v0.35.1.md).
-This patch supersedes the [unpublished v0.35.0 candidate](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/verification/v0.35.0.md);
+version preparation does not certify them. See the [v0.35.1 release record](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/verification/v0.35.1.md).
+This patch supersedes the [unpublished v0.35.0 candidate](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/verification/v0.35.0.md);
 its failed/canceled CI is retained as history, and the fixture-only repair requires fresh CI.
 Plugin installation, vault upgrade and application deployment remain separate operations.
 
@@ -83,7 +83,7 @@ kept as published with v0.33.1, and the v0.33.1 release/verification records ret
 fingerprint as history.
 Final source, CI, ZIP, draft and publication gates are recorded separately in
 `verification.json` and `post-publication.json`; version preparation does not certify them.
-See the [v0.34.0 release record](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/verification/v0.34.0.md) and [subject boundary note](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/verification/subject-boundary-20261030.md).
+See the [v0.34.0 release record](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/verification/v0.34.0.md) and [subject boundary note](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/verification/subject-boundary-20261030.md).
 
 Before switching to or from these source bytes, return promoted levels to `warning`;
 align every engine copy that checks the vault (Claude Code, Codex, and the git vault's
@@ -92,7 +92,7 @@ that installation (including its harmless replay), then promote again.
 This coordination also applies when returning to published v0.33.1. No installed
 plugin or vault engine copy is updated by release preparation.
 
-v0.34.0은 선택형 `--bind-subject`의 주어에 [왼쪽 경계](support-row-diagnostics.md#subject-left-edge)를 더하고, 비슷한 이름이 다른 법인이라는 기록을 `different_from` 행으로 적는 [형식 안내](support-row-diagnostics.md#recording-confusable-names-format-guidance)를 둔다. 값 비교와 기본 `check-support`의 출력·판정은 그대로이며, 인증서는 [v0.34.0 전환 절차](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/releases/v0.34.0.md#하위호환업그레이드)를 따른다. 아래 v0.33.1 절의 인증서 전환 안내와 버전별 변경 서술은 이전 버전의 변경 이력이고, 그 뒤 helper 안내·표는 v0.34.0 기능을 유지하며, v0.47.0과 v0.48.0은 인증서가 묶는 일곱 파일을 바꾸지 않아 v0.46.0과 같은 인증서를 쓰며, 인증서 전환은 맨 위 v0.46.0 절을 따른다.
+v0.34.0은 선택형 `--bind-subject`의 주어에 [왼쪽 경계](support-row-diagnostics.md#subject-left-edge)를 더하고, 비슷한 이름이 다른 법인이라는 기록을 `different_from` 행으로 적는 [형식 안내](support-row-diagnostics.md#recording-confusable-names-format-guidance)를 둔다. 값 비교와 기본 `check-support`의 출력·판정은 그대로이며, 인증서는 [v0.34.0 전환 절차](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/releases/v0.34.0.md#하위호환업그레이드)를 따른다. 아래 v0.33.1 절의 인증서 전환 안내와 버전별 변경 서술은 이전 버전의 변경 이력이고, 그 뒤 helper 안내·표는 v0.34.0 기능을 유지하며, v0.47.0과 v0.48.0은 인증서가 묶는 일곱 파일을 바꾸지 않아 v0.46.0과 같은 인증서를 쓰며, 인증서 전환은 맨 위 v0.46.0 절을 따른다.
 
 ## v0.33.1 source and certificate migration
 
@@ -104,7 +104,7 @@ Positive test fixtures canonicalize temporary roots; strict runtime guards stay 
 The published baseline remains v0.32.0. Its release/verification records retain their fingerprint as history.
 Final source, CI, ZIP, draft and publication gates are recorded separately in
 `verification.json` and `post-publication.json`; version preparation does not certify them.
-See the [v0.33.1 release record](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/verification/v0.33.1.md) and [source fingerprint and verification note](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/verification/memory-boundaries-20261028.md).
+See the [v0.33.1 release record](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/verification/v0.33.1.md) and [source fingerprint and verification note](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/verification/memory-boundaries-20261028.md).
 
 Before switching to or from these source bytes, return promoted levels to `warning`;
 align every engine copy that checks the vault (Claude Code, Codex, and the git vault's
@@ -113,11 +113,11 @@ that installation (including its harmless replay), then promote again.
 This coordination also applies when returning to published v0.32.0. No installed
 plugin or vault engine copy is updated by release preparation.
 
-v0.33.1은 선택형 [행 참조와 물리 줄 주어 진단](support-row-diagnostics.md)을 포함한다. 기존 `check-support` 출력·판정은 새 옵션을 끄면 유지하며, 인증서는 [v0.33.1 전환 절차](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/releases/v0.33.1.md#하위호환업그레이드)를 따른다. 아래는 이전 버전의 변경 이력이다.
+v0.33.1은 선택형 [행 참조와 물리 줄 주어 진단](support-row-diagnostics.md)을 포함한다. 기존 `check-support` 출력·판정은 새 옵션을 끄면 유지하며, 인증서는 [v0.33.1 전환 절차](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/releases/v0.33.1.md#하위호환업그레이드)를 따른다. 아래는 이전 버전의 변경 이력이다.
 
 v0.32.0은 기본 lint·`check-support`·healthcheck·recall이 노트마다 돌리던 정규식(제목·frontmatter 줄, 인라인 코드·위키링크·
 Markdown 링크, frontmatter 블록)을 시험한 입력에서 같은 결과를 내는 [선형 처리](#제목frontmatter-파싱과-코드링크-스캔의-선형-시간)로
-바꿨다(켜는 옵션·출력 필드는 없다). 기본 lint의 유출 검사와 Jev 경로가 함께 쓰는 자격 증명 식(`jev_client.SENSITIVE`)의 이차 시간 조각
+바꿨다(켜는 옵션·출력 필드는 없다). 기본 lint의 유출 검사와 로컬 소비자가 함께 쓰는 자격 증명 식(`secret_filter.SENSITIVE`)의 이차 시간 조각
 넷과 선택형 Telegram 브리지의 위키링크 바꾸기도 시험한 입력에서 같은 판정·같은 문자열을 내는 선형 처리로 바꿨다(자격 증명 식은 매치가 있는지만 예전
 식과 같고, 쓰는 곳은 모두 그것만 본다). `check-support`는 [표를 뺀 자리와 줄 나눔](#표를-뺀-자리와-줄-나눔)과 자기 인용 대장의 BOM을
 다르게 읽어 그 경우에만 기본 출력이 바뀌고, 선택형 기간 표현 정규화는 잘못 읽던 꼴을 더 보류하고 v0.31.0이 지나치게
@@ -134,7 +134,7 @@ v0.25.0은 [동기화 충돌 사본과 checkpoint 이후 변경 경고](#동기�
 실제 공유 핸들 거부를 제한적으로 재시도하고 매번 기존 정책·revision 검증을 유지한다.
 기존 설치 캐시와 볼트의 갱신은 별도 작업이다. `checker_sha256`가 묶는 일곱 파일 가운데 v0.26.0은
 [via_bot 수집 출처](#수집과-경고)를 위해 `vault_provenance.py`를, v0.31.0은 위 대장 기능을 위해 `vault_ssot.py`를,
-v0.32.0은 위 선형 처리와 본문 읽기를 위해 `vault_ssot.py`·`vault_lint_extensions.py`·`vault_provenance.py`·`jev_client.py`와
+v0.32.0은 위 선형 처리와 본문 읽기를 위해 `vault_ssot.py`·`vault_lint_extensions.py`·`vault_provenance.py`·`secret_filter.py`와
 설명만 고친 `vault_paths.py`를 바꿨다. 그래서 v0.25.0 이하에서 만든 경고 승격 인증서는 v0.26.0 이후 설치본에서, v0.30.0
 이하에서 만든 인증서는 v0.31.0 설치본에서, v0.31.0 이하에서 만든 인증서는 v0.32.0 설치본에서 맞지 않고, 그 반대 방향도
 맞지 않는다(v0.24.0·v0.25.0의 `checker_sha256`는 `2ef4b9d4…`, v0.26.0~v0.30.0은 `84cf5235…`,
@@ -144,10 +144,10 @@ v0.31.0은 `d8f9559a…`, v0.32.0은 `9bca12a79bfa87ff2bf44afecb2e5527e19c199b95
 `promotion certificate checker_sha256 differs from current harmless replay`와 함께 설정 오류(종료 코드 1)로 멈추고,
 SessionStart 훅이 주입하지 않으며, staged 검사(`--staged`)가 커밋을 막고, `vault_doctor.py`가 `invalid_config`(종료 코드 2)를
 보고한다. 볼트 설정 전체를 검증하는 다른 도구도 멈춘다(예: `/vault-recall`은 `invalid_config`, 아래 `vault_ssot.py`는
-`check-support`를 포함해 `ssot_operation_unavailable`). 측정과 순서는 [v0.32.0 업그레이드 안내](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/releases/v0.32.0.md#하위호환업그레이드)·
-[v0.31.0 업그레이드 안내](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/releases/v0.31.0.md#하위호환업그레이드)와
-[v0.26.0 업그레이드 안내](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/releases/v0.26.0.md#하위호환업그레이드)에, 이전 버전 사이의 조건은
-[v0.25.0 업그레이드 안내](https://github.com/Technoetic/agentic-vault/blob/v0.71.0/docs/releases/v0.25.0.md#하위호환업그레이드)에 있다.
+`check-support`를 포함해 `ssot_operation_unavailable`). 측정과 순서는 [v0.32.0 업그레이드 안내](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/releases/v0.32.0.md#하위호환업그레이드)·
+[v0.31.0 업그레이드 안내](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/releases/v0.31.0.md#하위호환업그레이드)와
+[v0.26.0 업그레이드 안내](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/releases/v0.26.0.md#하위호환업그레이드)에, 이전 버전 사이의 조건은
+[v0.25.0 업그레이드 안내](https://github.com/Technoetic/agentic-vault/blob/v0.72.0/docs/releases/v0.25.0.md#하위호환업그레이드)에 있다.
 
 기존 Markdown/Git 노트를 유지하면서 필요한 helper를 명시적으로 선택한다.
 모든 결과는 자료이며 실행 권한·사실 확정·검증자 신원을 자동으로 만들지 않는다.
@@ -209,7 +209,7 @@ v0.47.0부터 `vault_lesson_delta.py`의 RETIRE는 선택형 `reason`과 `date`�
 exit0은 선택 literal이 보존됐다는 뜻이다. exit1은 누락 또는 검사할 literal 부재, exit2는 경로·입력·해시 오류다.
 그 결과로 의미적 완전성이나 격리 권한을 추정하지 않는다. 날짜·수치·인명 전체와 조건/불확실성을 호스트가 대조한다.
 한국어 이름 경계는 보수적으로 확인한다. 이름 뒤 조사가 붙은 서술은 별도 이름 label 또는 명시적인 원문 주장으로 확인하며 자동 NER로 판정했다고 표시하지 않는다.
-지원되는 의미 평가는 원본의 허용된 발췌를 기존 `vault_judge.py`에 바인딩하여 승인된 Jev 경로로 확인한다.
+지원되는 의미 평가는 원본의 허용된 발췌를 로컬 증거 준비에 바인딩하여 호스트가 확인한다.
 deny/excluded 자료를 인라인 문자열로 바꿔 외부 전송 제한을 우회하지 않는다.
 
 `derive_provenance`로 이동 전 source/target 해시와 origin을 기록한다. 원문이 나중에 deny zone으로 옮겨졌다면 이후 검사에서
@@ -587,7 +587,7 @@ python -m unittest tests.test_vault_period_metamorphic -v
 기본 lint·`check-support`·healthcheck와 recall이 노트마다 읽는 제목·frontmatter 줄의 정규식 가운데 게으른 묶음 뒤에 생략 가능한 공백 꼬리가 오는 꼴
 (`(.+?)\s*#*$`, `(.*?)\s*$`)과 그 값에 이어 쓰는 공백 런 스캔(`\s+#`, `\s*\(` 등)을, 같은 값을 내는 선형 처리로 바꿨다. 같은 경로에서 인라인 코드, 위키링크,
 Markdown 링크, frontmatter 블록을 찾던 다른 꼴의 정규식 일곱 개도 같은 결과를 내는 선형 스캔으로 바꿨다(아래 **인라인 코드·링크·frontmatter 블록 스캔**).
-기본 lint의 유출 검사와 Jev 경로가 함께 쓰는 자격 증명 식(`jev_client.SENSITIVE`)의 비선형 조각 넷과 Telegram 브리지의 위키링크 바꾸기도 같은 판정과
+기본 lint의 유출 검사와 로컬 소비자가 함께 쓰는 자격 증명 식(`secret_filter.SENSITIVE`)의 비선형 조각 넷과 Telegram 브리지의 위키링크 바꾸기도 같은 판정과
 같은 문자열을 내는 선형 처리로 바꿨다(아래 **자격 증명 식과 Telegram 위키링크**). 켜는 설정·옵션·새 출력 필드는 없다. 판정·경고·`issue_id`·출력·종료 코드는
 그대로다.
 
@@ -670,19 +670,19 @@ healthcheck의 `WIKILINK_RE`는 대상 문자 클래스가 줄바꿈과 `[`도 �
 `finditer`와 `sub`로 두 번 훑어 백틱 4,096개인 칸 하나에 0.78초가 들었다. 대장 크기 상한(256 KiB) 안에 그런 칸을 62행 넣은 대장 하나에 v0.31.0의 처리는
 48.6초(한 번 잼), 새 처리는 0.019초였고 결과는 같았다.
 
-**자격 증명 식과 Telegram 위키링크.** 위 스캔을 바꾼 뒤의 탐색에서 기본 경로에 남은 것으로 찾은 `jev_client.SENSITIVE`와, 기본 경로 밖에서 따로 잰
+**자격 증명 식과 Telegram 위키링크.** 위 스캔을 바꾼 뒤의 탐색에서 기본 경로에 남은 것으로 찾은 `secret_filter.SENSITIVE`와, 기본 경로 밖에서 따로 잰
 Telegram 브리지의 위키링크 식을 바꿨다. 자격 증명 식은 컴파일된 패턴 하나로 두고, 갈래 13개 가운데 넷에서 조각 하나씩만 바꿨다.
 
 | 위치(v0.31.0) | 바꾼 식 | 새 식·처리 | 쓰는 곳 |
 |---|---|---|---|
-| `jev_client.py:29` `SENSITIVE`의 URL 갈래 | `\b[a-z][a-z0-9+.-]*://…` | `(?<![a-z0-9+.-])(?=[a-z0-9+.-])(?=\b[a-z]\|[a-z0-9+.-]*?[+.-][a-z])[a-z0-9+.-]+://…` | 기본 lint의 유출 검사(`vault_egress.scan_text`)가 노트마다 줄별로, 그리고 노트 전체(256 KiB 이하)에. `jev_ask`·`vault_judge`·`build_payload`가 보낼 문자열마다 |
+| `secret_filter.py:29` `SENSITIVE`의 URL 갈래 | `\b[a-z][a-z0-9+.-]*://…` | `(?<![a-z0-9+.-])(?=[a-z0-9+.-])(?=\b[a-z]\|[a-z0-9+.-]*?[+.-][a-z])[a-z0-9+.-]+://…` | 기본 lint의 유출 검사(`vault_egress.scan_text`)가 노트마다 줄별로, 그리고 노트 전체(256 KiB 이하)에. 로컬 증거 준비·유출 검사가 검사할 문자열마다 |
 | 같은 식의 JWT 갈래 | `\beyJ[a-zA-Z0-9_-]{8,}\.…` | `(?<![a-zA-Z0-9_-])(?=[a-zA-Z0-9_-])(?=\beyJ[a-zA-Z0-9_-]{8}\|[a-zA-Z0-9_-]*-eyJ[a-zA-Z0-9_-]{8})[a-zA-Z0-9_-]+\.…` | 같은 곳 |
 | 같은 식의 영문 이름표 갈래와 한글 이름표 갈래 | `\s*[\"']?\s*[:=]` | `\s*(?:[\"']\s*)?[:=]` | 같은 곳 |
 | `jarvis_bridge.py:1237` | `re.sub(r"\[\[([^\]]+)\]\]", r"<i>\1</i>", …)` | `_italic_wiki_links` | `/vault-jarvis-setup`으로 켜는 Telegram 브리지가 보내는 메시지의 줄마다 |
 
-`SENSITIVE`를 쓰는 곳은 모두 `search()`가 매치를 찾는지만 본다. `jev_client._matches_sensitive`가 원문과 정규화한 사본에 `search`를 불러 참·거짓만 쓰고,
-`contains_sensitive`·`build_payload`와 `vault_egress`·`vault_coverage`·`vault_runs`·`vault_operations`·`vault_token_calibration`·`jarvis_bridge`는 이 두 함수를
-거친다. `jev_ask.SENSITIVE`와 `vault_judge.SENSITIVE`는 같은 객체를 가리킬 뿐 검색하지 않고, `tests/test_rule_sources.py`는 객체가 같은지와 `search`가
+`SENSITIVE`를 쓰는 곳은 모두 `search()`가 매치를 찾는지만 본다. `secret_filter._matches_sensitive`가 원문과 정규화한 사본에 `search`를 불러 참·거짓만 쓰고,
+`contains_sensitive`와 `vault_egress`·`vault_coverage`·`vault_runs`·`vault_operations`·`vault_token_calibration`·`jarvis_bridge`는 이 두 함수를
+거친다. `tests/test_rule_sources.py`는 패턴의 유일한 소유자가 `secret_filter.py`인지와 `search`가
 `None`인지만 본다. 매치 위치·group·`finditer`를 쓰는 곳은 없다. 그래서 찾는 문자열의 집합(판정)만 예전 식과 같게 맞췄고, 매치가 시작하는 자리는 다를 수 있다.
 
 갈래 13개를 하나씩 떼어 반복 입력(한 글자·두 글자 반복, 갈래의 낱말 뒤 한 글자 반복, 낱말과 구분자를 번갈아 반복)으로 쟀더니 넷이 이차 시간이었다.
@@ -774,7 +774,7 @@ Telegram 브리지의 위키링크 식을 바꿨다. 자격 증명 식은 컴파
   꼬리, 첫 `]`에서 끝나는 대상, `#`에서 끝나지 않는 대상, 줄바꿈에서 끝나는 대상)은 full 모드·`--staged`·링크 제안 비교에서 모두 실패하고, 앞 127개만 남기거나
   줄바꿈을 지나는 특권 노트 사본은 특권 노트 비교에서 실패한다(이 PC에서 확인).
   자격 증명 식도 예전 식을 끼워 넣은 실행과 `vault_egress.analyze_notes`·기본 lint의 유출 경고(줄 번호, 여러 줄에 걸친 이름표의 줄 0 경고, 자격 증명
-  모양인 경로의 이름표 가리기 포함), `jev_ask.prepare`, `vault_judge.prepare`(근거 발췌와 질문 문장)의 결과가 같다. 호출부가 `search`에 넘긴 문자열은 모두
+  모양인 경로의 이름표 가리기 포함), 로컬 증거 준비(`prepare_evidence`, 근거 발췌)의 결과가 같다. 호출부가 `search`에 넘긴 문자열은 모두
   기록해 예전 식과 같은 판정인지 본다. Telegram 쪽은 `md_to_telegram_html`의 결과와 `tg_send`가 보내는 메시지(Telegram 호출은 가짜로 바꾼다)가 같다.
   경고 승격 인증서의 benign replay 비교에도 자격 증명 식을 넣었다. 바꾼 갈래의 규칙을 하나씩 바꾼 사본(런 첫머리의 단어 경계를 빼거나, 런 안의 시작점을
   보지 않거나, `+`·`.`·`-` 뒤의 숫자도 시작점으로 보는 scheme, 런 첫머리의 단어 경계를 빼거나, 런 안의 시작점을 보지 않거나, 뒤의 `eyJ` 뒤 7글자로 충분하다고
@@ -805,23 +805,23 @@ CommonMark 0.31.2 4.2절 예제 62~79를 다른 말로 바꿔 쓴 시험 사례�
 코드 span도 CommonMark 쪽으로 고치지 않았다. CommonMark 6.1절은 길이가 같은 백틱 런끼리만 짝짓지만, 예전 식과 새 스캔은 같은 길이로 닫히지 않으면 여는 런을
 줄인다. 그래서 lint는 `` ```a`` ``를 통째로 지우고, `check-support`는 `` ```notes/a.md`` ``의 내용을 백틱이 앞에 붙은 `` `notes/a.md ``로 읽는다.
 
-**경고 승격 인증서.** `checker_sha256`가 묶는 `vault_ssot.py`·`vault_lint_extensions.py`·`vault_provenance.py`·`jev_client.py`가 바뀌어 `checker_sha256`가
-바뀐다(스캔 일곱 개 가운데 넷은 `vault_lint_extensions.py`·`vault_ssot.py`에, 특권 노트 링크 스캔은 `vault_provenance.py`에, 자격 증명 식은 `jev_client.py`에
+**경고 승격 인증서.** `checker_sha256`가 묶는 `vault_ssot.py`·`vault_lint_extensions.py`·`vault_provenance.py`·`secret_filter.py`가 바뀌어 `checker_sha256`가
+바뀐다(스캔 일곱 개 가운데 넷은 `vault_lint_extensions.py`·`vault_ssot.py`에, 특권 노트 링크 스캔은 `vault_provenance.py`에, 자격 증명 식은 `secret_filter.py`에
 있다. healthcheck 위키링크를 바꾼 `vault_healthcheck.py`·`vault_links.py`와 Telegram 브리지의 `jarvis_bridge.py`는 묶이지 않는다). benign corpus와 그 replay
 결과는 같다. 경고를 `fatal`로 올린 볼트는 [위](#출처와-공유-상태-보강)에 적은 순서대로 승격 단계를 되돌리고 엔진 사본을 모두 바꾼 뒤 인증서를 다시 만든다.
 
 **남은 비선형 정규식.** 여기에 적었던 곳은 모두 바꿨다. 줄마다 인라인 코드 지우기, lint의 위키링크 찾기와 `_heading_key`의 링크,
 `split_frontmatter`, `CODE_SPAN_RE`를 먼저 바꿨고, 그 뒤의 탐색에서 남은 것으로 찾은 healthcheck의 `WIKILINK_RE`와 특권 노트의 링크 찾기를, 그다음
-탐색에서 찾은 `jev_client.SENSITIVE`와 기본 경로 밖의 `jarvis_bridge.py:1237`을 이어서 바꿨다. 바꾼 뒤(2026-10-27) 같은 방법으로 다시 쟀다. 정규식
+탐색에서 찾은 `secret_filter.SENSITIVE`와 기본 경로 밖의 `jarvis_bridge.py:1237`을 이어서 바꿨다. 바꾼 뒤(2026-10-27) 같은 방법으로 다시 쟀다. 정규식
 리터럴마다 한 글자 반복, 두 글자 반복과 몇 가지 앞붙이 입력을 `finditer`로 N = 1,000·4,000에서 재고, 길이가 네 배일 때 여덟 배 넘게 느려지는 식을 골랐다.
 대상은 앞선 탐색의 열두 파일(`vault_lint_extensions.py`·`vault_ssot.py`·`vault_healthcheck.py`·`vault_provenance.py`·`vault_egress.py`·`vault_paths.py`·
-`vault_evidence.py`·`vault_state.py`와, 기본 훅이나 기본 lint가 함께 부르는 `jev_client.py`·`vault_warning_policy.py`·`hooks/session_start.py`·
+`vault_evidence.py`·`vault_state.py`와, 기본 훅이나 기본 lint가 함께 부르는 `secret_filter.py`·`vault_warning_policy.py`·`hooks/session_start.py`·
 `hooks/session_checkpoint.py`)과 기본 경로 밖의 `jarvis_bridge.py`다. 이 입력에는 식의 낱말이 없어 `SENSITIVE`의 JWT·이름표 갈래를 놓쳤으므로, 식마다 그
 식의 낱말(두 글자 이상 이어진 리터럴)을 앞붙이로 쓰는 입력(낱말 뒤 한 글자 반복, 낱말과 구분자를 번갈아 반복)을 더한 탐색도 같은 파일에 돌렸다.
 바꾸기 전 파일에서는 이 탐색이 `SENSITIVE`(가장 느린 입력은 `암호` 뒤 U+3000 반복)와 `jarvis_bridge.py:1237`을 찾았고, 바꾼 뒤에는 두 탐색 모두 찾지 않는다.
 
 바꾼 뒤에도 두 탐색에 걸린 다섯은 모두 시작 자리가 고정된 호출로만 쓰인다. `vault_provenance.py`의 `_HEADER_KEY_RE`와 `vault_state.py`의 할 일 줄 식 둘은
-`match`로만, `jev_client.py`의 `_CREDENTIAL_LABEL`과 `jarvis_bridge.py`의 Telegram 토큰 식(`parse_telegram_token`의 `([0-9]+):([A-Za-z0-9_-]+)`)은
+`match`로만, `secret_filter.py`의 `_CREDENTIAL_LABEL`과 `jarvis_bridge.py`의 Telegram 토큰 식(`parse_telegram_token`의 `([0-9]+):([A-Za-z0-9_-]+)`)은
 `fullmatch`로만 불리고, 실제 호출 방식으로 재면 N = 16,000·64,000·256,000에서 시간이 길이에 비례했다(길이가 16배일 때 시간은 많아야 16.7배). 그래서 이 탐색들로
 알려진 비선형 정규식은 기본 경로에도, 잰 기본 경로 밖의 모듈(`jarvis_bridge.py`)에도 더 없다.
 

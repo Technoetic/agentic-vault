@@ -522,7 +522,7 @@ class RepositoryTreeTests(unittest.TestCase):
         self.assertIsNone(self.report["audit_report"])
         self.assertIs(self.cli["ok"], True)
         self.assertEqual(self.cli["scripts_checked"], len(doc_parity.CORE_CLI_SCRIPTS))
-        self.assertGreaterEqual(self.cli["scripts_checked"], 23)
+        self.assertGreaterEqual(self.cli["scripts_checked"], 21)
         self.assertGreaterEqual(self.cli["invocations_checked"], 35)
         self.assertGreater(self.cli["docs_checked"], 0)
         for key in ("missing_scripts", "undocumented_flags", "phantom_doc_flags"):
