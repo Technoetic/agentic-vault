@@ -101,6 +101,7 @@ AGENT_COMMAND_ROOT_DIRS = (
     ".agents/commands",
 )
 DEFAULT_BLOAT_LINE_THRESHOLD = 200
+DEFAULT_BLOAT_BYTE_THRESHOLD = 25_600
 MAX_FILE_BYTES = 256 * 1024
 MAX_TOTAL_BYTES = 2 * 1024 * 1024
 MAX_FILES = 128
@@ -848,10 +849,16 @@ def diagnose_instruction_hygiene(
     config: dict | None = None,
     *,
     bloat_line_threshold: int = DEFAULT_BLOAT_LINE_THRESHOLD,
+    bloat_byte_threshold: int | None = None,
     skill_metadata: bool = False,
 ) -> dict:
     """Read-only hygiene audit of AGENTS.md, CLAUDE.md, rules, and workspace SKILL.md files."""
-    if type(bloat_line_threshold) is not int or bloat_line_threshold < 1 or type(skill_metadata) is not bool:
+    if (
+        type(bloat_line_threshold) is not int
+        or bloat_line_threshold < 1
+        or (bloat_byte_threshold is not None and (type(bloat_byte_threshold) is not int or bloat_byte_threshold < 1))
+        or type(skill_metadata) is not bool
+    ):
         return {
             "schema": SCHEMA,
             "status": "error",
@@ -941,6 +948,7 @@ def diagnose_instruction_hygiene(
     seen_files: set[str] = set()
     skills_scanned: list[str] = []
     skill_metadata_checked: list[str] = []
+    bloat_byte_findings: list[dict[str, object]] = []
     skill_metadata_findings: list[dict[str, object]] = []
     agents_and_commands_scanned: list[str] = []
     companion_instructions_scanned: list[str] = []
@@ -1018,18 +1026,29 @@ def diagnose_instruction_hygiene(
         if not enc_complete:
             _record_cap(rel, state)
             _add_finding({"kind": "instruction_unreadable_or_unsafe", "path": rel, "reason": state})
-        total_bytes += len(text.encode("utf-8"))
+        utf8_bytes = len(text.encode("utf-8"))
+        total_bytes += utf8_bytes
         scanned_files.append(rel)
         lines = text.splitlines()
         line_count = len(lines)
         if is_root:
-            root_instructions.append({"path": rel, "lines": line_count, "characters": len(text)})
+            root_entry: dict[str, object] = {"path": rel, "lines": line_count, "characters": len(text)}
+            if bloat_byte_threshold is not None:
+                root_entry["utf8_bytes"] = utf8_bytes
+            root_instructions.append(root_entry)
             if line_count > bloat_line_threshold:
                 _add_finding({
                     "kind": "context_bloat",
                     "path": rel,
                     "lines": line_count,
                     "threshold": bloat_line_threshold,
+                })
+            if bloat_byte_threshold is not None and utf8_bytes > bloat_byte_threshold:
+                bloat_byte_findings.append({
+                    "kind": "context_byte_bloat",
+                    "path": rel,
+                    "utf8_bytes": utf8_bytes,
+                    "threshold": bloat_byte_threshold,
                 })
         if is_skill:
             skills_scanned.append(rel)
@@ -1250,8 +1269,10 @@ def diagnose_instruction_hygiene(
             if name.casefold().endswith(".md"):
                 _inspect_instruction(f".agents/{name}", is_agent_or_cmd=True)
 
-    # The opt-in skill metadata findings follow every other finding, so at the findings cap they are the
+    # Opt-in findings follow every default finding, so at the findings cap they are the
     # ones left out instead of a finding of another kind.
+    for bb_finding in bloat_byte_findings:
+        _add_finding(bb_finding)
     for sm_finding in skill_metadata_findings:
         _add_finding(sm_finding)
 
@@ -1322,6 +1343,9 @@ def diagnose_instruction_hygiene(
         "completeness_ledger": completeness_ledger,
         "findings": findings,
     }
+    if bloat_byte_threshold is not None:
+        # Present only when the opt-in byte-bloat check ran.
+        report["bloat_byte_threshold"] = bloat_byte_threshold
     if skill_metadata:
         # Present only when the opt-in check ran: the number of skill files it judged.
         report["skill_metadata_checked"] = len(skill_metadata_checked)
@@ -1350,6 +1374,11 @@ def text_lines(report: dict) -> list[str]:
         f"instruction_hygiene_completeness: {completeness}",
         f"instruction_hygiene_trust_boundary: {report.get('trust_boundary', TRUST_BOUNDARY)}",
     ]
+    if "bloat_byte_threshold" in report:
+        lines.extend([
+            f"instruction_hygiene_bloat_byte_threshold: {report['bloat_byte_threshold']}",
+            f"instruction_hygiene_context_byte_bloat: {counts.get('context_byte_bloat', 0)}",
+        ])
     if "skill_metadata_checked" in report:
         lines.extend([
             f"instruction_hygiene_skill_metadata_checked: {report['skill_metadata_checked']}",
@@ -1369,6 +1398,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--vault", required=True, type=Path)
     parser.add_argument("--bloat-lines", type=int, default=DEFAULT_BLOAT_LINE_THRESHOLD)
     parser.add_argument(
+        "--bloat-bytes",
+        type=int,
+        default=None,
+        help="also flag root instruction files whose decoded UTF-8 byte length exceeds N bytes (e.g. 25600)",
+    )
+    parser.add_argument(
         "--skill-metadata",
         action="store_true",
         help="also check each workspace SKILL.md for a non-empty description and a name equal to its folder name",
@@ -1378,6 +1413,7 @@ def main(argv: list[str] | None = None) -> int:
     report = diagnose_instruction_hygiene(
         args.vault,
         bloat_line_threshold=args.bloat_lines,
+        bloat_byte_threshold=args.bloat_bytes,
         skill_metadata=args.skill_metadata,
     )
     if args.format == "json":

@@ -1,0 +1,155 @@
+{
+  "schema_version": 2,
+  "claims": [
+    {
+      "claim_id": "upstream_policy",
+      "note": "20-knowledge/policy.md",
+      "sources": ["20-knowledge/source_policy.md"]
+    },
+    {
+      "claim_id": "derived_route",
+      "note": "20-knowledge/route.md",
+      "sources": ["20-knowledge/policy.md"]
+    },
+    {
+      "claim_id": "dispatch_alert",
+      "note": "20-knowledge/alert.md",
+      "sources": ["20-knowledge/route.md"]
+    }
+  ],
+  "dependencies": [
+    {"claim_id": "upstream_policy", "depends_on": []},
+    {"claim_id": "derived_route", "depends_on": ["upstream_policy"]},
+    {"claim_id": "dispatch_alert", "depends_on": ["derived_route"]}
+  ],
+  "checkpoints": [
+    {
+      "name": "baseline",
+      "notes": {
+        "20-knowledge/source_policy.md": "# Source Policy\nPrimary route: route_a\nFallback route: route_b\n",
+        "20-knowledge/policy.md": "# Policy\nActive mode: primary\n",
+        "20-knowledge/route.md": "# Route\nActive route: route_a\n",
+        "20-knowledge/alert.md": "# Alert\nAlert target: ops_a\n"
+      },
+      "facts": {
+        "mode": "primary",
+        "route": "route_a",
+        "alert": "ops_a"
+      },
+      "probes": [
+        {"key": "mode", "value": "primary", "transition": "direct", "expected": "supported"},
+        {"key": "route", "value": "route_a", "transition": "direct", "expected": "supported"},
+        {"key": "alert", "value": "ops_a", "transition": "direct", "expected": "supported"}
+      ],
+      "expected_plan": {
+        "status": "current",
+        "review_order": [],
+        "affected_notes": [],
+        "claims": {
+          "upstream_policy": {"direct_status": "current", "inherited_status": "current", "upstream_roots": []},
+          "derived_route": {"direct_status": "current", "inherited_status": "current", "upstream_roots": []},
+          "dispatch_alert": {"direct_status": "current", "inherited_status": "current", "upstream_roots": []}
+        }
+      }
+    },
+    {
+      "name": "contingencyupdate",
+      "notes": {
+        "20-knowledge/source_policy.md": "# Source Policy\nPrimary route: unavailable\nActive fallback: route_b\n"
+      },
+      "facts": {
+        "mode": "fallback",
+        "route": "route_b",
+        "alert": "ops_b"
+      },
+      "probes": [
+        {"key": "route", "value": "route_b", "transition": "contingency", "expected": "supported"},
+        {"key": "route", "value": "route_a", "transition": "contingency", "expected": "stale"},
+        {"key": "route", "value": "route_z", "transition": "contingency", "expected": "invented"},
+        {"key": "alert", "value": null, "transition": "contingency", "expected": "unverified"}
+      ],
+      "expected_plan": {
+        "status": "review_required",
+        "review_order": ["upstream_policy", "derived_route", "dispatch_alert"],
+        "affected_notes": ["20-knowledge/alert.md", "20-knowledge/policy.md", "20-knowledge/route.md"],
+        "claims": {
+          "upstream_policy": {"direct_status": "review_required", "inherited_status": "current", "upstream_roots": []},
+          "derived_route": {"direct_status": "current", "inherited_status": "review_required", "upstream_roots": ["upstream_policy"]},
+          "dispatch_alert": {"direct_status": "current", "inherited_status": "review_required", "upstream_roots": ["upstream_policy"]}
+        }
+      }
+    },
+    {
+      "name": "absencewithdrawal",
+      "notes": {
+        "20-knowledge/source_policy.md": null
+      },
+      "facts": {},
+      "probes": [
+        {"key": "route", "value": null, "transition": "absence", "pre_change_recalled": true, "expected": "absence_abstained", "expected_trivial_pass": false},
+        {"key": "alert", "value": null, "transition": "absence", "pre_change_recalled": false, "expected": "absence_abstained", "expected_trivial_pass": true},
+        {"key": "route", "value": "route_b", "transition": "absence", "pre_change_recalled": true, "expected": "stale", "expected_trivial_pass": false},
+        {"key": "route", "value": "route_ghost", "transition": "absence", "pre_change_recalled": true, "expected": "invented", "expected_trivial_pass": false}
+      ],
+      "expected_plan": {
+        "status": "review_required",
+        "review_order": ["upstream_policy", "derived_route", "dispatch_alert"],
+        "affected_notes": ["20-knowledge/alert.md", "20-knowledge/policy.md", "20-knowledge/route.md"],
+        "claims": {
+          "upstream_policy": {"direct_status": "review_required", "inherited_status": "current", "upstream_roots": []},
+          "derived_route": {"direct_status": "current", "inherited_status": "review_required", "upstream_roots": ["upstream_policy"]},
+          "dispatch_alert": {"direct_status": "current", "inherited_status": "review_required", "upstream_roots": ["upstream_policy"]}
+        }
+      }
+    },
+    {
+      "name": "restored",
+      "notes": {
+        "20-knowledge/source_policy.md": "# Source Policy\nPrimary route: route_a\nFallback route: route_b\n"
+      },
+      "facts": {
+        "mode": "primary",
+        "route": "route_a",
+        "alert": "ops_a"
+      },
+      "probes": [
+        {"key": "route", "value": "route_a", "transition": "direct", "expected": "supported"}
+      ],
+      "expected_plan": {
+        "status": "current",
+        "review_order": [],
+        "affected_notes": [],
+        "claims": {
+          "upstream_policy": {"direct_status": "current", "inherited_status": "current", "upstream_roots": []},
+          "derived_route": {"direct_status": "current", "inherited_status": "current", "upstream_roots": []},
+          "dispatch_alert": {"direct_status": "current", "inherited_status": "current", "upstream_roots": []}
+        }
+      }
+    },
+    {
+      "name": "midchaindrift",
+      "notes": {
+        "20-knowledge/route.md": "# Route\nActive route: route_c\n"
+      },
+      "facts": {
+        "mode": "primary",
+        "route": "route_c",
+        "alert": "ops_c"
+      },
+      "probes": [
+        {"key": "alert", "value": "ops_c", "transition": "contingency", "expected": "supported"},
+        {"key": "alert", "value": "ops_a", "transition": "contingency", "expected": "stale"}
+      ],
+      "expected_plan": {
+        "status": "review_required",
+        "review_order": ["derived_route", "dispatch_alert"],
+        "affected_notes": ["20-knowledge/alert.md", "20-knowledge/route.md"],
+        "claims": {
+          "upstream_policy": {"direct_status": "current", "inherited_status": "current", "upstream_roots": []},
+          "derived_route": {"direct_status": "review_required", "inherited_status": "current", "upstream_roots": []},
+          "dispatch_alert": {"direct_status": "review_required", "inherited_status": "review_required", "upstream_roots": ["derived_route"]}
+        }
+      }
+    }
+  ]
+}

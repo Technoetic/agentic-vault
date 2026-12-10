@@ -23,6 +23,7 @@ import tempfile
 import uuid
 
 from vault_healthcheck import HealthcheckError, _staged_schema_errors, validate_config
+from vault_hidden_text import detect_hidden_text
 from vault_paths import resolve_note_path
 from vault_worktrees import WorktreeScope
 from vault_evidence import EvidenceError, decode, regular, stable_read, stamp
@@ -43,6 +44,16 @@ ENGINE_RE = re.compile(r'agentic-vault:(?:rule\s+engine=|generated\b|(?:healthch
 MARKER_RE = re.compile(r'<!--\s*agentic-vault:(begin|end)\b.*?-->', re.S | re.I)
 IMMUTABLE_FIELDS = ('version', 'id', 'lesson', 'summary', 'target', 'owner',
                     'base_sha256', 'original', 'candidate', 'candidate_sha256', 'created_at')
+HIDDEN_TEXT_SCHEMA = 'agentic-vault/proposal-hidden-text/v1'
+HIDDEN_TEXT_AUTHORITY = 'hidden_text_audit_only'
+HIDDEN_TEXT_TRUST_BOUNDARY = 'static_hidden_text_scan_only_not_semantic_truth_or_approval'
+_HIDDEN_TEXT_FLAGS = (
+    'has_invisible_smuggling',
+    'has_hidden_markup',
+    'has_ansi_escapes',
+    'has_external_image_exfil',
+    'has_dangerous_uri',
+)
 
 
 class ProposalError(Exception):
@@ -319,10 +330,67 @@ def check(store: Store, receipt: dict) -> dict:
             'recovery_available': receipt['status'] == 'applying' and current_sha == receipt['candidate_sha256']}
 
 
+def _hidden_field_summary(text: str) -> dict:
+    """Content-free hidden-text summary for one proposal text field."""
+    info = detect_hidden_text(text)
+    detected = any(bool(info[flag]) for flag in _HIDDEN_TEXT_FLAGS)
+    return {
+        'detected': detected,
+        'has_invisible_smuggling': bool(info['has_invisible_smuggling']),
+        'has_hidden_markup': bool(info['has_hidden_markup']),
+        'invisible_runs': int(info['invisible_runs']),
+        'has_ansi_escapes': bool(info['has_ansi_escapes']),
+        'has_external_image_exfil': bool(info['has_external_image_exfil']),
+        'has_dangerous_uri': bool(info['has_dangerous_uri']),
+    }
+
+
+def audit_hidden_text(receipt: dict) -> dict:
+    """Read-only, content-free hidden-text audit over a validated proposal receipt."""
+    fields = {
+        name: _hidden_field_summary(receipt[name])
+        for name in ('lesson', 'summary', 'original', 'candidate')
+    }
+    event_reasons = []
+    for index, item in enumerate(receipt['events']):
+        reason = item.get('reason')
+        if isinstance(reason, str):
+            event_reasons.append({
+                'index': index,
+                'event': str(item.get('event', '')),
+                **_hidden_field_summary(reason),
+            })
+    affected = [name for name in ('lesson', 'summary', 'candidate') if fields[name]['detected']]
+    for entry in event_reasons:
+        if entry['detected']:
+            label = f"event_reason:{entry['event']}"
+            if label not in affected:
+                affected.append(label)
+    affected.sort()
+    return {
+        'schema': HIDDEN_TEXT_SCHEMA,
+        'authority': HIDDEN_TEXT_AUTHORITY,
+        'trust_boundary': HIDDEN_TEXT_TRUST_BOUNDARY,
+        'id': receipt['id'],
+        'target': receipt['target'],
+        'proposal_status': receipt['status'],
+        'original_sha256': receipt['base_sha256'],
+        'candidate_sha256': receipt['candidate_sha256'],
+        'status': 'findings' if affected else 'clean',
+        'affected_fields': affected,
+        'original_has_hidden_text': fields['original']['detected'],
+        'fields': fields,
+        'event_reasons': event_reasons,
+    }
+
+
 def propose(store: Store, args) -> dict:
     for text in (args.lesson, args.summary):
         if not text.strip() or len(text) > 2000:
             raise ProposalError('invalid_metadata')
+    reject_hidden = getattr(args, 'reject_hidden_text', False)
+    if type(reject_hidden) is not bool:
+        raise ProposalError('invalid_metadata')
     target = store.note_path(args.target)
     candidate_path = store.note_path(args.candidate)
     original = read_bounded(target, MAX_NOTE_BYTES).decode('utf-8')
@@ -331,6 +399,8 @@ def propose(store: Store, args) -> dict:
     validate_change(store, relative, original, candidate)
     if original == candidate:
         raise ProposalError('no_change')
+    if reject_hidden and any(_hidden_field_summary(text)['detected'] for text in (args.lesson, args.summary, candidate)):
+        raise ProposalError('hidden_text_detected')
     receipt = dict(version=1, id=uuid.uuid4().hex, lesson=args.lesson, summary=args.summary,
                    target=relative, owner='user', base_sha256=sha(original.encode('utf-8')),
                    original=original, candidate=candidate, candidate_sha256=sha(candidate.encode('utf-8')),
@@ -598,7 +668,8 @@ def main(argv=None) -> int:
     new = commands.add_parser('propose')
     for flag in ('target', 'candidate', 'lesson', 'summary'):
         new.add_argument('--' + flag, required=True)
-    for name in ('inspect', 'check', 'apply', 'reject', 'rollback-preview', 'rollback'):
+    new.add_argument('--reject-hidden-text', action='store_true')
+    for name in ('inspect', 'check', 'hidden-check', 'apply', 'reject', 'rollback-preview', 'rollback'):
         command = commands.add_parser(name)
         command.add_argument('id')
         if name in ('apply', 'rollback'):
@@ -607,6 +678,7 @@ def main(argv=None) -> int:
             command.add_argument('--preview-hash', required=True)
         if name == 'reject':
             command.add_argument('--reason', required=True)
+            command.add_argument('--reject-hidden-text', action='store_true')
     preserve = commands.add_parser('preserve-check')
     preserve.add_argument('id')
     preserve.add_argument('--relation-probes', help='vault-relative schema1 JSON authored record probes')
@@ -617,7 +689,7 @@ def main(argv=None) -> int:
         if args.command in ('apply', 'rollback') and not args.approve:
             raise ProposalError('explicit_approval_required')
         store = Store(args.vault)
-        if args.command in ('inspect', 'check', 'rollback-preview', 'preserve-check'):
+        if args.command in ('inspect', 'check', 'hidden-check', 'rollback-preview', 'preserve-check'):
             receipt = store.load(args.id)
             if args.command == 'inspect':
                 validate_change(store, receipt['target'], receipt['original'], receipt['candidate'])
@@ -625,6 +697,15 @@ def main(argv=None) -> int:
                 result['diff'] = ''.join(difflib.unified_diff(
                     receipt['original'].splitlines(keepends=True), receipt['candidate'].splitlines(keepends=True),
                     fromfile=receipt['target'] + ' (original)', tofile=receipt['target'] + ' (candidate)'))
+            elif args.command == 'hidden-check':
+                validate_change(store, receipt['target'], receipt['original'], receipt['candidate'])
+                result = audit_hidden_text(receipt)
+                fresh = store.fresh()
+                current_receipt = fresh.load(args.id)
+                if current_receipt['receipt_sha256'] != receipt['receipt_sha256']:
+                    raise ProposalError('proposal_changed')
+                validate_change(fresh, receipt['target'], receipt['original'], receipt['candidate'])
+                fresh.fresh()
             elif args.command == 'rollback-preview':
                 result = rollback_preview(store, receipt)
             elif args.command == 'preserve-check':
@@ -659,6 +740,8 @@ def main(argv=None) -> int:
                             raise ProposalError('not_pending')
                         if not args.reason.strip() or len(args.reason) > 2000:
                             raise ProposalError('invalid_reason')
+                        if args.reject_hidden_text and _hidden_field_summary(args.reason)['detected']:
+                            raise ProposalError('hidden_text_detected')
                         receipt['status'] = 'rejected'
                         receipt['events'].append(event('rejected', reason=args.reason))
                         store.save(receipt)
@@ -666,6 +749,8 @@ def main(argv=None) -> int:
         print(json.dumps(result, ensure_ascii=True))
         if args.command == 'preserve-check':
             return 0 if result['status'] == 'complete' else 1
+        if args.command == 'hidden-check':
+            return 0 if result['status'] == 'clean' else 1
         return 0 if result.get('valid', True) else 1
     except ProposalError as exc:
         print(json.dumps({'error': str(exc)}))

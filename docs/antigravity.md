@@ -11,7 +11,7 @@ agentic-vault v0.48.0부터 저장소의 `antigravity/` 폴더에 Google Antigra
 터미널에서 릴리스 태그와 패키지 폴더를 고정한 주소로 설치한다.
 
 ```text
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.70.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.71.0/antigravity
 ```
 
 Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더를 지정해도 된다. 경로는 실제 위치로 바꾼다.
@@ -20,7 +20,7 @@ Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity`
 agy plugin install "C:/path/to/agentic-vault/antigravity"
 ```
 
-설치한 뒤 `agy plugin list --json`에서 `agentic-vault` 항목의 `source`가 `"antigravity"`, `version`이 `0.70.0`이고
+설치한 뒤 `agy plugin list --json`에서 `agentic-vault` 항목의 `source`가 `"antigravity"`, `version`이 `0.71.0`이고
 훅 묶음 `agentic-vault`와 스킬 15개가 보이는지 확인한다. `~/.gemini/config/plugins/agentic-vault`에 설치된
 플러그인은 공식 문서 기준으로 Antigravity CLI(`agy`)뿐 아니라 같은 설정 경로를 읽는 Antigravity App·IDE와도
 자동 동기화된다(**Customizations > Installed**). 일반 사용자(VS Code Antigravity 확장·IDE·App·`agy` CLI)는

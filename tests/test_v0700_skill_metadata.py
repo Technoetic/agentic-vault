@@ -825,7 +825,8 @@ class CallerAndDocumentTests(unittest.TestCase):
         self.assertEqual((len(doctor_call.args), doctor_call.keywords), (1, []))
         (own_call,) = calls["vault_instruction_hygiene.py"]
         self.assertEqual(
-            sorted(keyword.arg for keyword in own_call.keywords), ["bloat_line_threshold", "skill_metadata"]
+            sorted(keyword.arg for keyword in own_call.keywords),
+            ["bloat_byte_threshold", "bloat_line_threshold", "skill_metadata"],
         )
 
     def test_vault_doctor_reports_the_default_result(self) -> None:
