@@ -35,6 +35,19 @@ MAX_RECEIPT_BYTES = 4 * 1024 * 1024
 RECEIPT_DIR = '00-meta/proposals'
 ID_RE = re.compile(r'[0-9a-f]{32}')
 HASH_RE = re.compile(r'[0-9a-f]{64}')
+_ISO_TIMESTAMP_RE = re.compile(r'\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3}|\.\d{6})?(?:Z|[+-]\d{2}:\d{2})\Z')
+_EVENT_REQUIRED_KEYS = {
+    'proposed': frozenset({'event', 'at', 'validation'}),
+    'rejected': frozenset({'event', 'at', 'reason'}),
+    'check': frozenset({'event', 'at', 'validation', 'current_sha256'}),
+    'approved': frozenset({'event', 'at', 'explicit_approval'}),
+    'applying': frozenset({'event', 'at', 'candidate_sha256'}),
+    'applied': frozenset({'event', 'at', 'applied_sha256', 'validation'}),
+    'rollback_approved': frozenset({'event', 'at', 'explicit_approval', 'preview_sha256'}),
+    'rolling_back': frozenset({'event', 'at', 'binding', 'preview_sha256'}),
+    'rolled_back': frozenset({'event', 'at', 'restored_sha256', 'preview_sha256', 'validation'}),
+}
+_APPLYING_OPTIONAL_KEYS = frozenset({'config_sha256', 'policy_sha256'})
 RESERVED_NOTE_DIRS = (RECEIPT_DIR, '00-meta/evidence', '00-meta/.agentic-vault/runtime')
 ROLLBACK_BINDING_FIELDS = {'version', 'id', 'target', 'proposal_sha256',
                            'applied_receipt_sha256', 'applied_receipt_content_sha256',
@@ -71,6 +84,16 @@ def encode_json(value) -> bytes:
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _valid_timestamp(value) -> bool:
+    if not isinstance(value, str) or not _ISO_TIMESTAMP_RE.fullmatch(value):
+        return False
+    try:
+        datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+    except ValueError:
+        return False
+    return True
 
 
 def read_bounded(path: Path, limit: int) -> bytes:
@@ -269,6 +292,8 @@ def validate_change(store: Store, target: str, original: str, candidate: str):
 
 
 def validate_receipt(receipt, proposal_id: str):
+    if not isinstance(proposal_id, str) or not ID_RE.fullmatch(proposal_id):
+        raise ProposalError('invalid_id')
     required = {*IMMUTABLE_FIELDS, 'proposal_sha256', 'receipt_sha256', 'status', 'events'}
     if not isinstance(receipt, dict) or set(receipt) != required:
         raise ProposalError('invalid_receipt')
@@ -277,6 +302,8 @@ def validate_receipt(receipt, proposal_id: str):
     for field in IMMUTABLE_FIELDS[1:]:
         if not isinstance(receipt[field], str):
             raise ProposalError('invalid_receipt')
+    if not _valid_timestamp(receipt['created_at']):
+        raise ProposalError('invalid_receipt')
     for field in ('original', 'candidate'):
         if len(receipt[field].encode('utf-8')) > MAX_NOTE_BYTES:
             raise ProposalError('input_too_large')
@@ -309,6 +336,27 @@ def validate_receipt(receipt, proposal_id: str):
         raise ProposalError('invalid_history')
     if receipt['status'] in ('rolling_back', 'rolled_back'):
         validate_rollback_checkpoint(receipt)
+    for item in events:
+        ev = item['event']
+        keys = set(item)
+        req_keys = _EVENT_REQUIRED_KEYS[ev]
+        opt_keys = _APPLYING_OPTIONAL_KEYS if ev == 'applying' else frozenset()
+        if not req_keys.issubset(keys) or not keys.issubset(req_keys | opt_keys):
+            raise ProposalError('invalid_history')
+        if not _valid_timestamp(item['at']):
+            raise ProposalError('invalid_history')
+        if 'validation' in item and item['validation'] != 'passed':
+            raise ProposalError('invalid_history')
+        if 'current_sha256' in item and (not isinstance(item['current_sha256'], str) or not HASH_RE.fullmatch(item['current_sha256'])):
+            raise ProposalError('invalid_history')
+        if ev == 'applying':
+            for opt_hash in _APPLYING_OPTIONAL_KEYS:
+                if opt_hash in item and (not isinstance(item[opt_hash], str) or not HASH_RE.fullmatch(item[opt_hash])):
+                    raise ProposalError('invalid_history')
+        if ev == 'rejected':
+            reason = item['reason']
+            if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+                raise ProposalError('invalid_history')
 
 
 def event(name: str, **fields) -> dict:
@@ -347,20 +395,22 @@ def _hidden_field_summary(text: str) -> dict:
 
 def audit_hidden_text(receipt: dict) -> dict:
     """Read-only, content-free hidden-text audit over a validated proposal receipt."""
+    if not isinstance(receipt, dict) or not isinstance(receipt.get('id'), str):
+        raise ProposalError('invalid_receipt')
+    validate_receipt(receipt, receipt['id'])
     fields = {
         name: _hidden_field_summary(receipt[name])
-        for name in ('lesson', 'summary', 'original', 'candidate')
+        for name in ('target', 'lesson', 'summary', 'original', 'candidate')
     }
     event_reasons = []
     for index, item in enumerate(receipt['events']):
-        reason = item.get('reason')
-        if isinstance(reason, str):
+        if 'reason' in item:
             event_reasons.append({
                 'index': index,
-                'event': str(item.get('event', '')),
-                **_hidden_field_summary(reason),
+                'event': str(item['event']),
+                **_hidden_field_summary(item['reason']),
             })
-    affected = [name for name in ('lesson', 'summary', 'candidate') if fields[name]['detected']]
+    affected = [name for name in ('target', 'lesson', 'summary', 'candidate') if fields[name]['detected']]
     for entry in event_reasons:
         if entry['detected']:
             label = f"event_reason:{entry['event']}"
@@ -399,7 +449,7 @@ def propose(store: Store, args) -> dict:
     validate_change(store, relative, original, candidate)
     if original == candidate:
         raise ProposalError('no_change')
-    if reject_hidden and any(_hidden_field_summary(text)['detected'] for text in (args.lesson, args.summary, candidate)):
+    if reject_hidden and any(_hidden_field_summary(text)['detected'] for text in (relative, args.lesson, args.summary, candidate)):
         raise ProposalError('hidden_text_detected')
     receipt = dict(version=1, id=uuid.uuid4().hex, lesson=args.lesson, summary=args.summary,
                    target=relative, owner='user', base_sha256=sha(original.encode('utf-8')),
