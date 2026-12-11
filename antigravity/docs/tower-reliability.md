@@ -155,6 +155,21 @@ FAIL_TO_PASS·PASS_TO_PASS 정의, [SWE-bench](https://github.com/SWE-bench/SWE-
 `swebench/harness/grading.py`의 `get_resolution_status`(FULL·PARTIAL·NO 규칙)를 참고했다. 지표
 정의와 필드 의미만 빌렸고 코드·데이터·문장은 가져오지 않았다.
 
+### 실행 종료 분류(`ending`)와 `endings` 요약 (선택, v0.73.0)
+
+v0.73.0부터 호스트 관찰 보고서의 각 `outcome`에 선택 키 `ending`을 붙여 모델의 정상 실패와 모델 밖 하네스·시스템 한계를 구분할 수 있다([HarnessTax](https://arxiv.org/abs/2612.05657) §7·Appendix E.1 Table 35 참고). `ending`을 생략하면 완료 영수증 바이트·해시·비교 ID는 이전 v1과 완전히 같다. `ending`이 포함된 완료 보고서는 v0.72.1 이하가 `invalid_outcome`으로 거절한다.
+
+- 허용 값 9종: `completed_passed`, `completed_rejected`, 모델 밖 한계 4종(`request_size_cap`, `hung_tool_call`, `wait_limit`, `repeated_compaction_guard`), `safety_refusal`, `rule_violation_leakage`, `error`.
+- 일관성 규칙: `completed_passed`는 `status: "complete"`이고 모든 assertion이 `true`여야 하며, `completed_rejected`는 `status: "complete"`이고 하나 이상의 assertion이 `false`여야 한다. 모델 밖 한계 4종과 `error`는 `status: "error"`여야 한다.
+- `rule_violation_leakage` 거부권: 어느 한 outcome이라도 `ending: "rule_violation_leakage"`로 선언되면 assertion이 모두 통과했더라도 `compare`의 `reasons`에 `rule_violation_leakage`가 들어가 `eligible`이 `false`가 된다.
+- 읽기 전용 요약 명령(영수증 미작성):
+
+```text
+python skills/agentic-vault/scripts/vault_runs.py --vault PATH endings RUN_ID
+```
+
+`ending_counts`, `limit_outside_model_count`, `safety_refusal_count`, `rule_violation_leakage_count`, `by_case`를 반환한다. `classification_authority: "caller_declared_not_authenticated"`이며 런타임 강제나 실행 증명이 아니다.
+
 ## 적용한 교훈을 되돌릴 때
 
 기존 `vault_proposals.py`의 원문과 적용 기록을 재사용한다. 적용 이후의 내용이 그대로

@@ -8,7 +8,7 @@ Every reported security or correctness finding **must** state all five concrete 
 
 1. **`adversary_and_input`**: Who holds the capability and what exact untrusted input or sequence triggers the path (for example, a note inside a synced vault, a malformed `.mcp.json`, or a symlink placed under a candidate directory).
 2. **`guard`**: Which deterministic check, sanitizer, parser, or boundary is supposed to prevent the issue (exact file and function).
-3. **`trust_boundary`**: Which boundary from [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.72.1/SECURITY.md) is crossed (deny zone, secret egress, read-only guarantee, symlink/reparse containment, or content-free output).
+3. **`trust_boundary`**: Which boundary from [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.73.0/SECURITY.md) is crossed (deny zone, secret egress, read-only guarantee, symlink/reparse containment, or content-free output).
 4. **`broken_goal`**: Which stated security or integrity invariant fails.
 5. **`observed_result`**: The concrete failure observed by reading code or running a synthetic reproduction (never real credentials, private vault text, or speculative chains).
 
@@ -16,7 +16,7 @@ Every reported security or correctness finding **must** state all five concrete 
 
 Do **not** report any of the following as vulnerabilities:
 
-- Documented design boundaries already listed under `## Known limitations` or `Out of scope` in [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.72.1/SECURITY.md) unless a concrete bypass violates the stated limit itself.
+- Documented design boundaries already listed under `## Known limitations` or `Out of scope` in [`SECURITY.md`](https://github.com/Technoetic/agentic-vault/blob/v0.73.0/SECURITY.md) unless a concrete bypass violates the stated limit itself.
 - Local same-user adversaries who already hold arbitrary write access to both the repository/engine and its local baselines.
 - Speculative multi-step chains without a verified reachable code path or synthetic witness.
 
