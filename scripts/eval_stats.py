@@ -63,8 +63,32 @@ ITEM_VARIANCE_SCHEMA = 'agentic-vault/item-variance/v1'
 ITEM_VARIANCE_METHOD = ('method of moments for a mean of binary outcomes over items run R times: unbiased '
                         'within-item term, between-item term truncated at zero; item-clustered percentile '
                         'bootstrap with a deterministic seed')
+TOST_EQUIVALENCE_SCHEMA = 'agentic-vault/tost-equivalence/v1'
+TOST_EQUIVALENCE_METHOD = (
+    'Schuirmann (1987) TOST equivalence via (1 - 2*alpha) task-paired percentile bootstrap CI '
+    'with equivalence-gated HarnessTax cost ratio (Pan et al., arXiv:2612.05657v1)'
+)
+PARETO_STABILITY_SCHEMA = 'agentic-vault/pareto-stability/v1'
+PARETO_STABILITY_METHOD = (
+    'task-paired bootstrap Pareto frontier membership rate over cost and success '
+    '(Pan et al., arXiv:2612.05657v1 Appendix B.1.10)'
+)
 HOLM_MAX_HYPOTHESES = 10000
 E_PROCESS_MAX_OBSERVATIONS = 100000
+MAX_PARETO_ARMS = 64
+MAX_PARETO_TASKS = 10000
+
+
+def _as_finite_float(val, msg: str) -> float:
+    if type(val) not in (int, float):
+        raise ValueError(msg)
+    try:
+        num = float(val)
+    except OverflowError as exc:
+        raise ValueError(msg) from exc
+    if not math.isfinite(num):
+        raise ValueError(msg)
+    return num
 
 
 def paired_differences(baseline, improved) -> list:
@@ -72,11 +96,11 @@ def paired_differences(baseline, improved) -> list:
     if (not isinstance(baseline, (list, tuple)) or not isinstance(improved, (list, tuple))
             or len(baseline) != len(improved)):
         raise ValueError('paired values must have identical lengths')
-    if any(type(value) not in (int, float) or not math.isfinite(value) for value in (*baseline, *improved)):
-        raise ValueError('paired values must be finite numbers')
+    for value in (*baseline, *improved):
+        _as_finite_float(value, 'paired values must be finite numbers')
     diffs = [b - a for a, b in zip(baseline, improved)]
-    if any(not math.isfinite(d) for d in diffs):
-        raise ValueError('paired differences must be finite numbers')
+    for d in diffs:
+        _as_finite_float(d, 'paired differences must be finite numbers')
     return diffs
 
 
@@ -579,12 +603,8 @@ def cross_fit_two_fold(
 def _check_finite_numbers(values, name: str, *, min_len: int = 1) -> list[float]:
     if not isinstance(values, (list, tuple)) or len(values) < min_len:
         raise ValueError(f'{name} must be a list or tuple with at least {min_len} finite numbers')
-    out: list[float] = []
-    for val in values:
-        if type(val) not in (int, float) or not math.isfinite(val):
-            raise ValueError(f'{name} must contain only finite real numbers')
-        out.append(float(val))
-    return out
+    msg = f'{name} must contain only finite real numbers'
+    return [_as_finite_float(val, msg) for val in values]
 
 
 def holm_bonferroni_adjust(p_values, *, alpha: float = 0.05) -> dict:
@@ -952,4 +972,348 @@ def sequential_e_process(
         'final': final,
         'running_log_e_values': running_log_e,
         'caveat': 'anytime_valid_bernoulli_mixture_descriptive_only',
+    }
+
+
+def _check_nonnegative_numbers(values, name: str, *, expected_len: int | None = None) -> list[float]:
+    if not isinstance(values, (list, tuple)):
+        raise ValueError(f'{name} must be a list or tuple of non-negative finite numbers')
+    if expected_len is not None and len(values) != expected_len:
+        raise ValueError(f'{name} must have length {expected_len}')
+    msg = f'{name} must contain only non-negative finite real numbers'
+    out: list[float] = []
+    for val in values:
+        num = _as_finite_float(val, msg)
+        if num < 0:
+            raise ValueError(msg)
+        out.append(num)
+    return out
+
+
+def paired_tost_equivalence(
+    baseline,
+    improved,
+    *,
+    margin: float = 0.10,
+    alpha: float = 0.05,
+    resamples: int = 2000,
+    seed: int = 1707,
+    baseline_costs=None,
+    improved_costs=None,
+) -> dict:
+    """Schuirmann (1987) TOST paired equivalence test with optional equivalence-gated HarnessTax cost ratio.
+
+    Implements the paired-bootstrap equivalence rule used in HarnessTax (Pan et al.,
+    arXiv:2612.05657v1 Section 3): two configurations are declared equivalent within
+    ``+-margin`` at level ``alpha`` when the two-sided ``(1 - 2*alpha)`` task-paired
+    percentile bootstrap CI of ``mean(improved - baseline)`` lies strictly inside
+    ``(-margin, +margin)`` (e.g., ``alpha=0.05`` yields the 90% CI).
+
+    When ``baseline_costs`` and ``improved_costs`` are both provided, computes the
+    expensive-over-cheaper mean cost ratio and exposes ``harness_tax`` ONLY when
+    equivalence holds and both mean costs are strictly positive; otherwise
+    ``harness_tax`` is ``None`` with an explicit withholding status. Descriptive only;
+    never turns into an automated gate.
+    """
+    delta = paired_differences(baseline, improved)
+    margin_f = _as_finite_float(margin, 'margin must be a finite positive real number')
+    if margin_f <= 0.0:
+        raise ValueError('margin must be a finite positive real number')
+    if type(alpha) is not float or not math.isfinite(alpha) or not 0.0 < alpha < 0.25:
+        raise ValueError('alpha must be a float strictly between 0 and 0.25')
+    if type(resamples) is not int or not 100 <= resamples <= 20000:
+        raise ValueError('resamples must be an integer between 100 and 20000')
+    if type(seed) is not int:
+        raise ValueError('seed must be an integer')
+
+    alpha_frac = Fraction(repr(alpha))
+    ci_level_frac = 1 - 2 * alpha_frac
+    if not Fraction(1, 2) < ci_level_frac < 1:
+        raise ValueError('alpha must produce a confidence level strictly between 0.5 and 1')
+    ci_level = float(ci_level_frac)
+    confidence_alpha(ci_level)
+
+    has_costs = (baseline_costs is not None) or (improved_costs is not None)
+    if has_costs:
+        if baseline_costs is None or improved_costs is None:
+            raise ValueError('baseline_costs and improved_costs must either both be provided or both omitted')
+        b_costs = _check_nonnegative_numbers(baseline_costs, 'baseline_costs', expected_len=len(delta))
+        c_costs = _check_nonnegative_numbers(improved_costs, 'improved_costs', expected_len=len(delta))
+    else:
+        b_costs = c_costs = None
+
+    n = len(delta)
+    if n == 0:
+        result = {
+            'schema': TOST_EQUIVALENCE_SCHEMA,
+            'method': TOST_EQUIVALENCE_METHOD,
+            'paired_count': 0,
+            'margin': margin_f,
+            'alpha': alpha,
+            'ci_level': ci_level,
+            'resamples': resamples,
+            'seed': seed,
+            'mean_delta': None,
+            'ci_low': None,
+            'ci_high': None,
+            'equivalent': False,
+            'status': 'empty_pairs',
+            'bootstrap_tail_below_neg_margin': None,
+            'bootstrap_tail_above_pos_margin': None,
+            'caveat': 'descriptive_only_never_gate',
+        }
+        if has_costs:
+            result['cost_comparison'] = {
+                'baseline_mean_cost': None,
+                'improved_mean_cost': None,
+                'raw_cost_ratio': None,
+                'expensive_over_cheaper_ratio': None,
+                'more_expensive_arm': None,
+                'ratio_confidence': 0.95,
+                'raw_cost_ratio_ci_low': None,
+                'raw_cost_ratio_ci_high': None,
+                'ratio_ci_status': 'empty_pairs',
+                'harness_tax': None,
+                'harness_tax_status': 'withheld_empty',
+            }
+        return result
+
+    try:
+        observed = math.fsum(delta) / n
+        if not math.isfinite(observed):
+            raise ValueError('non-finite observed delta')
+        rng = random.Random(seed)
+        delta_means: list[float] = []
+        boot_ratios: list[float] = []
+        zero_denom_draws = 0
+
+        for _ in range(resamples):
+            idxs = [rng.randrange(n) for _ in range(n)]
+            d_mean = math.fsum(delta[i] for i in idxs) / n
+            if not math.isfinite(d_mean):
+                raise ValueError('non-finite bootstrap delta')
+            delta_means.append(d_mean)
+            if has_costs:
+                b_sum = math.fsum(b_costs[i] for i in idxs)
+                c_sum = math.fsum(c_costs[i] for i in idxs)
+                if not (math.isfinite(b_sum) and math.isfinite(c_sum)):
+                    raise ValueError('non-finite bootstrap cost sum')
+                if b_sum > 0.0:
+                    ratio = c_sum / b_sum
+                    if not math.isfinite(ratio):
+                        raise ValueError('non-finite bootstrap cost ratio')
+                    boot_ratios.append(ratio)
+                else:
+                    zero_denom_draws += 1
+    except OverflowError as exc:
+        raise ValueError('numeric overflow in paired_tost_equivalence inputs') from exc
+
+    ci_low, ci_high = _percentile_ci(delta_means, ci_level)
+    equivalent = (ci_low > -margin_f) and (ci_high < margin_f)
+    below_neg = sum(1 for val in delta_means if val <= -margin_f) / resamples
+    above_pos = sum(1 for val in delta_means if val >= margin_f) / resamples
+
+    result = {
+        'schema': TOST_EQUIVALENCE_SCHEMA,
+        'method': TOST_EQUIVALENCE_METHOD,
+        'paired_count': n,
+        'margin': margin_f,
+        'alpha': alpha,
+        'ci_level': ci_level,
+        'resamples': resamples,
+        'seed': seed,
+        'mean_delta': observed,
+        'ci_low': ci_low,
+        'ci_high': ci_high,
+        'equivalent': equivalent,
+        'status': 'equivalent' if equivalent else 'not_equivalent',
+        'bootstrap_tail_below_neg_margin': below_neg,
+        'bootstrap_tail_above_pos_margin': above_pos,
+        'caveat': 'descriptive_only_never_gate',
+    }
+
+    if has_costs:
+        b_mean = math.fsum(b_costs) / n
+        c_mean = math.fsum(c_costs) / n
+        raw_ratio = (c_mean / b_mean) if b_mean > 0.0 else None
+        min_cost = min(b_mean, c_mean)
+        max_cost = max(b_mean, c_mean)
+        exp_over_cheap = (max_cost / min_cost) if min_cost > 0.0 else None
+        if raw_ratio is not None and not math.isfinite(raw_ratio):
+            raise ValueError('non-finite raw cost ratio')
+        if exp_over_cheap is not None and not math.isfinite(exp_over_cheap):
+            raise ValueError('non-finite cost ratio')
+        more_expensive = 'improved' if c_mean > b_mean else ('baseline' if b_mean > c_mean else 'equal')
+        if zero_denom_draws == 0 and boot_ratios:
+            r_low, r_high = _percentile_ci(boot_ratios, 0.95)
+            ratio_ci_status = 'computed'
+        else:
+            r_low = r_high = None
+            ratio_ci_status = 'zero_denominator_resample'
+        if not equivalent:
+            harness_tax = None
+            tax_status = 'withheld_not_equivalent'
+        elif exp_over_cheap is None:
+            harness_tax = None
+            tax_status = 'withheld_zero_cost'
+        else:
+            harness_tax = exp_over_cheap
+            tax_status = 'computed'
+        result['cost_comparison'] = {
+            'baseline_mean_cost': b_mean,
+            'improved_mean_cost': c_mean,
+            'raw_cost_ratio': raw_ratio,
+            'expensive_over_cheaper_ratio': exp_over_cheap,
+            'more_expensive_arm': more_expensive,
+            'ratio_confidence': 0.95,
+            'raw_cost_ratio_ci_low': r_low,
+            'raw_cost_ratio_ci_high': r_high,
+            'ratio_ci_status': ratio_ci_status,
+            'harness_tax': harness_tax,
+            'harness_tax_status': tax_status,
+        }
+    return result
+
+
+def _pareto_dominates(
+    cost_a: float,
+    succ_a: float,
+    cost_b: float,
+    succ_b: float,
+    *,
+    minimize_cost: bool,
+    maximize_success: bool,
+) -> bool:
+    """True iff arm A strictly dominates arm B on (cost, success)."""
+    c_ge = (cost_a <= cost_b) if minimize_cost else (cost_a >= cost_b)
+    s_ge = (succ_a >= succ_b) if maximize_success else (succ_a <= succ_b)
+    if not (c_ge and s_ge):
+        return False
+    c_gt = (cost_a < cost_b) if minimize_cost else (cost_a > cost_b)
+    s_gt = (succ_a > succ_b) if maximize_success else (succ_a < succ_b)
+    return c_gt or s_gt
+
+
+def pareto_frontier_stability(
+    arms: dict[str, dict],
+    *,
+    resamples: int = 2000,
+    seed: int = 1707,
+    minimize_cost: bool = True,
+    maximize_success: bool = True,
+) -> dict:
+    """Task-paired bootstrap stability of the cost-success Pareto frontier (stdlib only).
+
+    Adapts HarnessTax Appendix B.1.10 (Pan et al., arXiv:2612.05657v1): evaluates
+    multiple candidate arms on the exact same task list and measures how often each
+    arm stays on the non-dominated Pareto frontier across ``resamples`` task-paired
+    bootstrap draws. Descriptive uncertainty summary; never turns into a gate.
+    """
+    if not isinstance(arms, dict) or not 2 <= len(arms) <= MAX_PARETO_ARMS:
+        raise ValueError(f'arms must be a dict with between 2 and {MAX_PARETO_ARMS} named entries')
+    if type(resamples) is not int or not 100 <= resamples <= 20000:
+        raise ValueError('resamples must be an integer between 100 and 20000')
+    if type(seed) is not int:
+        raise ValueError('seed must be an integer')
+    if type(minimize_cost) is not bool or type(maximize_success) is not bool:
+        raise ValueError('minimize_cost and maximize_success must be booleans')
+
+    for arm_id in arms:
+        if type(arm_id) is not str or not arm_id.strip():
+            raise ValueError('arm identifiers must be non-empty strings')
+    ordered_ids = sorted(arms)
+    task_count: int | None = None
+    parsed: dict[str, tuple[list[float], list[float]]] = {}
+    for arm_id in ordered_ids:
+        spec = arms[arm_id]
+        if not isinstance(spec, dict) or set(spec) != {'costs', 'successes'}:
+            raise ValueError(f'arms[{arm_id!r}] must contain exactly costs and successes')
+        costs = _check_nonnegative_numbers(spec['costs'], f'arms[{arm_id!r}].costs')
+        succs = _check_finite_numbers(spec['successes'], f'arms[{arm_id!r}].successes', min_len=1)
+        if len(costs) != len(succs):
+            raise ValueError(f'arms[{arm_id!r}] costs and successes must have identical lengths')
+        if not 1 <= len(costs) <= MAX_PARETO_TASKS:
+            raise ValueError(f'task count must be between 1 and {MAX_PARETO_TASKS}')
+        if task_count is None:
+            task_count = len(costs)
+        elif len(costs) != task_count:
+            raise ValueError('every arm must have identical task counts')
+        parsed[arm_id] = (costs, succs)
+
+    assert task_count is not None
+    try:
+        obs_means = {
+            arm_id: (math.fsum(costs) / task_count, math.fsum(succs) / task_count)
+            for arm_id, (costs, succs) in parsed.items()
+        }
+        if any(not (math.isfinite(c) and math.isfinite(s)) for c, s in obs_means.values()):
+            raise ValueError('non-finite arm mean')
+    except OverflowError as exc:
+        raise ValueError('numeric overflow in pareto_frontier_stability inputs') from exc
+    dominated_by: dict[str, list[str]] = {}
+    observed_frontier: list[str] = []
+    for arm_id in ordered_ids:
+        c_i, s_i = obs_means[arm_id]
+        doms = [
+            other
+            for other in ordered_ids
+            if other != arm_id
+            and _pareto_dominates(
+                obs_means[other][0], obs_means[other][1], c_i, s_i,
+                minimize_cost=minimize_cost, maximize_success=maximize_success,
+            )
+        ]
+        dominated_by[arm_id] = doms
+        if not doms:
+            observed_frontier.append(arm_id)
+
+    rng = random.Random(seed)
+    frontier_draws = {arm_id: 0 for arm_id in ordered_ids}
+    arm_pairs = [(arm_id, parsed[arm_id][0], parsed[arm_id][1]) for arm_id in ordered_ids]
+
+    try:
+        for _ in range(resamples):
+            idxs = [rng.randrange(task_count) for _ in range(task_count)]
+            draw_means = [
+                (arm_id, math.fsum(costs[i] for i in idxs) / task_count, math.fsum(succs[i] for i in idxs) / task_count)
+                for arm_id, costs, succs in arm_pairs
+            ]
+            if any(not (math.isfinite(c) and math.isfinite(s)) for _, c, s in draw_means):
+                raise ValueError('non-finite bootstrap arm mean')
+            for arm_id, c_i, s_i in draw_means:
+                if not any(
+                    other_id != arm_id
+                    and _pareto_dominates(
+                        c_j, s_j, c_i, s_i,
+                        minimize_cost=minimize_cost, maximize_success=maximize_success,
+                    )
+                    for other_id, c_j, s_j in draw_means
+                ):
+                    frontier_draws[arm_id] += 1
+    except OverflowError as exc:
+        raise ValueError('numeric overflow in pareto_frontier_stability bootstrap') from exc
+
+    return {
+        'schema': PARETO_STABILITY_SCHEMA,
+        'method': PARETO_STABILITY_METHOD,
+        'task_count': task_count,
+        'arm_count': len(ordered_ids),
+        'resamples': resamples,
+        'seed': seed,
+        'minimize_cost': minimize_cost,
+        'maximize_success': maximize_success,
+        'observed_frontier': observed_frontier,
+        'arms': [
+            {
+                'id': arm_id,
+                'mean_cost': obs_means[arm_id][0],
+                'mean_success': obs_means[arm_id][1],
+                'on_observed_frontier': arm_id in observed_frontier,
+                'frontier_draws': frontier_draws[arm_id],
+                'frontier_rate': frontier_draws[arm_id] / resamples,
+                'dominated_by_observed': dominated_by[arm_id],
+            }
+            for arm_id in ordered_ids
+        ],
+        'caveat': 'descriptive_only_never_gate',
     }

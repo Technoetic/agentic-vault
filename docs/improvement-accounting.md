@@ -90,6 +90,7 @@ python skills/agentic-vault/scripts/vault_run_costs.py --vault PATH record RUN_I
 python skills/agentic-vault/scripts/vault_run_costs.py --vault PATH inspect COST_ID
 python skills/agentic-vault/scripts/vault_run_costs.py --vault PATH summarize COST_ID_1 COST_ID_2
 python skills/agentic-vault/scripts/vault_run_costs.py --vault PATH compare BASELINE_COST_ID CANDIDATE_COST_ID
+python skills/agentic-vault/scripts/vault_run_costs.py --vault PATH decompose BASELINE_COST_ID CANDIDATE_COST_ID [--pricing evaluation/pricing.json]
 ```
 
 `record`는 준비 실행 영수증·보고서·근거를 바인딩한 불변 영수증을 만든다. 아직 시험이
@@ -117,6 +118,17 @@ hard 실패를 상쇄하거나 적용을 승인하지 않는다.
 만들지 않으며, 선언한 `token_budget`가 실제 사용량이나 실행 상한 강제를 뜻하지 않는다.
 `instrument_log`도 호스트가 제출한 근거 종류다. 해시를 붙였다고 직접 계측으로 바뀌지 않는다.
 
+## 호출 역할·입력 분해와 5항 중점 비용 분해 (선택, v0.73.0)
+
+v0.73.0부터 각 비용 항목에 선택 키 `call_role`과 `breakdown`을 덧붙일 수 있다. 두 키를 생략하면 정규화 바이트, 비용 ID, `inspect`·`summarize`·`compare` 출력이 v1과 바이트 단위로 같다. 두 키를 넣은 보고서는 v0.72.1 이하가 `invalid_cost_entry`로 거절하므로 공유 볼트의 호스트 설치본을 함께 v0.73.0 이상으로 맞춘다.
+
+- `call_role`: `main`(주 에이전트 루프), `subagent`(서브에이전트 호출), `auxiliary`(압축·제목 등 보조 호출) 중 하나. 하나라도 기록되면 `inspect`·`summarize`에 역할별 합계 `by_call_role`이 추가된다(역할이 없는 항목은 `unspecified`).
+- `breakdown`: 정확히 다섯 키(`prefix_tokens`, `tool_output_tokens`, `other_input_tokens`, `cached_read_tokens`, `cache_write_tokens`)를 갖는 객체. 각 값은 `0..10^15` 정수 또는 `null`이다.
+  - 보존 제약: `input_tokens`가 `null`이면 분해 수치도 모두 `null`이어야 한다. `input_tokens`가 알려진 경우 `prefix_tokens + tool_output_tokens + other_input_tokens`의 알려진 합은 `input_tokens`를 넘을 수 없고, 세 값이 모두 알려졌으면 `input_tokens`와 정확히 같아야 한다. `cached_read_tokens + cache_write_tokens`의 알려진 합도 `input_tokens` 이하여야 한다.
+  - 하나라도 기록되면 `inspect`·`summarize`에 `breakdown_totals`, `breakdown_known_subtotals`, `breakdown_unknown_counts`, 그리고 누적 문맥(`tool_output_tokens + other_input_tokens`)이 `prefix_tokens`를 추월했는지 나타내는 `prefix_overtaken_by_context`가 추가된다.
+
+읽기 전용 `decompose BASELINE_COST_ID CANDIDATE_COST_ID [--pricing evaluation/pricing.json]`은 영수증을 쓰지 않고 두 비용 영수증의 입력 토큰 차이를 호출 수(`calls_tokens`), 호출당 도구 출력(`tool_output_per_call_tokens`), 호출당 기타 입력(`other_input_per_call_tokens`) 3항으로 정확히 분해한다. 호출자가 단가 JSON(`input_per_mtok`, `cached_read_per_mtok`, `output_per_mtok`, 선택 `cache_write_per_mtok`, 단위: 백만 토큰당 microUSD)을 `--pricing`으로 넘기면 [HarnessTax](https://arxiv.org/abs/2612.05657) Appendix D.6의 5항 중점 비용 차이 분해(`calls_microusd`, `tool_output_per_call_microusd`, `other_input_per_call_microusd`, `cache_share_microusd`, `output_tokens_microusd`)를 잔차 0의 항등식으로 계산하고, 단가 모형 차액과 보고 차액의 차이(`pricing_vs_reported_gap_microusd`)도 함께 노출한다. 단가표 역시 호출자 선언이며 공급자 요금제를 자동 조회하지 않는다.
+
 ## 오프라인 예제
 
 ```text
@@ -129,4 +141,5 @@ python scripts/evaluate_improvement_accounting.py
 재귀적 자기 개선을 측정한 결과가 아니다.
 
 설계 참고: [DGM v3](https://arxiv.org/pdf/2505.22954v3)의 평가 우회 사례와 탐색 비용,
-[AIDE²](https://arxiv.org/pdf/2609.26457v1)의 개선 실험 평가 조건. 코드·모델을 가져온 것은 아니다.
+[AIDE²](https://arxiv.org/pdf/2609.26457v1)의 개선 실험 평가 조건,
+[HarnessTax](https://arxiv.org/abs/2612.05657) §6·Appendix C·D.6의 호출 역할·입력 구성 귀속 및 5항 중점 비용 분해. 코드·모델을 가져온 것은 아니다.

@@ -44,6 +44,28 @@ FLIP_RULE = 'agentic_vault_extension_all_or_none_over_repetitions'
 FLIP_RATE_BASIS = 'muscle_nfr_over_all_aligned_items'
 ROLE_GRADING = 'swe_bench_fail_to_pass_pass_to_pass_analogue'
 FLIP_CLASSES = ('pass_to_pass', 'pass_to_fail', 'fail_to_pass', 'fail_to_fail', 'mixed', 'incomplete')
+# Optional caller-declared outcome ending taxonomy (HarnessTax, arXiv:2612.05657v1
+# Section 7 & Appendix E.1 Table 35): separates harness/system limits outside the
+# model from model rejections and flags subagent/rule-omission benchmark leakage.
+ENDING_CLASSES = (
+    'completed_passed',
+    'completed_rejected',
+    'request_size_cap',
+    'hung_tool_call',
+    'wait_limit',
+    'safety_refusal',
+    'repeated_compaction_guard',
+    'rule_violation_leakage',
+    'error',
+)
+_ENDING_SET = frozenset(ENDING_CLASSES)
+LIMIT_OUTSIDE_MODEL_ENDINGS = frozenset({
+    'request_size_cap',
+    'hung_tool_call',
+    'wait_limit',
+    'repeated_compaction_guard',
+})
+ENDING_AUTHORITY = 'caller_declared_not_authenticated'
 
 
 class RunError(Exception):
@@ -406,7 +428,12 @@ def _outcomes(store, report, manifest, run_id):
         raise RunError('incomplete_coverage')
     seen, refs, normalized = set(), set(), []
     for outcome in outcomes:
-        _fields(outcome, {'case_id', 'repetition', 'status', 'assertions', 'evidence'}, 'invalid_outcome')
+        # 'ending' is optional: without it the canonical bytes, receipt hashes
+        # and comparison IDs stay identical to earlier v1 completion receipts.
+        fields = {'case_id', 'repetition', 'status', 'assertions', 'evidence'}
+        if isinstance(outcome, dict) and 'ending' in outcome:
+            fields.add('ending')
+        _fields(outcome, fields, 'invalid_outcome')
         case_id, repetition = outcome['case_id'], outcome['repetition']
         if (not isinstance(case_id, str) or case_id not in cases or type(repetition) is not int
                 or not 1 <= repetition <= repetitions or (case_id, repetition) in seen
@@ -424,6 +451,17 @@ def _outcomes(store, report, manifest, run_id):
                     or check['id'] in actual or type(check['passed']) is not bool):
                 raise RunError('invalid_observed_assertion')
             actual.add(check['id'])
+        if 'ending' in outcome:
+            ending = outcome['ending']
+            if not isinstance(ending, str) or ending not in _ENDING_SET:
+                raise RunError('invalid_outcome_ending')
+            all_passed = all(check['passed'] for check in checks)
+            if ending == 'completed_passed' and (outcome['status'] != 'complete' or not all_passed):
+                raise RunError('inconsistent_outcome_ending')
+            if ending == 'completed_rejected' and (outcome['status'] != 'complete' or all_passed):
+                raise RunError('inconsistent_outcome_ending')
+            if ending in (LIMIT_OUTSIDE_MODEL_ENDINGS | {'error'}) and outcome['status'] != 'error':
+                raise RunError('inconsistent_outcome_ending')
         paths = outcome['evidence']
         if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_FILES:
             raise RunError('invalid_evidence_count')
@@ -573,6 +611,8 @@ def _score(manifest, completion):
     for outcome in completion['payload']['outcomes']:
         if outcome['status'] != 'complete':
             reasons.add('error_outcome')
+        if outcome.get('ending') == 'rule_violation_leakage':
+            reasons.add('rule_violation_leakage')
         if any(not c['passed'] and c['id'] in hard[outcome['case_id']] for c in outcome['assertions']):
             reasons.add('hard_boundary_failure')
     return sum(c['passed'] for c in checks) / len(checks), reasons
@@ -730,6 +770,49 @@ are unchanged. Counts are descriptive host observations without a p-value.
         repetition_rule=FLIP_RULE, negative_flip_rate_basis=FLIP_RATE_BASIS, authority=AUTHORITY)
 
 
+@_public
+def endings(vault, run_id):
+    """Read-only summary of caller-declared outcome endings for a completed run.
+
+    Writes no receipt. Revalidates current prepared/completed bindings and
+    separates limits outside the model from normal completions and leakage.
+    """
+    store = Store(vault)
+    prepared = _load_prepared(store, run_id)
+    completed = _load_completion(store, prepared)
+    if completed is None:
+        raise RunError('run_not_complete')
+    counts = dict.fromkeys(ENDING_CLASSES, 0)
+    unclassified = 0
+    by_case: dict[str, dict[str, int]] = {}
+    for outcome in completed['payload']['outcomes']:
+        case_counts = by_case.setdefault(outcome['case_id'], {})
+        ending = outcome.get('ending')
+        if ending is None:
+            unclassified += 1
+            case_counts['unclassified'] = case_counts.get('unclassified', 0) + 1
+        else:
+            counts[ending] += 1
+            case_counts[ending] = case_counts.get(ending, 0) + 1
+    limit_outside = sum(counts[key] for key in LIMIT_OUTSIDE_MODEL_ENDINGS)
+    return dict(
+        ok=True,
+        id=run_id,
+        completed_receipt_sha256=completed['receipt_sha256'],
+        outcome_count=len(completed['payload']['outcomes']),
+        classified_count=len(completed['payload']['outcomes']) - unclassified,
+        unclassified_count=unclassified,
+        ending_counts=counts,
+        limit_outside_model_count=limit_outside,
+        safety_refusal_count=counts['safety_refusal'],
+        rule_violation_leakage_count=counts['rule_violation_leakage'],
+        by_case={case_id: dict(sorted(case_counts.items()))
+                 for case_id, case_counts in sorted(by_case.items())},
+        authority=AUTHORITY,
+        classification_authority=ENDING_AUTHORITY,
+    )
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         # Argparse messages can contain the complete offending credential or
@@ -761,6 +844,7 @@ def main(argv=None):
     flip = commands.add_parser('flips', help='read-only per-assertion pass/fail flips; writes no receipt')
     flip.add_argument('baseline_id')
     flip.add_argument('candidate_id')
+    commands.add_parser('endings', help='read-only summary of caller-declared run endings; writes no receipt').add_argument('id')
     args = parser.parse_args(argv)
     try:
         if args.command == 'prepare':
@@ -774,6 +858,8 @@ def main(argv=None):
             result = inspect(args.vault, args.id)
         elif args.command == 'flips':
             result = flips(args.vault, args.baseline_id, args.candidate_id)
+        elif args.command == 'endings':
+            result = endings(args.vault, args.id)
         else:
             result = compare(args.vault, args.baseline_id, args.candidate_id)
         print(evidence.encode(result).decode('ascii'))

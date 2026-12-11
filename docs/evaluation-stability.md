@@ -70,6 +70,15 @@ SHA-256을 `item_variance.source_sha256`에 적는다(보고서의 실행 코드
 크게 흔들리고 셀들이 독립이어도 `bootstrap` 구간이 좁게 나올 수 있으며, 이 값들은 분산을 설명할 뿐 비율이나 Wilson
 구간을 고치지 않고 종료 코드에도 쓰이지 않는다.
 
+### 동등성 검정(TOST)·Harness Tax와 파레토 프런티어 안정성 (v0.73.0)
+
+`scripts/eval_stats.py`는 [HarnessTax](https://arxiv.org/abs/2612.05657)(Pan 외, 2026-12-03, §3·Appendix B.1.10)의 통계 절차를 Python 표준 라이브러리만으로 구현한 서술용 함수 두 개를 제공한다. 기존 CLI나 종료 코드 관문에는 쓰이지 않는다.
+
+- `paired_tost_equivalence(baseline, improved, *, margin=0.10, alpha=0.05, resamples=2000, seed=1707, baseline_costs=None, improved_costs=None)` (`schema: agentic-vault/tost-equivalence/v1`): 과제별 짝 부트스트랩으로 평균 차이의 `(1 - 2*alpha)` 양측 구간(기본 `alpha=0.05` → 90% 구간)을 계산해 구간 전체가 `(-margin, +margin)` 안에 엄격히 들 때만 `equivalent: true`로 판정한다(Schuirmann 1987 TOST). 비용 배열을 함께 넘기면 같은 과제 표본으로 비용비를 계산하되, `harness_tax`(비싼 쪽/싼 쪽 평균 비용비)는 **동등성이 성립하고 두 평균 비용이 모두 양수일 때만** 노출하고, 아니면 `null`과 보류 사유(`withheld_not_equivalent`, `withheld_zero_cost`, `withheld_empty`)를 남긴다.
+- `pareto_frontier_stability(arms, *, resamples=2000, seed=1707, minimize_cost=True, maximize_success=True)` (`schema: agentic-vault/pareto-stability/v1`): 동일 과제 집합에서 측정한 2~64개 후보 팔의 비용·성공률을 과제 짝 부트스트랩으로 재표본화해 각 팔이 비지배 파레토 프런티어에 남는 비율(`frontier_rate`)과 관측 지배 관계(`dominated_by_observed`)를 보고한다.
+
+두 함수 모두 서술용(`caveat: descriptive_only_never_gate`)이며 관문이나 자동 승격 근거로 쓰지 않는다.
+
 ## 측정 조건 기록: 프롬프트 캐시·슬롯 부하·반복 일치
 
 로컬 모델의 도구 호출 결과를 해석할 수 있도록 실행 조건을 남기는 선택형 옵션이다. 모델 동작이나 기본 요청은
