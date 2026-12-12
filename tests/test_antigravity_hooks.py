@@ -24,6 +24,7 @@ import errno
 import hashlib
 import importlib.util
 import io
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -469,6 +470,65 @@ class AntigravitySessionStartTests(AntigravityHookCase):
         result = self.start(self.start_event())
 
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, EMPTY, b""))
+
+
+class CrossHostHandoffTests(AntigravityHookCase):
+    """Real SessionStart subprocesses with scripted writers and readers, without host logins."""
+
+    def session_text(self, host: str, vault: Path, session: str) -> str:
+        if host == "agy":
+            event = self.start_event(conversationId=session, workspacePaths=[str(vault)])
+            result = self.start(event)
+            self.assertEqual(result.stderr, b"")
+            return self.injected(result)
+        env = self.env(CLAUDE_PROJECT_DIR=str(vault)) if host == "claude" else self.env()
+        result = self.run_hook("session_start.py", stdin=b'{"source":"startup"}',
+                               cwd=vault if host == "codex" else self.plugin, env=env)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        return result.stdout.decode("utf-8")
+
+    @staticmethod
+    def payload(text: str, label: str) -> dict:
+        [line] = [line for line in text.splitlines() if line.startswith(label)]
+        return json.loads(line.removeprefix(label))
+
+    def test_resume_through_all_six_session_start_routes(self) -> None:
+        evaluator = load("handoff_resume", ROOT / "scripts" / "evaluate_handoff_resume.py")
+        for sender, receiver in permutations(("claude", "codex", "agy"), 2):
+            with self.subTest(sender=sender, receiver=receiver):
+                route = f"{sender}-{receiver}"
+                pair = self.base / route
+                evaluator.prepare(pair)
+                vault = pair / "resumed"
+                brief = json.loads((pair / "brief-a.json").read_text(encoding="utf-8"))
+                make_vault(vault, hot="현재 결정: 승인된 수량만 합산한다.",
+                           handoff="Next: checkpoint the first row " + json.dumps(brief))
+                initial = self.session_text(sender, vault, route + "-start")
+                self.assertIn("현재 결정: 승인된 수량만 합산한다.", initial)
+                request = self.payload(initial, "Next: checkpoint the first row ")
+                self.assertEqual(request, evaluator.BRIEF_A)
+                evaluator.run_worker("checkpoint", vault, [], request)
+                checkpoint = vault / "handoff.json"
+                state = json.loads(checkpoint.read_text(encoding="utf-8"))
+                checkpoint.unlink()  # The receiver must reconstruct it from its own hook output.
+                stale = dict(state, source="a-r1.json")
+                write(vault, "00-meta/hot.md", "현재 결정: 승인된 수량만 합산한다.\n이전 결정(폐기): 전부 합산한다.")
+                write(vault, "00-meta/handoff.md",
+                      f"Superseded: {json.dumps(stale)}\nNext: resume {json.dumps(state)}\n")
+                received = self.session_text(receiver, vault, route + "-resume")
+                self.assertIn("현재 결정: 승인된 수량만 합산한다.", received)
+                self.assertIn("이전 결정(폐기): 전부 합산한다.", received)
+                self.assertNotIn("checkpoint the first row", received)
+                for label, expected in (("Next: resume ", True), ("Superseded: ", False)):
+                    payload = self.payload(received, label)
+                    self.assertEqual(payload["next_index"], 1)
+                    evaluator.write_json(checkpoint, payload)
+                    evaluator.run_worker("resume", vault, [])
+                    grade = evaluator.grade(vault, "focus-result.json", evaluator.FOCUS_GOLD)
+                    self.assertEqual(grade["status"], "scored")
+                    self.assertEqual(grade["passed"], expected)
+                    self.assertEqual(grade["checks"]["source"], expected)
+                    self.assertEqual(grade["checks"]["total"], expected)
 
 
 class DefaultModeTests(AntigravityHookCase):

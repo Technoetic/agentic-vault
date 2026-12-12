@@ -447,6 +447,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     external_candidates: <=50 path strings/path+rank mappings, {candidates:[]},
     or a vault-relative <=64KiB JSON sidecar. Other provider fields are ignored.
     excluded_sources only adds deny scope. Links use literal unique filenames.
+    backend="auto" enables local query expansion. It chooses hybrid with
+    Hangul bigrams for Korean or mixed queries and lexical otherwise.
     lexical_ngrams: None (default, unchanged output) or "hangul2". "hangul2"
     ranks the same eligible notes with a separate in-memory BM25 over Hangul
     syllable bigrams and adds rrf_bm25_hangul2 to the RRF sum of the bm25 and
@@ -482,7 +484,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     try:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= _legacy.MAX_RESULTS or not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 0:
             raise ValueError("invalid bounds")
-        if not isinstance(expand_links, int) or isinstance(expand_links, bool) or not 0 <= expand_links <= 2 or backend not in ("lexical", "bm25", "hybrid"):
+        if not isinstance(expand_links, int) or isinstance(expand_links, bool) or not 0 <= expand_links <= 2 or backend not in ("lexical", "bm25", "hybrid", "auto"):
             raise ValueError("invalid advanced mode")
         if type(expand_query) is not bool or (query_mapping is not None and not expand_query):
             raise ValueError("query mapping requires explicit expansion")
@@ -507,6 +509,16 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         external = [] if external_candidates is None or isinstance(external_candidates, str) else _candidate_list(external_candidates)
     except (ValueError, TypeError, OverflowError):
         return _invalid(diagnostics)
+    automatic = backend == "auto"
+    if automatic:
+        # Use the same bounded, normalized query as the ranker. Keep explicit
+        # mapping-file opt-in and all validation above the automatic selection.
+        normalized = _legacy._normalize(query[:_legacy.MAX_QUERY_CHARS])
+        if re.search("[가-힣]", normalized):
+            lexical_ngrams = "hangul2"
+        backend = "hybrid" if lexical_ngrams else "lexical"
+        expand_query = True
+        diagnostics.update(requested_backend="auto", backend=backend)
     # Only an explicit, valid non-default value adds fields; the default output is unchanged.
     ngram_active = lexical_ngrams is not None and backend != "lexical"
     if lexical_ngrams is not None:
@@ -564,7 +576,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     if external_candidates is not None:
         diagnostics["external_provider_status"] = "candidates_only_unverified"
     bounded_query = query[:_legacy.MAX_QUERY_CHARS]
-    query_terms = _legacy._terms(bounded_query)[:_legacy.MAX_QUERY_TERMS]
+    original_terms = _legacy._terms(bounded_query)[:_legacy.MAX_QUERY_TERMS]
+    query_terms = original_terms
     phrase = _legacy._normalize(bounded_query)
     diagnostics["query_terms_used"] = len(query_terms)
     diagnostics["query_truncated"] = int(len(query) > _legacy.MAX_QUERY_CHARS)
@@ -648,6 +661,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     if expand_query:
         expansion = _query_expansion._expand_documents(safe_vault, query, eligible,
             mapping=query_mapping, deny=deny, exclude=exclude, inventory_complete=diagnostics["search_complete"],
+            plural_acronyms=automatic,
             mapping_byte_limit=max(0, total_limit-diagnostics["bytes_read"]))
         diagnostics["query_expansion"] = expansion
         diagnostics["bytes_read"] += expansion["mapping_bytes_read"]
@@ -655,7 +669,12 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             return _invalid(diagnostics, "invalid_query_mapping")
         query_terms = tuple(expansion["terms"])
         diagnostics["query_terms_used"] = len(query_terms)
-    rank_document = _query_expansion.rank_expanded if expand_query else _legacy._rank_document
+    if automatic:
+        # Original terms only. Particle variants help choose a passage, never
+        # a new document or alias target.
+        stems = tuple(_query_expansion._without_particle(term) for term in original_terms)
+        passage_terms = tuple(dict.fromkeys((*query_terms, *stems)))[:_legacy.MAX_QUERY_TERMS]
+    rank_document = _query_expansion.rank_expanded if expand_query and not automatic else _legacy._rank_document
     lexical_matches = {rel: match for rel, doc in eligible.items() if (match := rank_document(rel, doc["text"], phrase, query_terms)) is not None}
     lexical_scores = {rel: match["score"] for rel, match in lexical_matches.items()}
     bm25 = _bm25(eligible, query_terms) if backend != "lexical" else {}
@@ -706,6 +725,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             # lexical match (a word-token BM25 hit implies one). It may still hold an
             # external candidate rank, so cite a line holding those bigrams.
             _bm25_passage(doc, match, phrase, ngram_terms, tokenize=_hangul2_tokens)
+        if automatic:
+            # The winning channel can cite a heading or alias, even if a
+            # matching sentence exists. Check the body for all channels.
+            _query_expansion.rank_expanded(rel, doc["text"], phrase, passage_terms, match=match)
         if rel in order_evidence:
             match["line"], line = order_evidence[rel]
             match["snippet"] = _legacy._snippet(line, phrase, query_terms)
@@ -882,6 +905,14 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     # dropped by the temporal filter was read and is no omission.
     _legacy._sample_omitted(diagnostics, [*(rel for rel in candidate_paths if rel not in documents), *dropped])
     _legacy._record_scope(diagnostics, len(selected))
+    if automatic:
+        # Each rendered block is a source label followed by its budgeted
+        # snippet. Report literal overlap only, never infer answerability.
+        passages = _legacy._normalize(" ".join(block.partition("\n")[2] for block in context.split("\n\n")))
+        diagnostics["literal_query_coverage"] = {
+            "terms": len(original_terms),
+            "in_context": sum(term in passages for term in original_terms),
+        }
     if miss_diagnostics:
         revoked_paths = {p.casefold() for p in revocations.affected_paths} if revocations.enabled else set()
         revoked_excluded = 0

@@ -11,6 +11,20 @@ description: 기존 볼트를 현재 엔진 기능으로 업그레이드 — 레
 - `00-meta/` 디렉토리가 없으면: "볼트 구조(00-meta/)가 없습니다 — 새 볼트는 /vault-init을 사용하세요." 안내 후 종료.
 - `00-meta/`는 있는데 `00-meta/vault-config.json`이 **없으면** (플러그인 이전에 수제작한 볼트): 볼트의 기존 구조를 탐지해(hot·handoff·index·log 노트의 실제 경로를 grep/glob로 확인) 템플릿 `${CLAUDE_PLUGIN_ROOT}/assets/templates/vault-config.json` 기반으로 생성을 **제안**하라. 탐지한 경로를 채워 보여주고 사용자 확인 후 생성한다.
 
+### 경고를 치명 오류로 승격한 볼트의 사전 점검
+
+설정의 `warning_policy.levels`에 `fatal`이 있을 때만 엔진 교체 전에 확인한다.
+새 플러그인에서 `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_warning_policy.py" --certificate`를
+실행해 현재 `warning_policy.certificate`와 비교한다. 두 인증서가 같으면 기존 등급을 유지한다.
+검증 실패나 인증서 불일치가 있으면 해당 엔진 교체를 보류하고 원인을 보고한다.
+특히 v0.71.0 이하와 v0.72.0 이상 사이에서는 `checker_sha256`이 바뀐다.
+
+이 경우 기존 승격 항목을 기록하고 사용자가 승인한 범위에서만 일시적으로 `warning`으로 되돌린다.
+공유 볼트의 모든 호스트와 `00-meta/scripts/` 검사기를 같은 버전의 같은 바이트로 맞춘 뒤
+위 명령으로 정상 사례를 다시 검사한다. `false_positives`가 0이고 모든 사본의 인증서가
+일치하면 새 인증서를 기록하고 승인받은 원래 항목만 다시 승격한다. 승인이나 필요한 사본이
+없으면 설정과 해당 엔진을 유지하고 대기 항목에 적는다.
+
 ## 1. 업그레이드 체크리스트 (누락분만, 순서대로)
 
 각 항목을 검사하고 상태를 기록하라: `이미 있음(건너뜀)` / `추가함` / `사용자 거부` / `승인 대기(기존 유지)`.
@@ -81,7 +95,7 @@ dry-run을 준비하고 값·추가 열·본문의 보존과 diff를 검토한�
 - 새 백업은 `backup_target/snapshots/`에 독립 사본을 추가한다. 기존 `mirror/`·`bundles/`를 삭제하거나 덮어쓰지 않는다. 새 스냅샷을 검증한 뒤 필요하면 새 디렉터리로 복구할 수 있음을 `docs/reliability.md`의 CLI로 안내하라.
 
 - 볼트가 git 저장소이고 훅을 설치했으면: 임시 검증 없이 다음 실제 커밋이 게이트를 통과하는지로 확인된다는 점을 안내하라.
-- `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py" --vault .`를 실행해 exit 0을 확인하라(치명 위반이 있으면 업그레이드가 아니라 기존 문제 — /vault-lint 안내).
+- `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py" --vault .`를 실행해 exit 0을 확인하라. 승격 인증서 오류는 위 사전 점검에서 엔진 사본과 해시를 다시 대조하고, 기존 노트 위반은 /vault-lint로 안내한다.
 
 ## 3. 보고
 

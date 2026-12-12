@@ -918,13 +918,14 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-tokens", type=int, default=1500)
     parser.add_argument("--as-of", help="ISO date or ISO datetime with explicit timezone")
     parser.add_argument("--expand-links", type=int, choices=(0, 1, 2), default=0)
-    parser.add_argument("--backend", choices=("lexical", "bm25", "hybrid"), default="lexical")
+    parser.add_argument("--backend", choices=("lexical", "bm25", "hybrid", "auto"), default="lexical",
+                        help="auto expands aliases and uses hybrid Hangul bigrams for Korean queries")
     parser.add_argument("--external-candidates", help="vault-relative JSON sidecar (paths/ranks only)")
     parser.add_argument("--exclude-source", action="append", default=[], help="additional excluded path/zone")
     parser.add_argument("--expand-query", action="store_true", help="opt-in bounded aliases/plain query mapping")
     parser.add_argument("--query-mapping", help="vault-relative plain trigger => replacement mapping; requires --expand-query")
     parser.add_argument("--lexical-ngrams", choices=("hangul2",),
-                        help="opt-in Hangul syllable-bigram BM25 rank added to RRF; bm25/hybrid only")
+                        help="Hangul syllable-bigram BM25 rank for bm25/hybrid or auto (ignored by lexical)")
     parser.add_argument("--exclude-withdrawn", action="store_true",
                         help="opt-in exclusion of notes with frontmatter status: withdrawn")
     parser.add_argument("--exclude-superseded", action="store_true",

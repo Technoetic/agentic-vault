@@ -4,12 +4,26 @@
 
 ### 옵시디언 볼트 = Claude Code · Codex · Antigravity CLI의 영구 기억 — 파일 기반 에이전틱 메모리
 
-**세션은 죽는다. 기억은 파일로 산다.**<br/>
-컨텍스트 윈도우를 늘리는 대신 **기억을 사람이 읽을 수 있는 평문 마크다운에 내려놓는다**.
+작업을 마칠 때 결정과 다음 할 일을 마크다운에 남깁니다.<br/>
+새 세션에서는 인계를 다시 읽고, 결정의 근거를 노트 경로와 줄 번호로 찾습니다.
 
-[설치](#-설치) · [사용](#-사용) · [문서 지도](#-문서-지도) · [보안 정책](SECURITY.md) · [문서 색인](docs/README.md) · [릴리스 노트](docs/releases/)
+[첫 인계 실습](docs/first-handoff.md) · [설치](#-설치) · [사용](#-사용) · [문서 지도](#-문서-지도) · [보안 정책](SECURITY.md) · [문서 색인](docs/README.md) · [릴리스 노트](docs/releases/)
 
-<br/>
+</div>
+
+**먼저 체험하기** · 저장소 루트에서 Python 3.10 이상으로 `python -B scripts/first_handoff.py`를 실행하면 임시 폴더에 예제 볼트가 생깁니다. [10분 실습](docs/first-handoff.md)에서 새 터미널로 인계를 읽고, 글자 크기를 정한 근거가 어느 노트 몇 번째 줄에 있는지 확인해 보세요. 계정과 네트워크 연결 없이 진행할 수 있습니다.
+
+**내 작업에 쓰기** · 사용하는 도구의 설치 안내를 따라 설치한 뒤, 새 볼트로 쓸 빈 폴더에서 대화를 시작합니다. 아래 예시에서 `연구볼트`는 볼트 이름이고 `서가`는 인계를 주고받을 프로젝트 이름입니다.
+
+| 설치 안내 | 대화창에서 새 볼트 만들기 | 작업을 마칠 때 |
+|---|---|---|
+| [Claude Code](#방법-2--슬래시-명령-직접-입력) | `/vault-init 연구볼트 서가` | `/vault-session-end` |
+| [Codex](#codex-설치) | `$agentic-vault:agentic-vault init 연구볼트 서가` | `$agentic-vault:agentic-vault session-end` |
+| [Antigravity](#antigravity-cli-설치) | `/vault-init 연구볼트 서가` | `/vault-session-end` |
+
+프로젝트를 생략하면 기본 설정에서 공통 상태인 `hot`만 복원합니다. Codex에서 자동 복원을 쓰려면 `/hooks`에서 훅을 검토하고 신뢰해야 합니다. [호스트별 차이](#-호스트별-동작-비교-claude-code--codex--antigravity)
+
+<div align="center">
 
 [![Claude Code 플러그인](https://img.shields.io/badge/Claude_Code-Plugin-191919?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/Technoetic/agentic-vault)
 [![Codex 플러그인](https://img.shields.io/badge/Codex-Plugin-111827?style=for-the-badge)](docs/codex.md)
@@ -78,7 +92,7 @@ flowchart TB
 
 Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vault:agentic-vault session-start`, `$agentic-vault:agentic-vault recall <질의>`처럼 같은 절차를 공유 스킬로 호출한다. [Codex 설치·사용법](docs/codex.md)에 전체 대응표가 있다. Antigravity CLI용 스킬 13개는 공용 스킬 하나와 명령 12개로 구성되며, Antigravity CLI(`agy`)·App·IDE에서 `/vault-init`, `/vault-session-start`, `/vault-session-end`처럼 슬래시 명령이나 자연어로 호출한다([Antigravity CLI 안내](docs/antigravity.md)).
 
-기억 단계별 평가는 [단계별 기억 개입 평가](docs/memory-stage-evaluation.md)에, 인계 실습과 재개 실험은 [첫 인계 실습](docs/first-handoff.md)·[인계 뒤 재개 평가](docs/handoff-resume.md)에, 한국어 검색·응답 관측은 [한국어 순서 질의 검색](docs/ko-order-recall.md)·[한국어 기억 응답 관측](docs/model-korean-memory.md)에, 선택형 출처 바인딩 정의는 [선택형 온톨로지 계약](docs/ontology-contracts.md)에 있다.
+기억 단계별 평가는 [단계별 기억 개입 평가](docs/memory-stage-evaluation.md)에, 재개 실험은 [인계 뒤 재개 평가](docs/handoff-resume.md)에, 한국어 검색·응답 관측은 [한국어 순서 질의 검색](docs/ko-order-recall.md)·[한국어 기억 응답 관측](docs/model-korean-memory.md)에, 선택형 출처 바인딩 정의는 [선택형 온톨로지 계약](docs/ontology-contracts.md)에 있다.
 
 ### 슬래시 명령 12종
 
@@ -90,7 +104,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 | `/vault-process-inbox` | `10-inbox/` 대기열 정제 → 영구 지식 병합 → 원본 `_processed/` 격리 |
 | `/vault-day 오늘 미팅 요약…` | `30-journal/YYYY/MM/` 데일리 노트에 위키링크와 함께 기록 |
 | `/vault-trace 키워드` | 저널·미팅·지식·결정 노트 횡단 시계열 추적 → 진화·모순·다음 행동 내러티브 |
-| `/vault-recall 질의` | 출처 경로·행 번호가 있는 어휘 검색, 추정 컨텍스트 예산 적용 (읽기 전용) |
+| `/vault-recall 질의` | 노트 경로와 줄 번호로 근거를 찾는다. 명령의 기본 모드(`--backend auto`)는 별칭을 활용하며, 한글이 섞인 질의에는 두 음절 단위 검색도 함께 쓴다. 추정 컨텍스트 예산을 적용한다(읽기 전용). |
 | `/vault-doctor` | 기억 주입의 설정·파일·예산 상태와 다음 조치를 원문 없이 진단 + 도구 어댑터(Aside·deny zone 가드·교훈 단서)의 설치 상태 + 선택 점검 `--capacity`·`--plugin-scope`·`--host-version` (읽기 전용 · 플러그인 범위·세션 기록 진단은 Claude Code 기준, Antigravity 설치 상태는 `agy plugin list --json`으로 확인) |
 | `/vault-harden 작업` | 출처·공유 상태·시간 대장·교훈 델타·정제 품질·토큰 보정 등 보강 도구 한 가지를 명시적으로 실행 ([보강 도구 안내](docs/hardening.md)) |
 | `/vault-lint` | fail-closed 무결성 검사 → 치명 즉시 치유, 관리성은 사용자 확인 후 처리 |
@@ -731,6 +745,12 @@ claude                 # 또는 agy (Antigravity CLI)
 
 ### 볼트 정책 선언 — vault-config.json
 
+**백업 전에 범위를 확인하려면** 저장소 루트에서 아래 명령의 `PATH`를 볼트 경로로 바꿔 실행한다. 스냅샷을 만들기 전에 포함·제외할 파일 수, 읽기 금지 구역에서 복사할 파일 수와 Git 이력 포함 여부를 확인할 수 있다. [백업과 복구 안내](docs/reliability.md#세대별-백업)
+
+```sh
+python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
+```
+
 <details>
 <summary><b>📋 기본 템플릿 설정 키 24개 전체 — 클릭하여 펼치기</b></summary>
 
@@ -738,7 +758,7 @@ claude                 # 또는 agy (Antigravity CLI)
 |:---|:---|
 | `vault_name` | 볼트 표시 이름 |
 | `language` | 볼트 주 언어 (`ko`, `en` 등) — 생성 노트·브리핑 언어 |
-| `deny_zones` | 읽기·스캔 절대 금지 경로 목록 (격리·아카이브·바이너리 구역). 대소문자·NFC/NFD 표기 차이는 무시 |
+| `deny_zones` | 노트 검색과 세션 주입 등에서 읽기를 막는 경로 목록. 대소문자·NFC/NFD 표기 차이는 무시한다. 백업은 별도의 `exclude_dirs`를 사용하므로 금지 구역의 파일도 스냅샷에 들어갈 수 있다. |
 | `exclude_dirs` | 스캔 제외 디렉터리 (node_modules, .git 등 — 금지 구역은 아님) |
 | `frontmatter_roots` | 프런트매터 스키마 검사를 적용할 루트 경로 목록 |
 | `frontmatter_exempt_paths` | 위 루트 안에서도 프런트매터 스키마 검사를 면제할 경로 목록 |
@@ -754,7 +774,7 @@ claude                 # 또는 agy (Antigravity CLI)
 | `ssot_note` | 핵심 사실 SSOT 노트 경로 — **빈 문자열이면 SSOT 기능 생략** |
 | `ssot_facts` | `[{"label", "pattern"}]` — 볼트 전체에서 매치 값 2종 이상이면 모순 보고 |
 | `health_report` | 헬스체크 리포트 출력 경로 |
-| `backup_target` | 독립 스냅샷 대상 경로 — **빈 문자열이면 백업 생략**, 기존 사본은 자동 삭제하지 않음 |
+| `backup_target` | [독립 스냅샷](docs/reliability.md#세대별-백업) 대상 경로. **빈 문자열이면 기본 대상 생략**. 백업에는 기본적으로 `90-assets/`와 `.obsidian/`도 포함되며 Git 이력은 별도 번들로 보관한다. 기존 사본은 자동 삭제하지 않는다. |
 | `rules_dir` | 엔진 소유 행동 계약 rules 디렉터리 |
 | `rules_max_lines` | rules 파일별 권장 최대 줄 수 |
 | `hot_max_tokens` | hot 노트의 세션 주입 토큰 예산 |

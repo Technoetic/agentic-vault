@@ -1,5 +1,23 @@
 # Claude Code · Codex 겸용 사용
 
+**처음 설치할 때**는 터미널에서 아래 두 명령을 실행한다. 이미 등록한 적이 있다면 [기존 설치 갱신](#설치)을 먼저 확인한다.
+
+```text
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.73.0
+codex plugin add agentic-vault@agentic-vault-local
+```
+
+새 볼트로 쓸 빈 폴더에서 Codex를 열고 다음 순서로 대화한다.
+
+1. `$agentic-vault:agentic-vault init 연구볼트 서가`로 볼트와 첫 프로젝트를 만든다. 프로젝트를 생략하면 기본 설정에서는 공통 상태인 `hot`만 복원한다.
+2. 작업을 마칠 때 `$agentic-vault:agentic-vault session-end`로 결정과 다음 행동을 기록한다.
+3. 같은 폴더의 새 세션에서 `$agentic-vault:agentic-vault session-start`로 인계를 확인한다. 자동 복원을 쓰려면 `/hooks`에서 이 플러그인의 훅을 검토하고 신뢰한다.
+
+[설치 전 인계 실습](first-handoff.md) · [설치와 갱신](#설치) · [작업별 명령](#사용) · [실행과 검증 범위](#실행과-검증-범위)
+
+<details>
+<summary>버전별 변경 사항과 호환성 기록</summary>
+
 ## v0.73.0 — HarnessTax TOST equivalence & Pareto stability, run-ending taxonomy, and five-part midpoint cost decomposition
 
 Builds on v0.72.1 with three opt-in Python 3.10+ standard-library additions motivated by HarnessTax (`arXiv:2612.05657v1`, Pan et al., 2026-12-03; zero external code copied, zero runtime dependencies): (1) `paired_tost_equivalence` (`agentic-vault/tost-equivalence/v1`; Schuirmann 1987 TOST `(1 - 2*alpha)` task-paired percentile bootstrap CI with equivalence-gated `harness_tax`) and `pareto_frontier_stability` (`agentic-vault/pareto-stability/v1`; task-paired bootstrap Pareto membership rate over 2–64 arms) in `scripts/eval_stats.py` (descriptive only); (2) optional caller-declared outcome `ending` (`completed_passed`, `completed_rejected`, `request_size_cap`, `hung_tool_call`, `wait_limit`, `safety_refusal`, `repeated_compaction_guard`, `rule_violation_leakage`, `error`) with fail-closed consistency checks, `rule_violation_leakage` eligibility veto in `compare()`, and read-only `endings` verb in `vault_runs.py`; and (3) optional caller-reported `call_role` (`main`, `subagent`, `auxiliary`), conserved `breakdown` (`prefix_tokens`, `tool_output_tokens`, `other_input_tokens`, `cached_read_tokens`, `cache_write_tokens`), `by_call_role`/`breakdown_totals`/`prefix_overtaken_by_context` summaries, and read-only five-part midpoint cost-difference decomposition (`decompose` with optional `--pricing`, exact zero residual per Appendix D.6) in `vault_run_costs.py`. Existing v1 receipts without the new optional fields stay byte-identical to v0.72.1; ships 12 commands, 1 Codex required skill, and 13 Antigravity CLI skills; unchanged `deny-guard.py` and `ps-parse.ps1` stay at `engine=0.67.0`. The seven certificate-bound checker files are byte-identical from v0.72.0 through v0.73.0, so `checker_sha256` stays `5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f` and no certificate regeneration is needed when crossing v0.72.0 or v0.72.1. [Release note](releases/v0.73.0.md) · [Verification contract](verification/v0.73.0.md)
@@ -587,6 +605,8 @@ v0.20.0의 비교·복구·작업 기록과 단계 연결 진단은 명시적 he
 v0.21.0의 지침량·정리 미리보기·요구별 검증 진단, v0.22.1의 개발·평가 도구와 v0.23.0의 진단·대조군·경고도 선택해서 사용한다. v0.24.0의 언어·문자열 보존 매트릭스와 검색 비교, v0.25.0의 골드셋 평가·소표본 통계·측정 조건 기록·호스트 버전 확인, v0.26.0의 골드셋 키 가명화·릴리스 ZIP 재빌드 확인·간헐 실패 반복 측정도 명시적으로 실행한다. 기본 네트워크 호출이나 자동 적용은 추가하지 않는다.
 설정을 바꾸거나 교훈·SSOT를 실제로 갱신하는 작업은 명시적 적용 경로를 쓴다.
 
+</details>
+
 ## 설치
 
 터미널에서 GitHub의 해당 릴리스 태그를 등록한다:
@@ -698,6 +718,8 @@ Codex는 `day`, `ingest`, `process-inbox`, `trace`도 같은 이름으로 호출
 ² `evidence`는 v0.11.0부터 제공한다. `snapshot` → 별도 검증 → `record` 순서로 기록하고,
 `check`·`handoff`로 명시한 ID를 읽기 전용 조회한다. `current`는 파일 해시 연결이
 현재와 일치한다는 뜻이며 모든 검사가 통과했다는 판정이 아니다. [보고서 형식과 경계](evidence.md)를 따른다.
+`backup --preview`로 백업 전 포함·제외 파일 수와 그중 읽기 금지 구역에서 복사할 파일 수를 확인한다.
+백업의 파일 제외 기준은 `exclude_dirs`다. `deny_zones`에 넣은 폴더도 복사될 수 있고, Git 이력에는 과거에 커밋한 파일도 포함될 수 있다.
 `backup`, `verify <스냅샷 경로>`, `restore <스냅샷 경로> <새 복구 경로>`는
 기존 백업 CLI로 연결한다. [전체 연결 규약](../skills/agentic-vault/references/codex.md),
 [공통 검색·백업 사용법](reliability.md)을 참고한다.

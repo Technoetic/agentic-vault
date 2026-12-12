@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -90,6 +91,42 @@ class HardEvaluationTests(unittest.TestCase):
         self.assertEqual(comparison['improved']['costs']['max_context_tokens'], 300)
         self.assertEqual(comparison['paired_randomization']['returned_context_claim_coverage']['seed'], 1707)
         self.assertGreater(comparison['improved']['returned_context_claim_coverage'], comparison['expansion_ablation']['returned_context_claim_coverage'])
+
+    def test_auto_evaluates_both_languages_on_the_hard_fixture(self):
+        fixture = ROOT / 'tests/fixtures/recall_hard'
+        args = ['--fixture', str(fixture), '--backend', 'auto', '--top-k', '5', '--max-tokens', '1500']
+        with patch('sys.stdout', new_callable=io.StringIO) as output:
+            self.assertEqual(evaluator.main([*args, '--advanced']), 0)
+            report = json.loads(output.getvalue())
+        self.assertEqual(report['evaluation_errors'], [])
+        for language in ('ko', 'en'):
+            with self.subTest(language=language):
+                summary = report['by_language'][language]
+                self.assertEqual(summary['answerable_query_count'], 28)
+                self.assertEqual(summary['recall_at_3'], 1)
+                self.assertEqual(summary['covered_claim_count'], 28)
+                self.assertEqual(summary['no_answer_query_count'], 4)
+                self.assertLessEqual(summary['no_answer']['false_positive_query_count'], 1)
+        self.assertTrue(all(row['retrieval_options']['backend'] == 'auto' for row in report['per_query']))
+        self.assertEqual({row['diagnostics']['backend'] for row in report['per_query']}, {'lexical', 'hybrid'})
+
+    def test_auto_comparison_preserves_legacy_and_reports_backend_when_redacted(self):
+        args = ['--fixture', str(self.fixture), '--backend', 'auto', '--compare', '--redact', '--layout-invariance']
+        with patch('sys.stdout', new_callable=io.StringIO) as output:
+            self.assertEqual(evaluator.main(args), 0)
+            comparison = json.loads(output.getvalue())
+        self.assertEqual(comparison['baseline']['method'], 'legacy')
+        self.assertEqual(comparison['layout_invariance']['backend'], 'auto')
+        self.assertEqual(comparison['layout_invariance']['error_count'], 0)
+        self.assertNotIn('expansion_ablation', comparison)
+        for row in comparison['improved']['per_query']:
+            self.assertEqual(row['retrieval_options']['backend'], 'auto')
+
+    def test_auto_rejects_probes_that_require_fixed_backends_or_no_expansion(self):
+        for flags in (['--abstention-calibration', 'conformal'], ['--compare', '--expand-query']):
+            with self.subTest(flags=flags), patch('sys.stderr', new_callable=io.StringIO) as errors:
+                self.assertEqual(evaluator.main(['--fixture', str(self.fixture), '--backend', 'auto', *flags]), 2)
+                self.assertIn('--backend auto', errors.getvalue())
 
 
 if __name__ == '__main__':

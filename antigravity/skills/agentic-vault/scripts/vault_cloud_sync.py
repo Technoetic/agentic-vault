@@ -227,7 +227,15 @@ def summarize_capabilities(
         optional_setup.append("repair_vault_path_or_config_before_session_hooks")
         next_step = str(doctor_report.get("next_action") or "repair_vault_configuration")
     else:
-        ready_now.append("session_handoff_and_hot_context")
+        sections = doctor_report.get("sections", {})
+        handoff = sections.get("handoff", {}).get("would_emit")
+        hot = sections.get("hot", {}).get("would_emit")
+        if handoff and hot:
+            ready_now.append("session_handoff_and_hot_context")
+        elif handoff:
+            ready_now.append("session_handoff")
+        elif hot:
+            ready_now.append("hot_context")
         ready_now.append("local_markdown_recall_and_lint")
         if status == "degraded":
             optional_setup.append("review_degraded_handoff_or_hot_sections")
