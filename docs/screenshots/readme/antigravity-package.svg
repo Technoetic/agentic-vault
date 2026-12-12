@@ -3,7 +3,7 @@
   <rect width="800" height="378" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
   <rect x="0" y="0" width="800" height="5" rx="2" fill="#FFBB54"/>
   <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">Antigravity 생성 패키지 구성 · 186파일</text>
-  <text x="774" y="38" text-anchor="end" fill="#FFBB54" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.73.0 · antigravity/</text>
+  <text x="774" y="38" text-anchor="end" fill="#FFBB54" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.74.0 · antigravity/</text>
   <text x="250" y="88" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">엔진 스크립트 · scripts/</text>
   <rect x="262" y="70" width="408" height="26" rx="6" fill="#131621"/>
   <rect x="262" y="70" width="408" height="26" rx="6" fill="#00F5D4"/>
