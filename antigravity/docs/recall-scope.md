@@ -38,7 +38,7 @@ let large logs take result slots, would spend the total budget sooner on large f
 so the reader stops earlier, and would shrink link proposals. A note
 over that limit is therefore still skipped, so a vault that holds such a note keeps
 `search_complete=false` however large the total budget is, and features that require
-a complete inventory, such as `--expand-query` aliases, stay off there.
+a complete inventory, such as aliases under `--expand-query` or `--backend auto`, stay off there.
 
 Read time and memory grow with the bytes read. Advanced retrieval holds the note
 text in memory for the whole call. Raise the budget only as far as the vault needs.

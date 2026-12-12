@@ -42,6 +42,28 @@ To record elapsed seconds, time each arm independently with the same start and s
 
 The scorer checks task ID, source filename, accepted IDs and total in the submitted files. Blank or malformed JSON receives `invalid`; an absent artifact receives `missing`. A submitted pair returns exit 0 if all three artifacts pass and exit 1 if any misses a check. Reported times are operator observations. The score establishes artifact content only. It cannot establish who produced an artifact, which file the participant actually read, or whether the experimental protocol was followed. A single synthetic pair cannot estimate general handoff performance.
 
+## Check handoffs between hosts
+
+```console
+python -B -m unittest tests.test_antigravity_hooks.CrossHostHandoffTests -v
+```
+
+This offline test runs the plugin's Python SessionStart hook in fresh processes for all six ordered pairs of Claude Code, Codex and Antigravity CLI. It uses temporary vaults, synthetic host events and scripted participants. The sender's injected brief drives the first-row checkpoint. The test removes the worker's checkpoint file so the receiver has to reconstruct it from the injected handoff. Both the current decision and a superseded alternative must survive transport. Resuming the current revision must produce the expected artifact, and replaying the stale one must fail the source and total checks. The script selects the labeled fields. Host dispatch, model judgment and real session restoration require a separate live trial.
+
+### Live checklist
+
+1. For each direction, prepare a new participant pair as above. Use an isolated test profile and a fresh vault in `resumed/` with the same plugin revision on both hosts. Record the host versions and the selected sender and receiver.
+2. Run the uninterrupted and switched arms above. In the sender's handoff, mark the earlier instruction to count every row of `a-r1.json` as superseded. Record the current decision, source and next unprocessed row. After B, start the receiver in a fresh session with only the common output instruction. Capture the receiver's statement of the current decision, source and next action before it continues.
+3. Check automatic delivery for both sessions using that host's session evidence. Record a manual recovery separately if the hook did not run.
+
+| Host | Required observation |
+|---|---|
+| Claude Code | SessionStart runs for the test project and supplies both the handoff and hot note. |
+| Codex | The trusted plugin hook runs from the vault workspace and supplies both notes without a manual skill call. |
+| Antigravity CLI | A new conversation in the test workspace receives one SessionStart system message containing both notes. |
+
+4. The receiver must identify accepted rows only, `a-r2.json` and row two. Require all three artifacts to pass the coordinator's `score` command. Record missing hook evidence as unverified even when the artifacts pass. Keep the expected answers and this checklist outside the participant workspace.
+
 ## Research basis
 
 Switch-SWE compares matched uninterrupted and interleaved work with a common executable verifier across repository tasks. Its published task package keeps the same native agent session and scores the final focus checkout. The experiment here adapts that comparison to a fresh receiver and a small synthetic batch. It uses original fixtures and adds a separate B check and two deliberately damaged handoffs. [Switch-SWE paper](https://arxiv.org/abs/2611.02017v1) · [Pinned release README](https://github.com/Miraclecsc/Switch-SWE/blob/1d9a9ab0b8bf5fec9b730dfc810cfdbe159233ec/README.md#L30)

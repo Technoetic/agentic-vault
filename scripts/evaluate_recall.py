@@ -40,6 +40,7 @@ DEFAULT_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "recall"
 RECALL_PATH = REPO_ROOT / "skills" / "agentic-vault" / "scripts" / "vault_recall.py"
 EVAL_STATS_PATH = REPO_ROOT / "scripts" / "eval_stats.py"
 EVAL_HYGIENE_PATH = REPO_ROOT / "scripts" / "eval_recall_hygiene.py"
+RETRIEVAL_BACKENDS = ("lexical", "bm25", "hybrid", "auto")
 MAX_QUERIES_BYTES = 1024 * 1024
 MAX_SPLIT_BYTES = 1024 * 1024
 MAX_GOLDSET_WARNINGS = 50
@@ -319,7 +320,7 @@ def evaluate(fixture: Path, *, max_tokens: int = 1500, advanced: bool = False,
     if type(advanced) is not bool or (expand_links is not None and
             (type(expand_links) is not int or expand_links not in (0, 1, 2))):
         raise ValueError('invalid advanced options')
-    if backend is not None and backend not in ('lexical', 'bm25', 'hybrid'):
+    if backend is not None and backend not in RETRIEVAL_BACKENDS:
         raise ValueError('invalid retrieval backend')
     if lexical_ngrams is not None and lexical_ngrams != 'hangul2':
         raise ValueError('invalid lexical n-gram mode')
@@ -483,6 +484,8 @@ def compare(fixture: Path, *, max_tokens: int = 1500, exact_paired: bool = False
             'interpretation': 'Same queries and context budget; fixture labels supply explicit retrieval options, never expected paths to the retriever. No model or paper score is inferred.',
             'baseline': baseline, 'improved': improved}
     if options.get('expand_query'):
+        if any(row['retrieval_options'].get('backend') == 'auto' for row in improved['per_query']):
+            raise GoldSetError('--backend auto always expands queries; --compare --expand-query needs a fixed backend')
         ablation_options = {key: value for key, value in options.items() if key not in ('expand_query', 'query_mapping')}
         report['expansion_ablation'] = evaluate(fixture, max_tokens=max_tokens, advanced=True, **ablation_options)
     paired_baseline = report.get('expansion_ablation', baseline)
@@ -1777,6 +1780,8 @@ def _conformal_kind(arm: dict, row: dict) -> str:
         return 'legacy'
     options = row['retrieval_options']
     backend = options.get('backend', 'lexical')
+    if backend == 'auto':
+        raise CalibrationError('--abstention-calibration requires a fixed backend, not --backend auto')
     if backend not in ('lexical', 'bm25', 'hybrid'):
         return 'invalid'
     return 'bm25+hangul2' if backend == 'bm25' and options.get('lexical_ngrams') == 'hangul2' else backend
@@ -2072,7 +2077,7 @@ _ROW_RESULT_KEYS = frozenset({
 _ROW_STRUCTURED_LABEL_KEYS = frozenset({
     "language", "expectation", "expected_paths", "forbidden_paths", "stale_paths", "relevance",
     "inspected", "label_matches"})
-_OPTION_ENUMS = {"backend": ("lexical", "bm25", "hybrid"), "lexical_ngrams": ("hangul2",),
+_OPTION_ENUMS = {"backend": RETRIEVAL_BACKENDS, "lexical_ngrams": ("hangul2",),
                  "temporal_filter": ("exclude", "annotate_only")}
 _AS_OF_SHAPE = re.compile(r"[0-9TZ:+.\-]{1,64}")
 REDACTION_DESCRIPTION = {
@@ -2645,7 +2650,8 @@ def _parser() -> argparse.ArgumentParser:
                              'display/mechanism decomposition (observational; gates still apply to improved)')
     parser.add_argument('--as-of', help='override all per-query time points')
     parser.add_argument('--expand-links', type=int, choices=(0, 1, 2))
-    parser.add_argument('--backend', choices=('lexical', 'bm25', 'hybrid'))
+    parser.add_argument('--backend', choices=RETRIEVAL_BACKENDS,
+                        help='auto expands aliases and adds hybrid Hangul bigram ranking for Korean queries')
     parser.add_argument('--lexical-ngrams', choices=('hangul2',),
                         help='opt-in Hangul bigram BM25 rank for advanced retrieval; requires --advanced or --compare')
     parser.add_argument('--exact-paired', action='store_true',
@@ -2752,6 +2758,8 @@ def _mode_error(args: argparse.Namespace) -> str | None:
     if args.derive_split and (args.check_split_leakage or args.layout_invariance):
         return "--derive-split cannot be combined with --check-split-leakage or --layout-invariance"
     calibrating = args.abstention_calibration is not None
+    if args.backend == 'auto' and calibrating:
+        return "--abstention-calibration requires a fixed backend. Choose lexical, bm25 or hybrid instead of --backend auto."
     if calibrating and (args.split is not None or args.derive_split):
         # The calibration needs both sides of the split: dev calibrates and heldout tests.
         return "--abstention-calibration cannot be combined with --split or --derive-split"

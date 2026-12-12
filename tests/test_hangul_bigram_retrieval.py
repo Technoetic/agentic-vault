@@ -467,6 +467,65 @@ class RecallCliTests(unittest.TestCase):
         self.assertEqual(json.loads(run.stdout), retrieval._legacy._legacy_recall(self.vault, "핸드오프"))
         self.assertIsNone(retrieval._legacy._parser().parse_args(["--vault", "v", "--query", "q"]).lexical_ngrams)
 
+    def test_vault_command_selects_auto_and_quotes_evidence_with_or_without_aliases(self):
+        command = (ROOT / "commands/vault-recall.md").read_text(encoding="utf-8")
+        self.assertIn("--backend auto", command)
+        note = self.vault / "20-knowledge/edition.md"
+        for header in ('---\naliases: ["교정기록", "proof log"]\n---\n', ""):
+            note.write_text(header + "# Edition\n교정기록 검토는 금요일까지 마친다.\n", encoding="utf-8")
+            for query in ("교정기록", "교정기록을", "proof 교정기록을"):
+                with self.subTest(header=header, query=query):
+                    run = self.run_cli("--query", query, "--backend", "auto", "--format", "json")
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    result = json.loads(run.stdout)
+                    self.assertIn("금요일까지", result["context"])
+                    self.assertNotIn("aliases:", result["context"])
+                    self.assertEqual(result["matches"][0]["source"]["line"], 5 if header else 2)
+                    self.assertEqual(result["diagnostics"]["lexical_ngrams"], "hangul2")
+
+    def test_auto_expands_english_aliases_without_building_a_hangul_index(self):
+        note = self.vault / "20-knowledge/style.md"
+        note.write_text('---\naliases: ["QRG"]\n---\n# Style\nStyle guide is due Friday.\n', encoding="utf-8")
+        run = self.run_cli("--query", "QRG", "--backend", "auto", "--format", "json")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = json.loads(run.stdout)
+        self.assertIn("due Friday", result["context"])
+        self.assertNotIn("lexical_ngram_channel", result["diagnostics"])
+
+    def test_auto_preserves_temporal_scope_and_zero_budget(self):
+        expired = self.vault / "20-knowledge/expired.md"
+        expired.write_text("---\nvalid_until: 2025-01-01\n---\n핸드오프를 남긴다.\n", encoding="utf-8")
+        run = self.run_cli("--query", "핸드오프를", "--backend", "auto", "--as-of", "2025-01-01",
+                           "--max-tokens", "0", "--format", "json")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = json.loads(run.stdout)
+        self.assertEqual(result["context"], "")
+        self.assertEqual([m["path"] for m in result["matches"]], ["20-knowledge/handoff.md"])
+        self.assertEqual(result["diagnostics"]["temporal_rejected"], 1)
+        self.assertEqual(result["diagnostics"]["literal_query_coverage"], {"terms": 1, "in_context": 0})
+
+    def test_auto_keeps_partial_evidence_but_excludes_source_labels_from_coverage(self):
+        note = self.vault / "20-knowledge/담당자.md"
+        note.write_text("점검 대장에는 주기를 기록한다.\n", encoding="utf-8")
+        result = retrieval.retrieve(self.vault, "점검 담당자 연락처", backend="auto")
+        self.assertIn("담당자.md", result["context"])
+        self.assertIn("주기를", result["context"])
+        self.assertEqual(result["diagnostics"]["literal_query_coverage"], {"terms": 3, "in_context": 1})
+        self.assertEqual(result["diagnostics"]["abstention"], "host_decision")
+
+    def test_auto_expands_plural_acronyms_only_from_unambiguous_aliases(self):
+        notes = self.vault / "20-knowledge"
+        (notes / "freeze.md").write_text('---\naliases: ["QRG"]\n---\nFreeze after Friday.\n', encoding="utf-8")
+        self.assertIn("after Friday", retrieval.retrieve(self.vault, "QRGs", backend="auto")["context"])
+        for term in ("qrgs", "QRGS"):
+            self.assertEqual(retrieval.retrieve(self.vault, term, backend="auto")["matches"], [])
+        (notes / "audit.md").write_text('---\naliases: ["QRG"]\n---\nAudit due Monday.\n', encoding="utf-8")
+        self.assertEqual(retrieval.retrieve(self.vault, "QRGs", backend="auto")["matches"], [])
+        (notes / "audit.md").write_text('---\naliases: ["QRGs"]\n---\nAudit due Monday.\n', encoding="utf-8")
+        context = retrieval.retrieve(self.vault, "QRGs", backend="auto")["context"]
+        self.assertIn("due Monday", context)
+        self.assertNotIn("after Friday", context)
+
     def test_cli_text_mode_notes_an_ignored_channel(self):
         ignored = self.run_cli("--query", "핸드오프", "--lexical-ngrams", "hangul2")
         self.assertEqual(ignored.returncode, 0, ignored.stderr)

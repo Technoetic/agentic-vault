@@ -222,18 +222,18 @@ def _aliases(text):
     return sorted(set(aliases), key=lambda s: (s.casefold(), s))
 
 
+def _without_particle(term):
+    if re.fullmatch('[가-힣]+', term):
+        for particle in _PARTICLES:
+            if term.endswith(particle) and len(term) - len(particle) >= 2:
+                return term[:-len(particle)]
+    return term
+
+
 def _variants(query):
     import vault_recall as recall
     terms = recall._terms(query)
-    stripped = []
-    for term in terms:
-        candidate = term
-        if re.fullmatch('[가-힣]+', term):
-            for particle in _PARTICLES:
-                if term.endswith(particle) and len(term) - len(particle) >= 2:
-                    candidate = term[:-len(particle)]
-                    break
-        stripped.append(candidate)
+    stripped = [_without_particle(term) for term in terms]
     return (recall._normalize(query), ' '.join(terms), ' '.join(stripped))
 
 
@@ -281,7 +281,8 @@ def _read_mapping(vault, mapping, deny, exclude, result, byte_limit=MAX_MAPPING_
     return entries, hashlib.sha256(raw).hexdigest()
 
 
-def _expand_documents(vault, query, documents, *, mapping=None, deny=(), exclude=(), inventory_complete=True, mapping_byte_limit=MAX_MAPPING_BYTES):
+def _expand_documents(vault, query, documents, *, mapping=None, deny=(), exclude=(),
+                      inventory_complete=True, mapping_byte_limit=MAX_MAPPING_BYTES, plural_acronyms=False):
     """Internal integration: reuse stable, eligible, already policy-read notes."""
     import vault_recall as recall
     result = _base(query)
@@ -314,12 +315,21 @@ def _expand_documents(vault, query, documents, *, mapping=None, deny=(), exclude
         except (ValueError, json.JSONDecodeError, RecursionError):
             if len(result['errors']) < MAX_EXPANSIONS:
                 result['errors'].append({'path': rel, 'reason': 'invalid_alias_metadata'})
+    # A final lowercase s can pluralize a capitalized acronym. Only try a
+    # registered singular alias when the exact plural has no definition.
+    singular_aliases = set()
+    if plural_acronyms:
+        for acronym in re.findall(r'\b([A-Z]{2,12})s\b', query[:recall.MAX_QUERY_CHARS]):
+            singular = acronym.casefold()
+            if singular + 's' not in alias_groups and singular + 's' not in groups:
+                singular_aliases.add(singular)
     # Mapping and aliases have separate ambiguity domains. Explicit mapping
     # duplicates conflict on normalized replacement; aliases conflict on paths.
     candidates = []
     for source_groups in (groups, alias_groups):
         for trigger, entries in sorted(source_groups.items()):
-            if not any(_trigger_hits(entry['trigger'], variants) for entry in entries):
+            plural_hit = source_groups is alias_groups and trigger in singular_aliases
+            if not plural_hit and not any(_trigger_hits(entry['trigger'], variants) for entry in entries):
                 continue
             identities = {entry['source_path'] if entry['source_kind'] == 'frontmatter_alias'
                           else recall._normalize(entry['replacement']) for entry in entries}
@@ -460,10 +470,11 @@ def verify_mapping(vault, expansion, *, deny=(), exclude=(), byte_limit=MAX_MAPP
         return 0, False
 
 
-def rank_expanded(rel_path, text, phrase, terms):
-    """Keep lexical scoring; prefer actual body passages over alias/title ties."""
+def rank_expanded(rel_path, text, phrase, terms, *, match=None):
+    """Prefer a body passage without changing the document's original score."""
     import vault_recall as recall
-    match = recall._rank_document(rel_path, text, phrase, terms)
+    if match is None:
+        match = recall._rank_document(rel_path, text, phrase, terms)
     if match is None:
         return None
     lines = text.splitlines()

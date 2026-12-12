@@ -150,6 +150,42 @@ class DoctorBackupOkfCloudSyncCliTests(unittest.TestCase):
         (vault / "note.md").write_text("---\ntitle: Note\n---\nBody text.\n", encoding="utf-8")
         return vault
 
+    def test_summary_reports_only_the_context_sections_the_hook_would_emit(self) -> None:
+        combined = "session_handoff_and_hot_context"
+        handoff = "session_handoff"
+        hot = "hot_context"
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = self._make_vault(Path(tmp))
+            config_path = vault / "00-meta" / "vault-config.json"
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            (vault / "long.md").write_text("A long handoff line.\n" * 1500, encoding="utf-8")
+            for handoff_path, hot_path, status, expected in (
+                ("note.md", "00-meta/hot.md", "ready", {combined}),
+                ("", "00-meta/hot.md", "ready", {hot}),
+                ("note.md", "", "ready", {handoff}),
+                ("", "", "ready", set()),
+                ("long.md", "00-meta/hot.md", "degraded", {combined}),
+                ("missing.md", "00-meta/hot.md", "degraded", {hot}),
+                ("note.md", "missing.md", "degraded", {handoff}),
+                ("missing.md", "", "degraded", set()),
+            ):
+                with self.subTest(handoff=handoff_path, hot=hot_path):
+                    config.update(handoff_note=handoff_path, hot_note=hot_path)
+                    config_path.write_text(json.dumps(config), encoding="utf-8")
+                    proc = subprocess.run(
+                        [sys.executable, str(SCRIPTS / "vault_doctor.py"), "--vault", str(vault),
+                         "--summary", "--format", "json"],
+                        capture_output=True, text=True, encoding="utf-8", timeout=30,
+                    )
+                    self.assertEqual(proc.returncode, 1 if status == "degraded" else 0, proc.stderr)
+                    report = json.loads(proc.stdout)
+                    self.assertEqual(report["status"], status)
+                    summary = report["capability_summary"]
+                    actual = set(summary["ready_now"]) & {combined, handoff, hot}
+                    self.assertEqual(actual, expected)
+                    self.assertEqual("review_degraded_handoff_or_hot_sections" in summary["optional_setup"],
+                                     status == "degraded")
+
     def test_doctor_cloud_sync_and_summary_flags_are_opt_in_and_keep_exit_code(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

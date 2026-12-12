@@ -74,6 +74,7 @@
 | `trace <키워드>` | [vault-trace.md](../../vault-trace/SKILL.md) |
 | `upgrade` | [vault-upgrade.md](../../vault-upgrade/SKILL.md) |
 | `harden <작업과 인자>` | [vault-harden.md](../../vault-harden/SKILL.md), [보강 helper](../../../docs/hardening.md) |
+| `backup --preview [대상 경로]` | 아래 스냅샷 절차의 읽기 전용 범위 확인 |
 | `backup [대상 경로]` | [backup_vault.py](../scripts/backup_vault.py), 아래 스냅샷 절차 |
 | `verify <스냅샷 경로>` | 같은 백업 CLI의 `--verify` |
 | `restore <스냅샷 경로> <새 복구 경로>` | 같은 백업 CLI의 `--restore`·`--destination` |
@@ -149,13 +150,18 @@ pending·stale은 종료 코드가 0이 아니며 인계의 `preserve`가 비어
 
 ## 스냅샷 작업
 
-세 작업 모두 기존 `backup_vault.py`를 직접 실행한다. 다음은 실행기에 전달할 인자다.
+백업 범위 확인과 스냅샷 작업은 `backup_vault.py`를 직접 실행한다. 다음은 실행기에 전달할 인자다.
 
 | 작업 | 인자 | 결과 |
 |---|---|---|
+| `backup --preview` | `--vault <볼트 루트> --preview`에 지정된 경우만 `--target <대상>` 추가 | 작업 사본과 금지 구역 포함 건수, 제외 건수, Git 이력 복사 여부를 JSON으로 확인 |
 | `backup` | `--vault <볼트 루트>`; 사용자가 대상 경로를 지정했으면 `--target <대상>` 추가 | 새 독립 스냅샷 생성 |
 | `verify` | `--verify <스냅샷>` | SHA-256 검증, 복구 파일 생성 없음 |
 | `restore` | `--restore <스냅샷> --destination <새 경로>` | 검증 후 새 디렉토리로 복구 |
+
+복사 범위를 묻거나 미리보기만 요청하면 `backup --preview` 결과를 보고하고 끝낸다.
+백업 대상이 비어 있어도 미리보기는 가능하다. `deny_zones`에 있는 파일도 복사할 수 있고
+`exclude_dirs`로 제외한 작업 파일도 Git 이력에는 남을 수 있음을 백업 전에 안내한다.
 
 `verify`·`restore`에는 `--vault`·`--target`을 붙이지 않는다. `backup`은 사용자 지정
 대상이 없으면 config의 `backup_target`을 사용하고, 이것도 비어 있으면 생략한다.

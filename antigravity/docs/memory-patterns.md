@@ -50,11 +50,29 @@ BM25는 어휘 검색이며, `hybrid`는 어휘 점수/BM25/명시적 외부 후
 읽지 못한 범위 진단(`omitted_paths_sample`·`scope_state`·`answer_state`)은
 [검색 읽기 범위](recall-scope.md)를 본다. 설정이 없으면 읽기·순위는 그대로다.
 
+## 명령의 자동 검색
+
+세 호스트의 `/vault-recall` 절차는 `--backend auto`를 사용한다. 직접 실행할 때는
+`python skills/agentic-vault/scripts/vault_recall.py --vault PATH --query "교정기록을" --backend auto --format json`으로 재현한다.
+스크립트와 파이썬 함수에서 백엔드를 생략하면 기존 `lexical` 동작을 유지한다.
+
+자동 검색은 볼트에서 유일하게 확인한 별칭을 사용한다. 한글이 있으면 `hybrid`와
+`hangul2`를 결합하고, 그 외에는 어휘 순위를 사용한다. 선택한 방식은
+`diagnostics.backend`에서 확인한다. 인용할 줄을 고를 때는 ‘교정기록을’에 대해
+‘교정기록’이 들어간 본문도 찾는다. 영문 대문자 약어에 소문자 s가 붙은 경우
+(`QRGs`) 그 이름의 별칭이나 지정한 매핑이 없으면 단수 별칭(`QRG`)도 확인한다.
+외부 후보와 매핑 파일은 자동으로 읽지 않는다.
+
+`diagnostics.literal_query_coverage`는 원래 검색어의 중복을 뺀 단어 수(`terms`)와
+그중 인용문 안에 문자열로 나타난 수(`in_context`)를 제공한다. 경로와 예산 밖의 문장은
+제외한다. ‘점검 담당자 연락처’를 검색해서 점검 주기만 나왔다면 담당자와 연락처는
+여전히 미확인이다. 별칭이나 조사에 따라 일치 수가 낮을 수도 있다.
+
 ## 한글 음절 bigram BM25 채널 (선택형)
 
 `--lexical-ngrams hangul2`(Python `lexical_ngrams="hangul2"`)는 조사가 붙은 질의(`핸드오프를`),
-두 음절 질의(`대장`), 영문·한글 혼합 질의(`handoff를`)를 위한 선택형 어휘 채널이다. 기본값은
-꺼짐이며, 지정하지 않으면 출력은 v0.22.1과 같다.
+두 음절 질의(`대장`), 영문·한글 혼합 질의(`handoff를`)를 위한 선택형 어휘 채널이다.
+`auto` 외에는 기본적으로 꺼져 있다.
 
 - 같은 허용 노트로 호출마다 메모리에서 BM25 보기를 하나 더 만든다. 단어 토큰 안에서 완성형 한글
   음절(U+AC00–U+D7A3)이 2개 이상 이어진 구간은 겹치는 음절 bigram으로 나눈다(`핸드오프를` →
@@ -87,7 +105,7 @@ python scripts/evaluate_recall.py --fixture tests/fixtures/recall_hard --compare
 **측정(2026-10-17, Windows 11·Python 3.12.10에서 직접 실행, 소스 `46ed685`).** `recall_hard`
 fixture 64질의(한국어 32·영어 32, 정답 있음 56·정답 없음 8)에서 같은 옵션의 개선 조건을 채널
 없이/있이 비교했다. p값은 정답 있는 56질의를 짝지은 `paired_randomization`(시드 1707, 10,000회,
-양측)이다. 상세는 [검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.73.0/docs/verification/hangul2-bigram-20261017.md)에 있다.
+양측)이다. 상세는 [검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.74.0/docs/verification/hangul2-bigram-20261017.md)에 있다.
 
 - CI와 같은 옵션(`--expand-query`·질의 매핑, top 3·5, 백엔드 미지정=lexical): 64/64질의에서 채널이
   무시됐고 지표가 같았다(recall@k 1.0000, nDCG@5 0.9803, p=1.0).

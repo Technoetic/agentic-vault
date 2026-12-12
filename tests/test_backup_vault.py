@@ -229,6 +229,56 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((restored / "90-assets/sample.bin").read_bytes(), b"original\x00\xff\x01")
 
+    def test_preview_is_read_only_and_agrees_with_snapshot_membership(self):
+        (self.vault / "ignored").mkdir()
+        (self.vault / "ignored/private-name").write_bytes(b"not included")
+        (self.vault / "desktop.ini").write_bytes(b"system file")
+        self.config.write_text(json.dumps({
+            "deny_zones": ["90-ASSETS", "90-assets/sample.bin", "ignored"],
+            "exclude_dirs": ["ignored"], "backup_target": str(self.target),
+        }), encoding="utf-8")
+        before = set(self.root.rglob("*"))
+        result = self.cli("--vault", self.vault, "--preview")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(self.root.rglob("*")), before)
+        self.assertEqual(result.stderr, "")
+        counts = json.loads(result.stdout)
+        self.assertEqual(counts, {
+            "included_files": 2, "included_deny_zone_files": 1, "excluded_files": 2,
+            "linked_worktrees_skipped": 0, "git_history": "none",
+        })
+        manifest = backup.verify_snapshot(self.create())
+        self.assertEqual(counts["included_files"], len(manifest["files"]))
+        self.assertIn("90-assets/sample.bin", manifest["files"])
+
+    def test_preview_uses_default_zones_and_needs_no_backup_target(self):
+        result = self.cli("--preview", "--vault", self.vault)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["included_deny_zone_files"], 1)
+        self.config.write_text('{"deny_zones": []}', encoding="utf-8")
+        result = self.cli("--preview", "--vault", self.vault)
+        self.assertEqual(json.loads(result.stdout)["included_deny_zone_files"], 0)
+
+    def test_preview_fails_without_printing_private_paths(self):
+        self.config.write_text('{"deny_zones": ["../private-name"]}', encoding="utf-8")
+        result = self.cli("--vault", self.vault, "--preview", "--target", self.target)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("private-name", result.stderr)
+        self.assertNotIn(str(self.vault), result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(self.target.exists())
+
+    def test_preview_does_not_mix_with_restore_or_verify(self):
+        for mode in ("--verify", "--restore"):
+            self.assertEqual(self.cli("--preview", mode, self.target).returncode, 2)
+
+    def test_preview_checks_overlap_before_creating_any_folders(self):
+        target = self.vault / "private-name"
+        result = self.cli("--preview", "--vault", self.vault, "--target", target)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("private-name", result.stderr)
+        self.assertFalse(target.exists())
+
     def make_external_link(self, link, directory=False):
         outside = self.root / "outside"
         if directory:
@@ -251,6 +301,10 @@ class SnapshotTests(unittest.TestCase):
     def test_external_directory_link_even_when_excluded_is_rejected(self):
         self.assertTrue(callable(getattr(backup, "create_backup", None)))
         self.make_external_link(self.vault / "node_modules", directory=True)
+        preview = self.cli("--preview", "--vault", self.vault)
+        self.assertEqual(preview.returncode, 1)
+        self.assertNotIn("node_modules", preview.stderr)
+        self.assertNotIn(str(self.vault), preview.stderr)
         with self.assertRaises((ValueError, OSError)):
             backup.create_backup(self.vault, self.target)
         self.assertEqual(list((self.target / "snapshots").glob("*")), [])
@@ -280,6 +334,10 @@ class SnapshotTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.vault), "add", "00-meta"], check=True)
         subprocess.run(["git", "-C", str(self.vault), "-c", "user.name=Test",
                         "-c", "user.email=test@example.invalid", "commit", "-qm", "history"], check=True)
+        result = self.cli("--vault", self.vault, "--preview", "--target", self.target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["git_history"], "bundle_all_refs")
+        self.assertFalse(self.target.exists())
         snapshot = self.create()
         moved_source = self.root / "unavailable-source"
         self.assertTrue(self.vault.resolve().is_relative_to(self.root))

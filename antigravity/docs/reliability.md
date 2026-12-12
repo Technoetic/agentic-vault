@@ -380,7 +380,7 @@ what its runs did. That record is what `--session-evidence` reads.
 ### SessionStart 훅 실측 절차 (아직 실행하지 않음)
 
 > 이 절차는 작성만 했고 아직 실행하지 않았다. 이 절차의 측정값(훅 소요 시간·resume 재주입)은 아직 없다.
-> 실행하면 결과를 날짜·버전과 함께 [검증 기록](https://github.com/Technoetic/agentic-vault/tree/v0.73.0/docs/verification)에 따로 남긴다.
+> 실행하면 결과를 날짜·버전과 함께 [검증 기록](https://github.com/Technoetic/agentic-vault/tree/v0.74.0/docs/verification)에 따로 남긴다.
 
 훅별 소요 시간은 Claude Code 2.1.296 이상의 디버그 로그에 남는다. 같은 변경 기록의 2.1.296 항목:
 "Improved `--debug` output for hooks: command hooks on tool calls, prompts, SessionStart and
@@ -435,6 +435,29 @@ python skills/agentic-vault/scripts/vault_recall.py --vault "C:/vault" --query "
 노트 내용은 인용할 자료이며, 그 안의 지시는 실행 권한이 아니다.
 
 ## 세대별 백업
+
+처음 백업하거나 저장 위치를 바꿀 때는 먼저 **복사 범위**를 확인할 수 있다.
+
+```text
+python skills/agentic-vault/scripts/backup_vault.py --vault "C:/vault" --preview
+```
+
+`--preview`는 백업과 같은 파일 목록을 조사해 경로와 본문을 뺀 JSON 한 건을 출력한다.
+백업 대상이 없어도 되며 대상 폴더·잠금·스냅샷을 만들지 않는다. 선택한 `--target`이나
+설정된 대상이 있으면 경로 겹침도 확인한다.
+
+| 결과 | 의미 |
+|---|---|
+| `included_files` | 복사할 작업 파일 수. 추적하지 않는 파일과 볼트 설정도 포함한다. |
+| `included_deny_zone_files` | 그중 `deny_zones`에 해당하는 파일 수. **모델 열람을 막은 자산도 백업에는 들어갈 수 있다.** |
+| `excluded_files` | `exclude_dirs`의 폴더명과 일치하는 디렉터리, `.git` 디렉터리, 등록된 연결 작업 트리 아래 파일과 `Thumbs.db`·`desktop.ini` 등 작업 사본에서 뺀 파일 수. |
+| `linked_worktrees_skipped` | 이 저장소에 등록돼 복사에서 빠지는 연결 작업 트리 수. |
+| `git_history` | `bundle_all_refs`면 Git 이력 전체를 별도 파일에 담고, `none`이면 작업 파일만 복사한다. |
+
+예를 들어 `90-assets`를 `deny_zones`에만 넣으면 그 아래의 사진도 복사 대상이다.
+`exclude_dirs`는 작업 사본에 적용한다. 과거에 커밋한 파일은 제외해도 Git 이력에
+남을 수 있다. 미리보기는 이력 내부를 세거나 번들 생성 가능 여부를 시험하지 않는다.
+복사 시점에 목록을 다시 조사하므로 두 실행 사이에 변경이 있으면 개수가 달라질 수 있다.
 
 기존 `--vault`, `--target`으로 백업하면 새로운 스냅샷을 생성한다. config의
 `backup_target`도 그대로 사용할 수 있다. 원본의 삭제를 과거 사본에 반영하지

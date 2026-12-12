@@ -360,8 +360,8 @@ def probe_layout_invariance(
     perturbs note layout deterministically, and compares top-k paths against the
     unmodified vault. Never writes to the source vault.
     """
-    if backend not in ("lexical", "bm25", "hybrid"):
-        raise ValueError("backend must be lexical, bm25, or hybrid")
+    if backend not in ("lexical", "bm25", "hybrid", "auto"):
+        raise ValueError("backend must be lexical, bm25, hybrid, or auto")
     if type(top_k) is not int or not 1 <= top_k <= 20:
         raise ValueError("top_k must be between 1 and 20")
     if type(seed) is not int:
@@ -549,7 +549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     layout = sub.add_parser("layout", help="probe retrieval rank invariance under layout perturbations")
     layout.add_argument("--vault", type=Path, required=True, help="vault directory")
     layout.add_argument("--queries", type=Path, required=True, help="queries.json file")
-    layout.add_argument("--backend", choices=("lexical", "bm25", "hybrid"), default="bm25")
+    layout.add_argument("--backend", choices=("lexical", "bm25", "hybrid", "auto"), default="bm25")
     layout.add_argument("--lexical-ngrams", choices=("hangul2",), default=None)
     layout.add_argument("--top-k", type=int, default=5)
     layout.add_argument("--seed", type=int, default=1707)

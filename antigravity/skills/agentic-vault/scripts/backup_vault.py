@@ -1,5 +1,6 @@
 """Independent local snapshots, SHA-256 verification, and new-directory restore.
 
+Preview: backup_vault.py --preview [--vault VAULT] [--target BACKUP_ROOT]
 Create:  backup_vault.py [--vault VAULT] [--target BACKUP_ROOT]
 Verify:  backup_vault.py --verify SNAPSHOT
 Restore: backup_vault.py --restore SNAPSHOT --destination NEW_DIRECTORY
@@ -26,12 +27,15 @@ import subprocess
 import sys
 import uuid
 
+if __name__ == "__main__" and "--preview" in sys.argv[1:]:
+    sys.dont_write_bytecode = True
+
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from vault_evidence import fs_path, plain_path, rel_posix  # noqa: E402
-from vault_paths import relative_parts  # noqa: E402  single source of the segment rule
+from vault_paths import relative_parts, zone_matches  # noqa: E402  shared path and zone rules
 from vault_worktrees import WorktreeScope  # noqa: E402  a linked tree is a copy, not more notes
 from vault_worktrees import git_executable  # noqa: E402  git on PATH, never the current folder alone
 
@@ -172,7 +176,7 @@ def _fingerprint(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns)
 
 
-def _inventory(root: Path, excluded=(), exclude_files=(), *, skipped=None):
+def _inventory(root: Path, excluded=(), exclude_files=(), *, skipped=None, counts=None):
     """Scan even excluded directories for unsafe links; never follow a link.
 
     With skipped (a list), a linked working tree that git has on record for the
@@ -207,9 +211,46 @@ def _inventory(root: Path, excluded=(), exclude_files=(), *, skipped=None):
                 elif stat.S_ISREG(info.st_mode):
                     if not omitted and entry.name not in exclude_files:
                         files[_relative_name(rel)] = _fingerprint(info)
+                    elif counts is not None:
+                        counts["excluded_files"] += 1
                 else:
                     raise BackupError(f"unsupported non-regular file: {path}")
     return files, sorted(directories)
+
+
+def _backup_exclusions(config):
+    return set(config.get("exclude_dirs", DEFAULT_EXCLUDE_DIRS)) | {".git"}
+
+
+def preview_backup(vault: Path, config: dict) -> dict:
+    """Count working files without opening note bodies or writing a snapshot."""
+    from vault_healthcheck import DEFAULT_CONFIG
+
+    zones = config.get("deny_zones", DEFAULT_CONFIG["deny_zones"])
+    if not isinstance(zones, list):
+        raise BackupError("deny_zones must be a list")
+    for zone in zones:
+        relative_parts(zone, "deny_zones")
+    skipped = []
+    counts = {"excluded_files": 0}
+    files, _ = _inventory(vault, _backup_exclusions(config), EXCLUDE_FILES,
+                          skipped=skipped, counts=counts)
+    git_dir = vault / ".git"
+    if git_dir.exists() and not git_dir.is_dir():
+        raise BackupError("Git worktree/submodule .git files are unsupported for history backup")
+    worktrees = WorktreeScope(vault)
+    denied = 0
+    for name in files:
+        parts = name.split("/")
+        if any(zone_matches(parts, zone) for zone in zones) or worktrees.denied(parts, zones):
+            denied += 1
+    return {
+        "included_files": len(files),
+        "included_deny_zone_files": denied,
+        "excluded_files": counts["excluded_files"],
+        "linked_worktrees_skipped": len(skipped),
+        "git_history": "bundle_all_refs" if git_dir.is_dir() else "none",
+    }
 
 
 def _digest(path: Path):
@@ -350,7 +391,7 @@ def create_backup(vault: Path, target: Path, *, skipped=None) -> Path:
     target = _safe_path(target if Path(target).is_absolute() else vault / target)
     _nonoverlap(vault, target)
     config = load_config(vault)
-    excluded = set(config.get("exclude_dirs", DEFAULT_EXCLUDE_DIRS)) | {".git"}
+    excluded = _backup_exclusions(config)
     fs_path(target).mkdir(parents=True, exist_ok=True)
     with _writer_lock(target):
         snapshots = _safe_path(target / "snapshots")
@@ -421,12 +462,14 @@ def main() -> int:
     parser.add_argument("--vault", help="vault root (default: CLAUDE_PROJECT_DIR or cwd)")
     parser.add_argument("--target", help="backup root (default: config backup_target)")
     operations = parser.add_mutually_exclusive_group()
+    operations.add_argument("--preview", action="store_true",
+                            help="print JSON counts only, including deny-zone files copied by backup")
     operations.add_argument("--verify", type=Path, metavar="SNAPSHOT")
     operations.add_argument("--restore", type=Path, metavar="SNAPSHOT")
     parser.add_argument("--destination", type=Path, help="new directory for restored working files")
     args = parser.parse_args()
     if (args.verify or args.restore) and (args.vault or args.target):
-        parser.error("--vault and --target apply only to snapshot creation")
+        parser.error("--vault and --target apply only to snapshot creation or preview")
     if bool(args.restore) != bool(args.destination):
         parser.error("--restore and --destination must be used together")
     try:
@@ -438,11 +481,16 @@ def main() -> int:
         else:
             vault = find_vault(args.vault)
             if vault is None:
-                if args.vault:
+                if args.vault or args.preview:
                     raise BackupError("explicit --vault has no vault configuration")
                 return 0
             config = load_config(vault)
             target = (args.target or config.get("backup_target", "")).strip()
+            if args.preview:
+                if target:
+                    _nonoverlap(vault, _safe_path(vault / target))
+                print(json.dumps(preview_backup(vault, config), sort_keys=True))
+                return 0
             if not target:
                 print("[agentic-vault] No backup_target configured; backup skipped.")
                 return 0
@@ -466,7 +514,13 @@ def main() -> int:
                 print(f"[agentic-vault] Left out linked worktree copy: {name}")
             print(f"Snapshot: {snapshot}")
         return 0
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
+        if args.preview:
+            print("[agentic-vault] Preview failed; check vault configuration, paths and Git layout.",
+                  file=sys.stderr)
+            return 1
+        if isinstance(exc, RuntimeError):
+            raise
         print(f"[agentic-vault] Backup failed: {exc}", file=sys.stderr)
         return 1
 
