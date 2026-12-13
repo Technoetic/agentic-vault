@@ -454,5 +454,95 @@ class StagedEvaluationTests(unittest.TestCase):
                 self.assertIn('usage:', result.stdout)
 
 
+    def parts_setup(self):
+        self.manifest['solution_files'] = ['notes/result.md']
+        self.manifest['required_checks'].append('C-002')
+        self.manifest['acceptance'][0]['checks'].append('C-002')
+        self.manifest['spec_files'] = [self.source('notes/request.md')]
+        self.write_json('input/coverage.json', self.manifest)
+        self.write_json('input/binding.json', {'version': 1, 'contract_id': self.contract_id,
+                                               'coverage_manifest': 'input/coverage.json'})
+        self.request = {'version': 1, 'binding': 'input/binding.json', 'integration': None,
+                        'parts': [self.part('a', ['C-001']), self.part('b', ['C-002'])]}
+
+    def part(self, label, checks, status='verified', log=None, pending=False):
+        store = evidence.Store(self.vault)
+        paths = ['input/binding.json', 'input/coverage.json', 'notes/request.md', 'notes/result.md']
+        key = evidence.snapshot(store, SimpleNamespace(task='T-001', objective='Verify output.',
+                                                       artifact=paths))['id']
+        if pending:
+            return key
+        if log is None:
+            log = 'output/' + label + '.log'
+            self.write(log, 'Observed ' + label)
+        report = 'input/record-' + label + '.json'
+        self.write_json(report, {'verifier': 'observer', 'next_action': 'Review.',
+            'checks': [{'id': c, 'claim': 'result', 'status': status, 'method': 'manual',
+                        'observed': 'recorded', 'evidence': [log], 'preserve': 'result',
+                        'next_check': 'recheck'} for c in checks]})
+        evidence.record(store, key, report)
+        return key
+
+    def parts_audit(self):
+        self.write_json('input/parts.json', self.request)
+        before = self.inventory()
+        try:
+            return staged.audit_parts(self.vault, 'input/parts.json')
+        finally:
+            self.assertEqual(self.inventory(), before)
+
+    def test_partition_does_not_imply_integrated_execution(self):
+        self.parts_setup()
+        result = self.parts_audit()
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['execution_verified'])
+        self.assertEqual(result['integration'], 'not_supplied')
+        self.request['integration'] = self.part('both', ['C-001', 'C-002'])
+        self.assertEqual(self.parts_audit()['integration'], 'reported_verified')
+        self.request['integration'] = self.part('bad', ['C-001', 'C-002'], 'regression')
+        bad = self.parts_audit()
+        self.assertFalse(bad['ok'])
+        self.assertTrue(bad['parts_complete'])
+
+    def test_partition_missing_duplicate_pending_and_failed(self):
+        self.parts_setup()
+        self.request['parts'][1] = self.part('repeat', ['C-001'])
+        result = self.parts_audit()
+        self.assertEqual(result['duplicates'], ['C-001'])
+        self.assertEqual(result['missing'], ['C-002'])
+        self.assertFalse(result['ok'])
+        self.request['parts'][1] = self.part('no', ['C-002'], pending=True)
+        self.assertFalse(self.parts_audit()['ok'])
+        self.request['parts'][1] = self.part('bad', ['C-002'], 'failed')
+        self.assertEqual(self.parts_audit()['unverified'], ['C-002'])
+
+    def test_partition_rejects_snapshot_drift_and_log_reuse(self):
+        self.parts_setup()
+        self.request['integration'] = self.request['parts'][0]
+        with self.assertRaises(staged.EvaluationError):
+            self.parts_audit()
+        self.request['integration'] = self.part('reuse', ['C-001', 'C-002'], log='output/a.log')
+        with self.assertRaises(staged.EvaluationError):
+            self.parts_audit()
+        self.request['integration'] = None
+        self.write('notes/result.md', 'another version')
+        self.request['parts'][1] = self.part('another', ['C-002'])
+        with self.assertRaises(staged.EvaluationError):
+            self.parts_audit()
+
+    def test_partition_cli_rejects_stale_log_and_confidential_input(self):
+        self.parts_setup()
+        self.write_json('input/parts.json', self.request)
+        cmd = [sys.executable, '-B', str(SCRIPTS/'vault_staged_evaluation.py'),
+               '--vault', str(self.vault), 'audit-parts', '--input']
+        self.assertTrue(json.loads(subprocess.check_output(cmd + ['input/parts.json']))['ok'])
+        self.write('output/a.log', 'different')
+        for path in ('input/parts.json', 'private/parts.json'):
+            run = subprocess.run(cmd + [path], capture_output=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertNotIn(b'private', run.stdout)
+            self.assertFalse(json.loads(run.stdout)['ok'])
+
+
 if __name__ == '__main__':
     unittest.main()

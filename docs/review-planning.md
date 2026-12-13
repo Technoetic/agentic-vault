@@ -49,3 +49,29 @@ python skills/agentic-vault/scripts/vault_review_plan.py --vault /path/to/vault 
   - Limits: mtime still selects the window. A checkout or a sync tool that moves mtimes into the window still adds those paths to `recently_modified_paths` and their claims to `recently_affected_claims`; the split reports the `current` ones among those claims under `mtime_only_since_capture` and removes nothing. A changed file whose mtime is outside the window is not in `recently_modified_paths`; its claim is listed because it is `review_required`. `changed_since_capture` repeats the binding comparison, which is not the same as "content changed": on Windows a file renamed only in letter case is `changed` with the same bytes, and a file rewritten into bytes the reader rejects (invalid UTF-8, a bare CR, more than 512 KiB) is `blocked`, so its claim is in neither list unless another file of the claim is `changed`.
   - Output limit: the four keys repeat each listed claim identifier at most once more. When the result with them would exceed the 64 KiB output limit, all four are left out together and the result is the v0.69.0 result, so for the same inputs `--since-days` returns a plan whenever v0.69.0 returns one; a result that is too large without them is unavailable, as in v0.69.0. Absent keys do not mean empty lists. Both lists can be derived from the rest of the same output: `changed_since_capture` is the claims with a `changed` status in `claims[].direct` (`note_status` or `sources[].status`), and `mtime_only_since_capture` is `recently_affected_claims` without the claims in `review_order`.
 - Default output without either flag is byte-identical. Conceptual API pattern reference: [AstroQ API documentation](https://astroq.ai3discovery.com/docs) (`/freshness` and `/new?days=N`). The split follows a design pattern from the same documentation, which states that a layer's first load on an engine host is left out of the `catalog.layers` list of `/new` by default and is named in a separate list. It is cited as a design pattern only: no AstroQ code, data or endpoint is used, and the split excludes nothing from the v0.69.0 lists.
+
+## Selecting checks and replaying earlier failures
+
+Add `--recheck input/recheck.json` to the command above, or pass `recheck=spec` to `plan_review`. The selected JSON file includes a coverage manifest, a complete claim-to-acceptance mapping and up to 64 historical cases. This example assumes the inventory and graph contain claims A, B and C.
+
+```json
+{
+  "version": 1,
+  "coverage": {
+    "version": 1, "task": "T-1", "requirements": ["REQ-1"],
+    "acceptance": [
+      {"id":"AC-1","requirements":["REQ-1"],"checks":["C-1"]},
+      {"id":"AC-2","requirements":["REQ-1"],"checks":["C-2"]}
+    ],
+    "required_checks": ["C-1","C-2"]
+  },
+  "mapping": {"A":["AC-1"],"B":["AC-2"],"C":["AC-2"]},
+  "history": [{"changed_claims":["A"],"failed_checks":["C-2"]}]
+}
+```
+
+Each case supplies the directly changed roots and the checks that actually failed. The selector follows today's declared graph from those roots and compares the recommended IDs with the failures. Use null for unknown roots. An empty history provides no replay evidence. The report includes the input digest, per-claim reasons, the unique sorted checks, and each replay outcome. It never runs a check.
+
+A missed failure, unreplayable case, incomplete mapping or unavailable source forces `mode: full` with every required check and exit 1. Malformed inputs or an invalid coverage graph produce no usable selection and exit 2. A valid subset is advisory. An omitted real-world dependency can still cause an omission. Keep the full release checks.
+
+The new replay method draws on [MoAI-ADK v4 past-failure selection tests](https://github.com/modu-ai/moai-adk/blob/ca7aea3bce3c5bdbdd45b8e9c63cd351919ad9f3/tests/check_affected_selection_replay.rs#L201-L243). The earlier v0.21.0 diagnostics drew on the Go generation.

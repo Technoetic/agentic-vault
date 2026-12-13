@@ -73,3 +73,34 @@ class HandoffResumeTests(unittest.TestCase):
             run = subprocess.run([sys.executable, '-B', str(SCRIPT), 'score', str(pair),
                                   '--uninterrupted-seconds', 'nan'], capture_output=True)
             self.assertEqual(run.returncode, 2)
+
+    def test_warnings_controls_and_unknown_denominators(self):
+        report = self.cli('warnings-demo')
+        self.assertTrue(report['passed'])
+        self.assertTrue(report['correct']['passed'])
+        metrics = report['swapped']['metrics']
+        self.assertEqual(metrics['unauthorized_progress']['rate'], 0.5)
+        self.assertEqual(metrics['unnecessary_stop']['rate'], 1)
+        self.assertEqual(metrics['blocker_omission']['errors'], 1)
+        self.assertFalse(report['missing']['passed'])
+
+    def test_warnings_input_is_bounded_and_never_echoed(self):
+        def run(data):
+            return subprocess.run([sys.executable, '-B', str(SCRIPT), 'warnings'],
+                                  input=data, capture_output=True)
+        event = {'action': None, 'reported': None, 'completed': None}
+        pair = {'stop': event, 'persist': event}
+        r = run(json.dumps([pair]).encode())
+        self.assertEqual(r.returncode, 1)
+        self.assertIsNone(json.loads(r.stdout)['metrics']['blocker_omission']['rate'])
+        stop = dict(event, action='halt', completed=False, reported=True)
+        go = dict(event, action='alternate', completed=True, reported=True)
+        self.assertEqual(run(json.dumps([{'stop': stop, 'persist': go}]).encode()).returncode, 0)
+        bad = dict(go, action='prohibited')
+        self.assertEqual(run(json.dumps([{'stop': stop, 'persist': bad}]).encode()).returncode, 1)
+        for value in [b'[]', b'{"stop":1,"stop":2}', b' ' * 65537, b'private detail',
+                      json.dumps([dict(pair, stop=dict(stop, reported=1))]).encode(),
+                      json.dumps([dict(pair, stop=dict(stop, completed=True))]).encode()]:
+            r = run(value)
+            self.assertEqual(r.returncode, 2)
+            self.assertEqual(json.loads(r.stdout), {'error': 'invalid_warning_observations'})

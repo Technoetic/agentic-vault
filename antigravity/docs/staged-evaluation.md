@@ -158,3 +158,27 @@ per-file and set bounds. There are at most 64 mechanical records and two review
 records. Inputs, selected source bytes, policy, native receipts and contract
 lifecycle are rechecked before a current pass can be returned. These checks are
 point-in-time observations, not a workspace freeze.
+
+## Auditing partitioned evidence
+
+Use `python skills/agentic-vault/scripts/vault_staged_evaluation.py --vault VAULT audit-parts --input input/parts.json` for a read-only completeness audit. Prepare the following inputs inside the vault.
+
+1. Capture a [task contract](task-contracts.md). Use a ready contract. In a matching coverage manifest declare all required checks, a nonempty `solution_files` array and any pinned `spec_files`. Match the contract's accepted criteria.
+2. Write `input/binding.json` before recording any part. Replace the placeholder with the actual contract ID.
+
+```json
+{"version":1,"contract_id":"<contract ID>","coverage_manifest":"input/coverage.json"}
+```
+
+3. For every part use the [native evidence workflow](evidence.md) for the same task. Pass one snapshot `--artifact` per file for exactly the binding, manifest, every solution and every spec. Record disjoint subsets of the required check IDs. Keep each receipt's logs and report file separate. Optional integrated verification gets its own snapshot and report with all required IDs.
+4. Write `input/parts.json` after recording. Replace the placeholders with 2–32 distinct native IDs. Set `integration` to a separate ID if available.
+
+```json
+{"version":1,"binding":"input/binding.json","parts":["<first ID>","<second ID>"],"integration":null}
+```
+
+Exit 0 indicates complete declared parts with no contradictory integration report. Exit 1 indicates missing, duplicate, pending or unverified checks or an incomplete integration report. Exit 2 indicates invalid or unavailable inputs, such as a stale log, different snapshot, changed contract or reused receipt ID. A permitted gap still counts as unverified. Files share the existing policy checks. The audit limits individual inputs to 64 KiB, artifacts and logs to 1 MiB each, and combined public input bytes to 2 MiB.
+
+Read `parts_complete` separately from `integration`. An absent integrated run stays `not_supplied`. Even `reported_verified` describes an explicit host report only. The audit cannot establish independent execution or replace semantic and independent review in `evaluate`.
+
+The approach draws on [the symmetric q-stability paper, Appendix L.2](https://arxiv.org/abs/2612.11578) and the [Google Research assembly checker](https://github.com/google-research/symmetric-q-stability-lean/blob/d891d0d792fccc54fb9d4cd7a61ac6756678141d/BUILD/check_assembly.py#L243-L261). It uses the native evidence format and requires no Lean toolchain.

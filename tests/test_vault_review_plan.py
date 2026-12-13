@@ -116,3 +116,72 @@ class ReviewPlanTests(unittest.TestCase):
             r=original(*args); (self.vault/'notes/source.md').write_bytes(b'\xff\xfe'); return r
         with patch.object(m,'check_inventory',mutate):
             self.assertEqual(self.plan()['status'],'unavailable')
+
+    def recheck_spec(self):
+        return {'version': 1, 'coverage': {
+            'version': 1, 'task': 'T-1', 'requirements': ['REQ-1'],
+            'acceptance': [{'id': 'AC-' + c, 'requirements': ['REQ-1'], 'checks': ['C-' + c]}
+                           for c in 'abcd'],
+            'required_checks': ['C-' + c for c in 'abcd']},
+            'mapping': {c: ['AC-' + c] for c in 'abcd'},
+            'history': [{'changed_claims': ['a'], 'failed_checks': ['C-d']}]}
+
+    def recheck(self, spec):
+        from vault_review_plan import plan_review
+        return plan_review(self.vault, self.inv, self.graph, recheck=spec)
+
+    def test_recheck_selects_transitive_claims_and_replays_failures(self):
+        spec = self.recheck_spec()
+        self.write('notes/b.md', 'change')
+        result = self.recheck(spec)
+        self.assertNotIn('recheck', self.plan())
+        self.assertEqual(result['recheck']['checks'], ['C-b', 'C-d'])
+        self.assertEqual(result['recheck']['by_claim'][1], {'claim_id': 'd', 'checks': ['C-d']})
+        self.assertEqual(result['recheck']['replay'][0]['status'], 'covered')
+        self.assertFalse(result['recheck']['executed'])
+        spec['history'][0]['changed_claims'] = ['d']
+        spec['history'][0]['failed_checks'] = ['C-b']
+        report = self.recheck(spec)['recheck']
+        self.assertEqual(report['reasons'], ['missed_failure'])
+        self.assertEqual(report['replay'][0]['missed_checks'], ['C-b'])
+        self.assertEqual(report['checks'], spec['coverage']['required_checks'])
+
+    def test_recheck_falls_back_for_unknown_or_incomplete_history_and_mapping(self):
+        for roots in [None, ['gone']]:
+            spec = self.recheck_spec()
+            spec['history'][0]['changed_claims'] = roots
+            result = self.recheck(spec)
+            self.assertEqual(result['status'], 'review_required')
+            self.assertEqual(result['recheck']['mode'], 'full')
+            self.assertEqual(result['recheck']['replayed'], 0)
+        spec = self.recheck_spec()
+        del spec['mapping']['c']
+        self.assertIn('incomplete_mapping', self.recheck(spec)['recheck']['reasons'])
+        (self.vault/'notes/source.md').unlink()
+        self.assertIn('unavailable_source', self.recheck(self.recheck_spec())['recheck']['reasons'])
+
+    def test_recheck_cli_and_invalid_manifest(self):
+        spec = self.recheck_spec()
+        for name, data in [('inv', self.inv), ('graph', self.graph), ('spec', spec)]:
+            self.write(name+'.json', json.dumps(data))
+        cmd = [sys.executable, '-B', str(SCRIPTS/'vault_review_plan.py'), '--vault', str(self.vault),
+               '--inventory', 'inv.json', '--graph', 'graph.json', '--recheck', 'spec.json']
+        self.assertEqual(json.loads(subprocess.check_output(cmd))['recheck']['checks'], [])
+        for malformed in [None, dict(spec, version=True), dict(spec, history=[{}])]:
+            self.write('spec.json', json.dumps(malformed))
+            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+        spec['coverage']['acceptance'][0]['checks'] = ['missing']
+        self.assertEqual(self.recheck(spec)['status'], 'unavailable')
+
+    def test_recheck_supports_more_than_32_claims(self):
+        from vault_review_plan import plan_review
+        ids = ['claim' + str(i) for i in range(33)]
+        inv = impact.capture_inventory(self.vault, {'schema_version': 1, 'claims': [
+            {'claim_id': c, 'note': 'notes/a.md', 'sources': ['notes/z.md']} for c in ids]})
+        graph = {'schema_version': 1, 'dependencies': [
+            {'claim_id': c, 'depends_on': []} for c in ids]}
+        spec = self.recheck_spec()
+        spec.update(mapping={c: ['AC-' + 'abcd'[i % 4]] for i, c in enumerate(ids)}, history=[])
+        result = plan_review(self.vault, inv, graph, recheck=spec)
+        self.assertEqual(result['status'], 'current')
+        self.assertEqual(result['recheck']['replayed'], 0)
