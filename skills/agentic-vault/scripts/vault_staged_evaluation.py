@@ -408,6 +408,130 @@ def evaluate(vault, report_path, *, require_independent=False):
     return result
 
 
+@_public
+def audit_parts(vault, report_path):
+    """Check a partition of native receipts without treating it as an integrated run."""
+    store = coverage._Store(vault)
+    inputs = {}
+    marks = {}
+    internal = {}
+
+    def read_object(name):
+        if not isinstance(name, str):
+            raise EvaluationError('invalid_path')
+        info, mark, raw = _read(store, name, limit=MAX_REPORT_BYTES, json_input=True)
+        if info['path'] in inputs:
+            raise EvaluationError('input_overlap')
+        inputs[info['path']] = info
+        marks[info['path']] = mark
+        obj = evidence.decode(raw)
+        coverage._bounded(obj)
+        if (not isinstance(obj, dict) or contains_sensitive(obj)
+                or type(obj.get('version')) is not int or obj['version'] != 1):
+            raise EvaluationError('invalid_audit_input')
+        return obj
+
+    request = read_object(report_path)
+    _fields(request, {'version', 'binding', 'parts', 'integration'}, 'invalid_request')
+    parts, integration = request['parts'], request['integration']
+    if not isinstance(parts, list) or not 2 <= len(parts) <= 32:
+        raise EvaluationError('invalid_part_count')
+    ids = parts + ([] if integration is None else [integration])
+    if (any(not isinstance(key, str) or not evidence.ID_RE.fullmatch(key) for key in ids)
+            or len(set(ids)) != len(ids)):
+        raise EvaluationError('invalid_receipt_ids')
+    binding = read_object(request['binding'])
+    _fields(binding, {'version', 'contract_id', 'coverage_manifest'}, 'invalid_binding')
+    contract = contracts.inspect(vault, binding['contract_id'])
+    manifest = coverage._manifest(read_object(binding['coverage_manifest']))
+    if (contract['status'] != 'ready_for_execution_review'
+            or manifest['task'] != contract['task'] or coverage._graph(manifest)
+            or sorted(contract['acceptance_ids']) != [a['id'] for a in manifest['acceptance']]
+            or not manifest['solution_files']):
+        raise EvaluationError('contract_or_manifest_not_ready')
+
+    # The request is created after recording. All other inputs must be present
+    # in every original snapshot, including the binding naming this contract.
+    shared = list(inputs.values())[1:]
+    shared += [{'path': s, 'sha256': None} for s in manifest['solution_files']]
+    shared += manifest['spec_files']
+    for item in shared[2:]:
+        info, mark, _ = store.fingerprint(item['path'], limit=MAX_LOG_BYTES)
+        path = info['path']
+        if path in inputs or (item['sha256'] and info['sha256'] != item['sha256']):
+            raise EvaluationError('invalid_artifact')
+        inputs[path], marks[path] = info, mark
+    artifacts = sorted(list(inputs.values())[1:], key=lambda x: x['path'])
+    if len(artifacts) > evidence.MAX_FILES:
+        raise EvaluationError('too_many_artifacts')
+
+    expected = set(manifest['required_checks'])
+    seen, duplicates, failed = set(), set(), set()
+    issues, summary = [], []
+    integration_status = 'not_supplied'
+    used = {coverage._folded_rel(path) for path in inputs}
+    if len(used) != len(inputs):
+        raise EvaluationError('input_overlap')
+    total = sum(item['size'] for item in inputs.values())
+    for index, key in enumerate(ids):
+        receipt, saved_marks = store.load(key)
+        internal.update(saved_marks)
+        if (receipt['task'] != contract['task']
+                or sorted(receipt['artifacts'], key=lambda x: x['path']) != artifacts):
+            raise EvaluationError('different_snapshot')
+        if receipt['report'] is None:
+            issues.append({'index': index, 'code': 'pending'})
+            if key == integration:
+                integration_status = 'pending'
+            continue
+        logs = receipt['evidence'] + [receipt['report_source']]
+        total += sum(item['size'] for item in logs)
+        if total > MAX_STAGE_BYTES or len(marks) + len(logs) > 256:
+            raise EvaluationError('audit_too_large')
+        for item in logs:
+            path = coverage._folded_rel(item['path'])
+            if path in used:
+                raise EvaluationError('overlapping_evidence')
+            used.add(path)
+        changed, log_marks = evidence.bindings(store, logs, limit=MAX_LOG_BYTES)
+        if changed:
+            raise EvaluationError('stale_receipt')
+        marks.update(log_marks)
+        rows = receipt['report']['checks']
+        supplied = {row['id'] for row in rows}
+        if not supplied <= expected:
+            raise EvaluationError('undeclared_check')
+        errors = {row['id'] for row in rows if row['status'] != 'verified'}
+        if key == integration:
+            integration_status = ('reported_verified' if supplied == expected and not errors
+                                  else 'incomplete_or_failed')
+        else:
+            duplicates.update(seen & supplied)
+            seen.update(supplied)
+            failed.update(errors)
+        summary.append({'index': index, 'id': key, 'receipt_sha256': receipt['receipt_sha256'],
+                        'checks': sorted(supplied), 'unverified': sorted(errors)})
+
+    if contracts.inspect(vault, binding['contract_id']) != contract:
+        raise EvaluationError('contract_changed')
+    store.inputs.policy.fresh()
+    store.fresh_policy()
+    store.sweep(marks)
+    store.sweep(internal, internal=True)
+    missing = expected - seen
+    complete = not (duplicates or missing or failed or any(i['index'] < len(parts) for i in issues))
+    ok = complete and integration_status in ('not_supplied', 'reported_verified')
+    result = {'version': 1, 'authority': 'data_only', 'ok': ok,
+              'status': 'complete' if ok else 'incomplete',
+              'contract_id': binding['contract_id'], 'snapshot_sha256': evidence.digest(evidence.encode(artifacts)),
+              'parts_complete': complete, 'integration': integration_status,
+              'execution_verified': False, 'receipts': summary, 'issues': issues,
+              'duplicates': sorted(duplicates), 'missing': sorted(missing), 'unverified': sorted(failed)}
+    if len(evidence.encode(result)) > MAX_REPORT_BYTES:
+        raise EvaluationError('audit_too_large')
+    return result
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse diagnostics can contain arbitrary caller argument values.
@@ -418,13 +542,18 @@ def main(argv=None):
     parser = _ArgumentParser(description=__doc__)
     parser.add_argument('--vault', required=True, type=Path)
     commands = parser.add_subparsers(dest='command', required=True, parser_class=_ArgumentParser)
+    audit = commands.add_parser('audit-parts', help='audit separate native receipts and optional integration')
+    audit.add_argument('--input', required=True, dest='report_path')
     command = commands.add_parser('evaluate', help='inspect staged review data without execution')
     command.add_argument('--input', required=True, dest='report_path')
     command.add_argument('--require-independent', action='store_true',
                          help='require independent review support even if the submitted report sets independent_required=false')
     try:
         args = parser.parse_args(argv)
-        result = evaluate(args.vault, args.report_path, require_independent=args.require_independent)
+        if args.command == 'audit-parts':
+            result = audit_parts(args.vault, args.report_path)
+        else:
+            result = evaluate(args.vault, args.report_path, require_independent=args.require_independent)
         print(evidence.encode(result).decode('ascii'))
         return 0 if result['ok'] else 1
     except EvaluationError as exc:

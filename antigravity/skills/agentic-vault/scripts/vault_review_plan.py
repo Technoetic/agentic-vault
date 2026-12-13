@@ -181,9 +181,72 @@ def _build_change_digest(observed, claims_results, inv, now_utc, since_days):
     }
 
 
+def _select_checks(spec, parents, order, results, affected):
+    """Replay changed roots against today's graph before recommending any subset."""
+    import vault_coverage as coverage
+    try:
+        coverage._fields(spec, {'version', 'coverage', 'mapping', 'history'}, 'invalid_recheck')
+        links, history = spec['mapping'], spec['history']
+        if (type(spec['version']) is not int or spec['version'] != 1
+                or not isinstance(links, dict) or not isinstance(history, list)
+                or len(history) > 64 or coverage.contains_sensitive(spec)):
+            raise EvidenceError('invalid_recheck')
+        manifest = coverage._manifest(spec['coverage'])
+        if coverage._graph(manifest):
+            raise EvidenceError('invalid_coverage')
+        checks = set(manifest['required_checks'])
+        criteria = {item['id']: set(item['checks']) for item in manifest['acceptance']}
+        links = {k: coverage._ids(v, prefix='AC-') for k, v in links.items()}
+        linked = {ac for ids in links.values() for ac in ids}
+        reasons = set()
+        if set(links) != set(order) or linked != set(criteria) or not all(links.values()):
+            reasons.add('incomplete_mapping')
+        if any(c['direct']['note_status'] not in ('current', 'changed')
+               or any(s['status'] not in ('current', 'changed') for s in c['direct']['sources'])
+               for c in results):
+            reasons.add('unavailable_source')
+
+        def selected(claims):
+            return {check for claim in claims for ac in links.get(claim, ())
+                    for check in criteria.get(ac, ())}
+
+        replay = []
+        for index, item in enumerate(history):
+            coverage._fields(item, {'changed_claims', 'failed_checks'}, 'invalid_history')
+            failed = set(coverage._ids(item['failed_checks'], nonempty=True))
+            roots = item['changed_claims']
+            if roots is not None and (not isinstance(roots, list) or not roots
+                                      or not all(isinstance(c, str) and c for c in roots)
+                                      or len(roots) != len(set(roots))):
+                raise EvidenceError('invalid_history')
+            if (roots is None or not set(roots) <= parents.keys() or not failed <= checks
+                    or 'incomplete_mapping' in reasons):
+                replay.append({'index': index, 'status': 'unreplayed'})
+                reasons.add('unreplayed_history')
+                continue
+            impacted = set(roots)
+            for child in order:
+                if impacted.intersection(parents[child]):
+                    impacted.add(child)
+            missed = sorted(failed - selected(impacted))
+            replay.append({'index': index, 'status': 'missed' if missed else 'covered',
+                           'missed_checks': missed})
+            if missed:
+                reasons.add('missed_failure')
+        chosen = checks if reasons else selected(affected)
+        return {'schema_version': 1, 'mode': 'full' if reasons else 'selected',
+                'spec_sha256': digest(encode(spec)), 'executed': False,
+                'reasons': sorted(reasons), 'checks': sorted(chosen),
+                'by_claim': [{'claim_id': claim, 'checks': sorted(selected([claim]))}
+                             for claim in affected] if not reasons else [],
+                'replay': replay, 'replayed': sum(r['status'] != 'unreplayed' for r in replay)}
+    except coverage.CoverageError as exc:
+        raise EvidenceError('invalid_recheck') from exc
+
+
 def plan_review(
     vault: Path, inventory: dict, graph: dict, *,
-    include_freshness: bool = False, since_days: int | None = None,
+    include_freshness: bool = False, since_days: int | None = None, recheck=None,
     reference_time: str | None = None,
 ) -> dict:
     try:
@@ -223,6 +286,22 @@ def plan_review(
                 'graph_sha256':digest(graph_bytes),'claims':results,'review_order':affected,
                 'affected_notes':sorted({by_id[i]['note'] for i in affected}),
                 'actions':[{'claim_id':i,'note':by_id[i]['note'],'action':'review_then_recapture'} for i in affected]}
+        if recheck is not None:
+            # Claim mappings may be wider than the 32-field metadata limit.
+            # Validate them as bounded entries, preserving their canonical JSON.
+            if not isinstance(recheck, dict) or len(recheck) != 4:
+                raise EvidenceError('invalid_recheck')
+            links = recheck.get('mapping')
+            if not isinstance(links, dict) or len(links) > 128 or not all(isinstance(k, str) for k in links):
+                raise EvidenceError('invalid_recheck')
+            _bounded_input([dict(recheck, mapping=[[k, v] for k, v in links.items()])])
+            spec_bytes = encode(recheck)
+            if len(spec_bytes) + 2 > MAX_JSON_BYTES:
+                raise EvidenceError('input_too_large')
+            spec = decode(spec_bytes)
+            result['recheck'] = _select_checks(spec, parents, order, results, affected)
+            if result['recheck']['mode'] == 'full':
+                result['status'] = 'review_required'
         if include_freshness:
             result['freshness'] = _build_freshness(observed, now_utc)
         if since_days is not None:
@@ -236,6 +315,8 @@ def plan_review(
         if observed!=observed2 or first.config_info!=second.config_info or first.config_mark!=second.config_mark:
             raise EvidenceError('observations_changed')
         first.fresh(); second.fresh()
+        if recheck is not None and encode(recheck) != spec_bytes:
+            raise EvidenceError('caller_input_changed')
         if encode(inventory)!=inv_bytes or encode(graph)!=graph_bytes:
             raise EvidenceError('caller_input_changed')
         return result
@@ -254,6 +335,7 @@ def main(argv=None):
         parser.add_argument('--vault',required=True,type=Path)
         parser.add_argument('--inventory',required=True)
         parser.add_argument('--graph',required=True)
+        parser.add_argument('--recheck', help='JSON with coverage, claim mapping and failure history')
         parser.add_argument('--freshness',action='store_true',
                             help='emit opt-in per-layer mtime/age_hours freshness table')
         parser.add_argument('--since-days',type=int,default=None,
@@ -262,7 +344,7 @@ def main(argv=None):
         for flag in ('--vault','--inventory','--graph'):
             if '--help' not in tokens and '-h' not in tokens and sum(t==flag or t.startswith(flag+'=') for t in tokens)!=1:
                 raise EvidenceError('invalid_arguments')
-        for opt_flag in ('--freshness', '--since-days'):
+        for opt_flag in ('--freshness', '--since-days', '--recheck'):
             if sum(t==opt_flag or t.startswith(opt_flag+'=') for t in tokens) > 1:
                 raise EvidenceError('invalid_arguments')
         args=parser.parse_args(tokens)
@@ -270,13 +352,18 @@ def main(argv=None):
             raise EvidenceError('invalid_arguments')
         p=policy(args.vault)
         captures=[]; identities=set(); names=set(); objects=[]
-        for name in (args.inventory,args.graph):
+        inputs = [args.inventory, args.graph]
+        if args.recheck is not None:
+            inputs.append(args.recheck)
+        for name in inputs:
             path=p.path(name,'.json'); canonical=path.relative_to(p.root).as_posix().casefold()
             info,mark,data=stable_read(lambda:p.path(name,'.json'),MAX_JSON_BYTES,contents=True)
             if canonical in names or mark[:2] in identities: raise EvidenceError('input_alias')
             names.add(canonical); identities.add(mark[:2]); captures.append((name,info,mark)); objects.append(decode(data))
+        if args.recheck is not None and not isinstance(objects[2], dict):
+            raise EvidenceError('invalid_recheck')
         result=plan_review(
-            args.vault, *objects,
+            args.vault, *objects[:2], recheck=objects[2] if args.recheck is not None else None,
             include_freshness=bool(args.freshness),
             since_days=args.since_days,
         )
