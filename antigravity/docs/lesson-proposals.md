@@ -178,3 +178,11 @@ python skills/agentic-vault/scripts/vault_proposals.py --vault PATH reject ID --
 OpenClaw의 [Skill Workshop](https://docs.openclaw.ai/releases/2026.8.1/skills)에서
 제안·검사·결정·적용 이력을 연결하는 방식을 참고했다. agentic-vault는 기존의
 사용자 승인과 파일 소유권 규칙을 따른다.
+
+## AI 해석 격리 감사 (선택 API, v0.76.0)
+
+v0.76.0에 추가한 순수 Python 읽기 전용 도우미 `audit_interpretation_quarantine(receipt, *, interpretations=())`(스키마 `agentic-vault/interpretation-quarantine/v1`)는 제안 영수증의 정규 후보 본문(`receipt["candidate"]`)에 별도 AI 해석 문단이나 해석 표식이 스며들었는지 검사한다.
+
+- 별도 해석 목록(`interpretations`)의 12자 이상 구절(원문 또는 공백 정규화 일치)이 후보 본문에 들어가면 `interpretation_span_leaked_into_canonical_body`(해시 `span_sha256`만 보고, 원문 미노출)로, 본문 안에 `[AI interpretation]`·`[AI 해석]`·`<!-- ai-interpretation`·`AI interpretation:`·`AI 해석:` 표식이 있으면 `interpretation_marker_in_canonical_body`로 보고하며 `ok: false`, `status: "quarantine_violation"`, `leak_count`, `leaks`를 반환한다.
+- 기존 `propose`·`inspect`·`check`·`preserve-check`·`hidden-check`·`apply`·`reject`·`rollback` 동작과 영수증 스키마는 바뀌지 않는다.
+- 개념 출처: [AstroQ API 문서](https://astroq.ai3discovery.com/docs) `/revisit` (`revisit-1` 별도 해석 격리 규약). 정확한 문자열/표식 누출 검사일 뿐 의역된 무표식 해설이나 사실성을 판정하지 않는다.

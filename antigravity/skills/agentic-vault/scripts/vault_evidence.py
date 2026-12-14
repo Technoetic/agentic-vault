@@ -638,6 +638,107 @@ def review(store, record_id, *, handoff=False, proof_level=False):
     return result
 
 
+CLAIM_INDEPENDENCE_SCHEMA = 'agentic-vault/claim-independence/v1'
+_VERIFIED_BASES = frozenset(('measured', 'independent_test', 'primary_record', 'regulatory_record'))
+_PROXY_BASES = frozenset(('proxy_label', 'secondary_summary', 'unverified_echo', 'model_inference'))
+_ALL_EVIDENCE_BASES = _VERIFIED_BASES | _PROXY_BASES
+
+
+def audit_claim_independence(evidence_items, *, min_independent_runs=3):
+    """Separate mention/file/run counts, enforce non-proxy independence, and retain multi-source values.
+
+    Clean-room stdlib implementation informed by BioQ /ot_stage_basis + /unexplored_with_known
+    (unit separation & claim_allowed gate) and arXiv:2609.04322 (AGN-DB multi-catalog value
+    arrays preserving every source value rather than overwriting conflicts).
+    """
+    if type(min_independent_runs) is not int or not 1 <= min_independent_runs <= 64:
+        raise EvidenceError('invalid_options')
+    if not isinstance(evidence_items, list) or not 1 <= len(evidence_items) <= 256:
+        raise EvidenceError('invalid_evidence_items')
+    files = set()
+    all_runs = set()
+    verified_runs = set()
+    verified_runs_by_attribute: dict[str, set[str]] = {}
+    basis_histogram: dict[str, int] = {}
+    values_by_attribute: dict[str, list[dict]] = {}
+    distinct_values: dict[str, set[str]] = {}
+    for item in evidence_items:
+        if not isinstance(item, dict):
+            raise EvidenceError('invalid_evidence_item')
+        source_id = item.get('source_id')
+        basis = item.get('basis')
+        attribute = item.get('attribute', 'claim_value')
+        run_id = item.get('run_id')
+        if (not isinstance(source_id, str) or not source_id.strip()
+                or not isinstance(basis, str) or basis not in _ALL_EVIDENCE_BASES
+                or not isinstance(attribute, str) or not attribute.strip()
+                or 'value' not in item):
+            raise EvidenceError('invalid_evidence_item')
+        if run_id is not None and (not isinstance(run_id, str) or not run_id.strip()):
+            raise EvidenceError('invalid_evidence_item')
+        src = source_id.strip()
+        attr = attribute.strip()
+        val = item['value']
+        try:
+            encoded_val = encode({'v': val}).decode('ascii')
+        except (ValueError, TypeError) as exc:
+            raise EvidenceError('invalid_evidence_item') from exc
+        files.add(src)
+        basis_histogram[basis] = basis_histogram.get(basis, 0) + 1
+        verified_runs_by_attribute.setdefault(attr, set())
+        if run_id is not None:
+            rid = run_id.strip()
+            all_runs.add(rid)
+            if basis in _VERIFIED_BASES:
+                verified_runs.add(rid)
+                verified_runs_by_attribute[attr].add(rid)
+        values_by_attribute.setdefault(attr, []).append({
+            'value': val,
+            'source_id': src,
+            'basis': basis,
+            'run_id': run_id.strip() if isinstance(run_id, str) else None,
+        })
+        distinct_values.setdefault(attr, set()).add(encoded_val)
+    conflicting_attributes = sorted(k for k, vals in distinct_values.items() if len(vals) > 1)
+    underreplicated_attributes = sorted(
+        k for k, runs_set in verified_runs_by_attribute.items()
+        if len(runs_set) < min_independent_runs
+    )
+    has_conflict = bool(conflicting_attributes)
+    n_verified_runs = len(verified_runs)
+    n_proxy_mentions = sum(cnt for b, cnt in basis_histogram.items() if b in _PROXY_BASES)
+    if has_conflict:
+        verdict = 'conflicting_sources'
+        claim_allowed = False
+    elif n_verified_runs == 0:
+        verdict = 'no_claim'
+        claim_allowed = False
+    elif n_verified_runs < min_independent_runs or underreplicated_attributes:
+        verdict = 'weak_independence'
+        claim_allowed = False
+    else:
+        verdict = 'claimable'
+        claim_allowed = True
+    return {
+        'schema': CLAIM_INDEPENDENCE_SCHEMA,
+        'verdict': verdict,
+        'claim_allowed': claim_allowed,
+        'min_independent_runs': min_independent_runs,
+        'n_mentions': len(evidence_items),
+        'n_files': len(files),
+        'n_distinct_runs_any_basis': len(all_runs),
+        'n_independent_verified_runs': n_verified_runs,
+        'n_proxy_mentions': n_proxy_mentions,
+        'basis_histogram': basis_histogram,
+        'has_value_conflict': has_conflict,
+        'conflicting_attributes': conflicting_attributes,
+        'underreplicated_attributes': underreplicated_attributes,
+        'values_by_attribute': values_by_attribute,
+        'unit_note': 'mentions, files, and independent verified runs are distinct units; gate on claim_allowed',
+        'authority': 'evidence_data_only',
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--vault', required=True, type=Path)

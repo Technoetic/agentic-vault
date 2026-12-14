@@ -435,7 +435,70 @@ def _same_policy_stamp(vault: Path, expected: tuple) -> bool:
         return False
 
 
-def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False) -> dict:
+def _build_channel_scores(match: dict) -> dict:
+    scores = match.get("scores", {})
+    ranks = match.get("ranks", {})
+    channels = {}
+    matched_by = []
+    specs = (
+        ("lexical", "lexical", "term_overlap_weight"),
+        ("bm25", "bm25", "bm25_idf"),
+        ("bm25_hangul2", "bm25_hangul2", "hangul_bigram_bm25_idf"),
+        ("external", "external", "external_rank_only"),
+        ("graph", "graph", "link_hop_decay"),
+    )
+    for key, rank_key, scale in specs:
+        score_val = scores.get(key)
+        rank_val = ranks.get(rank_key) if rank_key in ranks else None
+        is_hit = (rank_val is not None) or (isinstance(score_val, (int, float)) and score_val > 0)
+        if is_hit:
+            matched_by.append(key)
+            channels[key] = {"score": score_val, "rank": rank_val, "scale": scale}
+    return {
+        "schema": "agentic-vault/channel-scores/v1",
+        "matched_by": matched_by,
+        "channels": channels,
+        "scores_fused": False,
+        "note": "channel scores are reported on separate native scales and must not be added directly",
+    }
+
+
+def _build_null_control(eligible: dict, selected: list[dict]) -> dict:
+    """Exact deterministic permutation-null same-folder baseline over eligible notes (BioQ /cell_neighbour)."""
+    n_corpus = len(eligible)
+    folder_counts: dict[str, int] = defaultdict(int)
+    for rel in eligible:
+        folder = rel.split("/", 1)[0] if "/" in rel else "<root>"
+        folder_counts[folder] += 1
+    perm_null = (
+        round(sum(c * (c - 1) for c in folder_counts.values()) / (n_corpus * (n_corpus - 1)), 6)
+        if n_corpus >= 2 else None
+    )
+    n_sel = len(selected)
+    top_k_share = None
+    if n_sel >= 2:
+        sel_folders = [m["path"].split("/", 1)[0] if "/" in m["path"] else "<root>" for m in selected]
+        same_pairs = sum(
+            1 for i in range(n_sel) for j in range(n_sel) if i != j and sel_folders[i] == sel_folders[j]
+        )
+        top_k_share = round(same_pairs / (n_sel * (n_sel - 1)), 6)
+    lift = (
+        round(top_k_share - perm_null, 6)
+        if (top_k_share is not None and perm_null is not None) else None
+    )
+    return {
+        "schema": "agentic-vault/retrieval-null-control/v1",
+        "eligible_corpus_size": n_corpus,
+        "returned_count": n_sel,
+        "distinct_eligible_folders": len(folder_counts),
+        "top_k_same_folder_share": top_k_share,
+        "perm_null_mean": perm_null,
+        "lift_over_null": lift,
+        "basis": "exact_pair_permutation_null_over_eligible_notes",
+    }
+
+
+def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False) -> dict:
     """Retrieve source-bound review context; explicit temporal bounds are half-open.
 
     as_of: ISO date (UTC midnight) or zoned ISO datetime. checked_at is an
@@ -470,6 +533,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         and type(temporal_filter) is str and temporal_filter == "exclude"
         and exclude_withdrawn is False and exclude_superseded is False
         and type(raw_snippets) is bool and type(miss_diagnostics) is bool
+        and separate_channel_scores is False and include_null_control is False
     ):
         return _legacy._legacy_recall(
             vault, query, limit, max_tokens,
@@ -494,6 +558,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             raise ValueError("raw_snippets flag must be a boolean")
         if type(miss_diagnostics) is not bool:
             raise ValueError("miss_diagnostics flag must be a boolean")
+        if type(separate_channel_scores) is not bool or type(include_null_control) is not bool:
+            raise ValueError("channel/null diagnostic flags must be booleans")
         if lexical_ngrams is not None and (type(lexical_ngrams) is not str or lexical_ngrams not in LEXICAL_NGRAM_MODES):
             raise ValueError("invalid lexical n-gram mode")
         # Exact str, as for lexical_ngrams: a subclass cannot pose as a mode.
@@ -934,4 +1000,16 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             superseded_excluded=diagnostics.get("superseded_excluded", 0),
             revoked_excluded=revoked_excluded,
         )
+    if separate_channel_scores:
+        diagnostics["channel_score_separation"] = True
+        for match in selected:
+            match["channel_scores"] = _build_channel_scores(match)
+    if include_null_control:
+        revoked_paths = {p.casefold() for p in revocations.affected_paths} if revocations.enabled else set()
+        active_eligible = {
+            rel: doc
+            for rel, doc in eligible.items()
+            if not (rel.casefold() in revoked_paths or not doc["text"].strip())
+        }
+        diagnostics["null_control"] = _build_null_control(active_eligible, selected)
     return {"context": context, "matches": selected, "diagnostics": diagnostics}

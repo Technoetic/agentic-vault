@@ -105,3 +105,16 @@ spending meter and cannot enforce a runtime limit. Its `continue` advice only
 means the current declared prefix has no terminal condition; a host must decide
 whether to run or pay for any further work. Existing frozen run comparisons
 remain separate and retain their own evaluator-contract checks.
+
+## Opt-in preregistration, control-gate, and claim-ledger audit (`preregister-check`, v0.76.0)
+
+Use `preregister-check` (Python APIs `lock_preregistration`, `audit_preregistered_run`, and `preregister_check`; schemas `agentic-vault/preregistration-lock/v1` and `agentic-vault/preregistered-run-audit/v1`) to audit an experiment run against a pre-read locked rule set without changing `audit`:
+
+```text
+python skills/agentic-vault/scripts/vault_improvement_cycles.py --vault /path/to/vault preregister-check --input input/prereg-run.json
+```
+
+- Requires `frozen_before_read: true`, finite numeric `thresholds` mapped to declared `metric_keys`, and a matching `preregistration_sha256` computed over the canonical preregistration payload.
+- Flags `rule_version_mismatch` and `corpus_sha256_mismatch` (sets `halt_lane: true`), `undeclared_metric_evaluated`, `reused_observed_metric` (same-corpus exploratory/already-observed metric reuse), `control_calibration_failed` (rolling positive/negative control failure; sets `halt_lane: true`), `circuit_breaker_tripped` (5 or more consecutive failures; sets `halt_lane: true` and `disable_lane: true`), and `rejected_claim_resurrection` (re-submitting a previously rejected `(claim_key, evidence_sha256)` pair from `prior_ledger`, enforcing strict 64-char lowercase hex digests).
+- Forces `prior_check_status: "NOT_RUN"` whenever decision gates do not pass, rather than conflating an unexecuted prior check with a clean pass. Exits `0` on pass, `1` on rejection, and `2` on invalid or unsafe vault inputs.
+- Conceptual reference: [AstroQ Parallax](https://astroq.us/parallax) preregistration, rolling control, circuit-breaker, and claim-ledger pattern; advisory data audit only, does not execute controls or cryptographically timestamp preregistrations.

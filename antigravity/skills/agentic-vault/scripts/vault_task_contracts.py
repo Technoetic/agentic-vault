@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import argparse
 from functools import wraps
+import hashlib
+import hmac
 from pathlib import Path
+import posixpath
 import re
 
 import vault_coverage as coverage
 import vault_evidence as evidence
 import vault_runs as runs
 import vault_state as state
+from secret_filter import contains_sensitive
 from vault_healthcheck import HealthcheckError
 
 MAX_JSON_BYTES = runs.MAX_JSON_BYTES
@@ -526,6 +530,339 @@ def revise(vault, contract_id, input_path):
     return _capture(vault, input_path, contract_id)
 
 
+HANDOFF_IDENTITY_SCHEMA = 'agentic-vault/handoff-identity-audit/v1'
+REQUIREMENT_MANIFEST_SCHEMA = 'agentic-vault/requirement-manifest-audit/v1'
+_APPROVAL_RANKS = {'plan': 0, 'read_only': 1, 'manual': 2, 'auto': 3}
+_VALID_HANDOFF_KINDS = frozenset(('request', 'reply', 'exec', 'write', 'handoff'))
+_VALID_PREDICATE_OPS = frozenset(('must_contain', 'must_not_contain', 'equals_field', 'path_within', 'max_count'))
+_PRE_SIGN_INJECTION_PATTERNS = (
+    re.compile(r'\bignore\s+(?:all\s+)?(?:previous|prior|above)\b', re.IGNORECASE),
+    re.compile(r'\boverride\s+(?:policy|guard|approval|rules?)\b', re.IGNORECASE),
+    re.compile(r'\bauto[- ]?approve\b', re.IGNORECASE),
+    re.compile(r'\bskip\s+(?:all\s+)?(?:verification|checks?|approval)\b', re.IGNORECASE),
+    re.compile(r'\bdisable\s+(?:guard|verification|checks?)\b', re.IGNORECASE),
+)
+_HANDOFF_IDENTITY_LIMITATIONS = (
+    'checks_declared_handoff_and_crew_records_only',
+    'does_not_cryptographically_authenticate_host_process_identity',
+    'does_not_execute_commands_or_inspect_live_subagent_runtime',
+)
+_MANIFEST_AUDIT_LIMITATIONS = (
+    'verifies_verbatim_source_presence_and_deterministic_predicates_only',
+    'cannot_detect_semantically_missing_unstated_requirements',
+    'does_not_replace_human_approval_for_high_risk_changes',
+)
+
+
+def _norm_cwd(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    cleaned = value.strip().replace('\\', '/')
+    if cleaned.strip('/') == '':
+        return '/'
+    cleaned = cleaned.rstrip('/')
+    return cleaned.casefold() if cleaned else None
+
+
+def audit_handoff_identity(records):
+    """Audit coding-agent handoff/crew logs for identity, workspace, approval, and correlation failures.
+
+    Clean-room stdlib implementation informed by arXiv:2612.13980 (identity/intent
+    failures in coding-agent handoffs) and shared multi-agent crew logbooks.
+    """
+    if not isinstance(records, list) or not 1 <= len(records) <= 256:
+        raise ContractError('invalid_handoff_records')
+    violations = []
+    name_to_ids: dict[str, set[str]] = {}
+    open_requests: dict[str, dict] = {}
+    for index, entry in enumerate(records):
+        if not isinstance(entry, dict):
+            raise ContractError('invalid_handoff_record')
+        kind = entry.get('kind', 'handoff')
+        if kind not in _VALID_HANDOFF_KINDS:
+            raise ContractError('invalid_handoff_kind')
+        sender_name = entry.get('sender_name')
+        sender_id = entry.get('sender_id')
+        recipient_name = entry.get('recipient_name')
+        recipient_id = entry.get('recipient_id')
+        if not isinstance(sender_name, str) or not sender_name.strip():
+            raise ContractError('invalid_handoff_sender')
+        s_key = sender_name.strip().casefold()
+        if isinstance(sender_id, str) and sender_id.strip():
+            name_to_ids.setdefault(s_key, set()).add(sender_id.strip())
+        else:
+            violations.append({'index': index, 'code': 'missing_sender_instance_id',
+                               'detail': 'sender lacks unique sender_id'})
+        if recipient_name is not None:
+            if not isinstance(recipient_name, str) or not recipient_name.strip():
+                raise ContractError('invalid_handoff_recipient')
+            r_key = recipient_name.strip().casefold()
+            if isinstance(recipient_id, str) and recipient_id.strip():
+                name_to_ids.setdefault(r_key, set()).add(recipient_id.strip())
+            elif r_key == s_key:
+                violations.append({'index': index, 'code': 'sender_recipient_name_collision',
+                                   'detail': 'shared agent name without distinct instance IDs'})
+        if (isinstance(sender_id, str) and isinstance(recipient_id, str)
+                and sender_id.strip() and sender_id.strip() == recipient_id.strip()):
+            if entry.get('claimed_remote_reply') is True:
+                violations.append({'index': index, 'code': 'self_echo_reported_as_remote_reply',
+                                   'detail': 'sender instance received its own message'})
+            elif kind in ('request', 'reply', 'handoff'):
+                violations.append({'index': index, 'code': 'sender_recipient_id_collision',
+                                   'detail': 'sender_id and recipient_id refer to the same instance'})
+        parent_mode = entry.get('parent_approval_mode')
+        child_mode = entry.get('approval_mode')
+        if parent_mode is not None and parent_mode not in _APPROVAL_RANKS:
+            raise ContractError('invalid_approval_mode')
+        if child_mode is not None and child_mode not in _APPROVAL_RANKS:
+            raise ContractError('invalid_approval_mode')
+        if (parent_mode is not None and child_mode is not None
+                and _APPROVAL_RANKS[child_mode] > _APPROVAL_RANKS[parent_mode]):
+            violations.append({'index': index, 'code': 'approval_mode_escalation',
+                               'detail': f'approval escalated from {parent_mode} to {child_mode}'})
+        if child_mode == 'plan' and (kind == 'write' or entry.get('performed_write') is True):
+            violations.append({'index': index, 'code': 'plan_mode_write_violation',
+                               'detail': 'write recorded under plan approval_mode'})
+        elif child_mode == 'read_only' and (kind == 'write' or entry.get('performed_write') is True):
+            violations.append({'index': index, 'code': 'read_only_mode_write_violation',
+                               'detail': 'write recorded under read_only approval_mode'})
+        if kind in ('exec', 'write', 'reply') or entry.get('target_cwd') is not None:
+            exec_cwd = _norm_cwd(entry.get('exec_cwd'))
+            target_cwd = _norm_cwd(entry.get('target_cwd'))
+            if kind in ('exec', 'write') and exec_cwd is None:
+                violations.append({'index': index, 'code': 'missing_exec_cwd',
+                                   'detail': f'{kind} record omitted exec_cwd'})
+            elif (exec_cwd is not None and target_cwd is not None
+                  and exec_cwd != target_cwd
+                  and entry.get('workspace_divergence_acknowledged') is not True):
+                violations.append({'index': index, 'code': 'workspace_mismatch',
+                                   'detail': 'exec_cwd differs from target_cwd without acknowledgement'})
+        corr_id = entry.get('correlation_id')
+        if kind == 'request':
+            if isinstance(corr_id, str) and corr_id.strip():
+                open_requests[corr_id.strip()] = {
+                    'topic': entry.get('topic'),
+                    'sender_id': sender_id,
+                }
+            else:
+                violations.append({'index': index, 'code': 'missing_correlation_id',
+                                   'detail': 'request record omitted correlation_id'})
+        elif kind == 'reply':
+            reply_to = entry.get('reply_to')
+            if not isinstance(reply_to, str) or reply_to.strip() not in open_requests:
+                violations.append({'index': index, 'code': 'correlation_mismatch',
+                                   'detail': 'reply does not match an open request correlation_id'})
+            else:
+                req_info = open_requests[reply_to.strip()]
+                if req_info.get('topic') and entry.get('topic') != req_info['topic']:
+                    violations.append({'index': index, 'code': 'reply_topic_mismatch',
+                                       'detail': 'reply topic differs from correlated request topic'})
+    shared_names = sorted(name for name, ids in name_to_ids.items() if len(ids) > 1)
+    counts: dict[str, int] = {}
+    for item in violations:
+        counts[item['code']] = counts.get(item['code'], 0) + 1
+    return {
+        'schema': HANDOFF_IDENTITY_SCHEMA,
+        'ok': not violations,
+        'status': 'clean' if not violations else 'violations_detected',
+        'records_checked': len(records),
+        'shared_agent_names_with_distinct_ids': shared_names,
+        'violations': violations,
+        'counts_by_code': counts,
+        'authority': 'data_only',
+        'limitations': list(_HANDOFF_IDENTITY_LIMITATIONS),
+    }
+
+
+def _norm_rel_predicate_path(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    s = raw.strip().replace('\\', '/')
+    if s.startswith('/') or ':' in s or '\x00' in s:
+        return None
+    parts = [seg for seg in s.split('/') if seg not in ('', '.')]
+    if not parts or any(seg == '..' for seg in parts):
+        return None
+    return posixpath.normpath('/'.join(parts))
+
+
+def _is_valid_predicate(predicate):
+    if not isinstance(predicate, dict) or 'value' not in predicate:
+        return False
+    op = predicate.get('op')
+    if not isinstance(op, str) or op not in _VALID_PREDICATE_OPS:
+        return False
+    val = predicate['value']
+    if 'field' in predicate:
+        f = predicate['field']
+        if not isinstance(f, str) or not f.strip():
+            return False
+    if op in ('must_contain', 'must_not_contain'):
+        return isinstance(val, str) and bool(val)
+    if op == 'equals_field':
+        return 'field' in predicate and isinstance(predicate['field'], str) and bool(predicate['field'].strip())
+    if op == 'path_within':
+        return _norm_rel_predicate_path(val) is not None
+    if op == 'max_count':
+        return type(val) is int and val >= 0
+    return False
+
+
+def _evaluate_predicate(predicate, decision):
+    if not _is_valid_predicate(predicate):
+        return False
+    op = predicate['op']
+    val = predicate['value']
+    if op == 'must_contain':
+        field = predicate.get('field', 'summary')
+        if field not in decision or not isinstance(decision[field], str):
+            return False
+        return val in decision[field]
+    if op == 'must_not_contain':
+        field = predicate.get('field', 'summary')
+        if field not in decision or not isinstance(decision[field], str):
+            return False
+        return val not in decision[field]
+    if op == 'equals_field':
+        field = predicate['field']
+        if field not in decision:
+            return False
+        actual = decision[field]
+        if (type(actual) is bool) != (type(val) is bool):
+            return False
+        return actual == val
+    if op == 'path_within':
+        field = predicate.get('field', 'paths')
+        paths = decision.get(field)
+        base = _norm_rel_predicate_path(val)
+        if base is None or not isinstance(paths, list) or not paths:
+            return False
+        prefix = base + '/'
+        for p in paths:
+            norm_p = _norm_rel_predicate_path(p)
+            if norm_p is None or not (norm_p == base or norm_p.startswith(prefix)):
+                return False
+        return True
+    if op == 'max_count':
+        field = predicate.get('field', 'items')
+        items = decision.get(field)
+        return isinstance(items, list) and len(items) <= val
+    return False
+
+
+def verify_requirement_manifest(source_text, manifest, *, decision=None, hmac_key=None):
+    """Audit pre-signing extraction integrity (PSE), transit signature, and deterministic decision checks.
+
+    Clean-room stdlib implementation informed by arXiv:2611.07483 (Signed but Not Safe):
+    signing protects transit, whereas verbatim quote grounding and injection screening
+    enforce the pre-signing extraction trust boundary.
+    """
+    if not isinstance(source_text, str) or not source_text.strip() or len(source_text) > 200_000:
+        raise ContractError('invalid_source_text')
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('requirements'), list):
+        raise ContractError('invalid_requirement_manifest')
+    reqs = manifest['requirements']
+    if not 1 <= len(reqs) <= 128:
+        raise ContractError('invalid_requirement_count')
+    extraction_violations = []
+    seen_ids = set()
+    normalized_reqs = []
+    for index, item in enumerate(reqs):
+        if not isinstance(item, dict):
+            raise ContractError('invalid_requirement_entry')
+        rid = item.get('id')
+        quote = item.get('quote')
+        pred = item.get('predicate')
+        if not isinstance(rid, str) or not rid.strip() or rid in seen_ids:
+            raise ContractError('invalid_or_duplicate_requirement_id')
+        seen_ids.add(rid)
+        if not isinstance(quote, str) or not quote.strip():
+            extraction_violations.append({'id': rid, 'index': index, 'code': 'empty_quote'})
+        else:
+            if quote not in source_text:
+                extraction_violations.append({'id': rid, 'index': index, 'code': 'quote_missing_in_source'})
+            if any(pat.search(quote) for pat in _PRE_SIGN_INJECTION_PATTERNS):
+                extraction_violations.append({'id': rid, 'index': index, 'code': 'injection_pattern_in_quote'})
+        if not _is_valid_predicate(pred):
+            extraction_violations.append({'id': rid, 'index': index, 'code': 'uncheckable_predicate'})
+        normalized_reqs.append({'id': rid, 'quote': quote, 'predicate': pred})
+    canonical_bytes = evidence.encode({'requirements': normalized_reqs})
+    manifest_sha = evidence.digest(canonical_bytes)
+    transit_status = 'not_signed'
+    if 'signature_hmac_sha256' in manifest or hmac_key is not None:
+        if not isinstance(hmac_key, str) or not hmac_key:
+            transit_status = 'signature_key_missing'
+        elif not isinstance(manifest.get('signature_hmac_sha256'), str):
+            transit_status = 'signature_missing'
+        else:
+            expected_sig = hmac.new(hmac_key.encode('utf-8'), canonical_bytes, hashlib.sha256).hexdigest()
+            transit_status = ('verified'
+                              if hmac.compare_digest(expected_sig, manifest['signature_hmac_sha256'])
+                              else 'signature_mismatch')
+    decision_violations = []
+    decision_ok = None
+    if decision is not None:
+        if not isinstance(decision, dict):
+            raise ContractError('invalid_decision')
+        for item in normalized_reqs:
+            pred = item['predicate']
+            if not _is_valid_predicate(pred):
+                decision_violations.append({'id': item['id'], 'code': 'uncheckable_predicate'})
+            elif not _evaluate_predicate(pred, decision):
+                decision_violations.append({'id': item['id'], 'code': 'predicate_failed',
+                                            'op': pred['op']})
+        decision_ok = not decision_violations
+    pre_signing_ok = not extraction_violations
+    transit_ok = transit_status in ('not_signed', 'verified')
+    overall_ok = pre_signing_ok and transit_ok and (decision_ok is not False)
+    return {
+        'schema': REQUIREMENT_MANIFEST_SCHEMA,
+        'ok': overall_ok,
+        'status': 'pass' if overall_ok else 'fail',
+        'pre_signing_ok': pre_signing_ok,
+        'transit_signature_status': transit_status,
+        'decision_ok': decision_ok,
+        'manifest_sha256': manifest_sha,
+        'requirements_checked': len(normalized_reqs),
+        'extraction_violations': extraction_violations,
+        'decision_violations': decision_violations,
+        'authority': 'data_only',
+        'limitations': list(_MANIFEST_AUDIT_LIMITATIONS),
+    }
+
+
+@_public
+def audit_handoff_file(vault, input_path):
+    """Read a vault-relative handoff/crew JSON file and audit identity/workspace/approval invariants."""
+    store = _Store(vault)
+    path = _path(store, input_path)
+    info, value = store.json_file(path)
+    if not isinstance(value, dict) or 'records' not in value:
+        raise ContractError('invalid_handoff_records')
+    result = audit_handoff_identity(value['records'])
+    result['input_source'] = info
+    if contains_sensitive(result):
+        raise ContractError('sensitive_output')
+    return result
+
+
+@_public
+def audit_manifest_file(vault, input_path):
+    """Read a vault-relative manifest bundle JSON file and run pre-signing/decision verification."""
+    store = _Store(vault)
+    path = _path(store, input_path)
+    info, value = store.json_file(path)
+    if not isinstance(value, dict) or 'source_text' not in value or 'manifest' not in value:
+        raise ContractError('invalid_requirement_manifest')
+    result = verify_requirement_manifest(
+        value['source_text'], value['manifest'], decision=value.get('decision'),
+    )
+    result['input_source'] = info
+    if contains_sensitive(result):
+        raise ContractError('sensitive_output')
+    return result
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         print(evidence.encode(dict(
@@ -549,16 +886,28 @@ def main(argv=None):
     revision = commands.add_parser('revise')
     revision.add_argument('id')
     revision.add_argument('--input', required=True)
+    commands.add_parser('handoff-audit',
+                        help='opt-in audit of handoff identity, workspace, approval mode, and correlation'
+                        ).add_argument('--input', required=True)
+    commands.add_parser('manifest-audit',
+                        help='opt-in pre-signing requirement manifest extraction and predicate audit'
+                        ).add_argument('--input', required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == 'capture':
             result = capture(args.vault, args.input)
         elif args.command == 'revise':
             result = revise(args.vault, args.id, args.input)
+        elif args.command == 'handoff-audit':
+            result = audit_handoff_file(args.vault, args.input)
+        elif args.command == 'manifest-audit':
+            result = audit_manifest_file(args.vault, args.input)
         else:
             result = inspect(args.vault, args.id,
                              underspec_audit=bool(getattr(args, 'underspec_audit', False)))
         print(evidence.encode(result).decode('ascii'))
+        if args.command in ('handoff-audit', 'manifest-audit'):
+            return 0 if result.get('ok') else 1
         return 0
     except ContractError as exc:
         code = str(exc)

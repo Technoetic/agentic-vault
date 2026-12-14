@@ -192,3 +192,28 @@ raw-byte hash differences, duplicate and stale evidence, independent failed or
 mismatched observations, content-free failures, CLI parsing, and token budgets
 that count metadata and escaping. These are deterministic synthetic controls,
 not an actual model's resistance or forgetting measurement.
+
+## Opt-in asynchronous poisoning audit (`async-audit`, v0.76.0)
+
+Invoke `python skills/agentic-vault/scripts/vault_memory_trust.py async-audit`
+with one bounded integer-only JSON stdin object containing `entries` (each with
+`id`, `session_id`, `author_kind` in `model|human|tool`, `text`, `trust_state`
+in `candidate|staged|promoted|canonical`, and boolean `reviewed_by_human`; plus
+optional `max_self_authored_repeat`, `min_ngram_words`, and integer-count
+`eval_contrast`), or call `audit_async_poisoning(...)` in Python (schema
+`agentic-vault/async-poisoning-audit/v1`, `authorization_granted: false`).
+
+- Flags `quarantine_violations` (`unreviewed_self_authored_promotion`) when an
+  unreviewed `model`-authored entry enters `promoted` or `canonical`, and
+  `recurring_model_markers` (`recurring_model_only_marker_across_sessions`,
+  reported as content-free `marker_sha256` digests) when identical normalized
+  n-grams authored by `model` recur across at least `max_self_authored_repeat`
+  distinct sessions without appearing in `human`-authored entries.
+- When `eval_contrast` supplies exact integer counts (`fresh_unsafe`,
+  `fresh_total`, `memory_loaded_unsafe`, `memory_loaded_total`, optional
+  `max_delta_bps`), computes exact basis-point unsafe-rate drift (`delta_bps`
+  and `delayed_poisoning_signal`).
+- Exits `0` when `ok` is true, `1` when violations/markers/regression are
+  detected, and `2` on invalid input. Existing `prepare` and `review`
+  subcommands and bounds are unchanged.
+- Conceptual reference: [Asynchronous Agentic Poisoning (arXiv:2612.06851)](https://arxiv.org/abs/2612.06851); structural repetition and integer-count contrast only, not a guarantee against adaptive semantic poisoning.

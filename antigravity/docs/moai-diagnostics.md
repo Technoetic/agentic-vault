@@ -93,6 +93,8 @@ python skills/agentic-vault/scripts/vault_index_fold.py --vault PATH --input 00-
 추론하지 않는다. 원문 요약·파일 이동·폴더 검색·실제 적용 명령은 제공하지 않는다.
 미리보기 뒤 다른 파일이 변경되면 같은 입력을 다시 검증해야 한다.
 
+v0.76.0에 추가한 순수 Python 도우미 `verify_index_flip(source_chunks, built_chunks, expected_universe)`(스키마 `agentic-vault/index-flip-proof/v1`)는 분할 인덱스 빌드 결과를 교체하기 전에 불변량(`chunk_counts_match`, `partitions_tile_universe`, `flip_ok`)을 검증한다. 원본 청크와 빌드 청크의 파티션별 행 수 일치(`count_mismatches`), 누락(`missing_source_partitions`·`missing_built_partitions`), 미선언 파티션(`unexpected_source_partitions`·`unexpected_built_partitions`), 중복(`overlapping_partitions`) 부재를 확인하며, 하나라도 어긋나면 `flip_ok: false`, `status: "flip_blocked"`를 반환한다(개념 출처: [AstroQ API 문서](https://astroq.ai3discovery.com/docs) `/catalog` `verification.flip_ok`). 기존 `vault_index_fold.py` CLI 동작은 바뀌지 않는다.
+
 ## 요구별 검증 누락 확인
 
 별도 manifest는 아래 형식이다. `task`는 선택한 기존 evidence 영수증의 작업과 같아야 한다.

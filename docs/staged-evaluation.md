@@ -182,3 +182,10 @@ Exit 0 indicates complete declared parts with no contradictory integration repor
 Read `parts_complete` separately from `integration`. An absent integrated run stays `not_supplied`. Even `reported_verified` describes an explicit host report only. The audit cannot establish independent execution or replace semantic and independent review in `evaluate`.
 
 The approach draws on [the symmetric q-stability paper, Appendix L.2](https://arxiv.org/abs/2612.11578) and the [Google Research assembly checker](https://github.com/google-research/symmetric-q-stability-lean/blob/d891d0d792fccc54fb9d4cd7a61ac6756678141d/BUILD/check_assembly.py#L243-L261). It uses the native evidence format and requires no Lean toolchain.
+
+## Opt-in sample budget and out-of-taxonomy triage helpers (v0.76.0)
+
+Two pure-Python standard-library helpers support offline evaluation sizing and human review triage without altering `evaluate` or `audit-parts`:
+
+- `recommend_eval_samples(pilot_scores, *, target_se=0.05, min_samples=5, max_samples=50)` (schema `agentic-vault/eval-sample-budget/v1`) computes the unbiased pilot standard deviation (`ddof=1`, `sample_sd_basis`) and bounded `recommended_samples` with an explicit `information_note` warning against generalizing one slice's dispersion to unseen targets. Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (`/abag_reliability` `sample_sd_basis` and `recommended_samples`).
+- `prioritize_out_of_taxonomy_review(items, *, review_budget_ratio=0.15)` (schema `agentic-vault/out-of-taxonomy-review/v1`) ranks items by `max(out_of_taxonomy_score, 1 - confidence)` into an explicit bounded `selected_for_human_review` slice instead of silently dropping out-of-taxonomy anomalies under a blind confidence cutoff. Conceptual reference: [FLARE / AppleCiDEr (arXiv:2610.30656)](https://arxiv.org/abs/2610.30656).
