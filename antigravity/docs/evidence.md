@@ -214,3 +214,12 @@ python skills/agentic-vault/scripts/vault_evidence.py --vault PATH handoff ID --
 - `L1:artifact_snapshot` → `L2:report_bound` → `L3:evidence_grounded` → `L4:zero_gaps` → `L5:multi_check_distinct_evidence` → `L6:independent_declared`의 결정론적 단계와 5개 축(`provenance`, `reproducibility`, `openness`, `oversight`, `falsifiability`), 다음 단계 도달에 부족한 기계 코드 목록(`missing_for_next_level`)을 반환한다.
 - 추가 파일 읽기·쓰기·네트워크 호출은 없다. `verifier` 라벨은 호출자 선언 메타데이터이며 암호학적 신원이나 주장의 진위를 증명하지 않는다.
 - 개념 출처: [Integrating AI Coding Agents Into Scientific Research (arXiv:2611.23334)](https://arxiv.org/abs/2611.23334)의 공개 논문 PROOF 성숙도 분류 체계만 개념적으로 참고해 Python 표준 라이브러리로 클린룸 구현했다. 동반 저장소 `RoryBarnes/vaibify`는 비상업 라이선스이므로 코드를 한 줄도 복사하거나 참조하지 않았다.
+
+## 선택형 주장 독립성·다출처 값 보존 감사 (`audit_claim_independence`, v0.76.0)
+
+v0.76.0에 추가한 순수 Python 도우미 `audit_claim_independence(evidence_items, *, min_independent_runs=3)`(스키마 `agentic-vault/claim-independence/v1`)는 같은 주장을 뒷받침하는 근거 항목을 단위별로 분리 집계하고, 대리 라벨(`proxy_label`·`secondary_summary`·`unverified_echo`·`model_inference`)을 독립 실행 횟수에서 배제한다.
+
+- 언급 수(`n_mentions`), 출처 파일 수(`n_files`), 전체 실행 수(`n_distinct_runs_any_basis`), 독립 검증 실행 수(`n_independent_verified_runs`)를 분리 보고하며, 검증 실행이 0이거나 최소 기준 미만이면 `claim_allowed: false`(`no_claim` / `weak_independence`)로 막는다.
+- 서로 다른 출처가 같은 속성에 다른 값을 보고하면 덮어쓰지 않고 `values_by_attribute`에 모든 출처별 값을 배열로 보존하면서 `has_value_conflict: true`, `conflicting_attributes`, `verdict: "conflicting_sources"`, `claim_allowed: false`를 반환한다.
+- 기존 `vault_evidence.py` CLI 명령과 출력은 바뀌지 않는다.
+- 개념 출처: [BioQ API 문서](https://bioq.bio/docs)(`/ot_stage_basis`·`/unexplored_with_known`의 단위 분리 및 `claim_allowed` 게이트)와 [AGN-DB (arXiv:2609.04322)](https://arxiv.org/abs/2609.04322)의 다출처 값 배열 보존 패턴. 구조 집계만 수행하며 실제 실행이나 사실 진위를 입증하지 않는다.

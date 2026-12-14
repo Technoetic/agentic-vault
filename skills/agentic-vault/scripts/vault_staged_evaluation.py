@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from functools import wraps
+import math
 from pathlib import Path
 
 import vault_coverage as coverage
@@ -530,6 +531,124 @@ def audit_parts(vault, report_path):
     if len(evidence.encode(result)) > MAX_REPORT_BYTES:
         raise EvaluationError('audit_too_large')
     return result
+
+
+SAMPLE_BUDGET_SCHEMA = 'agentic-vault/eval-sample-budget/v1'
+OOT_REVIEW_SCHEMA = 'agentic-vault/out-of-taxonomy-review/v1'
+
+
+def _finite_float(value, error_code):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise EvaluationError(error_code)
+    try:
+        num = float(value)
+    except OverflowError as exc:
+        raise EvaluationError(error_code) from exc
+    if not math.isfinite(num):
+        raise EvaluationError(error_code)
+    return num
+
+
+def recommend_eval_samples(pilot_scores, *, target_se=0.05, min_samples=5, max_samples=50):
+    """Recommend evaluation repeat budget from pilot dispersion (BioQ /abag_reliability pattern).
+
+    Clean-room stdlib implementation: computes unbiased pilot SD and bounds the
+    recommended sample budget while explicitly warning against cross-slice overgeneralization.
+    """
+    if not isinstance(pilot_scores, list) or not 2 <= len(pilot_scores) <= 256:
+        raise EvaluationError('invalid_pilot_scores')
+    vals = [_finite_float(x, 'invalid_pilot_scores') for x in pilot_scores]
+    se = _finite_float(target_se, 'invalid_target_se')
+    if se <= 0.0:
+        raise EvaluationError('invalid_target_se')
+    if (type(min_samples) is not int or type(max_samples) is not int
+            or min_samples < 1 or max_samples < min_samples or max_samples > 1000):
+        raise EvaluationError('invalid_sample_bounds')
+    n = len(vals)
+    # Overflow-safe mean and scaled sample SD so extreme finite floats (e.g. 1e308, 1e200) never overflow
+    mean = sum(x / n for x in vals)
+    devs = [x - mean for x in vals]
+    scale = max(abs(d) for d in devs)
+    if scale == 0.0:
+        sd = 0.0
+    else:
+        scaled_var = sum((d / scale) ** 2 for d in devs) / (n - 1)
+        sd = scale * math.sqrt(scaled_var)
+        if not math.isfinite(sd):
+            raise EvaluationError('invalid_pilot_scores')
+    if sd == 0.0:
+        recommended = min_samples
+    elif sd >= se * math.sqrt(max_samples):
+        recommended = max_samples
+    else:
+        raw_n = math.ceil((sd / se) ** 2)
+        recommended = max(min_samples, min(max_samples, raw_n))
+    reliability = 'reliable' if sd <= se else ('partial' if sd <= se * 3.0 else 'unreliable')
+    return {
+        'schema': SAMPLE_BUDGET_SCHEMA,
+        'n_pilot': n,
+        'pilot_mean': round(mean, 6),
+        'sample_sd': round(sd, 6),
+        'sample_sd_basis': {'n_samples': n, 'estimator': 'unbiased_sample_sd_ddof_1'},
+        'target_se': se,
+        'recommended_samples': recommended,
+        'recommendation_basis': 'measured',
+        'reliability_band': reliability,
+        'sample_rule': f'sd {sd:.4f} measured on {n} pilot samples -> {recommended} samples for target_se {se:.4f}',
+        'information_note': 'treat pilot dispersion as one measurement on this slice, not a guarantee across unseen targets',
+        'authority': AUTHORITY,
+    }
+
+
+def prioritize_out_of_taxonomy_review(items, *, review_budget_ratio=0.15):
+    """Prioritize out-of-taxonomy and low-margin items for bounded human review (arXiv:2610.30656 FLARE).
+
+    Clean-room stdlib implementation: rather than silently dropping low-confidence
+    out-of-taxonomy anomalies under a blind false-alarm threshold, ranks items by
+    out-of-taxonomy anomaly signal and uncertainty margin into an explicit review slice.
+    """
+    if not isinstance(items, list) or not 1 <= len(items) <= 1024:
+        raise EvaluationError('invalid_review_items')
+    ratio = _finite_float(review_budget_ratio, 'invalid_review_budget_ratio')
+    if not 0.0 < ratio <= 1.0:
+        raise EvaluationError('invalid_review_budget_ratio')
+    seen_ids = set()
+    scored = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise EvaluationError('invalid_review_item')
+        iid = item.get('id')
+        assigned = item.get('assigned_class', 'unknown')
+        if (not isinstance(iid, str) or not iid.strip() or iid in seen_ids
+                or not isinstance(assigned, str) or not assigned.strip()):
+            raise EvaluationError('invalid_review_item')
+        oot = _finite_float(item.get('out_of_taxonomy_score'), 'invalid_review_item')
+        conf = _finite_float(item.get('confidence'), 'invalid_review_item')
+        if not 0.0 <= oot <= 1.0 or not 0.0 <= conf <= 1.0:
+            raise EvaluationError('invalid_review_item')
+        seen_ids.add(iid)
+        uncertainty = round(1.0 - conf, 6)
+        priority_score = round(max(oot, uncertainty), 6)
+        scored.append({
+            'id': iid,
+            'assigned_class': assigned,
+            'out_of_taxonomy_score': round(oot, 6),
+            'confidence': round(conf, 6),
+            'uncertainty': uncertainty,
+            'priority_score': priority_score,
+            'review_reason': 'out_of_taxonomy_signal' if oot >= uncertainty else 'low_confidence_margin',
+        })
+    scored.sort(key=lambda r: (-r['priority_score'], -r['out_of_taxonomy_score'], r['id']))
+    budget = max(1, math.ceil(len(scored) * ratio))
+    return {
+        'schema': OOT_REVIEW_SCHEMA,
+        'total_items': len(scored),
+        'review_budget_ratio': ratio,
+        'review_budget_count': budget,
+        'selected_for_human_review': scored[:budget],
+        'deferred_stream_count': len(scored) - budget,
+        'authority': AUTHORITY,
+    }
 
 
 class _ArgumentParser(argparse.ArgumentParser):

@@ -387,6 +387,96 @@ def propose_links(vault: Path, source: str, query: str, limit: int = 5,
     return result
 
 
+AMBIGUOUS_RESOLUTION_SCHEMA = "agentic-vault/ambiguous-target-resolution/v1"
+
+
+def resolve_ambiguous_target(name: str, catalog_entries: Sequence[dict]) -> dict:
+    """Resolve a target by canonical ID uniquely; refuse silent collapse on ambiguous names/aliases.
+
+    Clean-room stdlib implementation informed by BioQ /cellline (ambiguous: true
+    when name keys collide across entries; canonical accession is the only unique key).
+    """
+    if not isinstance(name, str) or not name.strip() or len(name) > 512:
+        raise EvidenceError("invalid_target_name")
+    if not isinstance(catalog_entries, (list, tuple)) or len(catalog_entries) > 10_000:
+        raise EvidenceError("invalid_catalog_entries")
+    needle = name.strip()
+    needle_cf = needle.casefold()
+    seen_ids: set[str] = set()
+    canonical_hits = []
+    name_hits = []
+    for entry in catalog_entries:
+        if not isinstance(entry, dict):
+            raise EvidenceError("invalid_catalog_entry")
+        cid = entry.get("canonical_id")
+        stem = entry.get("stem")
+        aliases = entry.get("aliases", ())
+        if (not isinstance(cid, str) or not cid.strip()
+                or not isinstance(stem, str) or not stem.strip()
+                or not isinstance(aliases, (list, tuple))
+                or any(not isinstance(a, str) for a in aliases)):
+            raise EvidenceError("invalid_catalog_entry")
+        cid = cid.strip()
+        if cid in seen_ids:
+            raise EvidenceError("duplicate_canonical_id")
+        seen_ids.add(cid)
+        if cid == needle:
+            canonical_hits.append({"canonical_id": cid, "stem": stem})
+        alias_folded = {a.strip().casefold() for a in aliases if a.strip()}
+        if stem.strip().casefold() == needle_cf or needle_cf in alias_folded:
+            name_hits.append({"canonical_id": cid, "stem": stem})
+    if len(canonical_hits) == 1:
+        hit = canonical_hits[0]
+        return {
+            "schema": AMBIGUOUS_RESOLUTION_SCHEMA,
+            "query": needle,
+            "status": "resolved",
+            "ambiguous": False,
+            "resolved_id": hit["canonical_id"],
+            "matched_by": "canonical_id_exact",
+            "candidate_count": 1,
+            "candidates": [hit],
+            "authority": "data_only",
+        }
+    if not name_hits:
+        return {
+            "schema": AMBIGUOUS_RESOLUTION_SCHEMA,
+            "query": needle,
+            "status": "absent",
+            "ambiguous": False,
+            "resolved_id": None,
+            "matched_by": "none",
+            "candidate_count": 0,
+            "candidates": [],
+            "authority": "data_only",
+        }
+    ordered = sorted(name_hits, key=lambda x: x["canonical_id"])
+    if len(ordered) == 1:
+        return {
+            "schema": AMBIGUOUS_RESOLUTION_SCHEMA,
+            "query": needle,
+            "status": "resolved",
+            "ambiguous": False,
+            "resolved_id": ordered[0]["canonical_id"],
+            "matched_by": "name_or_alias_unique",
+            "candidate_count": 1,
+            "candidates": ordered,
+            "authority": "data_only",
+        }
+    return {
+        "schema": AMBIGUOUS_RESOLUTION_SCHEMA,
+        "query": needle,
+        "status": "ambiguous",
+        "ambiguous": True,
+        "resolved_id": None,
+        "matched_by": "name_or_alias_collision",
+        "candidate_count": len(ordered),
+        "candidates": ordered,
+        "note": "multiple entries share this name or alias; pass canonical_id explicitly",
+        "authority": "data_only",
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault", required=True, type=Path)

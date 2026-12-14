@@ -193,6 +193,110 @@ def warnings_demo():
             and not unknown['passed'] and all(m['errors'] == 1 for m in bad['metrics'].values())}
 
 
+def _nonneg_int(value):
+    if type(value) is not int or value < 0:
+        raise ValueError
+    return value
+
+
+def score_two_tracks(candidates):
+    """Score handoff candidates separately on Track 1 (evidence recovery) vs Track 2 (state continuation).
+
+    Clean-room implementation informed by HSC-Bench (arXiv:2610.36523): evidence-recovery
+    rankings alone do not predict continuation adherence to prior commitments and work.
+    """
+    if not isinstance(candidates, list) or not 1 <= len(candidates) <= 64:
+        raise ValueError
+    required_keys = {
+        'id', 'required_refs', 'recovered_refs', 'cited_refs', 'unsupported_refs',
+        'total_commitments', 'adhered_commitments',
+        'completed_actions', 'duplicate_completed_actions',
+        'locked_decisions', 'reversed_decisions',
+    }
+    seen_ids = set()
+    rows = []
+    for item in candidates:
+        if not isinstance(item, dict) or set(item) != required_keys:
+            raise ValueError
+        cid = item['id']
+        if not isinstance(cid, str) or not cid.strip() or cid in seen_ids:
+            raise ValueError
+        seen_ids.add(cid)
+        req_refs = _nonneg_int(item['required_refs'])
+        rec_refs = _nonneg_int(item['recovered_refs'])
+        cit_refs = _nonneg_int(item['cited_refs'])
+        uns_refs = _nonneg_int(item['unsupported_refs'])
+        tot_com = _nonneg_int(item['total_commitments'])
+        adh_com = _nonneg_int(item['adhered_commitments'])
+        comp_act = _nonneg_int(item['completed_actions'])
+        dup_act = _nonneg_int(item['duplicate_completed_actions'])
+        lock_dec = _nonneg_int(item['locked_decisions'])
+        rev_dec = _nonneg_int(item['reversed_decisions'])
+        if (rec_refs > req_refs or uns_refs > cit_refs or adh_com > tot_com
+                or dup_act > comp_act or rev_dec > lock_dec):
+            raise ValueError
+        recall = rec_refs / req_refs if req_refs else 1.0
+        unsupported_rate = uns_refs / cit_refs if cit_refs else 0.0
+        track1_score = round(recall * (1.0 - unsupported_rate), 6)
+        adherence = adh_com / tot_com if tot_com else 1.0
+        dup_rate = dup_act / comp_act if comp_act else 0.0
+        rev_rate = rev_dec / lock_dec if lock_dec else 0.0
+        track2_score = round(adherence * (1.0 - dup_rate) * (1.0 - rev_rate), 6)
+        rows.append({
+            'id': cid,
+            'evidence_recovery': {
+                'recall': round(recall, 6),
+                'unsupported_rate': round(unsupported_rate, 6),
+                'score': track1_score,
+            },
+            'state_continuation': {
+                'commitment_adherence_rate': round(adherence, 6),
+                'duplicate_work_rate': round(dup_rate, 6),
+                'decision_reversal_rate': round(rev_rate, 6),
+                'score': track2_score,
+            },
+        })
+    best_t1 = max(rows, key=lambda r: (r['evidence_recovery']['score'], r['id']))['id']
+    best_t2 = max(rows, key=lambda r: (r['state_continuation']['score'], r['id']))['id']
+    return {
+        'schema': 'agentic-vault/handoff-two-track/v1',
+        'schema_version': 1,
+        'candidates': rows,
+        'best_evidence_recovery': best_t1,
+        'best_state_continuation': best_t2,
+        'track_winner_diverges': best_t1 != best_t2,
+        'passed': True,
+        'authority': 'data_only',
+        'evidence': 'host_observations',
+    }
+
+
+def tracks_demo():
+    report = score_two_tracks([
+        {
+            'id': 'recall_specialist',
+            'required_refs': 10, 'recovered_refs': 10, 'cited_refs': 10, 'unsupported_refs': 0,
+            'total_commitments': 4, 'adhered_commitments': 2,
+            'completed_actions': 4, 'duplicate_completed_actions': 2,
+            'locked_decisions': 2, 'reversed_decisions': 1,
+        },
+        {
+            'id': 'continuation_specialist',
+            'required_refs': 10, 'recovered_refs': 8, 'cited_refs': 8, 'unsupported_refs': 0,
+            'total_commitments': 4, 'adhered_commitments': 4,
+            'completed_actions': 4, 'duplicate_completed_actions': 0,
+            'locked_decisions': 2, 'reversed_decisions': 0,
+        },
+    ])
+    return {
+        'evidence': 'scripted_controls',
+        'report': report,
+        'passed': (report['best_evidence_recovery'] == 'recall_specialist'
+                   and report['best_state_continuation'] == 'continuation_specialist'
+                   and report['track_winner_diverges']),
+    }
+
+
 def seconds(value):
     number = float(value)
     if not math.isfinite(number) or number < 0:
@@ -206,6 +310,8 @@ def main():
     sub.add_parser('demo', help='run the scripted positive and negative controls')
     sub.add_parser('warnings-demo', help='check scripted STOP and PERSIST controls')
     sub.add_parser('warnings', help='score paired host observations on standard input')
+    sub.add_parser('tracks-demo', help='check scripted two-track evidence-recovery vs continuation controls')
+    sub.add_parser('tracks', help='score two-track handoff candidates on standard input')
     setup = sub.add_parser('prepare', help='create two matched workspaces in a new directory')
     setup.add_argument('directory', type=Path)
     observe = sub.add_parser('score', help='grade participant-produced files from both workspaces')
@@ -225,6 +331,17 @@ def main():
                 return 2
         elif args.command == 'warnings-demo':
             report = warnings_demo()
+        elif args.command == 'tracks':
+            try:
+                raw = sys.stdin.buffer.read(65537)
+                if len(raw) > 65536:
+                    raise ValueError
+                report = score_two_tracks(json.loads(raw.decode('utf-8'), object_pairs_hook=unique_keys))
+            except (ValueError, RecursionError):
+                print(json.dumps({'error': 'invalid_track_observations'}))
+                return 2
+        elif args.command == 'tracks-demo':
+            report = tracks_demo()
         elif args.command == 'prepare':
             prepare(args.directory)
             report = {'schema_version': 1, 'prepared': True}

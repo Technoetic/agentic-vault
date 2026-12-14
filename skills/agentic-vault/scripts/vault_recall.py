@@ -881,6 +881,7 @@ def recall(
     external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None,
     lexical_ngrams=None, exclude_withdrawn: bool = False, exclude_superseded: bool = False,
     raw_snippets: bool = False, miss_diagnostics: bool = False,
+    separate_channel_scores: bool = False, include_null_control: bool = False,
 ) -> dict:
     """Preserve legacy output by default; advanced options add source review data."""
     if (
@@ -889,6 +890,7 @@ def recall(
         and expand_query is False and query_mapping is None and lexical_ngrams is None
         and exclude_withdrawn is False and exclude_superseded is False
         and type(raw_snippets) is bool and type(miss_diagnostics) is bool
+        and separate_channel_scores is False and include_null_control is False
     ):
         return _legacy_recall(
             vault, query, limit, max_tokens,
@@ -901,6 +903,8 @@ def recall(
         lexical_ngrams=lexical_ngrams, exclude_withdrawn=exclude_withdrawn,
         exclude_superseded=exclude_superseded, raw_snippets=raw_snippets,
         miss_diagnostics=miss_diagnostics,
+        separate_channel_scores=separate_channel_scores,
+        include_null_control=include_null_control,
     )
 
 
@@ -934,6 +938,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="opt-out control: disable hidden-markup and invisible-Unicode sanitization in recalled snippets")
     parser.add_argument("--miss-diagnostics", action="store_true",
                         help="opt-in bounded near_keys/why/not_answered diagnostics on zero-hit queries")
+    parser.add_argument("--channel-scores", action="store_true",
+                        help="opt-in non-fused per-channel scores and matched_by provenance per hit")
+    parser.add_argument("--null-control", action="store_true",
+                        help="opt-in exact permutation-null same-folder baseline over eligible notes")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
@@ -951,6 +959,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         exclude_superseded=args.exclude_superseded,
         raw_snippets=args.raw_snippets,
         miss_diagnostics=args.miss_diagnostics,
+        separate_channel_scores=args.channel_scores,
+        include_null_control=args.null_control,
     )
     if args.format == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))

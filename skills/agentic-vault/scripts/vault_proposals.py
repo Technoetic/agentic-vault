@@ -703,6 +703,67 @@ def rollback(store: Store, receipt: dict, *, approve: bool, preview_hash: str) -
     return {'id': receipt['id'], 'status': 'rolled_back'}
 
 
+INTERPRETATION_QUARANTINE_SCHEMA = 'agentic-vault/interpretation-quarantine/v1'
+_INTERPRETATION_MARKER_RE = re.compile(
+    r'(?:\[\s*AI\s*(?:interpretation|해석)\s*\]|<!--\s*ai-interpretation\b|\bAI\s+interpretation\s*:|AI\s*해석\s*:)',
+    re.IGNORECASE,
+)
+
+
+def audit_interpretation_quarantine(receipt: dict, *, interpretations=()) -> dict:
+    """Fail closed if AI interpretation text or commentary markers leak into a canonical proposal body.
+
+    Clean-room stdlib implementation informed by AstroQ revisit-1 quarantine rule
+    (https://astroq.us/parallax): AI interpretation must stay strictly outside canonical claim bodies.
+    """
+    if not isinstance(receipt, dict) or not isinstance(receipt.get('candidate'), str):
+        raise ProposalError('invalid_receipt')
+    body = receipt['candidate']
+    if len(body) > 262_144:
+        raise ProposalError('invalid_receipt')
+    try:
+        body.encode('utf-8')
+    except UnicodeEncodeError as exc:
+        raise ProposalError('invalid_receipt') from exc
+    if not isinstance(interpretations, (list, tuple)) or len(interpretations) > 256:
+        raise ProposalError('invalid_interpretations')
+    body_norm = ' '.join(body.split())
+    leaks = []
+    for index, raw in enumerate(interpretations):
+        if not isinstance(raw, str) or len(raw) > 65_536:
+            raise ProposalError('invalid_interpretations')
+        try:
+            raw_bytes = ' '.join(raw.split()).encode('utf-8')
+        except UnicodeEncodeError as exc:
+            raise ProposalError('invalid_interpretations') from exc
+        span = raw_bytes.decode('utf-8')
+        if len(span) >= 12 and (raw in body or span in body_norm):
+            leaks.append({
+                'code': 'interpretation_span_leaked_into_canonical_body',
+                'interpretation_index': index,
+                'span_sha256': sha(raw_bytes),
+            })
+    for match in _INTERPRETATION_MARKER_RE.finditer(body):
+        leaks.append({
+            'code': 'interpretation_marker_in_canonical_body',
+            'offset': match.start(),
+        })
+    ok = not leaks
+    return {
+        'schema': INTERPRETATION_QUARANTINE_SCHEMA,
+        'id': receipt.get('id'),
+        'ok': ok,
+        'status': 'clean' if ok else 'quarantine_violation',
+        'leak_count': len(leaks),
+        'leaks': leaks,
+        'authority': 'data_only',
+        'limitations': [
+            'detects_exact_or_whitespace_normalized_interpretation_spans_and_explicit_markers',
+            'cannot_detect_paraphrased_unlabeled_ai_commentary',
+        ],
+    }
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         # Rejected values may contain credentials. Discard argparse's message

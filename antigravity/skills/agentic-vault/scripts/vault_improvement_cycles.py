@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from functools import wraps
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -264,6 +265,187 @@ def audit(vault, input_path, *, require_independent=False):
     return output
 
 
+PREREGISTRATION_SCHEMA = 'agentic-vault/preregistration-lock/v1'
+PREREGISTERED_RUN_SCHEMA = 'agentic-vault/preregistered-run-audit/v1'
+_CIRCUIT_BREAKER_LIMIT = 5
+
+
+def _canonical_prereg_payload(plan):
+    if not isinstance(plan, dict):
+        raise CycleError('invalid_preregistration')
+    required = {'rule_version', 'metric_keys', 'thresholds', 'corpus_sha256', 'frozen_before_read'}
+    if not required <= set(plan):
+        raise CycleError('invalid_preregistration')
+    if plan['frozen_before_read'] is not True:
+        raise CycleError('preregistration_not_frozen_before_read')
+    rule_version = plan['rule_version']
+    corpus_sha = plan['corpus_sha256']
+    metric_keys = plan['metric_keys']
+    thresholds = plan['thresholds']
+    if (not isinstance(rule_version, str) or not rule_version.strip()
+            or not isinstance(corpus_sha, str) or not evidence.HASH_RE.fullmatch(corpus_sha)):
+        raise CycleError('invalid_preregistration')
+    if (not isinstance(metric_keys, list) or not 1 <= len(metric_keys) <= 64
+            or any(not isinstance(k, str) or not k.strip() for k in metric_keys)
+            or len(set(metric_keys)) != len(metric_keys)):
+        raise CycleError('invalid_preregistration')
+    if not isinstance(thresholds, dict) or not thresholds:
+        raise CycleError('invalid_preregistration')
+    for k, v in thresholds.items():
+        if k not in metric_keys or isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise CycleError('invalid_preregistration')
+    return {
+        'rule_version': rule_version.strip(),
+        'metric_keys': sorted(metric_keys),
+        'thresholds': {k: thresholds[k] for k in sorted(thresholds)},
+        'corpus_sha256': corpus_sha,
+        'frozen_before_read': True,
+    }
+
+
+def lock_preregistration(plan):
+    """Freeze experiment rules and corpus hash before any evaluation observation is read.
+
+    Clean-room stdlib implementation informed by AstroQ Parallax preregistration
+    controls (https://astroq.us/parallax).
+    """
+    canonical = _canonical_prereg_payload(plan)
+    digest = evidence.digest(evidence.encode(canonical))
+    return {
+        'schema': PREREGISTRATION_SCHEMA,
+        'ok': True,
+        **canonical,
+        'preregistration_sha256': digest,
+        'authority': AUTHORITY,
+    }
+
+
+def audit_preregistered_run(prereg, run_record, *, prior_ledger=()):
+    """Audit one experiment run against a frozen preregistration, rolling controls, and claim ledger.
+
+    Enforces:
+    - Rule-version parity (no mixing across rule revisions)
+    - Anti-reuse of already-observed measurements or exploratory variables on the same corpus
+    - Rolling positive/negative control gate (halt_lane) and 5-failure circuit breaker (disable_lane)
+    - Explicit NOT_RUN prior-evidence status when decision gates did not pass
+    - Rejected-claim resurrection guard (same claim_key + evidence_sha256 cannot resurrect)
+    """
+    if not isinstance(prereg, dict) or not isinstance(prereg.get('preregistration_sha256'), str):
+        raise CycleError('invalid_preregistration')
+    recomputed = lock_preregistration(prereg)
+    if prereg['preregistration_sha256'] != recomputed['preregistration_sha256']:
+        raise CycleError('preregistration_hash_mismatch')
+    if not isinstance(run_record, dict):
+        raise CycleError('invalid_run_record')
+    violations = []
+    halt_lane = False
+    disable_lane = False
+    if run_record.get('rule_version') != recomputed['rule_version']:
+        violations.append({'code': 'rule_version_mismatch',
+                           'detail': 'run rule_version differs from preregistered rule_version'})
+        halt_lane = True
+    run_corpus = run_record.get('corpus_sha256')
+    if not isinstance(run_corpus, str) or not evidence.HASH_RE.fullmatch(run_corpus):
+        raise CycleError('invalid_run_record')
+    if run_corpus != recomputed['corpus_sha256']:
+        violations.append({'code': 'corpus_sha256_mismatch',
+                           'detail': 'run corpus_sha256 differs from preregistered corpus_sha256'})
+        halt_lane = True
+    evaluated = run_record.get('evaluated_metrics', [])
+    prev_raw = run_record.get('previously_observed_metrics', [])
+    if (not isinstance(evaluated, list) or any(not isinstance(m, str) for m in evaluated)
+            or not isinstance(prev_raw, list) or any(not isinstance(m, str) for m in prev_raw)):
+        raise CycleError('invalid_run_record')
+    previously_observed = set(prev_raw)
+    undeclared = sorted(m for m in evaluated if m not in recomputed['metric_keys'])
+    if undeclared:
+        violations.append({'code': 'undeclared_metric_evaluated', 'metrics': undeclared})
+    reused = sorted(m for m in evaluated if m in previously_observed and run_corpus == recomputed['corpus_sha256'])
+    if reused or run_record.get('exploratory_reuse') is True:
+        violations.append({'code': 'reused_observed_metric', 'metrics': reused})
+    if run_record.get('control_calibration_passed') is not True:
+        violations.append({'code': 'control_calibration_failed',
+                           'detail': 'rolling positive/negative control gate did not pass'})
+        halt_lane = True
+    consec = run_record.get('consecutive_failures', 0)
+    if type(consec) is not int or consec < 0:
+        raise CycleError('invalid_run_record')
+    if consec >= _CIRCUIT_BREAKER_LIMIT:
+        violations.append({'code': 'circuit_breaker_tripped',
+                           'consecutive_failures': consec, 'limit': _CIRCUIT_BREAKER_LIMIT})
+        halt_lane = True
+        disable_lane = True
+    if not isinstance(prior_ledger, (list, tuple)):
+        raise CycleError('invalid_prior_ledger')
+    rejected_pairs = set()
+    for row in prior_ledger:
+        if not isinstance(row, dict):
+            raise CycleError('invalid_prior_ledger')
+        rk = row.get('claim_key')
+        rs = row.get('evidence_sha256')
+        if (not isinstance(rk, str) or not rk.strip()
+                or not isinstance(rs, str) or not evidence.HASH_RE.fullmatch(rs)):
+            raise CycleError('invalid_prior_ledger')
+        if row.get('verdict') == 'rejected':
+            rejected_pairs.add((rk.strip(), rs))
+    claims_raw = run_record.get('claims', [])
+    if not isinstance(claims_raw, list):
+        raise CycleError('invalid_run_record')
+    resurrected = []
+    for claim in claims_raw:
+        if (not isinstance(claim, dict)
+                or not isinstance(claim.get('claim_key'), str) or not claim['claim_key'].strip()
+                or not isinstance(claim.get('evidence_sha256'), str)
+                or not evidence.HASH_RE.fullmatch(claim['evidence_sha256'])):
+            raise CycleError('invalid_run_record')
+        ck = claim['claim_key'].strip()
+        if (ck, claim['evidence_sha256']) in rejected_pairs:
+            resurrected.append(ck)
+    if resurrected:
+        violations.append({'code': 'rejected_claim_resurrection', 'claim_keys': sorted(set(resurrected))})
+    gates_passed = (not violations) and (run_record.get('decision_gates_passed') is True)
+    if gates_passed:
+        prior_status = run_record.get('prior_check_status', 'completed')
+        if prior_status not in ('completed', 'prior_match_found', 'no_prior_match'):
+            raise CycleError('invalid_run_record')
+    else:
+        prior_status = 'NOT_RUN'
+    return {
+        'schema': PREREGISTERED_RUN_SCHEMA,
+        'ok': not violations,
+        'status': 'pass' if not violations else 'rejected',
+        'preregistration_sha256': recomputed['preregistration_sha256'],
+        'rule_version': recomputed['rule_version'],
+        'halt_lane': halt_lane,
+        'disable_lane': disable_lane,
+        'prior_check_status': prior_status,
+        'violations': violations,
+        'authority': AUTHORITY,
+        'limitations': [
+            'evaluates_declared_preregistration_and_control_records_only',
+            'does_not_execute_controls_or_cryptographically_timestamp_preregistration',
+        ],
+    }
+
+
+@_public
+def preregister_check(vault, input_path):
+    """Read a vault-relative preregistration bundle JSON and audit one experiment run."""
+    store = _Store(vault)
+    info, value = _json(store, input_path)
+    if not isinstance(value, dict) or 'preregistration' not in value or 'run' not in value:
+        raise CycleError('invalid_preregistration_bundle')
+    result = audit_preregistered_run(
+        value['preregistration'],
+        value['run'],
+        prior_ledger=value.get('prior_ledger', ()),
+    )
+    result['input_source'] = info
+    if contains_sensitive(result):
+        raise CycleError('sensitive_output')
+    return result
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         print(json.dumps({'ok': False, 'error': 'invalid_cli_arguments'}))
@@ -278,13 +460,21 @@ def main(argv=None):
     command.add_argument('--input', required=True)
     command.add_argument('--require-independent', action='store_true',
                          help='require independent review support across every evaluated generation')
+    prereg = commands.add_parser('preregister-check',
+                                 help='opt-in audit of a run against a frozen preregistration, controls, and claim ledger')
+    prereg.add_argument('--input', required=True)
     args = parser.parse_args(argv)
     try:
-        result = audit(args.vault, args.input, require_independent=args.require_independent)
+        if args.command == 'preregister-check':
+            result = preregister_check(args.vault, args.input)
+        else:
+            result = audit(args.vault, args.input, require_independent=args.require_independent)
     except CycleError as exc:
         print(json.dumps({'ok': False, 'error': str(exc)}))
         return 2
     print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+    if args.command == 'preregister-check':
+        return 0 if result['ok'] else 1
     return 0
 
 

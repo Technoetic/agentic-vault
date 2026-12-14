@@ -146,3 +146,12 @@ python skills/agentic-vault/scripts/vault_recall.py --vault "C:/vault" --query "
 ```
 
 Passing `--miss-diagnostics` (or `recall(..., miss_diagnostics=True)`) attaches `diagnostics.miss_diagnostics` (`triggered`, `why`, up to 5 `near_keys` drawn exclusively from already-allowed, sanitized eligible notes, and `not_answered` disclaimers explaining whether omissions, deny/exclude zones, or temporal/lifecycle filters prevented coverage). Denied, excluded, revoked, and unreadable paths never appear in `near_keys`. Default output without `--miss-diagnostics` is unchanged. Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (`/pubchem_preferred` `near_keys`/`why`/`not_answered`).
+
+## Opt-in non-fused channel scores and permutation-null baseline (`--channel-scores`, `--null-control`, v0.76.0)
+
+```text
+python skills/agentic-vault/scripts/vault_recall.py --vault "C:/vault" --query "release integrity" --backend auto --channel-scores --null-control --format json
+```
+
+- `--channel-scores` (`separate_channel_scores=True`) attaches a `channel_scores` block to each returned match with `scores_fused: false`, `matched_by` provenance channels, and native per-channel scores on their own scales (lexical/BM25/link/external) without normalizing heterogeneous channels into a single opaque probability. Default ranking and outputs without `--channel-scores` are unchanged. Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (`POST /semantic_search`).
+- `--null-control` (`include_null_control=True`) attaches `diagnostics.null_control` (`schema: "agentic-vault/retrieval-null-control/v1"`) computing the exact hypergeometric pair permutation-null expectation (`perm_null_mean`) for same-folder co-occurrence across the already-allowed, non-revoked, non-empty eligible notes alongside `top_k_same_folder_share` and `lift_over_null`. It reads no additional files and never touches deny, excluded, or revoked paths. Conceptual API pattern reference: [BioQ API documentation](https://bioq.bio/docs) (`GET /cell_neighbour` `perm_null_mean`).

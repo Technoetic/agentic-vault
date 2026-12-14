@@ -296,6 +296,84 @@ def preview(vault, manifest):
         return _fail(result, 'invalid_or_unreadable_input')
 
 
+INDEX_FLIP_SCHEMA = 'agentic-vault/index-flip-proof/v1'
+
+
+def verify_index_flip(source_chunks, built_chunks, expected_universe):
+    """Prove partition-count parity and complete universe tiling before flipping an index.
+
+    Clean-room stdlib implementation informed by AstroQ /catalog flip verification
+    (chunk_counts_match + chunk_ranges_tile_sky -> flip_ok).
+    """
+    if (not isinstance(source_chunks, list) or not isinstance(built_chunks, list)
+            or not isinstance(expected_universe, list) or not expected_universe
+            or len(expected_universe) > 1024 or len(source_chunks) > 1024 or len(built_chunks) > 1024):
+        raise EvidenceError('invalid_flip_input')
+    if any(not isinstance(pid, str) or not pid.strip() for pid in expected_universe):
+        raise EvidenceError('invalid_flip_input')
+    expected_set = set(expected_universe)
+    if len(expected_set) != len(expected_universe):
+        raise EvidenceError('duplicate_expected_partition')
+
+    def _parse(chunks, label):
+        seen = {}
+        overlaps = []
+        total_rows = 0
+        for item in chunks:
+            if not isinstance(item, dict):
+                raise EvidenceError('invalid_flip_chunk')
+            pid = item.get('partition_id')
+            cnt = item.get('count')
+            if not isinstance(pid, str) or not pid.strip() or type(cnt) is not int or cnt < 0:
+                raise EvidenceError('invalid_flip_chunk')
+            total_rows += cnt
+            if pid in seen:
+                overlaps.append(f'{label}:{pid}')
+            else:
+                seen[pid] = cnt
+        return seen, overlaps, total_rows
+
+    src_map, src_overlaps, src_total = _parse(source_chunks, 'source')
+    bld_map, bld_overlaps, bld_total = _parse(built_chunks, 'built')
+    overlapping = sorted(set(src_overlaps + bld_overlaps))
+    missing_source = sorted(expected_set - set(src_map))
+    missing_built = sorted(expected_set - set(bld_map))
+    unexpected_source = sorted(set(src_map) - expected_set)
+    unexpected_built = sorted(set(bld_map) - expected_set)
+    count_mismatches = []
+    for pid in sorted(set(src_map) & set(bld_map)):
+        if src_map[pid] != bld_map[pid]:
+            count_mismatches.append({'partition_id': pid, 'source_count': src_map[pid],
+                                     'built_count': bld_map[pid]})
+    chunk_counts_match = (not count_mismatches and not missing_source and not missing_built
+                          and not unexpected_source and not unexpected_built and not overlapping
+                          and src_total == bld_total)
+    partitions_tile_universe = (not missing_source and not missing_built
+                                and not overlapping and not unexpected_source and not unexpected_built)
+    flip_ok = chunk_counts_match and partitions_tile_universe
+    return {
+        'schema': INDEX_FLIP_SCHEMA,
+        'flip_ok': flip_ok,
+        'status': 'ready_to_flip' if flip_ok else 'flip_blocked',
+        'chunk_counts_match': chunk_counts_match,
+        'partitions_tile_universe': partitions_tile_universe,
+        'expected_partitions': len(expected_set),
+        'source_total_rows': src_total,
+        'built_total_rows': bld_total,
+        'missing_source_partitions': missing_source,
+        'missing_built_partitions': missing_built,
+        'unexpected_source_partitions': unexpected_source,
+        'unexpected_built_partitions': unexpected_built,
+        'overlapping_partitions': overlapping,
+        'count_mismatches': count_mismatches,
+        'flip_basis': (
+            f'per-partition count equality across {len(expected_set)} partitions '
+            f'plus complete non-overlapping universe tiling proof'
+        ),
+        'authority': 'data_only',
+    }
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise EvidenceError('invalid_arguments')

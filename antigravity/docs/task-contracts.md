@@ -90,3 +90,17 @@ python skills/agentic-vault/scripts/vault_task_contracts.py --vault <vault> chec
 - Separates `execution_failure` (stale/changed/superseded runtime bindings) from `source_underspecification` (missing blocking goal/scope/acceptance dimensions or unresolved blocking questions), `complete_with_advisories` (missing `constraint`/`non_goal`, unresolved non-blocking questions, unconfirmed `proposed` fields, unsourced `host_default` fields, or `retrieved_but_unlinked_facts`), and `none`.
 - `retrieved_but_unlinked_facts` flags `repository_fact` records whose bound sources and excerpts do not connect to any accepted field.
 - Conceptual reference: [Reconstructing Implicit Scientific Knowledge (arXiv:2609.35900)](https://arxiv.org/abs/2609.35900) and [Quantifying Reconstructability with Information Theory (arXiv:2605.11154)](https://arxiv.org/abs/2605.11154); structural declaration audit only, never infers domain truth.
+
+## Opt-in handoff identity and pre-signing requirement audits (`handoff-audit`, `manifest-audit`, v0.76.0)
+
+Two read-only opt-in subcommands audit coding-agent handoff logs and pre-signing requirement manifests without changing `capture`, `revise`, `inspect`, or `check`:
+
+```text
+python skills/agentic-vault/scripts/vault_task_contracts.py --vault <vault> handoff-audit --input input/handoff.json
+python skills/agentic-vault/scripts/vault_task_contracts.py --vault <vault> manifest-audit --input input/manifest.json
+```
+
+- `handoff-audit` (`audit_handoff_identity`, schema `agentic-vault/handoff-identity-audit/v1`) inspects `records` for missing `sender_id`, shared agent-name collisions without distinct instance IDs, sender/recipient instance ID collisions, self-echo reported as a remote reply, child `approval_mode` escalation above `parent_approval_mode`, writes recorded under `plan` or `read_only` mode (`kind: "write"` or `performed_write: true`), unacknowledged `exec_cwd` vs `target_cwd` divergence, and missing or topic-mismatched `correlation_id` / `reply_to` links.
+- `manifest-audit` (`verify_requirement_manifest`, schema `agentic-vault/requirement-manifest-audit/v1`) checks that every requirement `quote` appears verbatim in `source_text`, screens quotes for pre-signing injection patterns, enforces valid checkable deterministic predicates (`must_contain`, fail-closed `must_not_contain`, type-safe `equals_field`, normalized traversal-free `path_within`, non-negative integer `max_count`), optionally verifies an HMAC-SHA256 transit signature in Python (`hmac_key`, failing closed when a signature is present without a key), and evaluates an optional `decision` object.
+- Both subcommands exit `0` when clean/pass, `1` on detected violations, and `2` on invalid or unsafe vault inputs. All results stay `authority: "data_only"` and never prove unstated semantic completeness or grant execution approval.
+- Conceptual references: [Who Said That? Identity and Intent in Coding-Agent Handoffs (arXiv:2612.13980)](https://arxiv.org/abs/2612.13980), [Signed but Not Safe: Requirement Integrity in Multi-Agent LLM Handoffs (arXiv:2611.07483)](https://arxiv.org/abs/2611.07483), and shared multi-agent crew logbook structure in [obsidian-second-brain](https://github.com/eugeniughelbur/obsidian-second-brain) (MIT, conceptual reference only; zero code copied).
