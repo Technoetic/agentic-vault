@@ -140,6 +140,9 @@ _YAML_SOLO_BLOCK_SCALAR_RE = re.compile(
 _PRE_CLOSE_RE = re.compile(r"</pre(?=[\s/>])", re.IGNORECASE)
 _TEXTAREA_CLOSE_RE = re.compile(r"</textarea(?=[\s/>])", re.IGNORECASE)
 _CM_TYPE1_TAGS = frozenset({"script", "style", "pre", "textarea"})
+_CM_TYPE1_NAME_MAX = max(len(_name) for _name in _CM_TYPE1_TAGS)
+# What ends a CommonMark HTML block of types 2 to 5 on the line where it stands.
+_CM_BLOCK_CLOSE_MARKS = {2: "-->", 3: "?>", 4: ">", 5: "]]>"}
 _CM_TYPE1_START_RE = re.compile(r"<(?:pre|script|style|textarea)(?:[\s>]|$)", re.IGNORECASE)
 _CM_TYPE1_END_RE = re.compile(r"</(?:pre|script|style|textarea)>", re.IGNORECASE)
 _CM_TYPE4_START_RE = re.compile(r"<![A-Za-z]")
@@ -1434,6 +1437,50 @@ def _strip_yaml_frontmatter_comments(text: str, *, preserve_lines: bool) -> str:
     return "".join(out_parts)
 
 
+class _TagNameRuns:
+    """Where the tag name that starts at an index ends, as _HTML_TAG_NAME_RE reads it.
+
+    A name runs to the next tab, line break, form feed, space, "/" or ">". Every index inside one
+    such run has the same end, so the run is searched once and not again from each "<" inside it.
+    One long line of "<a<a<a" was searched to its end from every "<" before.
+    """
+
+    __slots__ = ("text", "low", "high")
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.low = 0
+        self.high = 0
+
+    def end(self, at: int) -> int:
+        """Return _HTML_TAG_NAME_RE.match(text, at).end(), or -1 where that pattern does not match."""
+        if self.low <= at < self.high:
+            char = self.text[at]
+            return self.high if ("a" <= char <= "z" or "A" <= char <= "Z") else -1
+        found = _HTML_TAG_NAME_RE.match(self.text, at)
+        if found is None:
+            return -1
+        self.low = at
+        self.high = found.end()
+        return self.high
+
+
+def _only_space(text: str, low: int, high: int) -> bool:
+    """Return not text[low:high].strip(), read a piece at a time.
+
+    The answer is known at the first piece that holds something else, so a long line is not copied
+    once for each comment on it.
+    """
+    step = 64
+    while low < high:
+        upto = min(high, low + step)
+        if text[low:upto].strip():
+            return False
+        low = upto
+        step *= 2
+    return True
+
+
 class _TagScanner:
     """Amortized O(N) WHATWG HTML5-compliant tag-end scanner (§13.2.5.32–§13.2.5.40).
 
@@ -1749,18 +1796,25 @@ def _is_hidden_open_tag(tag_name: str, attrs: str) -> bool:
     return _classify_hidden_open_tag(tag_name, attrs)[0]
 
 
+_LINE_BREAK = re.compile(r"[\r\n]")
+
+
 def _line_end(text: str, pos: int) -> tuple[int, int]:
-    """Return (eol_index, next_line_start) for the line containing pos (LF, CRLF, or bare CR)."""
+    """Return (eol_index, next_line_start) for the line containing pos (LF, CRLF, or bare CR).
+
+    One search finds the nearest break of either kind, so a call costs the rest of its line.
+    Two separate searches each ran to the end of a text that holds only the other kind.
+    """
     n = len(text)
-    nl = text.find("\n", pos)
-    cr = text.find("\r", pos)
-    if cr != -1 and (nl == -1 or cr < nl):
-        if cr + 1 < n and text[cr + 1] == "\n":
-            return cr, cr + 2
-        return cr, cr + 1
-    if nl == -1:
+    if pos < 0:
+        pos = max(0, n + pos)
+    found = _LINE_BREAK.search(text, pos)
+    if found is None:
         return n, n
-    return nl, nl + 1
+    at = found.start()
+    if text[at] == "\r" and at + 1 < n and text[at + 1] == "\n":
+        return at, at + 2
+    return at, at + 1
 
 
 def _count_line_breaks(text: str, start_idx: int, end_idx: int) -> int:
@@ -2581,6 +2635,7 @@ def _consume_hidden_element(
                 break
         return len(ctx) < before_len
 
+    names = _TagNameRuns(text)
     pos = start
     while pos < n and depth > 0:
         lt = text.find("<", pos)
@@ -2636,16 +2691,16 @@ def _consume_hidden_element(
                     continue
                 pos = gt + 1
                 continue
-        m_open = _HTML_TAG_NAME_RE.match(text, lt + 1)
+        name_end = names.end(lt + 1)
         if (
-            m_open is not None
-            and m_open.end() < n
-            and (text[m_open.end()] in ">/" or text[m_open.end()].isspace())
+            name_end != -1
+            and name_end < n
+            and (text[name_end] in ">/" or text[name_end].isspace())
         ):
-            tag_end = hidden_scanner.find_tag_end(m_open.end())
+            tag_end = hidden_scanner.find_tag_end(name_end)
             if tag_end != -1:
-                nested_name = m_open.group(0).lower()
-                nested_attrs = text[m_open.end():tag_end]
+                nested_name = text[lt + 1:name_end].lower()
+                nested_attrs = text[name_end:tag_end]
                 top_kind = ctx.top_kind()
                 top_tag = ctx.top_tag()
                 in_raw_foreign = top_kind in _FOREIGN_ROOT_TAGS
@@ -2774,6 +2829,7 @@ def _strip_hidden_markup_once_ex(
     line_orig_nonempty = False
     changed = False
     foreign_ctx = _Html5ContextStack()
+    names = _TagNameRuns(text)
     pre_end = -1
     rcdata_end = -1
     html_block_type = 0  # 0=none, 1..5=CM Types 1-5, 6=CM Types 6/7 (blank-line terminated)
@@ -2823,15 +2879,42 @@ def _strip_hidden_markup_once_ex(
         line_orig_nonempty = False
         line_is_html_block = False
 
+    # What _sync_type1_after_jump learned on earlier calls. Inside an HTML block it runs after every
+    # stripped span, and each run used to search back to the start of the line (and, for the kind
+    # of line break the text does not use, back to the start of the text) and on to the end of the
+    # line, so one block with many comments cost the square of its length.
+    sync_line_low = 0  # a line start, with no line break in text[sync_line_low:sync_line_high]
+    sync_line_high = 0
+    sync_shape_key = (-1, -1)
+    sync_shape = (0, 0, True)
+    sync_open_key = (0, -1)  # block type and line end for which no closing mark stands
+    sync_open_from = 0  # from this index to that line end
+
     def _sync_type1_after_jump(jump_start: int, dest_pos: int) -> None:
         """Keep line_is_html_block/html_block_type exact when a multi-line tag or stripped span resumes mid-line."""
         nonlocal html_block_type, line_is_html_block, cur_eol, can_start_type7
+        nonlocal sync_line_low, sync_line_high, sync_shape_key, sync_shape, sync_open_key, sync_open_from
         if dest_pos > cur_eol:
             cur_eol, _ = _line_end(text, dest_pos)
         if html_block_type == 0:
             return
-        dest_ln_start = max(text.rfind("\n", 0, dest_pos), text.rfind("\r", 0, dest_pos)) + 1
-        qd_d, ind_d, blank_d = _line_quote_depth_and_indent(text, dest_ln_start, cur_eol)
+        # The start of the line that holds dest_pos: one past the last line break before it.
+        if dest_pos >= sync_line_high:
+            last_break = max(
+                text.rfind("\n", sync_line_high, dest_pos), text.rfind("\r", sync_line_high, dest_pos)
+            )
+            if last_break != -1:
+                sync_line_low = last_break + 1
+            sync_line_high = dest_pos
+            dest_ln_start = sync_line_low
+        elif dest_pos >= sync_line_low:
+            dest_ln_start = sync_line_low
+        else:
+            dest_ln_start = max(text.rfind("\n", 0, dest_pos), text.rfind("\r", 0, dest_pos)) + 1
+        if sync_shape_key != (dest_ln_start, cur_eol):
+            sync_shape = _line_quote_depth_and_indent(text, dest_ln_start, cur_eol)
+            sync_shape_key = (dest_ln_start, cur_eol)
+        qd_d, ind_d, blank_d = sync_shape
         if (html_qdepth > 0 and qd_d < html_qdepth) or (
             html_min_indent > 0 and not blank_d and ind_d < html_min_indent
         ):
@@ -2848,13 +2931,18 @@ def _strip_hidden_markup_once_ex(
             line_is_html_block = True
             return
         line_is_html_block = True
-        closed_blk = (
-            (html_block_type == 1 and _CM_TYPE1_END_RE.search(text, jump_start, cur_eol) is not None)
-            or (html_block_type == 2 and "-->" in text[jump_start:cur_eol])
-            or (html_block_type == 3 and "?>" in text[jump_start:cur_eol])
-            or (html_block_type == 4 and ">" in text[jump_start:cur_eol])
-            or (html_block_type == 5 and "]]>" in text[jump_start:cur_eol])
-        )
+        if sync_open_key == (html_block_type, cur_eol) and jump_start >= sync_open_from:
+            # Looked for from an index at or before this one: no closing mark up to the line end.
+            closed_blk = False
+        else:
+            if html_block_type == 1:
+                closed_blk = _CM_TYPE1_END_RE.search(text, jump_start, cur_eol) is not None
+            else:
+                close_mark = _CM_BLOCK_CLOSE_MARKS.get(html_block_type)
+                closed_blk = close_mark is not None and text.find(close_mark, jump_start, cur_eol) != -1
+            if not closed_blk:
+                sync_open_key = (html_block_type, cur_eol)
+                sync_open_from = jump_start
         if closed_blk:
             html_block_type = 0
             can_start_type7 = True
@@ -3118,12 +3206,11 @@ def _strip_hidden_markup_once_ex(
                 inner_comment = text[i + 4:end].strip()
                 if end + 3 > cur_eol:
                     cur_eol, _ = _line_end(text, end + 3)
-                trailing = text[end + 3:cur_eol]
                 if (
                     "\n" not in raw_comment
                     and "\r" not in raw_comment
                     and _SAFE_ANCHOR_TOKEN_RE.fullmatch(inner_comment)
-                    and not trailing.strip()
+                    and _only_space(text, end + 3, cur_eol)
                 ):
                     line_buf.append(raw_comment)
                     line_orig_nonempty = True
@@ -3244,22 +3331,27 @@ def _strip_hidden_markup_once_ex(
                             last_close_foreign_gt = close_foreign_next_gt
                             foreign_ctx.handle_end_tag(close_f_name)
 
-            m_open = _HTML_TAG_NAME_RE.match(text, i + 1) if i >= rcdata_end else None
+            name_end = names.end(i + 1) if i >= rcdata_end else -1
             if (
-                m_open is not None
-                and m_open.end() < n
-                and (text[m_open.end()] in ">/" or text[m_open.end()].isspace())
+                name_end != -1
+                and name_end < n
+                and (text[name_end] in ">/" or text[name_end].isspace())
             ):
-                tname = m_open.group(0).lower()
-                if tname in _CM_TYPE1_TAGS or i < pre_end:
-                    tag_end = full_scanner.find_tag_end(m_open.end())
+                # A type-1 name has at most _CM_TYPE1_NAME_MAX characters and lower() never shortens a
+                # string, so a longer name is not one of them. The name is copied in full only once its
+                # tag end is known, where the read moves past it.
+                if i < pre_end or (
+                    name_end - i - 1 <= _CM_TYPE1_NAME_MAX and text[i + 1:name_end].lower() in _CM_TYPE1_TAGS
+                ):
+                    tag_end = full_scanner.find_tag_end(name_end)
                 else:
                     if i >= blank_limit:
                         blank_m = _BLANK_LINE_RE.search(text, i)
                         blank_limit = blank_m.start() if blank_m is not None else n
                         top_scanner.set_limit(blank_limit, i)
-                    tag_end = top_scanner.find_tag_end(m_open.end())
+                    tag_end = top_scanner.find_tag_end(name_end)
                 if tag_end != -1:
+                    tname = text[i + 1:name_end].lower()
                     if tname in ("pre", "textarea") and tag_end >= pre_end:
                         close_re = _PRE_CLOSE_RE if tname == "pre" else _TEXTAREA_CLOSE_RE
                         m_pre = close_re.search(text, tag_end + 1)
@@ -3270,7 +3362,7 @@ def _strip_hidden_markup_once_ex(
                                 pre_end = close_end
                         else:
                             pre_end = n
-                    attrs = text[m_open.end():tag_end]
+                    attrs = text[name_end:tag_end]
                     top_kind = foreign_ctx.top_kind()
                     top_tag = foreign_ctx.top_tag()
                     in_raw_foreign = top_kind in _FOREIGN_ROOT_TAGS

@@ -836,6 +836,8 @@ HANDOFF_LINEAGE_SCHEMA = 'agentic-vault/handoff-lineage-audit/v1'
 MAX_OUTCOME_ARTIFACTS = 16
 MAX_LINEAGE_REFS = 32
 MAX_BINDING_READ_BYTES = 8 * 1024 * 1024
+# The most one binding read can take: the bounded reader stops one byte past its limit.
+_BINDING_READ_CEILING = MAX_SOURCE_BYTES + 1
 _SHA256_RE = re.compile(r'[0-9a-f]{64}')
 _OUTCOME_CLAIMS = frozenset(('confirmed', 'unconfirmed'))
 _OUTCOME_BASES = frozenset(('terminal_output', 'persistent_artifact'))
@@ -973,7 +975,8 @@ def audit_handoff_lineage(records, *, unavailable_refs=(), unverifiable_refs=())
     is absent or has other bytes. ``unverifiable_refs`` holds pairs that a
     caller could not read at all. ``max_generations_without_record`` counts a
     handoff that was not written from a verified record as one generation more
-    than the handoff it followed.
+    than the handoff it followed: its parent when that names an earlier record,
+    otherwise the record just before it.
     """
     if not isinstance(records, list) or not 1 <= len(records) <= 256:
         raise ContractError('invalid_handoff_lineage')
@@ -1015,13 +1018,14 @@ def audit_handoff_lineage(records, *, unavailable_refs=(), unverifiable_refs=())
         elif source == 'full_record' and not refs:
             flag('full_record_without_reference', 'full_record lineage names no record source')
         from_record = source == 'full_record' and bool(refs) and not stale and not unread
-        follows = parent if known_parent else None
+        # Records are oldest first. A handoff that names no earlier record as its parent (none, an
+        # unknown id, a later one or its own) is read as following the record just before it, so a
+        # run of handoffs without a verified record is counted whatever each one declares.
+        follows = parent if known_parent else previous_id
         if source == 'previous_handoff':
             flag('summary_of_summary', 'handoff was rewritten from the previous handoff, not from the record')
             if parent is None:
-                # Records are oldest first, so an unnamed previous handoff is read as the record just before.
                 flag('previous_handoff_without_parent', 'previous_handoff lineage names no parent')
-                follows = previous_id
         if from_record:
             depth[record_id] = 0
         else:
@@ -1079,8 +1083,11 @@ def _binding_states(store, records, key):
     A binding is verified through the store's bounded reader: a regular UTF-8 file of at most
     256 KiB inside the vault, outside deny zones, with no secret-like text, named by its
     canonical vault-relative path. A file that reader refuses is not verifiable here, which
-    says nothing about whether its bytes changed. Each path is read once, and reading stops
-    after MAX_BINDING_READ_BYTES.
+    says nothing about whether its bytes changed. Each path is read once. A read starts only
+    while the most one read can take still fits in MAX_BINDING_READ_BYTES. An accepted file
+    counts its size; a read that started and did not end in an accepted file counts that most,
+    because its bytes may have been read before the refusal. A file that is absent before the
+    read counts nothing.
     """
     changed, unverifiable = [], []
     if not isinstance(records, list):
@@ -1098,16 +1105,25 @@ def _binding_states(store, records, key):
                 continue
             if relative not in current:
                 digest = None
-                if used < MAX_BINDING_READ_BYTES:
+                if used + _BINDING_READ_CEILING <= MAX_BINDING_READ_BYTES:
+                    started = False
                     try:
-                        info, _ = store.fingerprint(_path(store, relative))
+                        canonical = _path(store, relative)
+                        # An absent file ends here, before any read and at no cost.
+                        evidence.fs_path(store.path(canonical)).lstat()
+                        started = True
+                        info, _ = store.fingerprint(canonical)
                         used += info['size']
                         digest = info['sha256']
+                        started = False
                     except FileNotFoundError:
                         digest = ''
                     except (ContractError, runs.RunError, state.StateError, evidence.EvidenceError,
                             HealthcheckError, OSError, ValueError):
                         digest = None
+                    if started:
+                        # The read began and no file was accepted: its bytes may have been read.
+                        used += _BINDING_READ_CEILING
                 current[relative] = digest
             if current[relative] is None:
                 unverifiable.append((index, position))

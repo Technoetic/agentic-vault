@@ -21,10 +21,12 @@ section. A killed run can leave unreferenced notes and a lock behind.
 from __future__ import annotations
 
 import argparse
+import bisect
 from datetime import datetime, timezone
 import errno
 import hashlib
 import html
+from html.entities import html5 as _HTML5_ENTITIES
 import json
 import os
 from pathlib import Path
@@ -47,7 +49,7 @@ from vault_hidden_text import (
     _CM_TYPE1_END_RE,
     _CM_TYPE1_START_RE,
     _CM_TYPE6_START_RE,
-    _HTML_TAG_NAME_RE,
+    _TagNameRuns,
     _TagScanner,
     _consume_hidden_md_ref,
     _expand_md_leading_cols,
@@ -766,24 +768,29 @@ def _strip_md_quote_prefix_line(line: str) -> str:
     return line[cur:]
 
 
-def _strip_all_html_comments(text: str) -> str:
-    """Strip every HTML comment (including single-token anchors) in guaranteed O(N) time."""
-    if '<!--' not in text:
-        return text
-    parts: list[str] = []
+def _html_comment_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of every HTML comment, in order, in O(N) time; one with no end runs to the end of the text."""
+    spans: list[tuple[int, int]] = []
     i = 0
     n = len(text)
     while i < n:
         start = text.find('<!--', i)
         if start == -1:
-            parts.append(text[i:])
             break
-        parts.append(text[i:start])
         end = text.find('-->', start + 4)
         if end == -1:
+            spans.append((start, n))
             break
         i = end + 3
-    return ''.join(parts)
+        spans.append((start, i))
+    return spans
+
+
+def _strip_all_html_comments(text: str) -> str:
+    """Strip every HTML comment (including single-token anchors) in guaranteed O(N) time."""
+    if '<!--' not in text:
+        return text
+    return _without_spans(text, _html_comment_spans(text))
 
 
 _CM_LINE_SPLIT_RE = re.compile(r'[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+')
@@ -796,13 +803,16 @@ def _split_cm_lines(text: str) -> list[str]:
     return _CM_LINE_SPLIT_RE.findall(text) if text else []
 
 
-def _strip_all_md_link_defs(text: str, *, raw_lines: list[str] | None = None) -> str:
+def _strip_all_md_link_defs(text: str, *, raw_lines: list[str] | None = None,
+                            kept: list[int] | None = None) -> str:
     """Strip all non-rendered CommonMark 4.7 link-reference definitions (incl. multiline/escaped) in O(N).
 
     When ``raw_lines`` (1-to-1 line-aligned pre-sanitization source lines) is provided, the CommonMark
     4.6 HTML block (Types 1-7) and fenced code block mask is computed directly on ``raw_lines`` so
     neither stripped hidden blocks nor Type-1/6/7 HTML blocks containing backticks/tildes can ever
     manufacture a phantom code fence.
+
+    ``kept``, when given, receives the index of every line that stays, unless the text comes back unchanged.
     """
     if ']:' not in text:
         return text
@@ -966,10 +976,12 @@ def _strip_all_md_link_defs(text: str, *, raw_lines: list[str] | None = None) ->
     dead_title_eof: dict[str, int] = {}
     list_content_col = 0
     out: list[str] = []
+    stays: list[int] = []
     idx = 0
     while idx < num_lines:
         if in_fence[idx]:
             out.append(lines[idx])
+            stays.append(idx)
             idx += 1
             continue
         raw0 = lines[idx].rstrip('\r\n')
@@ -979,6 +991,7 @@ def _strip_all_md_link_defs(text: str, *, raw_lines: list[str] | None = None) ->
         list_content_col = _update_list_content_col(raw0, list_content_col)
         if lead_cols > max_lead or not bare0[lead_idx:].startswith('['):
             out.append(lines[idx])
+            stays.append(idx)
             idx += 1
             continue
 
@@ -1026,6 +1039,7 @@ def _strip_all_md_link_defs(text: str, *, raw_lines: list[str] | None = None) ->
 
         if label_end_line == -1:
             out.append(lines[idx])
+            stays.append(idx)
             idx += 1
             continue
 
@@ -1044,6 +1058,7 @@ def _strip_all_md_link_defs(text: str, *, raw_lines: list[str] | None = None) ->
                     d_col += 1
         if d_col >= len(ln):
             out.append(lines[idx])
+            stays.append(idx)
             idx += 1
             continue
 
@@ -1083,6 +1098,7 @@ def _strip_all_md_link_defs(text: str, *, raw_lines: list[str] | None = None) ->
 
         if not dest_ok:
             out.append(lines[idx])
+            stays.append(idx)
             idx += 1
             continue
 
@@ -1138,7 +1154,10 @@ def _strip_all_md_link_defs(text: str, *, raw_lines: list[str] | None = None) ->
             idx = end_line + 1
             continue
         out.append(lines[idx])
+        stays.append(idx)
         idx += 1
+    if kept is not None:
+        kept.extend(stays)
     return ''.join(out)
 
 
@@ -1281,24 +1300,22 @@ def _unwrap_markdown_links_linear(text: str, *, skip_html_tags: bool = True, ski
     return ''.join(out)
 
 
-def _strip_html_tags_linear(text: str, *, strip_bogus: bool = True) -> str:
-    """Strip HTML tags, attributes, and optionally HTML5/CommonMark bogus comments in amortized O(N) time."""
+def _html_tag_spans_linear(text: str, *, strip_bogus: bool = True) -> list[tuple[int, int]]:
+    """Spans of HTML tags and optionally HTML5/CommonMark bogus comments, in order, in amortized O(N) time."""
+    spans: list[tuple[int, int]] = []
     if '<' not in text:
-        return text
+        return spans
     n = len(text)
     scanner = _TagScanner(text, n)
     next_pi_close = -1
     next_cdata_close = -1
     next_decl_gt = -1
     next_end_bogus_gt = -1
-    parts: list[str] = []
     i = 0
     while i < n:
         lt = text.find('<', i)
         if lt == -1:
-            parts.append(text[i:])
             break
-        parts.append(text[i:lt])
         if strip_bogus:
             if text.startswith('<?', lt):
                 if next_pi_close != -2:
@@ -1307,6 +1324,7 @@ def _strip_html_tags_linear(text: str, *, strip_bogus: bool = True) -> str:
                         if next_pi_close == -1:
                             next_pi_close = -2
                 i = next_pi_close + 1 if next_pi_close != -2 else n
+                spans.append((lt, i))
                 continue
             elif text.startswith('<![CDATA[', lt):
                 if next_cdata_close != -2:
@@ -1315,6 +1333,7 @@ def _strip_html_tags_linear(text: str, *, strip_bogus: bool = True) -> str:
                         if next_cdata_close == -1:
                             next_cdata_close = -2
                 i = next_cdata_close + 3 if next_cdata_close != -2 else n
+                spans.append((lt, i))
                 continue
             elif text.startswith('<!', lt):
                 if next_decl_gt != -2:
@@ -1323,6 +1342,7 @@ def _strip_html_tags_linear(text: str, *, strip_bogus: bool = True) -> str:
                         if next_decl_gt == -1:
                             next_decl_gt = -2
                 i = next_decl_gt + 1 if next_decl_gt != -2 else n
+                spans.append((lt, i))
                 continue
             elif text.startswith('</', lt) and (lt + 2 >= n or not (text[lt + 2].isascii() and text[lt + 2].isalpha())):
                 if next_end_bogus_gt != -2:
@@ -1331,6 +1351,7 @@ def _strip_html_tags_linear(text: str, *, strip_bogus: bool = True) -> str:
                         if next_end_bogus_gt == -1:
                             next_end_bogus_gt = -2
                 i = next_end_bogus_gt + 1 if next_end_bogus_gt != -2 else n
+                spans.append((lt, i))
                 continue
         j = lt + 1
         if j < n and text[j] == '/':
@@ -1339,10 +1360,274 @@ def _strip_html_tags_linear(text: str, *, strip_bogus: bool = True) -> str:
             gt = scanner.find_tag_end(j)
             if gt != -1:
                 i = gt + 1
+                spans.append((lt, i))
                 continue
-        parts.append('<')
         i = lt + 1
+    return spans
+
+
+def _without_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return text
+    parts: list[str] = []
+    i = 0
+    for low, high in spans:
+        parts.append(text[i:low])
+        i = high
+    parts.append(text[i:])
     return ''.join(parts)
+
+
+def _spans_before_removal(spans: list[tuple[int, int]],
+                          removed: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Carry ordered spans of a text back over the removal of the ordered ``removed`` spans that made it.
+
+    A span comes back covering everything from its first to its last character in the
+    text before the removal, removed stretches in between included.
+    """
+    if not removed or not spans:
+        return spans
+    points: list[int] = []
+    gone = [0]
+    for low, high in removed:
+        points.append(low - gone[-1])
+        gone.append(gone[-1] + high - low)
+
+    def back(position: int) -> int:
+        return position + gone[bisect.bisect_right(points, position)]
+
+    return [(back(low), back(high - 1) + 1) for low, high in spans if low < high]
+
+
+def _merged_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The same stretches as ``spans``, in order, with overlapping and touching ones joined."""
+    merged: list[tuple[int, int]] = []
+    for low, high in sorted(spans):
+        if low >= high:
+            continue
+        if merged and low <= merged[-1][1]:
+            if high > merged[-1][1]:
+                merged[-1] = (merged[-1][0], high)
+        else:
+            merged.append((low, high))
+    return merged
+
+
+_TAG_OPENER = re.compile(r'</?[A-Za-z]')
+_TAG_OPENER_ANY = re.compile(r'<[A-Za-z/!?]')
+_RAW_TAG_TOKEN = re.compile(r'</?[A-Za-z]|[\t\f ]+|[/>="\'<]')
+_RAW_DECL_OPENER = re.compile(r'<(?:[!?]|/(?![A-Za-z]))')
+_RAW_LINE_END = re.compile(r'[\r\n]')
+# The only tags after which the text of a section still counts as displayed: an end tag,
+# and a start tag without attributes of an element that shows its content.
+_RAW_PLAIN_TAG = re.compile(
+    r'</[A-Za-z][A-Za-z0-9]*[\t\f ]*>'
+    r'|<(?:b|i|em|strong|u|s|del|ins|code|kbd|samp|var|sub|sup|mark|small|br|hr|wbr|p|div|span|blockquote|pre'
+    r'|ul|ol|li|dl|dt|dd|table|thead|tbody|tfoot|tr|th|td|caption|h[1-6]|q|cite|abbr|dfn)[\t\f ]*/?>',
+    re.IGNORECASE)
+
+
+def _raw_tag_steps() -> dict[str, list[int]]:
+    """For every set of tag-reading states, the set that one character of each kind leaves.
+
+    The states are those of the HTML tokenizer between a tag's name and its end, with the
+    ones that behave alike merged: 1 in the tag name, 2 before an attribute name, 4 in or
+    after an attribute name, 8 before an attribute value, 16 in an unquoted value, 32 in a
+    double-quoted value, 64 in a single-quoted value. A state that ends the tag maps to no state.
+    """
+    moves = {
+        'other': {1: 1, 2: 4, 4: 4, 8: 16, 16: 16, 32: 32, 64: 64},
+        ' ': {1: 2, 2: 2, 4: 4, 8: 8, 16: 2, 32: 32, 64: 64},
+        '/': {1: 2, 2: 2, 4: 2, 8: 16, 16: 16, 32: 32, 64: 64},
+        '>': {1: 0, 2: 0, 4: 0, 8: 0, 16: 0, 32: 32, 64: 64},
+        '=': {1: 1, 2: 4, 4: 8, 8: 16, 16: 16, 32: 32, 64: 64},
+        '"': {1: 1, 2: 4, 4: 4, 8: 32, 16: 16, 32: 2, 64: 64},
+        "'": {1: 1, 2: 4, 4: 4, 8: 64, 16: 16, 32: 32, 64: 2},
+    }
+    steps: dict[str, list[int]] = {}
+    for kind, move in moves.items():
+        table = []
+        for states in range(128):
+            after = 0
+            for state, target in move.items():
+                if states & state:
+                    after |= target
+            table.append(after)
+        steps[kind] = table
+    return steps
+
+
+_RAW_TAG_STEPS = _raw_tag_steps()
+
+
+def _raw_markup_spans(text: str) -> list[tuple[int, int]]:
+    """Every stretch of raw text that some reading takes for a tag, a comment or a declaration, merged, in O(N).
+
+    Unlike a reader that goes through the text once, this one starts a reading of its own
+    at every ``<`` that can open markup, so a tag is found whether or not an earlier
+    reading ran over its start. A tag follows the HTML tokenizer's quoting rules; a
+    comment ends at ``-->``, a ``<![CDATA[`` section at ``]]>``, a ``<?`` instruction at
+    ``?>``, any other ``<!`` or ``</`` form at ``>``. A reading that does not end on the
+    line where it starts is taken to run to the end of the text: across lines, where
+    markup ends depends on the Markdown block structure and on what the renderer writes
+    between blocks, which this reader does not model. So is every tag other than an end
+    tag or a start tag without attributes of a plain formatting element
+    (``_RAW_PLAIN_TAG``): whether the text after any other tag is displayed depends on
+    the element and its attributes, which this reader does not judge.
+    """
+    if '<' not in text:
+        return []
+    size = len(text)
+    spans: list[tuple[int, int]] = []
+    open_from = size
+    line_end = -1
+
+    def end_of_line(at: int) -> int:
+        nonlocal line_end
+        if at >= line_end:
+            found = _RAW_LINE_END.search(text, at)
+            line_end = found.start() if found is not None else size
+        return line_end
+
+    # Comments, declarations, instructions and stray end-tag openers.
+    seen: dict[str, int] = {}
+    for found in _RAW_DECL_OPENER.finditer(text):
+        at = found.start()
+        if text.startswith('<!--', at):
+            closer, begin = '-->', at + 4
+        elif text.startswith('<![CDATA[', at):
+            closer, begin = ']]>', at + 9
+        elif text.startswith('<?', at):
+            closer, begin = '?>', at + 2
+        else:
+            closer, begin = '>', at + 2
+        stop = end_of_line(at)
+        close = seen.get(closer, -1)
+        if close < begin:
+            close = text.find(closer, begin, stop) if begin < stop else -1
+            if close == -1:
+                open_from = at
+                break
+            seen[closer] = close
+        spans.append((at, close + len(closer)))
+    # Tags, read from every opener; states of readings that started earlier stay live.
+    other, steps = _RAW_TAG_STEPS['other'], _RAW_TAG_STEPS
+    line_end = -1
+    position = 0
+    while position < open_from:
+        opener = _TAG_OPENER.search(text, position, open_from)
+        if opener is None:
+            break
+        first = opener.start()
+        stop = min(end_of_line(first), open_from)
+        states = 1
+        position = opener.end()
+        while states:
+            token = _RAW_TAG_TOKEN.search(text, position, stop)
+            if token is None:
+                break
+            if token.start() > position:
+                states = other[states]
+            word = token.group()
+            position = token.end()
+            head = word[0]
+            if head == '<':
+                states = other[states]
+                if len(word) == 3:
+                    states = other[steps['/'][states]] | 1
+                elif len(word) == 2:
+                    states |= 1
+            elif head == '>':
+                states = steps['>'][states]
+                if not states:
+                    if _RAW_PLAIN_TAG.fullmatch(text, first, position) is None:
+                        states = 1
+                        break
+                    spans.append((first, position))
+            else:
+                states = steps[' ' if head in '\t\f ' else head][states]
+        if states:
+            # Still inside a tag at the end of the line, or a tag that is not a plain one.
+            open_from = min(open_from, first)
+            break
+    if open_from < size:
+        spans.append((open_from, size))
+    return _merged_spans(spans)
+
+
+_CHARREF = re.compile(r'&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)')
+_CHARREF_REACH = 34
+# What the last _CHARREF_REACH characters of a numeric reference too long to look behind can be.
+_CHARREF_LONG_TAIL = re.compile(r'(?:#[xX]?|[xX])?[0-9a-fA-F]*')
+# A line that opens or closes a code fence: its info string is not displayed.
+_LINE_LEAD = r'(?:[ \t]*(?:>|[-*+](?=[ \t])|[0-9]{1,9}[.)](?=[ \t])))*[ \t]*'
+_FENCE_LINE = re.compile(_LINE_LEAD + r'(?:`{3,}|~{3,})')
+# A line whose first character after block quote markers, list markers, spaces and tabs is "[".
+# A CommonMark link reference definition starts on such a line and ends before the next blank
+# line, whatever its label, destination and title look like and however many lines they take.
+# The check does not parse definitions: it refuses the whole run of lines from such a line to
+# the next blank line, which holds every definition and some displayed text as well.
+_BRACKET_LEAD_LINE = re.compile(_LINE_LEAD + r'\[')
+# The same with "^" next: the way a footnote starts where a reader has footnotes. Its text can
+# go on in indented paragraphs after blank lines, so the rest of the section is refused.
+_FOOTNOTE_LEAD_LINE = re.compile(_LINE_LEAD + r'\[\^')
+_BLANK_LINE = re.compile(r'[ \t]*(?:\r\n?|\n)?')
+
+
+def _charref_end(text: str, at: int) -> int:
+    """End of the character reference that starts at the ``&`` at ``at``, or ``at`` when none starts there.
+
+    Follows the HTML rules that ``html.unescape`` applies: a numeric reference, a name
+    of the HTML5 table with its semicolon, or the longest leading name the table lists
+    without one.
+    """
+    found = _CHARREF.match(text, at)
+    if found is None:
+        return at
+    name = found.group(1)
+    if name[0] == '#' or name in _HTML5_ENTITIES:
+        return found.end()
+    for size in range(len(name) - 1, 1, -1):
+        if name[:size] in _HTML5_ENTITIES:
+            return at + 1 + size
+    return at
+
+
+def _cuts_charref(text: str, begin: int, end: int) -> bool:
+    """True when ``text[begin:end]`` begins or ends inside a character reference such as ``&quot;``.
+
+    A reference shows as one character, so a span that takes only part of one would put
+    letters of its name into the stub that the section shows nowhere. A run of digits too
+    long to look behind counts as a reference, with or without the ``#`` or ``#x`` that
+    opens a numeric reference at its start.
+    """
+    for edge in (begin, end):
+        low = max(0, edge - _CHARREF_REACH)
+        at = text.rfind('&', low, edge)
+        if at == -1:
+            if (edge - low == _CHARREF_REACH and text[edge:edge + 1] in tuple('0123456789abcdefABCDEF;')
+                    and _CHARREF_LONG_TAIL.fullmatch(text, low, edge)):
+                return True
+        elif _charref_end(text, at) > edge:
+            return True
+    return False
+
+
+def _tag_spans_open_ended(text: str) -> list[tuple[int, int]]:
+    """Tag spans as the audit's reader finds them; a tag with no end runs to the end of the text."""
+    spans = _html_tag_spans_linear(text)
+    lows = [low for low, _ in spans]
+    for found in _TAG_OPENER.finditer(text):
+        at = found.start()
+        index = bisect.bisect_right(lows, at) - 1
+        if index < 0 or at >= spans[index][1]:
+            return spans[:index + 1] + [(at, len(text))]
+    return spans
+
+
+def _strip_html_tags_linear(text: str, *, strip_bogus: bool = True) -> str:
+    """Strip HTML tags, attributes, and optionally HTML5/CommonMark bogus comments in amortized O(N) time."""
+    return _without_spans(text, _html_tag_spans_linear(text, strip_bogus=strip_bogus))
 
 
 def _is_default_ignorable(ch: str) -> bool:
@@ -1579,16 +1864,17 @@ def _extract_embedded_text_once(text: str) -> list[str]:
     n = len(text)
     if '<' in text:
         scanner = _TagScanner(text, n)
+        names = _TagNameRuns(text)
         i = 0
         while i < n:
             lt = text.find('<', i)
             if lt == -1:
                 break
-            m = _HTML_TAG_NAME_RE.match(text, lt + 1)
-            if m is not None and m.end() < n and (text[m.end()] in ('>', '/') or text[m.end()].isspace()):
-                gt = scanner.find_tag_end(m.end())
+            name_end = names.end(lt + 1)
+            if name_end != -1 and name_end < n and (text[name_end] in ('>', '/') or text[name_end].isspace()):
+                gt = scanner.find_tag_end(name_end)
                 if gt != -1:
-                    raw_attrs = text[m.end():gt]
+                    raw_attrs = text[name_end:gt]
                     for _, val, unquoted_at_end in _iter_html_attrs(raw_attrs):
                         clean_val = val[:-1] if (unquoted_at_end and val.endswith('/')) else val
                         if clean_val.strip():
@@ -1799,27 +2085,107 @@ def _is_extractive_summary(section_bytes: bytes, summary: str) -> bool:
     """True when the one-line summary is an unchanged span of the section, as written and as displayed.
 
     Compaction that only truncates or drops text never rewords it (arXiv:2609.26779).
-    The span must occur in the section bytes as they are and in the visible text the
-    policy-drift audit reads (hidden markup, HTML comments and link reference
-    definitions removed), and not inside an HTML tag, so words lifted out of a
-    comment, a definition title or an attribute value do not count.
+    The summary passes when it stands somewhere in the section where every reading
+    below takes it for displayed text:
+
+    - It is one line, not blank, and holds no ``<`` followed by a letter, ``/``, ``!``
+      or ``?``. A tag that is hidden where it stands can show as text in the stub, for
+      instance between backticks, so a span with a tag in it is refused whatever the tag is.
+    - It stands on a line that the hidden-text reader leaves as it is and that is not a
+      code fence line. The line is not in a run of lines from one that starts with ``[``,
+      after block quote and list markers, to the next blank line: every CommonMark link
+      reference definition lies inside such a run. It does not come after a line that
+      starts with ``[^`` the same way, where a footnote can begin.
+    - It touches no comment and no tag in the text the policy-drift audit reads. A tag
+      is what the audit's own tag reader removes and what the short inline pattern
+      matches, each read in the visible text and in the text before definitions and
+      comments are removed, because those two removals do not know tags and can take
+      away the end of one.
+    - It touches no markup in the section as written, read from every ``<`` that can
+      open a tag, a comment or a declaration (``_raw_markup_spans``). In that reading,
+      markup that does not end on its own line runs to the end of the section, and so
+      does every tag other than a simple end tag or an attribute-free start tag of a
+      plain formatting element.
+    - It does not begin or end inside a character reference.
+
+    This is a reading of markup, not a Markdown renderer, and it refuses more than a
+    renderer hides. Words that a renderer hides by other means than a tag, a comment,
+    a definition or what the hidden-text reader removes are outside it (the title of
+    an inline link, for one), and so is markup left open by text before the section.
     """
     try:
         source = section_bytes.decode('utf-8')
     except UnicodeDecodeError:
         return False
-    if not summary or summary not in source:
+    if (not summary.strip() or '\n' in summary or '\r' in summary or summary not in source
+            or _TAG_OPENER_ANY.search(summary)):
         return False
-    visible = _strip_all_html_comments(_strip_all_md_link_defs(
-        sanitize_hidden_text(source, preserve_lines=True), raw_lines=_split_cm_lines(source)))
-    tags = [found.span() for found in _INLINE_HTML_TAG.finditer(visible)]
-    start = visible.find(summary)
+    # The text in three stages: hidden markup removed, then link definitions, then comments.
+    cleaned = sanitize_hidden_text(source, preserve_lines=True)
+    raw_lines = _split_cm_lines(source)
+    cleaned_lines = _split_cm_lines(cleaned)
+    if len(raw_lines) != len(cleaned_lines):
+        return False
+    kept: list[int] = []
+    without_defs = _strip_all_md_link_defs(cleaned, raw_lines=raw_lines, kept=kept)
+    staying = set(kept) if without_defs != cleaned else None
+    raw_starts: list[int] = []
+    cleaned_starts: list[int] = []
+    same: list[bool] = []
+    # Everything that is not displayed text, as spans of the cleaned text.
+    hidden: list[tuple[int, int]] = []
+    dropped: list[tuple[int, int]] = []
+    raw_at = cleaned_at = 0
+    in_bracket_run = after_footnote = False
+    for index, (raw_line, cleaned_line) in enumerate(zip(raw_lines, cleaned_lines)):
+        raw_starts.append(raw_at)
+        cleaned_starts.append(cleaned_at)
+        unchanged = raw_line.rstrip('\r\n') == cleaned_line.rstrip('\r\n')
+        same.append(unchanged)
+        if _BLANK_LINE.fullmatch(raw_line):
+            in_bracket_run = False
+        elif _BRACKET_LEAD_LINE.match(raw_line):
+            in_bracket_run = True
+            after_footnote = after_footnote or _FOOTNOTE_LEAD_LINE.match(raw_line) is not None
+        if staying is not None and index not in staying:
+            dropped.append((cleaned_at, cleaned_at + len(cleaned_line)))
+        elif not unchanged or in_bracket_run or after_footnote or _FENCE_LINE.match(raw_line):
+            hidden.append((cleaned_at, cleaned_at + len(cleaned_line)))
+        raw_at += len(raw_line)
+        cleaned_at += len(cleaned_line)
+    hidden.extend(dropped)
+    comments = _html_comment_spans(without_defs)
+    hidden.extend(_spans_before_removal(comments, dropped))
+    visible = _without_spans(without_defs, comments)
+    for tags in (_tag_spans_open_ended(visible), [found.span() for found in _INLINE_HTML_TAG.finditer(visible)]):
+        hidden.extend(_spans_before_removal(_spans_before_removal(tags, comments), dropped))
+    hidden.extend(_tag_spans_open_ended(cleaned))
+    hidden.extend(found.span() for found in _INLINE_HTML_TAG.finditer(cleaned))
+
+    def in_cleaned(position: int, *, end: bool) -> int:
+        """Where a place in the section as written lies in the cleaned text; a changed line counts whole."""
+        index = bisect.bisect_right(raw_starts, position - 1 if end else position) - 1
+        begin, length = cleaned_starts[index], len(cleaned_lines[index])
+        if same[index]:
+            return begin + min(position - raw_starts[index], length)
+        return begin + length if end else begin
+
+    for low, high in _raw_markup_spans(source):
+        hidden.append((in_cleaned(low, end=False), in_cleaned(high, end=True)))
+    hidden = _merged_spans(hidden)
+    ends = [high for _, high in hidden]
+    size = len(summary)
+    start = cleaned.find(summary)
     while start != -1:
-        end = start + len(summary)
-        # A span may hold whole tags; it may not begin or end inside one.
-        if not any(low < start < high or low < end < high for low, high in tags):
+        index = bisect.bisect_right(ends, start)
+        if index < len(hidden) and hidden[index][0] < start + size:
+            # Go straight past the hidden stretch: every start before its end touches it,
+            # so the walk takes one step per stretch whatever the number of occurrences.
+            start = cleaned.find(summary, hidden[index][1])
+        elif _cuts_charref(cleaned, start, start + size):
+            start = cleaned.find(summary, start + 1)
+        else:
             return True
-        start = visible.find(summary, start + 1)
     return False
 
 

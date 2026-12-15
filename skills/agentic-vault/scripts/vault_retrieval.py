@@ -10,6 +10,7 @@ in memory per call; it is never persisted as an index or cache.
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import math
@@ -51,11 +52,21 @@ ORIGIN_OCCUPANCY_SCHEMA = "agentic-vault/origin-occupancy/v1"
 # content_origin values of the capture frontmatter; only "own" is the vault owner's text.
 ORIGIN_UNTRUSTED_LABELS = ("forwarded", "url", "via_bot", "unrecognized")
 ORIGIN_LABELS = ("own", "unlabeled", *ORIGIN_UNTRUSTED_LABELS)
-# Any spelling of the key at the start of a frontmatter line, or after a separator that some
-# readers take for a line end; only the plain one on its own line is read as a label.
-_ORIGIN_KEY = re.compile(
-    r"""(?:^|[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029])[\s{\[,"'-]*content_origin["']?\s*:""", re.IGNORECASE)
+_ORIGIN_KEY_NAME = "content_origin"
 _LINE_END = re.compile(r"\r\n|\r|\n")
+# The other characters str.splitlines() ends a line at; a sibling reader may split there.
+_OTHER_LINE_END = re.compile(r"[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+# Numeric escapes and the escaped line break of a double-quoted YAML scalar. YAML 1.1 readers
+# also break lines at NEL, LS and PS; CR and CRLF are already split away.
+_YAML_NUMERIC_ESCAPE = re.compile(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))")
+_YAML_ESCAPED_BREAK = re.compile(r"\\[\n\x85\u2028\u2029][ \t]*")
+# Characters that can start a second key on the line of another key, or let its value be reused as one.
+_YAML_KEY_OPENER = re.compile(r"[,{}\[\]&]")
+_LEADING_BLANK = re.compile(r"[\s\ufeff]*")
+# A first content line that opens a flow collection or carries a tag, an anchor or an alias:
+# the root is then not a plain block mapping, and a value may go on over a line that is not indented.
+_YAML_ROOT_NOT_PLAIN = ("{", "[", "!", "&", "*")
+_ASCII_LOWER = {code: code + 32 for code in range(ord("A"), ord("Z") + 1)}
 
 
 def _time(value: object) -> datetime:
@@ -444,31 +455,206 @@ def _same_policy_stamp(vault: Path, expected: tuple) -> bool:
         return False
 
 
+def _decode_numeric_escapes(text: str) -> str:
+    if "\\" not in text:
+        return text
+
+    def char(found: re.Match) -> str:
+        code = int(found.group(1) or found.group(2) or found.group(3), 16)
+        return chr(code) if code <= 0x10FFFF else ""
+
+    return _YAML_NUMERIC_ESCAPE.sub(char, text)
+
+
+def _holds_cut(position: int, cuts: list[tuple[int, int]]) -> bool:
+    """True when a key name that starts at position holds one of the cuts, each a (low, high) pair in order."""
+    index = bisect.bisect_left(cuts, (position + 1, 0))
+    if index and cuts[index - 1][1] > position:
+        return True
+    return index < len(cuts) and cuts[index][0] < position + len(_ORIGIN_KEY_NAME)
+
+
+def _straddles(text: str, cuts: list[tuple[int, int]]) -> bool:
+    # The name is ASCII, and no other letter folds to one of its letters, so lower-casing
+    # A to Z finds what case folding finds and keeps every position where it was.
+    lowered = text.translate(_ASCII_LOWER)
+    position = lowered.find(_ORIGIN_KEY_NAME)
+    while position != -1:
+        if _holds_cut(position, cuts):
+            return True
+        position = lowered.find(_ORIGIN_KEY_NAME, position + 1)
+    return False
+
+
+def _named_across_escaped_break(region: list[str]) -> bool:
+    """True when the key name can be read across an escaped line break.
+
+    Counting the namings before and after the join is not enough: one join can remove a
+    naming (an unfinished \\x escape takes the first letter of the next line) while another
+    join adds one. So every naming in the joined text is placed instead, and one that
+    holds a join point counts, whichever way the escapes around the join are read:
+    left as written, decoded piece by piece, or decoded after the join.
+    """
+    joined = "\n".join(region)
+    pieces, last = [], 0
+    for found in _YAML_ESCAPED_BREAK.finditer(joined):
+        pieces.append(joined[last:found.start()])
+        last = found.end()
+    if not pieces:
+        return False
+    pieces.append(joined[last:])
+
+    def across(texts: list[str]) -> bool:
+        cuts, length = [], 0
+        for piece in texts[:-1]:
+            length += len(piece)
+            cuts.append((length, length))
+        return _straddles("".join(texts), cuts)
+
+    if across(pieces) or across([_decode_numeric_escapes(piece) for piece in pieces]):
+        return True
+    # Decoded after the join: an escape can begin before a join point and end after it.
+    raw = "".join(pieces)
+    joins, length = [], 0
+    for piece in pieces[:-1]:
+        length += len(piece)
+        joins.append(length)
+    out, cuts, position, length, index = [], [], 0, 0, 0
+    for found in _YAML_NUMERIC_ESCAPE.finditer(raw):
+        while index < len(joins) and joins[index] <= found.start():
+            cuts.append((length + joins[index] - position,) * 2)
+            index += 1
+        out.append(raw[position:found.start()])
+        length += found.start() - position
+        code = int(found.group(1) or found.group(2) or found.group(3), 16)
+        char = chr(code) if code <= 0x10FFFF else ""
+        while index < len(joins) and joins[index] < found.end():
+            # The join point lies inside this escape: the character it makes holds the join.
+            cuts.append((length, length + len(char)))
+            index += 1
+        out.append(char)
+        length += len(char)
+        position = found.end()
+    for join in joins[index:]:
+        cuts.append((length + join - position,) * 2)
+    out.append(raw[position:])
+    return _straddles("".join(out), cuts)
+
+
+def _names_origin_key(text: str) -> bool:
+    """True when the text names the key in any letter case: as written, with escapes decoded, or across an escaped line break."""
+    if not text.strip():
+        return False
+    text = _LINE_END.sub("\n", text)
+    if _ORIGIN_KEY_NAME in text.casefold() or _ORIGIN_KEY_NAME in _decode_numeric_escapes(text).casefold():
+        return True
+    return "\\" in text and _named_across_escaped_break([text])
+
+
 def _origin_label(text: str) -> str:
-    """Root frontmatter content_origin as one of ORIGIN_LABELS; an unclear label is "unrecognized"."""
+    """Root frontmatter content_origin as one of ORIGIN_LABELS; an unclear label is "unrecognized".
+
+    A line reader, not a YAML parser, and linear in the frontmatter it reads. It fails closed:
+    the label is trusted only when the key is named once, on one plain line of its own, before
+    any line that some reader takes for the closing line. Every other naming of the key is an
+    unclear label, except inside the plain value of another key's own line.
+    """
     # Only CR and LF end a line here. Other separators stay inside the line, so a closing
     # line or a second key hidden behind one is not taken for the end of the frontmatter.
     lines = _LINE_END.split(text, MAX_METADATA_LINES + 1)
-    if lines[0].strip() != "---":
+    if lines[0].strip() == "---":
+        return _frontmatter_origin(lines[1:], "")
+    # A reader that also ends lines at VT, FF, NEL and the like sees an opening line here.
+    cut = _OTHER_LINE_END.search(lines[0])
+    if cut is not None and lines[0][:cut.start()].strip() == "---":
+        return _frontmatter_origin(lines[1:], lines[0][cut.start():])
+    # No frontmatter for the readers here. One that skips a byte-order mark or leading blank
+    # lines, or takes a longer marker or content on the marker line, may still see some. The
+    # same reading is made for it, and anything but no label at all is unclear.
+    rest = text[_LEADING_BLANK.match(text).end():]
+    if not rest.startswith("---"):
         return "unlabeled"
+    lines = _LINE_END.split(rest, MAX_METADATA_LINES + 1)
+    seen = _frontmatter_origin(lines[1:], lines[0][3:], doubtful=True)
+    return "unlabeled" if seen == "unlabeled" else "unrecognized"
+
+
+def _frontmatter_origin(following: list[str], opening_rest: str, *, doubtful: bool = False) -> str:
+    """The label of frontmatter whose lines after the opening line are given, the last entry being unread text.
+
+    With doubtful set, the opening line is one that only some reader accepts, and so may the
+    closing line be: a text read to its end without one is then read whole.
+    """
+    header = following[:MAX_METADATA_LINES]
+    unread = following[MAX_METADATA_LINES] if len(following) > MAX_METADATA_LINES else ""
+    if opening_rest:
+        header = [opening_rest, *header]
+    # Readers differ on the closing line: some take "---" with white space around it, some
+    # only the exact line. The key is looked for up to the last line any of them reads.
+    lenient = strict = None
+    for position, line in enumerate(header):
+        if lenient is None and line.strip() == "---":
+            lenient = position
+        if line == "---":
+            strict = position
+            break
+    if lenient is None and not doubtful:
+        # No closing line within the bound: the rest could hold a label this did not read.
+        return "unrecognized"
+    if strict is None and unread.strip():
+        # Only a closing line that some readers do not accept, or none: for a reader that goes on
+        # to the exact line, a naming past the bound is in the frontmatter. The key can also be
+        # spelled across the bound itself, over lines that each end in an escaped line break.
+        first = len(header)
+        while first and header[first - 1].rstrip().endswith("\\"):
+            first -= 1
+        if _names_origin_key("\n".join([*header[first:], unread])):
+            return "unrecognized"
+    if lenient is None:
+        lenient = len(header)
+    region = header if strict is None else header[:strict]
     found = None
-    for line in lines[1:MAX_METADATA_LINES + 1]:
-        if line.strip() == "---":
-            return "unlabeled" if found is None else found
-        if not _ORIGIN_KEY.search(line):
+    unclear = False
+    for position, line in enumerate(region):
+        # A naming counts as written and with its numeric escapes decoded: readers differ on which holds.
+        written, plain = line.casefold(), _decode_numeric_escapes(line).casefold()
+        count = max(written.count(_ORIGIN_KEY_NAME), plain.count(_ORIGIN_KEY_NAME))
+        if not count:
             continue
         match = _FIELD.match(line)
-        if found is not None or not match or match.group(1) != "content_origin":
-            # Twice, quoted, indented, spaced before the colon or in another case.
-            found = "unrecognized"
+        if match and match.group(1) == _ORIGIN_KEY_NAME and count == 1 and found is None and position < lenient:
+            rest = line[len(_ORIGIN_KEY_NAME) + 1:]
+            try:
+                # Only a space or a tab is white space around a YAML value; a no-break space
+                # or another separator there is part of the value for a YAML reader.
+                value = _scalar(match.group(2)) if rest.strip() == rest.strip(" \t") else ""
+            except (ValueError, json.JSONDecodeError, RecursionError):
+                value = ""
+            found = value if value == "own" or value in ORIGIN_UNTRUSTED_LABELS[:3] else "unrecognized"
+            # A plain YAML value goes on over indented lines, so the value read here would not be all of it.
+            # Only a line of spaces and tabs is blank to a YAML reader: a line that holds a no-break
+            # space or another separator goes on with the value.
+            after = next((later for later in header[position + 1:] if later.strip(" \t")), "")
+            unclear = unclear or after[:1].isspace()
+        elif (match and match.group(1).casefold() != _ORIGIN_KEY_NAME and not _OTHER_LINE_END.search(line)
+              and not any(_YAML_KEY_OPENER.search(form, 0, max(form.rfind(_ORIGIN_KEY_NAME), 0))
+                          for form in (written, plain))):
+            # Named inside the plain value of another key's own line: no reader takes that for a key.
             continue
-        try:
-            value = _scalar(match.group(2))
-        except (ValueError, json.JSONDecodeError, RecursionError):
-            value = ""
-        found = value if value == "own" or value in ORIGIN_UNTRUSTED_LABELS[:3] else "unrecognized"
-    # No closing line within the bound: the rest could hold a label this did not read.
-    return "unrecognized"
+        else:
+            # Twice, quoted, indented, spaced before the colon, in another case, in a flow mapping,
+            # behind an anchor, a tag, an explicit-key mark or a separator, or after a closing line.
+            unclear = True
+    if found is not None and not unclear:
+        # A root that is a flow collection, or that carries a tag or an anchor, is not read line by line.
+        first = next((line.lstrip() for line in region if line.strip() and not line.lstrip().startswith("#")), "")
+        unclear = first.startswith(_YAML_ROOT_NOT_PLAIN)
+    if not unclear and any("\\" in line for line in region):
+        # An escaped line break joins the two halves of a double-quoted scalar, so the key may be spelled across one.
+        unclear = _named_across_escaped_break(region)
+    if unclear:
+        return "unrecognized"
+    return "unlabeled" if found is None else found
 
 
 def _build_origin_occupancy(selected: list[dict], documents: dict, cap, displaced: list[str], withheld=()) -> dict:
@@ -1087,11 +1273,16 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     if miss_diagnostics:
         revoked_paths = {p.casefold() for p in revocations.affected_paths} if revocations.enabled else set()
         revoked_excluded = 0
+        capped_unlisted = 0
         eligible_meta = []
         for rel, doc in eligible.items():
             if rel.casefold() in revoked_paths or not doc["text"].strip():
                 if rel.casefold() in revoked_paths:
                     revoked_excluded += 1
+                continue
+            if max_untrusted_results is not None and doc["origin"] in ORIGIN_UNTRUSTED_LABELS:
+                # Under a cap the near-key list names no note of a capped label, like diagnostics.temporal.
+                capped_unlisted += 1
                 continue
             eligible_meta.append((rel, _legacy._near_key_title(doc["text"], Path(rel).stem)))
         diagnostics["miss_diagnostics"] = _legacy._build_miss_diagnostics(
@@ -1105,6 +1296,13 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             superseded_excluded=diagnostics.get("superseded_excluded", 0),
             revoked_excluded=revoked_excluded,
         )
+        missed = diagnostics["miss_diagnostics"]
+        if missed["triggered"]:
+            if capped_unlisted:
+                missed["not_answered"].append("capped_origin_notes_not_listed")
+            if displaced and missed["why"] == "no_matching_terms_in_searched_notes":
+                # The terms did match: the cap passed over every note that held them.
+                missed["why"] = "filtered_by_origin_cap"
     if separate_channel_scores:
         diagnostics["channel_score_separation"] = True
         for match in selected:
