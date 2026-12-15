@@ -58,7 +58,7 @@ def parse_derived_from(text: str) -> tuple[list[str], bool]:
         # derivation declared there is not read here either, so name it
         # unclear only when the key appears at all in the bounded head.
         head = "\n".join(lines[:MAX_FRONTMATTER_LINES])
-        return [], _KEY_NAME in head.casefold() and head.lstrip("﻿ \t\n").startswith("---")
+        return [], _KEY_NAME in head.casefold() and head.lstrip("\ufeff \t\n").startswith("---")
     header = lines[1:MAX_FRONTMATTER_LINES + 1]
     closing = next((i for i, line in enumerate(header) if line == "---"), None)
     if closing is None:
