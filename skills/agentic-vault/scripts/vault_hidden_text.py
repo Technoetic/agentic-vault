@@ -1749,18 +1749,25 @@ def _is_hidden_open_tag(tag_name: str, attrs: str) -> bool:
     return _classify_hidden_open_tag(tag_name, attrs)[0]
 
 
+_LINE_BREAK = re.compile(r"[\r\n]")
+
+
 def _line_end(text: str, pos: int) -> tuple[int, int]:
-    """Return (eol_index, next_line_start) for the line containing pos (LF, CRLF, or bare CR)."""
+    """Return (eol_index, next_line_start) for the line containing pos (LF, CRLF, or bare CR).
+
+    One search finds the nearest break of either kind, so a call costs the rest of its line.
+    Two separate searches each ran to the end of a text that holds only the other kind.
+    """
     n = len(text)
-    nl = text.find("\n", pos)
-    cr = text.find("\r", pos)
-    if cr != -1 and (nl == -1 or cr < nl):
-        if cr + 1 < n and text[cr + 1] == "\n":
-            return cr, cr + 2
-        return cr, cr + 1
-    if nl == -1:
+    if pos < 0:
+        pos = max(0, n + pos)
+    found = _LINE_BREAK.search(text, pos)
+    if found is None:
         return n, n
-    return nl, nl + 1
+    at = found.start()
+    if text[at] == "\r" and at + 1 < n and text[at + 1] == "\n":
+        return at, at + 2
+    return at, at + 1
 
 
 def _count_line_breaks(text: str, start_idx: int, end_idx: int) -> int:
