@@ -882,6 +882,7 @@ def recall(
     lexical_ngrams=None, exclude_withdrawn: bool = False, exclude_superseded: bool = False,
     raw_snippets: bool = False, miss_diagnostics: bool = False,
     separate_channel_scores: bool = False, include_null_control: bool = False,
+    origin_occupancy: bool = False, max_untrusted_results=None,
 ) -> dict:
     """Preserve legacy output by default; advanced options add source review data."""
     if (
@@ -891,6 +892,7 @@ def recall(
         and exclude_withdrawn is False and exclude_superseded is False
         and type(raw_snippets) is bool and type(miss_diagnostics) is bool
         and separate_channel_scores is False and include_null_control is False
+        and origin_occupancy is False and max_untrusted_results is None
     ):
         return _legacy_recall(
             vault, query, limit, max_tokens,
@@ -905,6 +907,8 @@ def recall(
         miss_diagnostics=miss_diagnostics,
         separate_channel_scores=separate_channel_scores,
         include_null_control=include_null_control,
+        origin_occupancy=origin_occupancy,
+        max_untrusted_results=max_untrusted_results,
     )
 
 
@@ -942,6 +946,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="opt-in non-fused per-channel scores and matched_by provenance per hit")
     parser.add_argument("--null-control", action="store_true",
                         help="opt-in exact permutation-null same-folder baseline over eligible notes")
+    parser.add_argument("--origin-occupancy", action="store_true",
+                        help="opt-in count and snippet share of returned sources per content_origin label")
+    parser.add_argument("--max-untrusted-results", type=int, default=None,
+                        help="opt-in ceiling on returned sources labelled forwarded, url, via_bot or unclear")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
@@ -961,6 +969,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         miss_diagnostics=args.miss_diagnostics,
         separate_channel_scores=args.channel_scores,
         include_null_control=args.null_control,
+        origin_occupancy=args.origin_occupancy,
+        max_untrusted_results=args.max_untrusted_results,
     )
     if args.format == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))

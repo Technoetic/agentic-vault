@@ -51,6 +51,19 @@ TOOL_NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}')
 # that knows the v0.46.0 cell (vault_lesson_cues.WITHDRAWN) still sees it.
 RETIRED_CELL = re.compile(r'상태: retired(\(.+, \d{4}-\d{2}-\d{2}\))?')
 AUTHORITY = 'observation_data_only'
+SHAPE_SCHEMA = 'agentic-vault/lesson-shape-audit/v1'
+MAX_SHAPE_RECORDS = 256
+SHAPE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,95}')
+SHAPE_ORIGINS = ('failure', 'success', 'mixed')
+SHAPE_TEXT_FIELDS = ('procedure', 'applies_when', 'observable_check')
+SHAPE_FLAGS = ('outcome_verified', 'attribution_verified')
+SHAPE_LIMITATIONS = (
+    'presence_only_field_text_is_never_read_for_meaning',
+    'field_list_is_this_tool_adaptation_not_a_schema_from_the_cited_papers',
+    'verified_flags_are_caller_reported',
+    'a_record_without_findings_is_not_shown_to_transfer_or_to_be_correct',
+    'observable_check_rests_on_a_two_case_illustration_not_a_measured_rate',
+)
 
 
 class LessonDeltaError(Exception):
@@ -520,20 +533,115 @@ def apply_delta(vault, proposal, *, approve=False):
     return _safe(apply)
 
 
+def _shape_present(record, field):
+    value = record.get(field)
+    if value is None:
+        return False
+    # Character classes first: a lone surrogate cannot be encoded to measure its size.
+    if (not isinstance(value, str) or len(value) > MAX_TEXT_BYTES
+            or any(unicodedata.category(c) in ('Cs', 'Cc') and c not in '\t\n\r' for c in value)
+            or len(value.encode('utf-8')) > MAX_TEXT_BYTES):
+        raise LessonDeltaError('invalid_lesson_shape')
+    return bool(value.strip())
+
+
+def audit_lesson_shape(records):
+    """Report which draft lesson records lack the parts that later reuse depends on.
+
+    Each record is {id, derived_from, procedure?, applies_when?, evidence?,
+    observable_check?, outcome_verified?, attribution_verified?}. A study of
+    experience reuse across models (arXiv:2610.22984) found that records drawn
+    only from failures rarely carry over, and sorted the harmful ones into
+    false success, misattribution, distortion and harmful guidance. A study of
+    removed decision records (arXiv:2608.10866) recovered a removed decision
+    only where its absence left something measurable. The fields are this
+    tool's reading of those results, checked for presence only; the function
+    reads no vault, writes nothing and returns ids and fixed codes, never text.
+    """
+    if not isinstance(records, list) or not 1 <= len(records) <= MAX_SHAPE_RECORDS:
+        raise LessonDeltaError('invalid_lesson_shapes')
+    allowed = {'id', 'derived_from', 'evidence', *SHAPE_TEXT_FIELDS, *SHAPE_FLAGS}
+    seen, findings = set(), []
+    origins = {name: 0 for name in SHAPE_ORIGINS}
+    clean = 0
+    for record in records:
+        if not isinstance(record, dict) or not set(record) <= allowed:
+            raise LessonDeltaError('invalid_lesson_shape')
+        identifier, origin = record.get('id'), record.get('derived_from')
+        if not isinstance(identifier, str) or not SHAPE_ID.fullmatch(identifier) or identifier in seen:
+            raise LessonDeltaError('invalid_or_duplicate_id')
+        seen.add(identifier)
+        if not isinstance(origin, str) or origin not in SHAPE_ORIGINS:
+            raise LessonDeltaError('invalid_lesson_origin')
+        origins[origin] += 1
+        present = {field: _shape_present(record, field) for field in SHAPE_TEXT_FIELDS}
+        evidence_items = record.get('evidence', [])
+        if not isinstance(evidence_items, list) or len(evidence_items) > MAX_REFERENCES:
+            raise LessonDeltaError('invalid_lesson_shape')
+        evidence_count = sum(1 for item in evidence_items if _shape_present({'item': item}, 'item'))
+        if evidence_count != len(evidence_items):
+            raise LessonDeltaError('invalid_lesson_shape')
+        flags = {}
+        for flag in SHAPE_FLAGS:
+            value = record.get(flag, False)
+            if type(value) is not bool:
+                raise LessonDeltaError('invalid_lesson_shape')
+            flags[flag] = value
+        codes = []
+        if origin == 'failure' and not present['procedure']:
+            codes.append('failure_only_no_procedure')
+        if not flags['outcome_verified']:
+            codes.append('unverified_outcome')
+        if not flags['attribution_verified']:
+            codes.append('unverified_attribution')
+        if not evidence_count:
+            codes.append('missing_evidence')
+        if not present['applies_when']:
+            codes.append('missing_applicability_condition')
+        if not present['observable_check']:
+            codes.append('no_observable_check')
+        clean += not codes
+        findings.extend({'id': identifier, 'code': code} for code in codes)
+    counts = {}
+    for finding in findings:
+        counts[finding['code']] = counts.get(finding['code'], 0) + 1
+    return {
+        'schema': SHAPE_SCHEMA,
+        'ok': not findings,
+        'status': 'no_findings' if not findings else 'findings',
+        'records_checked': len(records),
+        'records_without_findings': clean,
+        'derived_from_counts': origins,
+        'findings': findings,
+        'counts_by_code': dict(sorted(counts.items())),
+        'authority': 'data_only',
+        'limitations': list(SHAPE_LIMITATIONS),
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--vault', type=Path, required=True)
+    parser.add_argument('--vault', type=Path)
     commands = parser.add_subparsers(dest='command', required=True)
     prepare = commands.add_parser('prepare')
     prepare.add_argument('--path', required=True)
     apply = commands.add_parser('apply')
     apply.add_argument('--approve', action='store_true')
+    commands.add_parser('shape-audit')
     args = parser.parse_args(argv)
+    if args.command != 'shape-audit' and args.vault is None:
+        parser.error('the following arguments are required: --vault')
     try:
         raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
         if len(raw) > MAX_INPUT_BYTES:
             raise LessonDeltaError('input_too_large')
         payload = evidence.decode(raw)
+        if args.command == 'shape-audit':
+            if not isinstance(payload, dict) or set(payload) != {'lessons'}:
+                raise LessonDeltaError('invalid_lesson_shapes')
+            result = audit_lesson_shape(payload['lessons'])
+            print(json.dumps(result, ensure_ascii=True, sort_keys=True, allow_nan=False))
+            return 0 if result['ok'] else 1
         result = (prepare_delta(args.vault, args.path, payload) if args.command == 'prepare'
                   else apply_delta(args.vault, payload, approve=args.approve))
         print(json.dumps(result, ensure_ascii=True, sort_keys=True, allow_nan=False))

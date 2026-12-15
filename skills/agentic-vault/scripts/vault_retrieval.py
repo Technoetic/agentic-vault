@@ -47,6 +47,15 @@ _RETIRED_LIFECYCLE_STATUSES = frozenset({"withdrawn", "superseded"})
 # is an evaluation control: it keeps such sources with the same annotation.
 TEMPORAL_REJECTED_STATUSES = ("invalid", "expired", "not_yet_valid", "superseded", "supersession_unknown", "withdrawn")
 TEMPORAL_FILTERS = ("exclude", "annotate_only")
+ORIGIN_OCCUPANCY_SCHEMA = "agentic-vault/origin-occupancy/v1"
+# content_origin values of the capture frontmatter; only "own" is the vault owner's text.
+ORIGIN_UNTRUSTED_LABELS = ("forwarded", "url", "via_bot", "unrecognized")
+ORIGIN_LABELS = ("own", "unlabeled", *ORIGIN_UNTRUSTED_LABELS)
+# Any spelling of the key at the start of a frontmatter line, or after a separator that some
+# readers take for a line end; only the plain one on its own line is read as a label.
+_ORIGIN_KEY = re.compile(
+    r"""(?:^|[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029])[\s{\[,"'-]*content_origin["']?\s*:""", re.IGNORECASE)
+_LINE_END = re.compile(r"\r\n|\r|\n")
 
 
 def _time(value: object) -> datetime:
@@ -435,6 +444,63 @@ def _same_policy_stamp(vault: Path, expected: tuple) -> bool:
         return False
 
 
+def _origin_label(text: str) -> str:
+    """Root frontmatter content_origin as one of ORIGIN_LABELS; an unclear label is "unrecognized"."""
+    # Only CR and LF end a line here. Other separators stay inside the line, so a closing
+    # line or a second key hidden behind one is not taken for the end of the frontmatter.
+    lines = _LINE_END.split(text, MAX_METADATA_LINES + 1)
+    if lines[0].strip() != "---":
+        return "unlabeled"
+    found = None
+    for line in lines[1:MAX_METADATA_LINES + 1]:
+        if line.strip() == "---":
+            return "unlabeled" if found is None else found
+        if not _ORIGIN_KEY.search(line):
+            continue
+        match = _FIELD.match(line)
+        if found is not None or not match or match.group(1) != "content_origin":
+            # Twice, quoted, indented, spaced before the colon or in another case.
+            found = "unrecognized"
+            continue
+        try:
+            value = _scalar(match.group(2))
+        except (ValueError, json.JSONDecodeError, RecursionError):
+            value = ""
+        found = value if value == "own" or value in ORIGIN_UNTRUSTED_LABELS[:3] else "unrecognized"
+    # No closing line within the bound: the rest could hold a label this did not read.
+    return "unrecognized"
+
+
+def _build_origin_occupancy(selected: list[dict], documents: dict, cap, displaced: list[str], withheld=()) -> dict:
+    """Count how much of the returned set each content_origin label holds (arXiv:2608.21230, arXiv:2606.22030)."""
+    by_label = {label: {"sources": 0, "snippet_chars": 0} for label in ORIGIN_LABELS}
+    for match in selected:
+        entry = by_label[documents[match["path"]]["origin"]]
+        entry["sources"] += 1
+        entry["snippet_chars"] += len(match["snippet"])
+    total = len(selected)
+    total_chars = sum(entry["snippet_chars"] for entry in by_label.values())
+    untrusted = sum(by_label[label]["sources"] for label in ORIGIN_UNTRUSTED_LABELS)
+    untrusted_chars = sum(by_label[label]["snippet_chars"] for label in ORIGIN_UNTRUSTED_LABELS)
+    return {
+        "schema": ORIGIN_OCCUPANCY_SCHEMA,
+        "basis": "frontmatter_content_origin_label",
+        "returned_count": total,
+        "by_label": by_label,
+        "untrusted_labels": list(ORIGIN_UNTRUSTED_LABELS),
+        "untrusted_sources": untrusted,
+        "untrusted_source_share": round(untrusted / total, 6) if total else None,
+        "untrusted_snippet_char_share": round(untrusted_chars / total_chars, 6) if total_chars else None,
+        "cap": None if cap is None else {
+            "max_untrusted_results": cap,
+            "displaced": len(displaced),
+            "displaced_paths": displaced[:_legacy.MAX_RESULTS],
+            "link_targets_withheld": len(withheld),
+        },
+        "note": "labels are each note's own frontmatter; an unlabeled or falsely labeled note is not capped",
+    }
+
+
 def _build_channel_scores(match: dict) -> dict:
     scores = match.get("scores", {})
     ranks = match.get("ranks", {})
@@ -498,7 +564,7 @@ def _build_null_control(eligible: dict, selected: list[dict]) -> dict:
     }
 
 
-def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False) -> dict:
+def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None) -> dict:
     """Retrieve source-bound review context; explicit temporal bounds are half-open.
 
     as_of: ISO date (UTC midnight) or zoned ISO datetime. checked_at is an
@@ -517,6 +583,14 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     syllable bigrams and adds rrf_bm25_hangul2 to the RRF sum of the bm25 and
     hybrid backends. The lexical backend has no BM25 rank: it ignores the
     channel and says so in diagnostics. Other values are invalid options.
+    origin_occupancy: True adds diagnostics.origin_occupancy, the count and
+    snippet share of the returned sources per frontmatter content_origin label.
+    max_untrusted_results: None (default) or an integer from 0 to the result
+    limit. It returns at most that many sources labelled forwarded, url, via_bot
+    or with an unclear label, passes over the rest in rank order and reports
+    them; it also turns the occupancy report on. The notes it passes over are
+    no link-expansion seed, origin or target either. Unlabeled notes are
+    counted apart and never capped.
     temporal_filter: "exclude" (default) drops TEMPORAL_REJECTED_STATUSES under
     as_of. "annotate_only" is an evaluation control, not a currentness answer:
     the same machinery, fields and status annotations, but no source is dropped
@@ -534,6 +608,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         and exclude_withdrawn is False and exclude_superseded is False
         and type(raw_snippets) is bool and type(miss_diagnostics) is bool
         and separate_channel_scores is False and include_null_control is False
+        and origin_occupancy is False and max_untrusted_results is None
     ):
         return _legacy._legacy_recall(
             vault, query, limit, max_tokens,
@@ -560,6 +635,11 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             raise ValueError("miss_diagnostics flag must be a boolean")
         if type(separate_channel_scores) is not bool or type(include_null_control) is not bool:
             raise ValueError("channel/null diagnostic flags must be booleans")
+        if type(origin_occupancy) is not bool:
+            raise ValueError("origin_occupancy flag must be a boolean")
+        if max_untrusted_results is not None and (
+                type(max_untrusted_results) is not int or not 0 <= max_untrusted_results <= _legacy.MAX_RESULTS):
+            raise ValueError("invalid untrusted result cap")
         if lexical_ngrams is not None and (type(lexical_ngrams) is not str or lexical_ngrams not in LEXICAL_NGRAM_MODES):
             raise ValueError("invalid lexical n-gram mode")
         # Exact str, as for lexical_ngrams: a subclass cannot pose as a mode.
@@ -575,6 +655,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         external = [] if external_candidates is None or isinstance(external_candidates, str) else _candidate_list(external_candidates)
     except (ValueError, TypeError, OverflowError):
         return _invalid(diagnostics)
+    origin_wanted = origin_occupancy or max_untrusted_results is not None
     automatic = backend == "auto"
     if automatic:
         # Use the same bounded, normalized query as the ranker. Keep explicit
@@ -696,9 +777,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             if revocations.enabled:
                 text = revocations.filter_text(rel, raw.decode("utf-8")).removeprefix("\ufeff")
             metadata = _metadata(text)
+            origin = _origin_label(text) if origin_wanted else None
             if not raw_snippets:
                 text = sanitize_markdown_body(text, preserve_lines=True)
-            documents[rel] = {"path": rel, "disk_path": path, "text": text, "stamp": before, "sha256": hashlib.sha256(raw).hexdigest(), "metadata": metadata}
+            documents[rel] = {"path": rel, "disk_path": path, "text": text, "stamp": before, "sha256": hashlib.sha256(raw).hexdigest(), "metadata": metadata, "origin": origin}
         except OverflowError:
             _legacy._omit(diagnostics, "total_byte_limit")
         except (ValueError, OSError):
@@ -709,7 +791,9 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         temporal = _temporal(doc, documents, filenames, temporal_time, complete_names)
         emitted_temporal = temporal if raw_snippets else _sanitize_temporal_output(temporal)
         doc["temporal"] = emitted_temporal
-        if len(diagnostics["temporal"]) < _legacy.MAX_RESULTS:
+        # Under a cap this list names no note of a capped label; a returned match keeps its own entry.
+        if len(diagnostics["temporal"]) < _legacy.MAX_RESULTS and not (
+                max_untrusted_results is not None and doc["origin"] in ORIGIN_UNTRUSTED_LABELS):
             diagnostics["temporal"].append({"path": rel, **emitted_temporal})
         lc_status = doc["metadata"].get("lifecycle_status")
         if exclude_withdrawn and lc_status == "withdrawn":
@@ -817,7 +901,19 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             match["score"] = active[rel]
         match.update({"scores": contributions, "ranks": ranks, "source": _source(doc, match), "temporal": doc["temporal"], "graph": [], "review_status": "needs_review", "source_authority": "unverified"})
         matches[rel] = match
-    seeds = _ranked_paths({rel: match["score"] for rel, match in matches.items()}, order_evidence=order_evidence)[:limit]
+    # Under a cap the first N direct matches of a capped label, in final rank order, are the
+    # only such notes that take part: the rest are no result, seed, link origin or link target.
+    capped_out = set()
+    link_targets_withheld = set()
+    if max_untrusted_results is not None:
+        kept = 0
+        for rel in _ranked_paths({rel: match["score"] for rel, match in matches.items()}, priority, order_evidence=order_evidence):
+            if documents[rel]["origin"] in ORIGIN_UNTRUSTED_LABELS:
+                kept += 1
+                if kept > max_untrusted_results:
+                    capped_out.add(rel)
+    seeds = [rel for rel in _ranked_paths({rel: match["score"] for rel, match in matches.items()}, order_evidence=order_evidence)
+             if rel not in capped_out][:limit]
     if expand_links and complete_names:
         frontier = [(seed, seed, 0, (seed,)) for seed in seeds]
         while frontier:
@@ -843,6 +939,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                         continue
                     target = destinations[0]
                     if target in visited:
+                        continue
+                    if max_untrusted_results is not None and (target in capped_out or (
+                            target not in matches and documents[target]["origin"] in ORIGIN_UNTRUSTED_LABELS)):
+                        link_targets_withheld.add(target)
                         continue
                     proof = {"origin_path": origin, "origin_line": line_number, "origin_quote": found.group(0), "origin_sha256": doc["sha256"], "target_filename": filename, "depth": depth + 1, "seed_path": seed}
                     propagation = matches[seed]["score"] * (0.5 ** (depth + 1))
@@ -876,9 +976,14 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     verified_hashes = {}
     expansion_sources = {entry['source_path'] for entry in diagnostics.get('query_expansion', {}).get('expansions', [])
                          if entry['source_kind'] == 'frontmatter_alias'}
+    displaced = []
     for match in ranked:
         if not _same_policy_stamp(safe_vault, policy_stamp):
             return _policy_changed(diagnostics)
+        if match["path"] in capped_out:
+            # A ceiling, not a weight: the slot is left for a later source instead.
+            displaced.append(match["path"])
+            continue
         bound_paths = {match["path"]} | {proof["origin_path"] for proof in match["graph"]} | {proof["seed_path"] for proof in match["graph"]}
         bound_paths |= expansion_sources
         bound_paths |= {documents[rel]["temporal"]["supersession_source"]["path"] for rel in tuple(bound_paths) if "supersession_source" in documents[rel]["temporal"]}
@@ -1012,4 +1117,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             if not (rel.casefold() in revoked_paths or not doc["text"].strip())
         }
         diagnostics["null_control"] = _build_null_control(active_eligible, selected)
+    if origin_wanted:
+        diagnostics["origin_occupancy"] = _build_origin_occupancy(selected, documents, max_untrusted_results, displaced, link_targets_withheld)
+        for match in selected:
+            match["content_origin"] = documents[match["path"]]["origin"]
     return {"context": context, "matches": selected, "diagnostics": diagnostics}
