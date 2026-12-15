@@ -86,6 +86,44 @@ row keeps its previous shape.
 Cues for the optional tool-call hook are described in the
 [lesson cue guide](../assets/adapters/lesson-cues/guide.md).
 
+## Draft lesson shape audit (`shape-audit`, v0.77.0)
+
+`vault_lesson_delta.py shape-audit` is an opt-in, read-only check of draft lesson records before a person turns them into
+a proposal. It reads JSON from standard input, needs no `--vault`, opens no file and writes nothing. `prepare` and `apply`
+are unchanged and still need `--vault`.
+
+```text
+python skills/agentic-vault/scripts/vault_lesson_delta.py shape-audit < draft-lessons.json
+```
+
+```json
+{"lessons":[{"id":"L1","derived_from":"failure","procedure":"Run the dry migration first.","applies_when":"A schema change is staged.","evidence":["20-notes/run.md"],"observable_check":"The dry run prints zero drift.","outcome_verified":true,"attribution_verified":true}]}
+```
+
+A file holds 1 to 256 records. `id` and `derived_from` (`failure`, `success` or `mixed`) are required. The text fields and
+`evidence` (up to 8 items) are optional, and the two flags default to false. The report (`audit_lesson_shape`, schema
+`agentic-vault/lesson-shape-audit/v1`) lists `{id, code}` pairs and counts, never field text:
+
+| Code | Reported when |
+|---|---|
+| `failure_only_no_procedure` | `derived_from` is `failure` and `procedure` is empty |
+| `unverified_outcome` | `outcome_verified` is not true |
+| `unverified_attribution` | `attribution_verified` is not true |
+| `missing_evidence` | `evidence` is empty |
+| `missing_applicability_condition` | `applies_when` is empty |
+| `no_observable_check` | `observable_check` is empty |
+
+The command exits 0 with no finding, 1 with findings and 2 on invalid input, with a fixed error code.
+
+The field list is this tool's own reading of two results, and neither paper defines a record format.
+[Self-Evolving Agents Can Repair Failures but Struggle to Generalize from Them (arXiv:2610.22984)](https://arxiv.org/abs/2610.22984)
+found that experience drawn only from failures rarely carried over to new tasks, and sorted harmful records into false
+success, misattribution, distortion and harmful guidance. The `observable_check` field follows a decision-record ablation in
+[Spectroscopic Binary Detection as Agent-Callable Tools: Detecting 40,000+ Main-Sequence Binary Candidates from SDSS DR19 APOGEE Spectra (arXiv:2608.10866)](https://arxiv.org/abs/2608.10866),
+found through AstroQ: a removed decision was recovered only where its absence left something measurable. That ablation has
+two cases with one run each, so it illustrates the point and gives no rate. The audit checks presence only. The flags are
+what the caller reports, and a record with no finding has not been shown to be correct or to carry over.
+
 ## Sources
 
 The masking idea was weighed against [Drain3](https://github.com/logpai/Drain3) at v0.9.11 (commit

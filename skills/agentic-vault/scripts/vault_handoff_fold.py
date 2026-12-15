@@ -1792,6 +1792,37 @@ def _audit_summary_policy_drift(section_bytes: bytes, summary: str) -> list[str]
     return ungrounded
 
 
+_INLINE_HTML_TAG = re.compile(r'<[A-Za-z/!?][^<>]*>')
+
+
+def _is_extractive_summary(section_bytes: bytes, summary: str) -> bool:
+    """True when the one-line summary is an unchanged span of the section, as written and as displayed.
+
+    Compaction that only truncates or drops text never rewords it (arXiv:2609.26779).
+    The span must occur in the section bytes as they are and in the visible text the
+    policy-drift audit reads (hidden markup, HTML comments and link reference
+    definitions removed), and not inside an HTML tag, so words lifted out of a
+    comment, a definition title or an attribute value do not count.
+    """
+    try:
+        source = section_bytes.decode('utf-8')
+    except UnicodeDecodeError:
+        return False
+    if not summary or summary not in source:
+        return False
+    visible = _strip_all_html_comments(_strip_all_md_link_defs(
+        sanitize_hidden_text(source, preserve_lines=True), raw_lines=_split_cm_lines(source)))
+    tags = [found.span() for found in _INLINE_HTML_TAG.finditer(visible)]
+    start = visible.find(summary)
+    while start != -1:
+        end = start + len(summary)
+        # A span may hold whole tags; it may not begin or end inside one.
+        if not any(low < start < high or low < end < high for low, high in tags):
+            return True
+        start = visible.find(summary, start + 1)
+    return False
+
+
 def _validate_audit_log_path(policy, audit_log: object) -> tuple[Path, str]:
     """Validate an opt-in vault-relative .jsonl audit log path before mutating the vault."""
     if not isinstance(audit_log, str) or not audit_log.strip():
@@ -1884,16 +1915,19 @@ def _remove_created(created, folder):
 
 def apply(vault, *, expected_sha256=None, threshold_bytes=None, protect_sections=None, newest='top',
           archive_max_bytes=DEFAULT_ARCHIVE_MAX_BYTES, summaries=None, folded_at=None,
-          reject_ungrounded_summary_policy=False, audit_log=None):
+          reject_ungrounded_summary_policy=False, audit_log=None,
+          require_extractive_summaries=False):
     """Fold one exact handoff revision; refuses on a hash that is not current.
 
     summaries is {section sha256: one line of host text}. A summary for a section
     outside the current candidates is refused rather than dropped. Summaries are
     checked for hidden markup/invisible smuggling and audited against their source
     section for ungrounded policy/permission directives (arXiv:2611.06545v1).
+    require_extractive_summaries refuses, before any write, a summary that is not
+    an unchanged span of its own section (arXiv:2609.26779).
     """
     _check_values(threshold_bytes, protect_sections, newest, archive_max_bytes)
-    if type(reject_ungrounded_summary_policy) is not bool:
+    if type(reject_ungrounded_summary_policy) is not bool or type(require_extractive_summaries) is not bool:
         raise StateError('invalid_arguments')
     if expected_sha256 is None:
         raise StateError('expected_sha256_required')
@@ -1932,6 +1966,11 @@ def apply(vault, *, expected_sha256=None, threshold_bytes=None, protect_sections
                     })
             if reject_ungrounded_summary_policy and summary_policy_warnings:
                 raise StateError('ungrounded_summary_policy')
+            if require_extractive_summaries and any(
+                    digest in cand_by_sha and not _is_extractive_summary(
+                        raw[cand_by_sha[digest]['start']:cand_by_sha[digest]['end']], summaries[digest])
+                    for digest in summaries):
+                raise StateError('non_extractive_summary')
         rebuilt = restore_handoff(plan.projected, {note.name: note.raw for note in plan.archives}, strict=False)
         if rebuilt != raw:
             raise StateError('restore_mismatch')
@@ -1981,6 +2020,8 @@ def apply(vault, *, expected_sha256=None, threshold_bytes=None, protect_sections
                   'protected_sections': len(plan.protected), 'unresolved_lines_lifted': plan.unresolved_lines,
                   'folded_at': stamp, 'archive_notes': reported,
                   'summary_policy_warnings': summary_policy_warnings}
+        if require_extractive_summaries:
+            result['extractive_summaries'] = {'required': True, 'checked': len(summaries)}
         if audit_target is not None and audit_rel is not None:
             fresh_target, _ = _validate_audit_log_path(policy.fresh(), audit_log)
             if fresh_target != audit_target:
@@ -2056,6 +2097,11 @@ def _parser():
                 help='fail closed if a host summary introduces policy/permission directives absent from its section',
             )
             command.add_argument(
+                '--require-extractive-summaries',
+                action='store_true',
+                help='fail closed unless every host summary is an unchanged span of its own section',
+            )
+            command.add_argument(
                 '--audit-log',
                 help='optional vault-relative .jsonl path for crash-safe append-only fold audit via vault_append_io',
             )
@@ -2078,6 +2124,7 @@ def main(argv=None):
                 folded_at=args.folded_at,
                 reject_ungrounded_summary_policy=bool(args.reject_ungrounded_summary_policy),
                 audit_log=args.audit_log,
+                require_extractive_summaries=bool(args.require_extractive_summaries),
                 **settings,
             )
         print(json.dumps(result, ensure_ascii=True, sort_keys=True, allow_nan=False))

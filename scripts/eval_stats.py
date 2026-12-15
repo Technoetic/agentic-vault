@@ -28,12 +28,22 @@ invalid settings raise ValueError. The variance of the mean and the interval
 take the runs of different items as independent.
 scripts/evaluate_tool_matrix.py uses it when repeats is 2 or more.
 
+fix_transition_report() scores a corrected memory against the uncorrected one
+and a fresh start on the same targets (arXiv:2609.34603): the two gains, the
+eight transition counts and, with a correction date, the same numbers for
+targets seen before and after it. retention_gate() chooses keep or drop for
+stale memory per regime from paired calibration outcomes and keeps unless drop
+is better (arXiv:2611.17338). scripts/evaluate_memory_updates.py uses both.
+
 All of them describe uncertainty for human judgement. Callers report them next
-to the existing metrics and never turn them into gates.
+to the existing metrics and never turn them into gates. retention_gate() is the
+one exception in name only: it picks a retention policy from calibration data
+and is no pass or fail check for a release.
 """
 from __future__ import annotations
 
 import bisect
+from datetime import date
 from fractions import Fraction
 import hashlib
 import math
@@ -73,6 +83,15 @@ PARETO_STABILITY_METHOD = (
     'task-paired bootstrap Pareto frontier membership rate over cost and success '
     '(Pan et al., arXiv:2612.05657v1 Appendix B.1.10)'
 )
+FIX_TRANSITIONS_SCHEMA = 'agentic-vault/fix-transitions/v1'
+FIX_TRANSITIONS_METHOD = ('paired acceptance of one target set under no memory, the uncorrected memory and the '
+                          'corrected memory; correction gain, baseline-relative gain and the eight transition '
+                          'counts (arXiv:2609.34603 Eq. 3 and section 5.2)')
+RETENTION_GATE_SCHEMA = 'agentic-vault/retention-gate/v1'
+RETENTION_GATE_METHOD = ('per-regime calibration gate: drop only where its labelled calibration accuracy is '
+                         'above keep, otherwise keep (arXiv:2611.17338 section 6)')
+MAX_FIX_TARGETS = 10000
+MAX_RETENTION_REGIMES = 64
 HOLM_MAX_HYPOTHESES = 10000
 E_PROCESS_MAX_OBSERVATIONS = 100000
 MAX_PARETO_ARMS = 64
@@ -1316,4 +1335,160 @@ def pareto_frontier_stability(
             for arm_id in ordered_ids
         ],
         'caveat': 'descriptive_only_never_gate',
+    }
+
+
+def _binary_outcome(value) -> int:
+    if type(value) is bool:
+        return int(value)
+    if type(value) is int and value in (0, 1):
+        return value
+    raise ValueError('outcomes must be bool, 0 or 1')
+
+
+def _iso_day(value) -> date:
+    if (type(value) is not str or len(value) != 10 or value[4] != '-' or value[7] != '-'
+            or not (value[:4] + value[5:7] + value[8:]).isascii()
+            or not (value[:4] + value[5:7] + value[8:]).isdigit()):
+        raise ValueError('dates must be YYYY-MM-DD')
+    try:
+        return date(int(value[:4]), int(value[5:7]), int(value[8:]))
+    except ValueError:
+        raise ValueError('dates must be YYYY-MM-DD') from None
+
+
+def _fix_split(rows: list) -> dict:
+    count = len(rows)
+    if not count:
+        return {'targets': 0, 'reason': 'no_targets'}
+    transitions = {f'n{fresh}{before}{after}': 0 for fresh in (0, 1) for before in (0, 1) for after in (0, 1)}
+    for fresh, before, after in rows:
+        transitions[f'n{fresh}{before}{after}'] += 1
+    passed = [sum(row[index] for row in rows) for index in range(3)]
+    gained = transitions['n001'] + transitions['n101']
+    lost = transitions['n010'] + transitions['n110']
+    correction = (passed[2] - passed[1]) / count
+    baseline_relative = (passed[2] - passed[0]) / count
+    if correction > 0 and baseline_relative > 0:
+        reading = 'above_both_references'
+    elif correction > 0:
+        reading = 'above_uncorrected_only'
+    elif baseline_relative > 0:
+        reading = 'above_fresh_start_only'
+    else:
+        reading = 'above_neither_reference'
+    tests = {}
+    for name, column in (('after_vs_before', 1), ('after_vs_fresh', 0)):
+        try:
+            tests[name] = exact_paired_sign_flip([row[column] for row in rows], [row[2] for row in rows])
+        except ValueError:
+            tests[name] = {'reason': 'more_non_zero_pairs_than_exact_enumeration_supports'}
+    return {
+        'targets': count,
+        'acceptance': {'fresh': passed[0] / count, 'before': passed[1] / count, 'after': passed[2] / count},
+        'correction_gain': correction,
+        'baseline_relative_gain': baseline_relative,
+        'transitions': transitions,
+        'transition_order': 'fresh,before,after',
+        'gained_over_before': gained,
+        'lost_from_before': lost,
+        'new_success_beyond_both': transitions['n001'],
+        'restored_fresh_start_success': transitions['n101'],
+        'before_weaker_than_fresh': passed[1] < passed[0],
+        'reading': reading,
+        'paired_tests': tests,
+    }
+
+
+def fix_transition_report(targets, *, fixed_at=None) -> dict:
+    """Score a corrected memory or lesson against its uncorrected version and a fresh start.
+
+    targets is a sequence of mappings, one per target task, each with the
+    outcome of that same target under three conditions: fresh (no memory),
+    before (the uncorrected memory) and after (the corrected memory). A large
+    gain over a weak uncorrected memory can be nothing more than the fresh
+    start's own success given back, so the report keeps both references, the
+    eight transition counts, and the split of the gain into successes that
+    neither reference had and successes the fresh start already had
+    (arXiv:2609.34603).
+
+    With fixed_at (YYYY-MM-DD) every target needs observed_at, and the report
+    adds the same numbers for targets observed before the correction and from
+    its day on. Only the later ones were unseen when the correction was
+    written, so that split is the one named as trusted; BioQ's potency_model
+    tool scores on a random, a scaffold and a time split and names the time
+    split as the one to believe for the same reason. Counts and point
+    estimates only: no threshold, no verdict, and one run per cell says
+    nothing about repeat-run noise.
+    """
+    if isinstance(targets, (str, bytes)) or not isinstance(targets, Sequence) or not 1 <= len(targets) <= MAX_FIX_TARGETS:
+        raise ValueError(f'targets must be a sequence of 1 to {MAX_FIX_TARGETS} items')
+    cutoff = None if fixed_at is None else _iso_day(fixed_at)
+    allowed = {'fresh', 'before', 'after', 'observed_at'}
+    rows, days = [], []
+    for item in targets:
+        if not isinstance(item, dict) or not set(item) <= allowed or not {'fresh', 'before', 'after'} <= set(item):
+            raise ValueError('each target needs fresh, before and after, and may add observed_at')
+        rows.append(tuple(_binary_outcome(item[name]) for name in ('fresh', 'before', 'after')))
+        if cutoff is not None and 'observed_at' not in item:
+            raise ValueError('fixed_at needs observed_at on every target')
+        days.append(_iso_day(item['observed_at']) if 'observed_at' in item else None)
+    report = {'schema': FIX_TRANSITIONS_SCHEMA, 'method': FIX_TRANSITIONS_METHOD, 'all_targets': _fix_split(rows)}
+    if cutoff is not None:
+        report['time_split'] = {
+            'fixed_at': fixed_at,
+            'before_fix': _fix_split([row for row, day in zip(rows, days) if day < cutoff]),
+            'from_fix_on': _fix_split([row for row, day in zip(rows, days) if day >= cutoff]),
+            'trusted_split': 'from_fix_on',
+        }
+    report['caveat'] = 'descriptive_only_never_gate'
+    return report
+
+
+def retention_gate(regimes) -> dict:
+    """Choose keep or drop for stale memory per regime from labelled calibration outcomes.
+
+    regimes maps a regime name to {'keep': [...], 'drop': [...]}: the paired
+    correctness of the same calibration queries when stale items stay and when
+    they are dropped. Wrongly dropping a fact that is still needed cost more
+    than wrongly keeping a stale one in arXiv:2611.17338, so drop is chosen
+    only where its calibration accuracy is above keep, and a regime with no
+    calibration outcomes keeps. The choice is made per regime and before any
+    test data is looked at; the caller owns that order.
+    """
+    if not isinstance(regimes, dict) or not 1 <= len(regimes) <= MAX_RETENTION_REGIMES:
+        raise ValueError(f'regimes must be a mapping of 1 to {MAX_RETENTION_REGIMES} names')
+    chosen = {}
+    for name in sorted(regimes, key=str):
+        outcomes = regimes[name]
+        if type(name) is not str or not name.strip() or len(name) > 64:
+            raise ValueError('regime names must be 1 to 64 characters of text')
+        if not isinstance(outcomes, dict) or set(outcomes) != {'keep', 'drop'}:
+            raise ValueError('each regime needs exactly keep and drop')
+        keep, drop = outcomes['keep'], outcomes['drop']
+        if (not isinstance(keep, list) or not isinstance(drop, list) or len(keep) != len(drop)
+                or len(keep) > MAX_FIX_TARGETS):
+            raise ValueError('keep and drop must be paired lists of the same length')
+        keep = [_binary_outcome(value) for value in keep]
+        drop = [_binary_outcome(value) for value in drop]
+        count = len(keep)
+        if not count:
+            chosen[name] = {'queries': 0, 'choice': 'keep', 'reason': 'no_calibration_outcomes'}
+            continue
+        above = sum(drop) > sum(keep)
+        chosen[name] = {
+            'queries': count,
+            'keep_accuracy': sum(keep) / count,
+            'drop_accuracy': sum(drop) / count,
+            'drop_broke_a_correct_answer': sum(1 for kept, dropped in zip(keep, drop) if kept and not dropped),
+            'drop_fixed_a_wrong_answer': sum(1 for kept, dropped in zip(keep, drop) if dropped and not kept),
+            'choice': 'drop' if above else 'keep',
+            'reason': 'drop_above_keep_on_calibration' if above else 'drop_not_above_keep_on_calibration',
+        }
+    return {
+        'schema': RETENTION_GATE_SCHEMA,
+        'method': RETENTION_GATE_METHOD,
+        'regimes': chosen,
+        'default_without_validation': 'keep',
+        'caveat': 'calibration_must_match_deployment_and_be_frozen_before_test',
     }

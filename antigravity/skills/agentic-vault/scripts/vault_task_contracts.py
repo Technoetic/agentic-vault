@@ -831,6 +831,216 @@ def verify_requirement_manifest(source_text, manifest, *, decision=None, hmac_ke
     }
 
 
+COMMAND_OUTCOME_SCHEMA = 'agentic-vault/command-outcome-audit/v1'
+HANDOFF_LINEAGE_SCHEMA = 'agentic-vault/handoff-lineage-audit/v1'
+MAX_OUTCOME_ARTIFACTS = 16
+MAX_LINEAGE_REFS = 32
+MAX_BINDING_READ_BYTES = 8 * 1024 * 1024
+_SHA256_RE = re.compile(r'[0-9a-f]{64}')
+_OUTCOME_CLAIMS = frozenset(('confirmed', 'unconfirmed'))
+_OUTCOME_BASES = frozenset(('terminal_output', 'persistent_artifact'))
+_LINEAGE_SOURCES = frozenset(('full_record', 'previous_handoff', 'unknown'))
+_COMMAND_OUTCOME_LIMITATIONS = (
+    'checks_declared_exit_codes_and_claims_only',
+    'does_not_execute_commands_or_read_terminal_output',
+    'artifact_hash_match_binds_bytes_not_claim_truth',
+    'artifacts_are_verified_only_as_bounded_utf8_text_files_in_the_vault',
+)
+_HANDOFF_LINEAGE_LIMITATIONS = (
+    'checks_declared_lineage_only',
+    'does_not_compare_handoff_text_with_the_record',
+    'record_hash_match_binds_bytes_not_that_the_writer_read_them',
+    'record_sources_are_verified_only_as_bounded_utf8_text_files_in_the_vault',
+)
+
+
+def _bindings_list(value, maximum, code):
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > maximum:
+        raise ContractError(code)
+    seen = set()
+    for item in value:
+        if (not isinstance(item, dict) or set(item) != {'path', 'sha256'}
+                or not isinstance(item['path'], str) or not item['path'].strip()
+                or len(item['path']) > 1024
+                or not isinstance(item['sha256'], str) or not _SHA256_RE.fullmatch(item['sha256'])):
+            raise ContractError(code)
+        if item['path'] in seen:
+            raise ContractError(code)
+        seen.add(item['path'])
+    return value
+
+
+def _count_codes(violations):
+    counts: dict[str, int] = {}
+    for item in violations:
+        counts[item['code']] = counts.get(item['code'], 0) + 1
+    return counts
+
+
+def audit_command_outcomes(records, *, unavailable_artifacts=(), unverifiable_artifacts=()):
+    """Audit how a handoff or summary records command results against their exit state.
+
+    Clean-room stdlib implementation informed by arXiv:2607.13071: the partial
+    output of a command that timed out was carried into a compaction summary as
+    a confirmed result. Each record keeps its exit code; a confirmed claim over
+    a non-zero exit, a timeout or cut-off output needs a persistent artifact,
+    and a claim resting on terminal output alone stays in the lower tier.
+    ``unavailable_artifacts`` holds (record index, artifact index) pairs whose
+    file is absent or has other bytes. ``unverifiable_artifacts`` holds pairs
+    that a caller could not read at all, which says nothing about their bytes.
+    """
+    if not isinstance(records, list) or not 1 <= len(records) <= 256:
+        raise ContractError('invalid_command_outcomes')
+    unavailable = set(unavailable_artifacts)
+    unverifiable = set(unverifiable_artifacts)
+    violations = []
+    tiers = {'file_derived': 0, 'terminal_derived': 0, 'unconfirmed': 0}
+    seen = set()
+    for index, entry in enumerate(records):
+        if not isinstance(entry, dict) or not set(entry) <= {
+                'id', 'claim', 'exit_code', 'timed_out', 'output_complete', 'basis', 'artifacts'}:
+            raise ContractError('invalid_command_outcome')
+        record_id = entry.get('id')
+        if not isinstance(record_id, str) or not ID_RE.fullmatch(record_id) or record_id in seen:
+            raise ContractError('invalid_or_duplicate_id')
+        seen.add(record_id)
+        claim, basis = entry.get('claim'), entry.get('basis')
+        if (not isinstance(claim, str) or claim not in _OUTCOME_CLAIMS
+                or not isinstance(basis, str) or basis not in _OUTCOME_BASES):
+            raise ContractError('invalid_command_outcome')
+        exit_code = entry.get('exit_code')
+        # Windows hosts report unsigned 32-bit codes such as 0xC000013A, so both spellings are accepted.
+        if exit_code is not None and (type(exit_code) is not int or not -(2 ** 31) <= exit_code < 2 ** 32):
+            raise ContractError('invalid_exit_code')
+        timed_out = entry.get('timed_out', False)
+        complete = entry.get('output_complete', True)
+        if type(timed_out) is not bool or type(complete) is not bool:
+            raise ContractError('invalid_command_outcome')
+        artifacts = _bindings_list(entry.get('artifacts'), MAX_OUTCOME_ARTIFACTS, 'invalid_outcome_artifacts')
+        found = []
+
+        def flag(code, detail):
+            found.append({'index': index, 'id': record_id, 'code': code, 'detail': detail})
+
+        stale = [position for position in range(len(artifacts)) if (index, position) in unavailable]
+        unread = [position for position in range(len(artifacts)) if (index, position) in unverifiable]
+        if stale:
+            flag('artifact_missing_or_changed', 'a declared artifact is absent or has other bytes')
+        if unread:
+            flag('artifact_not_verifiable', 'a declared artifact could not be read as a bounded text file')
+        backed = basis == 'persistent_artifact' and bool(artifacts) and not stale and not unread
+        if basis == 'persistent_artifact' and not artifacts:
+            flag('artifact_basis_without_artifact', 'persistent_artifact basis names no artifact')
+        if exit_code is None:
+            flag('missing_exit_code', 'record keeps no exit code')
+        if claim == 'confirmed' and not backed:
+            if exit_code is not None and exit_code != 0:
+                flag('nonzero_exit_recorded_as_confirmed', 'non-zero exit without a verified artifact')
+            if timed_out:
+                flag('timeout_recorded_as_confirmed', 'timed-out command without a verified artifact')
+            if not complete:
+                flag('partial_output_recorded_as_confirmed', 'cut-off output without a verified artifact')
+        if claim == 'unconfirmed' or found:
+            tiers['unconfirmed'] += 1
+        elif backed:
+            tiers['file_derived'] += 1
+        else:
+            tiers['terminal_derived'] += 1
+        violations.extend(found)
+    return {
+        'schema': COMMAND_OUTCOME_SCHEMA,
+        'ok': not violations,
+        'status': 'clean' if not violations else 'violations_detected',
+        'records_checked': len(records),
+        'confidence_tiers': tiers,
+        'violations': violations,
+        'counts_by_code': _count_codes(violations),
+        'authority': 'data_only',
+        'limitations': list(_COMMAND_OUTCOME_LIMITATIONS),
+    }
+
+
+def audit_handoff_lineage(records, *, unavailable_refs=(), unverifiable_refs=()):
+    """Audit whether each handoff in a chain was written from the record or from the last note.
+
+    Clean-room stdlib implementation informed by arXiv:2611.18642: a note
+    rewritten from the previous note loses more with every generation, while a
+    note written again from the kept record recovered most of that loss in the
+    paper's synthetic worlds. Records are ordered oldest first.
+    ``unavailable_refs`` holds (record index, reference index) pairs whose file
+    is absent or has other bytes. ``unverifiable_refs`` holds pairs that a
+    caller could not read at all. ``max_generations_without_record`` counts a
+    handoff that was not written from a verified record as one generation more
+    than the handoff it followed.
+    """
+    if not isinstance(records, list) or not 1 <= len(records) <= 256:
+        raise ContractError('invalid_handoff_lineage')
+    unavailable = set(unavailable_refs)
+    unverifiable = set(unverifiable_refs)
+    previous_id = None
+    violations = []
+    depth: dict[str, int] = {}
+    counts_by_source = {name: 0 for name in sorted(_LINEAGE_SOURCES)}
+    for index, entry in enumerate(records):
+        if not isinstance(entry, dict) or not set(entry) <= {'id', 'parent', 'written_from', 'record_refs'}:
+            raise ContractError('invalid_handoff_lineage_record')
+        record_id = entry.get('id')
+        if not isinstance(record_id, str) or not ID_RE.fullmatch(record_id) or record_id in depth:
+            raise ContractError('invalid_or_duplicate_id')
+        source = entry.get('written_from')
+        if not isinstance(source, str) or source not in _LINEAGE_SOURCES:
+            raise ContractError('invalid_handoff_lineage_record')
+        parent = entry.get('parent')
+        if parent is not None and (not isinstance(parent, str) or not ID_RE.fullmatch(parent)):
+            raise ContractError('invalid_handoff_lineage_record')
+        refs = _bindings_list(entry.get('record_refs'), MAX_LINEAGE_REFS, 'invalid_lineage_refs')
+        counts_by_source[source] += 1
+
+        def flag(code, detail):
+            violations.append({'index': index, 'id': record_id, 'code': code, 'detail': detail})
+
+        known_parent = parent is not None and parent in depth
+        if parent is not None and not known_parent:
+            flag('unknown_parent', 'parent is not an earlier record in this chain')
+        stale = any((index, position) in unavailable for position in range(len(refs)))
+        unread = any((index, position) in unverifiable for position in range(len(refs)))
+        if stale:
+            flag('record_reference_missing_or_changed', 'a declared record source is absent or has other bytes')
+        if unread:
+            flag('record_reference_not_verifiable', 'a declared record source could not be read as a bounded text file')
+        if source == 'unknown':
+            flag('lineage_unknown', 'handoff does not say what it was written from')
+        elif source == 'full_record' and not refs:
+            flag('full_record_without_reference', 'full_record lineage names no record source')
+        from_record = source == 'full_record' and bool(refs) and not stale and not unread
+        follows = parent if known_parent else None
+        if source == 'previous_handoff':
+            flag('summary_of_summary', 'handoff was rewritten from the previous handoff, not from the record')
+            if parent is None:
+                # Records are oldest first, so an unnamed previous handoff is read as the record just before.
+                flag('previous_handoff_without_parent', 'previous_handoff lineage names no parent')
+                follows = previous_id
+        if from_record:
+            depth[record_id] = 0
+        else:
+            depth[record_id] = (depth[follows] if follows is not None else 0) + 1
+        previous_id = record_id
+    return {
+        'schema': HANDOFF_LINEAGE_SCHEMA,
+        'ok': not violations,
+        'status': 'clean' if not violations else 'violations_detected',
+        'records_checked': len(records),
+        'written_from_counts': counts_by_source,
+        'max_generations_without_record': max(depth.values()),
+        'violations': violations,
+        'counts_by_code': _count_codes(violations),
+        'authority': 'data_only',
+        'limitations': list(_HANDOFF_LINEAGE_LIMITATIONS),
+    }
+
+
 @_public
 def audit_handoff_file(vault, input_path):
     """Read a vault-relative handoff/crew JSON file and audit identity/workspace/approval invariants."""
@@ -857,6 +1067,86 @@ def audit_manifest_file(vault, input_path):
     result = verify_requirement_manifest(
         value['source_text'], value['manifest'], decision=value.get('decision'),
     )
+    result['input_source'] = info
+    if contains_sensitive(result):
+        raise ContractError('sensitive_output')
+    return result
+
+
+def _binding_states(store, records, key):
+    """Sort declared bindings into changed-or-absent and not-verifiable (record index, binding index) pairs.
+
+    A binding is verified through the store's bounded reader: a regular UTF-8 file of at most
+    256 KiB inside the vault, outside deny zones, with no secret-like text, named by its
+    canonical vault-relative path. A file that reader refuses is not verifiable here, which
+    says nothing about whether its bytes changed. Each path is read once, and reading stops
+    after MAX_BINDING_READ_BYTES.
+    """
+    changed, unverifiable = [], []
+    if not isinstance(records, list):
+        return changed, unverifiable
+    current: dict[str, str | None] = {}
+    used = 0
+    for index, entry in enumerate(records):
+        bindings = entry.get(key) if isinstance(entry, dict) else None
+        if not isinstance(bindings, list):
+            continue
+        for position, binding in enumerate(bindings):
+            relative = binding.get('path') if isinstance(binding, dict) else None
+            expected = binding.get('sha256') if isinstance(binding, dict) else None
+            if not isinstance(relative, str) or not isinstance(expected, str):
+                continue
+            if relative not in current:
+                digest = None
+                if used < MAX_BINDING_READ_BYTES:
+                    try:
+                        info, _ = store.fingerprint(_path(store, relative))
+                        used += info['size']
+                        digest = info['sha256']
+                    except FileNotFoundError:
+                        digest = ''
+                    except (ContractError, runs.RunError, state.StateError, evidence.EvidenceError,
+                            HealthcheckError, OSError, ValueError):
+                        digest = None
+                current[relative] = digest
+            if current[relative] is None:
+                unverifiable.append((index, position))
+            elif current[relative] != expected:
+                changed.append((index, position))
+    return changed, unverifiable
+
+
+@_public
+def audit_command_outcome_file(vault, input_path):
+    """Read a vault-relative JSON file of command outcome records and audit confirmed claims."""
+    store = _Store(vault)
+    path = _path(store, input_path)
+    info, value = store.json_file(path)
+    if not isinstance(value, dict) or set(value) != {'records'}:
+        raise ContractError('invalid_command_outcomes')
+    # Validate the shape before any artifact path is resolved.
+    audit_command_outcomes(value['records'])
+    changed, unverifiable = _binding_states(store, value['records'], 'artifacts')
+    result = audit_command_outcomes(
+        value['records'], unavailable_artifacts=changed, unverifiable_artifacts=unverifiable)
+    result['input_source'] = info
+    if contains_sensitive(result):
+        raise ContractError('sensitive_output')
+    return result
+
+
+@_public
+def audit_handoff_lineage_file(vault, input_path):
+    """Read a vault-relative JSON file of handoff lineage records and audit the chain."""
+    store = _Store(vault)
+    path = _path(store, input_path)
+    info, value = store.json_file(path)
+    if not isinstance(value, dict) or set(value) != {'records'}:
+        raise ContractError('invalid_handoff_lineage')
+    audit_handoff_lineage(value['records'])
+    changed, unverifiable = _binding_states(store, value['records'], 'record_refs')
+    result = audit_handoff_lineage(
+        value['records'], unavailable_refs=changed, unverifiable_refs=unverifiable)
     result['input_source'] = info
     if contains_sensitive(result):
         raise ContractError('sensitive_output')
@@ -892,6 +1182,12 @@ def main(argv=None):
     commands.add_parser('manifest-audit',
                         help='opt-in pre-signing requirement manifest extraction and predicate audit'
                         ).add_argument('--input', required=True)
+    commands.add_parser('command-outcome-audit',
+                        help='opt-in audit of command results recorded as confirmed against exit state'
+                        ).add_argument('--input', required=True)
+    commands.add_parser('handoff-lineage-audit',
+                        help='opt-in audit of handoffs rewritten from the previous handoff, not the record'
+                        ).add_argument('--input', required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == 'capture':
@@ -902,11 +1198,15 @@ def main(argv=None):
             result = audit_handoff_file(args.vault, args.input)
         elif args.command == 'manifest-audit':
             result = audit_manifest_file(args.vault, args.input)
+        elif args.command == 'command-outcome-audit':
+            result = audit_command_outcome_file(args.vault, args.input)
+        elif args.command == 'handoff-lineage-audit':
+            result = audit_handoff_lineage_file(args.vault, args.input)
         else:
             result = inspect(args.vault, args.id,
                              underspec_audit=bool(getattr(args, 'underspec_audit', False)))
         print(evidence.encode(result).decode('ascii'))
-        if args.command in ('handoff-audit', 'manifest-audit'):
+        if args.command in ('handoff-audit', 'manifest-audit', 'command-outcome-audit', 'handoff-lineage-audit'):
             return 0 if result.get('ok') else 1
         return 0
     except ContractError as exc:
