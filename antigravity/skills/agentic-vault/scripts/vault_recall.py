@@ -972,8 +972,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="opt-in withholding of sources whose effective origin over their "
                              "derived_from ancestry is forwarded, url, via_bot or unclear")
     parser.add_argument("--lineage-approve", action="append", default=[],
-                        help="vault-relative path approved for this call; relabels it and its "
-                             "derivatives as trusted (requires --lineage-tags or --lineage-gate)")
+                        help="vault-relative path approved for this call; relabels it as trusted "
+                             "for itself and its derivatives (requires --lineage-tags or --lineage-gate)")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 

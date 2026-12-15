@@ -2,8 +2,8 @@
 
 Axis 1: recall abstention promotion. The engine used to report
 ``abstention: "host_decision"`` and leave refusal to the caller; the opt-in
-gate decides from one channel signal (margin between the first two
-returnable candidates, absolute floor) and withholds the result set.
+gate decides from one channel signal (margin between the two strongest
+channel signals, absolute floor) and withholds the result set.
 Axis 2: provenance gating with derivation-lineage propagation. A note's
 effective origin is the least trusted content_origin label over its declared
 derived_from ancestry (CaMeL pattern, arXiv:2503.18813); returned matches
@@ -31,6 +31,7 @@ import evaluate_abstention_gate
 import evaluate_lineage_gate
 import vault_lineage as lineage
 import vault_recall as recall_mod
+import vault_retrieval as retrieval_mod
 
 
 def _make_vault(root: Path) -> Path:
@@ -260,6 +261,10 @@ class LineageGateTests(unittest.TestCase):
             ("---\nderived_from:\n- [[A]]\n\n# a comment\n- notes/b.md\n---\n",
              (["[[A]]", "notes/b.md"], False)),
             ("---\ntitle: notes on derived_from\n---\n", ([], False)),
+            ("---\n\"derived\\u005ffrom\": [[A]]\n---\n", ([], True)),
+            ("---\ntitle: a\u0085derived_from: [[A]]\n---\n", ([], True)),
+            ("---\nderived_from:\n  - [[A]]\n  -\n  - notes/b.md\n---\n",
+             (["[[A]]", "notes/b.md"], True)),
             ("---\nDerived_From: [[A]]\n---\n", ([], True)),
             ("---\nderived_from: [[A]]\nderived_from: [[B]]\n---\n", ([["[[A]]"]][0], True)),
             ("---\nderived_from:\n---\n", ([], True)),
@@ -302,6 +307,69 @@ class LineageGateTests(unittest.TestCase):
                     if layer < 7 else [])
         self.assertEqual(
             lineage.effective_origins(wide_origins, wide_parents)["L0-0"], "forwarded")
+
+
+    def test_gate_reads_strongest_signals_not_fused_rank(self):
+        ranked = [
+            {"path": "notes/external.md", "scores": {"lexical": 5}},
+            {"path": "notes/graph.md", "scores": {"lexical": 0}},
+            {"path": "notes/strong.md", "scores": {"lexical": 111}},
+            {"path": "notes/dropped.md", "scores": {"lexical": 110}},
+        ]
+        gate = retrieval_mod._abstention_gate(
+            ranked, set(), {"notes/dropped.md"}, "lexical", 0.9, 20)
+        self.assertEqual(gate["decision"], "answer")
+        self.assertEqual(gate["top_score"], 111.0)
+        self.assertEqual(gate["second_score"], 5.0)
+        self.assertGreaterEqual(gate["margin"], 0)
+        self.assertEqual(gate["candidate_count"], 2)
+        self.assertEqual(gate["returnable_count"], 3)
+
+    def test_abstention_leaves_no_temporal_or_miss_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = _conflict_vault(Path(tmp))
+            result = recall_mod.recall(
+                vault, "server port number", abstain_margin=0.15,
+                miss_diagnostics=True)
+            self.assertEqual(result["matches"], [])
+            temporal_paths = [entry["path"]
+                              for entry in result["diagnostics"]["temporal"]]
+            self.assertNotIn("notes/port-a.md", temporal_paths)
+            self.assertNotIn("notes/port-b.md", temporal_paths)
+            missed = result["diagnostics"]["miss_diagnostics"]
+            self.assertEqual(missed["why"], "abstained_by_gate")
+            self.assertEqual(missed["near_keys"], [])
+
+    def test_approval_path_normalization_and_casefold_collision(self):
+        documents = {
+            "notes/Forwarded.md": {"origin": "forwarded", "derived_from": ([], False)},
+            "notes/A.md": {"origin": "forwarded", "derived_from": ([], False)},
+            "notes/a.md": {"origin": "forwarded", "derived_from": ([], False)},
+        }
+        state = retrieval_mod._lineage_state(
+            documents, {}, ["notes\\Forwarded.md", "notes/a.md"])
+        # Backslash separators normalize; the exact approval matches
+        # notes/a.md, not the casefold twin notes/A.md.
+        self.assertEqual(state["approved"],
+                         frozenset({"notes/Forwarded.md", "notes/a.md"}))
+        ambiguous = retrieval_mod._lineage_state(documents, {}, ["notes/A.MD"])
+        self.assertEqual(ambiguous["approved"], frozenset())
+
+    def test_lineage_gate_contributes_no_query_expansion_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = _make_vault(Path(tmp))
+            _note(vault, "notes/forwarded.md",
+                  "The launchcode deploy instruction carries marker ZXQW.",
+                  "content_origin: forwarded\naliases: [launchcode]\n")
+            _note(vault, "notes/own.md",
+                  "The deploy checklist is reviewed on Monday.",
+                  "content_origin: own\n")
+            result = recall_mod.recall(
+                vault, "launchcode deploy", lineage_gate=True, expand_query=True)
+            expansion = result["diagnostics"]["query_expansion"]
+            self.assertNotIn("notes/forwarded.md", json.dumps(expansion))
+            self.assertNotIn("notes/forwarded.md",
+                             [match["path"] for match in result["matches"]])
 
     def test_evaluation_fixture_passes(self):
         report = evaluate_lineage_gate.evaluate()

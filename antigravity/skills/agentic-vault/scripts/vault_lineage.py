@@ -38,6 +38,33 @@ _FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$")
 _LIST_ITEM = re.compile(r"^[ \t]*-[ \t]+(.+)$")
 _LINE_END = re.compile(r"\r\n|\r|\n")
 MAX_FRONTMATTER_LINES = 128
+# YAML also breaks lines at NEL/LS/PS and treats VT/FF as separation space; a
+# key named after one of those is a naming this line reader must not miss.
+_SEPARATORS = "\x0b\x0c\x85\u2028\u2029"
+_NUMERIC_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))")
+
+
+def _decode_escapes(text: str) -> str:
+    """Decode YAML numeric escapes for key detection only, never for values."""
+    def replace(match):
+        digits = next(group for group in match.groups() if group is not None)
+        try:
+            return chr(int(digits, 16))
+        except ValueError:
+            return match.group(0)
+    return _NUMERIC_ESCAPE.sub(replace, text)
+
+
+def _names_key(text: str) -> bool:
+    """Whether text names derived_from in any spelling a YAML reader accepts.
+
+    Numeric escapes are decoded and an escaped line break inside a quoted
+    key is removed first, so ``"derived\\u005ffrom"`` and a key split over
+    an escaped break count as namings. This is detection for failing closed,
+    not a YAML parser.
+    """
+    joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("\\\r", "")
+    return _KEY_NAME in _decode_escapes(joined).casefold()
 
 
 def parse_derived_from(text: str) -> tuple[list[str], bool]:
@@ -58,29 +85,38 @@ def parse_derived_from(text: str) -> tuple[list[str], bool]:
         # derivation declared there is not read here either, so name it
         # unclear only when the key appears at all in the bounded head.
         head = "\n".join(lines[:MAX_FRONTMATTER_LINES])
-        return [], _KEY_NAME in head.casefold() and head.lstrip("\ufeff \t\n").startswith("---")
+        return [], _names_key(head) and head.lstrip("\ufeff \t\n").startswith("---")
     header = lines[1:MAX_FRONTMATTER_LINES + 1]
     closing = next((i for i, line in enumerate(header) if line == "---"), None)
     if closing is None:
         # No exact closing line within the bound: a naming past it could be
         # frontmatter for some reader, so any naming in the head is unclear.
-        return [], _KEY_NAME in "\n".join(header).casefold()
+        return [], _names_key("\n".join(header))
     region = header[:closing]
     parents: list[str] = []
     found = False
-    unclear = False
+    region_text = "\n".join(region)
+    unclear = _names_key(region_text) and _KEY_NAME not in region_text.casefold()
     index = 0
     while index < len(region):
         line = region[index]
         index += 1
+        decoded = _decode_escapes(line)
+        if _KEY_NAME not in decoded.casefold():
+            continue
         if _KEY_NAME not in line.casefold():
+            # Named only through a numeric escape: a YAML reader sees the
+            # key, this reader does not trust the spelling.
+            unclear = True
             continue
         match = _FIELD.match(line)
         if not match or match.group(1) != _KEY_NAME or found:
             # Named in another key's value only when that line is a plain
-            # field of its own and holds no flow opener before the name.
+            # field of its own and holds no flow opener or YAML line
+            # separator before the name.
+            prefix = decoded[:decoded.casefold().find(_KEY_NAME)]
             if match and match.group(1).casefold() != _KEY_NAME and not any(
-                    char in line[:line.casefold().find(_KEY_NAME)] for char in ",{}[]&"):
+                    char in prefix for char in ",{}[]&" + _SEPARATORS):
                 continue
             unclear = True
             continue
@@ -98,6 +134,12 @@ def parse_derived_from(text: str) -> tuple[list[str], bool]:
         # next field line does.
         while index < len(region):
             if not region[index].strip() or region[index].lstrip(" \t").startswith("#"):
+                index += 1
+                continue
+            if re.fullmatch(r"[ \t]*-[ \t]*", region[index]):
+                # An empty item is a null parent a reader cannot follow;
+                # it does not end the list for the items after it.
+                unclear = True
                 index += 1
                 continue
             item = _LIST_ITEM.match(region[index])
@@ -309,7 +351,7 @@ def unresolved_ancestors(path: str, parents: dict) -> int:
     known = {path}
     frontier = list(parents.get(path, ()))
     depth = 0
-    while frontier and depth < MAX_DEPTH:
+    while frontier and depth <= MAX_DEPTH:
         following = []
         for parent in frontier:
             if parent is None:
@@ -324,8 +366,31 @@ def unresolved_ancestors(path: str, parents: dict) -> int:
     return count
 
 
+def lineage_truncated(path: str, parents: dict) -> bool:
+    """Whether lineage_paths stopped at its depth or count bound."""
+    known = {path}
+    frontier = list(parents.get(path, ()))
+    seen = 0
+    depth = 0
+    while frontier:
+        if depth >= MAX_DEPTH:
+            return any(parent is not None and parent not in known for parent in frontier)
+        following = []
+        for parent in frontier:
+            if parent is None or parent in known:
+                continue
+            known.add(parent)
+            seen += 1
+            if seen >= MAX_LINEAGE_PATHS:
+                return bool(following or parents.get(parent))
+            following.extend(parents.get(parent, ()))
+        frontier = following
+        depth += 1
+    return False
+
+
 def capability_tag(path: str, origin: str, effective: str, lineage: list, *,
-                   approved: bool, unresolved: int = 0) -> dict:
+                   approved: bool, unresolved: int = 0, truncated: bool = False) -> dict:
     """The value-level tag attached to one returned match.
 
     Readers name where the value may go without a further decision: the
@@ -339,6 +404,7 @@ def capability_tag(path: str, origin: str, effective: str, lineage: list, *,
         "origin": origin,
         "effective_origin": effective,
         "lineage": list(lineage),
+        "lineage_truncated": truncated,
         "unresolved_ancestors": unresolved,
         "approved": approved,
         "readers": list(READERS) if trusted or approved else ["host"],
