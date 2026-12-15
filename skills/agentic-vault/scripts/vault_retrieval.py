@@ -632,7 +632,9 @@ def _frontmatter_origin(following: list[str], opening_rest: str, *, doubtful: bo
                 value = ""
             found = value if value == "own" or value in ORIGIN_UNTRUSTED_LABELS[:3] else "unrecognized"
             # A plain YAML value goes on over indented lines, so the value read here would not be all of it.
-            after = next((later for later in header[position + 1:] if later.strip()), "")
+            # Only a line of spaces and tabs is blank to a YAML reader: a line that holds a no-break
+            # space or another separator goes on with the value.
+            after = next((later for later in header[position + 1:] if later.strip(" \t")), "")
             unclear = unclear or after[:1].isspace()
         elif (match and match.group(1).casefold() != _ORIGIN_KEY_NAME and not _OTHER_LINE_END.search(line)
               and not any(_YAML_KEY_OPENER.search(form, 0, max(form.rfind(_ORIGIN_KEY_NAME), 0))

@@ -53,7 +53,7 @@ In scope:
 - **Hidden-text hygiene, policy/MCP drift, instruction hygiene, crash-safe append I/O, and release parity gates**
   (`vault_hidden_text.py`, `vault_policy_drift.py`, `vault_instruction_hygiene.py`,
   `vault_append_io.py`, `scripts/verify_release_claims.py`, `scripts/verify_doc_code_parity.py`):
-  linear-time stripping of non-rendered hidden markup, ANSI/C0 terminal escapes, EchoLeak external
+  stripping of non-rendered hidden markup, ANSI/C0 terminal escapes, EchoLeak external
   images / dangerous URIs, and invisible smuggling characters
   across `hooks/session_start.py`, `vault_recall.py`, `vault_retrieval.py`, and `vault_handoff_fold.py`;
   content-free read-only audits of `.claude/settings*.json`, `.mcp.json`, multi-host workspace configs
@@ -208,6 +208,8 @@ Antigravity CLI itself.
 
 - **Task workflow helpers** are opt-in. Source origin/confirmation and executed-check labels are caller declarations; hashes detect changed selected bytes, not identity, permission, truth or independent execution. The cycle observer does not run an agent or enforce its spending. See [task contracts](docs/task-contracts.md), [staged evaluation](docs/staged-evaluation.md) and [cycle observation](docs/improvement-cycles.md).
 - **Worktree HEAD check** (`vault_healthcheck.py --worktree-heads`) is opt-in and read-only. It lists registered linked worktrees whose detached HEAD no local branch or tag contains (remote-tracking refs are not consulted). It does not stop a worktree removal or `git worktree prune`, create a branch, or see uncommitted changes or unregistered copies. See [concurrent commits](docs/concurrent-commits.md).
+- **Hidden-text reader cost is measured, not proven.** The reader (`vault_hidden_text.py`) is written to take time in proportion to its input, and it runs in `hooks/session_start.py`, `vault_recall.py`, `vault_retrieval.py` and `vault_handoff_fold.py`. Through 0.76.0 and in the unpublished 0.77.0 candidate, three places in it took time that grew with the square of the length of one long line: a line of tag openers such as `<a<a<a`, a line of comments, and a line of stripped spans inside an HTML block. 0.77.1 removes those three. Its timing tests and local measurements cover generated shapes only, so they do not show that no other slow input exists. See the [verification record](docs/verification/v0.77.1.md).
+- **Extractive summary check** (`vault_handoff_fold.py apply --require-extractive-summaries`) is opt-in and reads markup by five rules; it is not a Markdown renderer. Text that a renderer leaves out for a reason the rules do not name can pass: the destination and title of an inline link, the alternative text of an image, the label of a reference link, the target of a wikilink that has display text, a cell of a GFM table row beyond the number of cells its header has, and what a Markdown dialect leaves out by rules of its own. The check also refuses text that is displayed. See [handoff fold](docs/handoff-fold.md).
 
 These are documented design limits, not vulnerabilities. A report that shows one of
 them being bypassed in a way the documentation does not describe is still welcome.

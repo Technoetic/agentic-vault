@@ -49,7 +49,7 @@ from vault_hidden_text import (
     _CM_TYPE1_END_RE,
     _CM_TYPE1_START_RE,
     _CM_TYPE6_START_RE,
-    _HTML_TAG_NAME_RE,
+    _TagNameRuns,
     _TagScanner,
     _consume_hidden_md_ref,
     _expand_md_leading_cols,
@@ -1557,14 +1557,20 @@ def _raw_markup_spans(text: str) -> list[tuple[int, int]]:
 
 _CHARREF = re.compile(r'&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)')
 _CHARREF_REACH = 34
+# What the last _CHARREF_REACH characters of a numeric reference too long to look behind can be.
+_CHARREF_LONG_TAIL = re.compile(r'(?:#[xX]?|[xX])?[0-9a-fA-F]*')
 # A line that opens or closes a code fence: its info string is not displayed.
 _LINE_LEAD = r'(?:[ \t]*(?:>|[-*+](?=[ \t])|[0-9]{1,9}[.)](?=[ \t])))*[ \t]*'
 _FENCE_LINE = re.compile(_LINE_LEAD + r'(?:`{3,}|~{3,})')
-# A line that starts the way a link reference definition does. CommonMark definitions are
-# found by ``_strip_all_md_link_defs``; this wider form is a precaution for readers that take
-# a definition where CommonMark does not, and it hides the rest of the paragraph as well,
-# because such a reader can let the definition's title run over the following lines.
-_DEFINITION_LIKE_LINE = re.compile(_LINE_LEAD + r'\[[^\r\n]*?\]:')
+# A line whose first character after block quote markers, list markers, spaces and tabs is "[".
+# A CommonMark link reference definition starts on such a line and ends before the next blank
+# line, whatever its label, destination and title look like and however many lines they take.
+# The check does not parse definitions: it refuses the whole run of lines from such a line to
+# the next blank line, which holds every definition and some displayed text as well.
+_BRACKET_LEAD_LINE = re.compile(_LINE_LEAD + r'\[')
+# The same with "^" next: the way a footnote starts where a reader has footnotes. Its text can
+# go on in indented paragraphs after blank lines, so the rest of the section is refused.
+_FOOTNOTE_LEAD_LINE = re.compile(_LINE_LEAD + r'\[\^')
 _BLANK_LINE = re.compile(r'[ \t]*(?:\r\n?|\n)?')
 
 
@@ -1592,15 +1598,15 @@ def _cuts_charref(text: str, begin: int, end: int) -> bool:
 
     A reference shows as one character, so a span that takes only part of one would put
     letters of its name into the stub that the section shows nowhere. A run of digits too
-    long to look behind counts as a reference.
+    long to look behind counts as a reference, with or without the ``#`` or ``#x`` that
+    opens a numeric reference at its start.
     """
     for edge in (begin, end):
         low = max(0, edge - _CHARREF_REACH)
         at = text.rfind('&', low, edge)
         if at == -1:
-            digits = '0123456789abcdefABCDEF'
-            if (edge - low == _CHARREF_REACH and text[edge:edge + 1] in tuple(digits + ';')
-                    and all(char in digits for char in text[low:edge])):
+            if (edge - low == _CHARREF_REACH and text[edge:edge + 1] in tuple('0123456789abcdefABCDEF;')
+                    and _CHARREF_LONG_TAIL.fullmatch(text, low, edge)):
                 return True
         elif _charref_end(text, at) > edge:
             return True
@@ -1858,16 +1864,17 @@ def _extract_embedded_text_once(text: str) -> list[str]:
     n = len(text)
     if '<' in text:
         scanner = _TagScanner(text, n)
+        names = _TagNameRuns(text)
         i = 0
         while i < n:
             lt = text.find('<', i)
             if lt == -1:
                 break
-            m = _HTML_TAG_NAME_RE.match(text, lt + 1)
-            if m is not None and m.end() < n and (text[m.end()] in ('>', '/') or text[m.end()].isspace()):
-                gt = scanner.find_tag_end(m.end())
+            name_end = names.end(lt + 1)
+            if name_end != -1 and name_end < n and (text[name_end] in ('>', '/') or text[name_end].isspace()):
+                gt = scanner.find_tag_end(name_end)
                 if gt != -1:
-                    raw_attrs = text[m.end():gt]
+                    raw_attrs = text[name_end:gt]
                     for _, val, unquoted_at_end in _iter_html_attrs(raw_attrs):
                         clean_val = val[:-1] if (unquoted_at_end and val.endswith('/')) else val
                         if clean_val.strip():
@@ -2084,9 +2091,11 @@ def _is_extractive_summary(section_bytes: bytes, summary: str) -> bool:
     - It is one line, not blank, and holds no ``<`` followed by a letter, ``/``, ``!``
       or ``?``. A tag that is hidden where it stands can show as text in the stub, for
       instance between backticks, so a span with a tag in it is refused whatever the tag is.
-    - It stands on a line that the hidden-text reader leaves as it is, that is not part
-      of a link reference definition and not a code fence line, and that does not follow,
-      in the same paragraph, a line that starts the way a definition does.
+    - It stands on a line that the hidden-text reader leaves as it is and that is not a
+      code fence line. The line is not in a run of lines from one that starts with ``[``,
+      after block quote and list markers, to the next blank line: every CommonMark link
+      reference definition lies inside such a run. It does not come after a line that
+      starts with ``[^`` the same way, where a footnote can begin.
     - It touches no comment and no tag in the text the policy-drift audit reads. A tag
       is what the audit's own tag reader removes and what the short inline pattern
       matches, each read in the visible text and in the text before definitions and
@@ -2127,19 +2136,20 @@ def _is_extractive_summary(section_bytes: bytes, summary: str) -> bool:
     hidden: list[tuple[int, int]] = []
     dropped: list[tuple[int, int]] = []
     raw_at = cleaned_at = 0
-    after_definition = False
+    in_bracket_run = after_footnote = False
     for index, (raw_line, cleaned_line) in enumerate(zip(raw_lines, cleaned_lines)):
         raw_starts.append(raw_at)
         cleaned_starts.append(cleaned_at)
         unchanged = raw_line.rstrip('\r\n') == cleaned_line.rstrip('\r\n')
         same.append(unchanged)
         if _BLANK_LINE.fullmatch(raw_line):
-            after_definition = False
-        elif _DEFINITION_LIKE_LINE.match(raw_line):
-            after_definition = True
+            in_bracket_run = False
+        elif _BRACKET_LEAD_LINE.match(raw_line):
+            in_bracket_run = True
+            after_footnote = after_footnote or _FOOTNOTE_LEAD_LINE.match(raw_line) is not None
         if staying is not None and index not in staying:
             dropped.append((cleaned_at, cleaned_at + len(cleaned_line)))
-        elif not unchanged or after_definition or _FENCE_LINE.match(raw_line):
+        elif not unchanged or in_bracket_run or after_footnote or _FENCE_LINE.match(raw_line):
             hidden.append((cleaned_at, cleaned_at + len(cleaned_line)))
         raw_at += len(raw_line)
         cleaned_at += len(cleaned_line)

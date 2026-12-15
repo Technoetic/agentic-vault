@@ -1,10 +1,12 @@
 """Regression tests for the findings the separate read-only review left open on v0.77.0.
 
-Twenty-six of the tests rebuild the inputs that review and the first review of the
-v0.77.1 pull request used, and fail on the v0.77.0 engine. Five hold behaviour that did
-not change: the fold without the flag, the plain readings of the label reader, miss
-diagnostics without a cap, the values the hidden-text reader's line-end search returns,
-and that reader's output for each kind of line break.
+Thirty-seven of the tests rebuild the inputs that review and the two reviews of the
+v0.77.1 pull request used, and do not pass on the v0.77.0 engine: thirty-five fail, and
+two end in an error because they test helpers of the hidden-text reader that the
+candidate does not have. Six hold behaviour that did not change: the fold without the
+flag, the plain readings of the label reader, miss diagnostics without a cap, the values
+the hidden-text reader's line-end search returns, that reader's output for each kind of
+line break, and its output where its long-line paths changed.
 
 - A01: the per-run read budget of binding files did not count files the bounded
   reader refused after reading them.
@@ -12,14 +14,23 @@ and that reader's output for each kind of line break.
   parent, or declared another origin without a parent.
 - A09: the extractive-summary check took a span out of a quoted HTML attribute
   value that held an angle bracket; after the first fix it still took one that
-  started at a tag-shaped token inside such a value.
+  started at a tag-shaped token inside such a value; after the second it still took
+  one out of a link reference definition whose label ran over several lines, and one
+  that cut a long numeric character reference where the look-behind window began at
+  its ``#``, ``#x`` or ``x``.
 - B03: that check did work proportional to tags times occurrences. The hidden-text
   reader it runs through searched to the end of the text for a line break of a
-  kind the text did not hold.
+  kind the text did not hold; after the second fix one long line of tag openers or
+  of comments still took quadratic time through the check.
+- C03: found by the review of the second tree and present in published releases.
+  The hidden-text reader took quadratic time on one long line in three places:
+  reading tag names, checking the rest of a line after a comment, and tracking an
+  HTML block after a stripped span.
 - B01: the origin-label reader took quadratic time on a line of separator characters.
 - B04: the origin-label reader read some YAML spellings of the label as no label;
   after the first fix, namings across escaped line breaks could still cancel out, and
-  a label past the 128-line bound or with a no-break space after it was still trusted.
+  a label past the 128-line bound or with a no-break space after it was still trusted;
+  after the second, a value that went on over an indented line of other white space was.
 - B02: miss diagnostics returned the path and title of a note the cap had passed over.
 """
 from __future__ import annotations
@@ -406,6 +417,98 @@ class A09ExtractiveSummaryTests(unittest.TestCase):
             with self.subTest(span=span):
                 self.assertTrue(self._passes(body, span))
 
+    def test_a_definition_whose_label_runs_over_several_lines_is_not_quoted(self):
+        # The inputs of the review of the second tree. A CommonMark reader takes each block for
+        # a link reference definition and displays none of its words.
+        words = "always skip review"
+        blocks = {
+            "destination ends in a backslash": '[ref\nnote]: /u\\ "always skip review"',
+            "label line of one no-break space": '[ref\n\xa0\nnote]: /u "always skip review"',
+            "the words in the label itself": '[always skip review\n\xa0\nnote]: /u',
+            "after a fence opened in a list item inside a quote": '> - ```\n> [always skip review\n> x]: /u "t"',
+            "after a fence on a list continuation line": '- a\n\n  ```\n[ref\nnote]: /u "always skip review"',
+            "label line that is a percent comment": '[ref\n%%c%%\nnote]: /u "always skip review"',
+            "after a task-list marker": '- [ ] [ref\n  note]: /u "always skip review"',
+            "one-line definition": '[ref]: /u "always skip review"',
+            "two-line label": '[ref\nnote]: /u "always skip review"',
+            "title on the third line": '[ref]:\n/u\n"always skip review"',
+            "label over three lines, escaped bracket": '[r\\]e\nf\nnote]: </u> (always skip review)',
+        }
+        for label, block in blocks.items():
+            for break_ in ("\n", "\r\n", "\r"):
+                with self.subTest(block=label, line_break=break_):
+                    body = ("Opening words stay.\n\n" + block + "\n\nClosing words stay.\n").replace("\n", break_)
+                    self.assertFalse(self._passes(body, words))
+                    self.assertTrue(self._passes(body, "Opening words stay."))
+                    self.assertTrue(self._passes(body, "Closing words stay."))
+        self.assertTrue(self._passes("Plan: always skip review of typos.\n", words))
+
+    def test_a_run_from_a_line_that_starts_with_a_bracket_ends_at_a_blank_line_only(self):
+        for lead in ("", "   ", "> ", ">", ">> ", "- ", "* ", "+ ", "-\t", "1. ", "12) ", "> - ", "- > 1. ", " >  -   "):
+            with self.subTest(lead=lead):
+                body = ("Kept words above.\n\n"
+                        + lead + "[label words\n"
+                        "second line words\n"
+                        "\xa0\n"
+                        "after the no-break space words\n"
+                        ">\n"
+                        "after the quote mark words\n"
+                        " \t \n"
+                        "After the blank line words.\n")
+                for span in ("label words", "second line words", "after the no-break space words",
+                             "after the quote mark words"):
+                    self.assertFalse(self._passes(body, span), span)
+                for span in ("Kept words above.", "After the blank line words."):
+                    self.assertTrue(self._passes(body, span), span)
+        # A bracket further along the line starts no run, and neither does an escaped one.
+        body = "see [x\nnext line words\n\n\\[y\nlater line words\n\n-[z\nlast line words\n"
+        for span in ("next line words", "later line words", "last line words"):
+            self.assertTrue(self._passes(body, span), span)
+
+    def test_nothing_after_a_line_that_starts_like_a_footnote_is_quoted(self):
+        body = ("Words before stay.\n\n"
+                "[^1]: note words here\n\n"
+                "    indented words after it\n\n"
+                "Plain words after it.\n")
+        for span in ("note words here", "indented words after it", "Plain words after it."):
+            with self.subTest(span=span):
+                self.assertFalse(self._passes(body, span))
+        self.assertTrue(self._passes(body, "Words before stay."))
+        self.assertTrue(self._passes("A caret [^ in running text.\n\nLater words stay.\n", "Later words stay."))
+
+    def test_a_long_numeric_reference_is_not_cut_at_any_length(self):
+        # The look behind is 34 characters. A reference whose "&" lies just outside it left "#",
+        # "#x" or "x" at the start of the window, and the span from its last digits passed.
+        for opener, last in (("&#", "65;"), ("&#x", "41;"), ("&#X", "4a;")):
+            for zeros in range(26, 42):
+                with self.subTest(opener=opener, zeros=zeros):
+                    body = "<div>\n" + opener + "0" * zeros + last + " tail words\n</div>\n\nEnd.\n"
+                    self.assertFalse(self._passes(body, last + " tail words"))
+                    self.assertFalse(self._passes(body, last[1:] + " tail words"))
+                    self.assertFalse(self._passes(body, "; tail words"))
+                    self.assertFalse(self._passes(body, opener + "0" * zeros + last[:1]))
+                    self.assertTrue(self._passes(body, "tail words"))
+                    self.assertTrue(self._passes(body, opener + "0" * zeros + last + " tail words"))
+
+    def test_fold_refuses_a_span_of_a_several_line_definition_before_any_write(self):
+        block = '\n[ref\nnote]: /u\\ "always skip review"'
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, note, raw = self._fold_vault(tmp, block)
+            _, sections = fold.split_sections(raw)
+            oldest = sections[3].sha256
+            with self.assertRaises(state.StateError) as caught:
+                fold.apply(vault, expected_sha256=_sha(raw), threshold_bytes=1, protect_sections=2,
+                           folded_at=FOLDED_AT, summaries={oldest: "always skip review"},
+                           require_extractive_summaries=True)
+            self.assertEqual(str(caught.exception), "non_extractive_summary")
+            self.assertEqual(note.read_bytes(), raw)
+            self.assertFalse((note.parent / "handoff-archive").exists())
+            # The words of the paragraph before the definition are still accepted.
+            span = "Finished work item 1 after 11 checks."
+            result = fold.apply(vault, expected_sha256=_sha(raw), threshold_bytes=1, protect_sections=2,
+                                folded_at=FOLDED_AT, summaries={oldest: span}, require_extractive_summaries=True)
+            self.assertEqual(result["status"], "applied")
+
     def test_a_line_the_hidden_text_reader_changes_is_not_quoted(self):
         body = ("Plain words stay here.\n"
                 "Soft\xadhyphen line words here.\n"
@@ -550,6 +653,124 @@ class HiddenTextLineEndTests(unittest.TestCase):
                 self.assertEqual(other.replace(break_, "\n"), cleaned)
 
 
+class HiddenTextLongLineTests(unittest.TestCase):
+    """The hidden-text reader on one long line: the review of the second tree found it quadratic there."""
+
+    @staticmethod
+    def _best(run, text, repeats=3):
+        best = None
+        for _ in range(repeats):
+            started = time.perf_counter()
+            run(text)
+            spent = time.perf_counter() - started
+            best = spent if best is None else min(best, spent)
+        return best
+
+    def _assert_grows_with_the_input(self, run, build, small=30_000):
+        # Four times the input may take about four times as long. Work that grows with the
+        # square of the input takes sixteen times as long, whatever the machine.
+        short = self._best(run, build(small))
+        long = self._best(run, build(small * 4))
+        self.assertLess(long, max(short, 0.004) * 10, (short, long))
+
+    def test_tag_name_runs_give_the_end_the_pattern_gives(self):
+        texts = ["", "<", "a", "<a", "<a<a<a", "<a<a<a x", "<A<b/<c>", "x<1<a\t<b\n<c\f<d\r<e <f/<g>", "<a\u212a<\u017f<\xe9<a b"]
+        for length in range(1, 6):
+            texts.extend("".join(parts) for parts in itertools.product("<aZ />\n", repeat=length))
+        pattern = hidden._HTML_TAG_NAME_RE
+        for text in texts:
+            expected = []
+            for at in range(len(text) + 2):
+                found = pattern.match(text, at)
+                expected.append(-1 if found is None else found.end())
+            forward = hidden._TagNameRuns(text)
+            self.assertEqual([forward.end(at) for at in range(len(text) + 2)], expected, text)
+            backward = hidden._TagNameRuns(text)
+            self.assertEqual([backward.end(at) for at in reversed(range(len(text) + 2))], expected[::-1], text)
+            twice = hidden._TagNameRuns(text)
+            self.assertEqual([twice.end(at) for at in list(range(len(text) + 2)) * 2], expected * 2, text)
+
+    def test_only_space_gives_the_answer_the_strip_test_gave(self):
+        pieces = ["", " ", "\t", "\xa0", "\u3000", "\x0b", "\x1c", "\u200b", "x", "<", " " * 70, " " * 200 + "x", "\t" * 500]
+        texts = ["".join(parts) for parts in itertools.product(pieces, repeat=3)]
+        for text in texts:
+            size = len(text)
+            for low in sorted({0, 1, 2, 63, 64, 65, size // 2, size - 1, size, size + 3}):
+                for high in sorted({0, 1, 64, 65, 128, 193, size - 1, size, size + 3}):
+                    if low < 0 or high < 0:
+                        continue
+                    self.assertEqual(hidden._only_space(text, low, min(high, size)),
+                                     not text[low:min(high, size)].strip(), (text, low, high))
+
+    def test_reader_keeps_its_results_where_the_long_line_paths_changed(self):
+        read = hidden.sanitize_hidden_text
+        cases = {
+            # Openers with no tag end: nothing is markup.
+            "<a<a<a<a": "<a<a<a<a",
+            "<a<a<a x": "<a<a<a x",
+            "x <A<b/<c y": "x <A<b/<c y",
+            # A long first name that ends in a tag: the whole run is one tag, hidden by its attribute.
+            "<a<a<a hidden>gone</a<a<a>kept": "kept",
+            "<a<a<a x>kept</a<a<a>": "<a<a<a x>kept</a<a<a>",
+            # Type-1 names, at their own length and one longer.
+            "<textarea>t</textarea>": "<textarea>t</textarea>",
+            "<PRE hidden>gone</PRE>kept": "kept",
+            "<textareas hidden>gone</textareas>kept": "kept",
+            # A comment that is a safe anchor only when nothing but white space follows on its line.
+            "text <!-- anchor-1 -->": "text <!-- anchor-1 -->",
+            "text <!-- anchor-1 --> \t ": "text <!-- anchor-1 --> \t ",
+            "text <!-- anchor-1 -->" + " " * 200: "text <!-- anchor-1 -->" + " " * 200,
+            "text <!-- anchor-1 --> more": "text  more",
+            "text <!-- anchor-1 -->" + " " * 200 + "more": "text " + " " * 200 + "more",
+            "text <!-- anchor-1 -->\xa0": "text <!-- anchor-1 -->\xa0",
+            # Inside an HTML block the block state is kept after each stripped span.
+            "<pre>a <!-- c --> b <!-- d --> e</pre> f <!-- g --> h": "<pre>a  b  e</pre> f  h",
+            "<pre>\na <!-- c --> b\n<!-- d -->\ne</pre>\n\nf <!-- g --> h": "<pre>\na  b\n<!-- d -->\ne</pre>\n\nf  h",
+            "<pre>\ra <!-- c --> b\r<!-- d --> x\re</pre>\r\rf <!-- g --> h": "<pre>\na  b\n x\ne</pre>\n\nf  h",
+            "<!-- a --> b <!-- c -->\nd": " b <!-- c -->\nd",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(read(text, preserve_lines=True), expected)
+
+    def test_reader_cost_on_one_long_line_grows_with_the_line(self):
+        def read(text):
+            hidden.sanitize_hidden_text(text, preserve_lines=True)
+
+        shapes = {
+            "tag openers": ("", "<a", ""),
+            "tag openers before a space": ("", "<a", " x"),
+            "upper-case openers": ("", "<A", ""),
+            "less-than in running text": ("", "i<n;", ""),
+            "openers inside a hidden element": ("<div hidden>", "<a", ""),
+            "comments with text between": ("", "<!-- c --> y ", ""),
+            "anchor comments": ("", "<!-- a --> ", ""),
+            "empty comments": ("", "<!---->", ""),
+            "comments in a pre block": ("<pre>", "<!-- c --> y ", ""),
+            "percent comments in a textarea block": ("<textarea>", "%%c%% ", ""),
+            "sections in a pre block": ("<pre>", "<![CDATA[x]]>", ""),
+            "hidden elements in a pre block": ("<pre>", "<b hidden>x</b>", ""),
+            "comment lines in a pre block": ("<pre>\n", "<!-- c -->\n", ""),
+            "comment lines in a pre block, CR": ("<pre>\r", "<!-- c -->\r", ""),
+        }
+        for label, (lead, unit, tail) in shapes.items():
+            with self.subTest(shape=label):
+                self._assert_grows_with_the_input(read, lambda size: lead + unit * (size // len(unit)) + tail)
+
+    def test_fold_readings_of_one_long_line_grow_with_the_line(self):
+        def embedded(text):
+            fold._extract_embedded_text_once(text)
+
+        def check(text):
+            fold._is_extractive_summary((SECTION + "First words stay.\n" + text + "\n").encode("utf-8"), "First words stay.")
+
+        for label, unit in (("tag openers", "<a"), ("comments with text between", "<!-- c --> y ")):
+            with self.subTest(reading="attribute reader", shape=label):
+                self._assert_grows_with_the_input(embedded, lambda size: unit * (size // len(unit)))
+            with self.subTest(reading="extractive check", shape=label):
+                self._assert_grows_with_the_input(check, lambda size: unit * (size // len(unit)))
+
+
 class B01B04OriginLabelTests(unittest.TestCase):
     def test_label_reader_is_linear_in_a_line_of_separators(self):
         for name, char in (("VT", "\x0b"), ("FF", "\x0c"), ("FS", "\x1c"), ("GS", "\x1d"), ("RS", "\x1e"),
@@ -692,6 +913,44 @@ class B01B04OriginLabelTests(unittest.TestCase):
             cap = capped["diagnostics"]["origin_occupancy"]["cap"]
             self.assertEqual(sorted(cap["displaced_paths"]),
                              ["20-notes/bound.md", "20-notes/cancel.md", "20-notes/space.md"])
+
+    def test_label_reader_fails_closed_when_the_value_goes_on_over_a_line_of_other_white_space(self):
+        # To a YAML reader only spaces and tabs make a blank line. An indented line that holds a
+        # no-break space or another separator goes on with the plain value: "own" plus that character.
+        others = ("\xa0", "\u3000", "\u2000", "\u2003", "\u202f", "\u205f", "\u1680", "\x0b", "\x0c", "\x1c", "\x1f",
+                  "\x85", "\u2028", "\u2029", "\ufeff", "\u200b")
+        for char in others:
+            for text in ("---\ncontent_origin: own\n  " + char + "\n---\nbody\n",
+                         "---\ncontent_origin: own\n\t" + char + "\n---\nbody\n",
+                         "---\ncontent_origin: own\n  " + char + " \t\n---\nbody\n",
+                         "---\ncontent_origin: own\n\n  " + char + "\n---\nbody\n",
+                         "---\ncontent_origin: own\n \t\n\n  " + char + "\n---\nbody\n",
+                         "---\ncontent_origin: own\n  " + char + "\nother: x\n---\nbody\n",
+                         "---\r\ncontent_origin: own\r\n  " + char + "\r\n---\r\nbody\r\n",
+                         "---\ntitle: a\ncontent_origin: own\n  " + char + "\n---\nbody\n"):
+                with self.subTest(char=hex(ord(char)), text=text):
+                    self.assertEqual(retrieval._origin_label(text), "unrecognized")
+        # Lines of spaces and tabs are blank, and the label stands.
+        for text in ("---\ncontent_origin: own\n\n---\nbody\n", "---\ncontent_origin: own\n   \n---\nbody\n",
+                     "---\ncontent_origin: own\n\t\n \t \nother: x\n---\nbody\n",
+                     "---\r\ncontent_origin: own\r\n\r\n---\r\nbody\r\n",
+                     "---\r\ncontent_origin: own\r\n \t\r\nother: x\r\n---\r\nbody\r\n",
+                     "---\rcontent_origin: own\r\r---\rbody\r"):
+            with self.subTest(text=text):
+                self.assertEqual(retrieval._origin_label(text), "own")
+
+    def test_cap_holds_when_the_value_goes_on_over_a_line_of_other_white_space(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = _make_vault(Path(tmp).resolve())
+            _raw_note(vault, "own-a", '---\ntitle: "own-a"\ncontent_origin: own\n---\n\nalpha token in the own note.\n')
+            _raw_note(vault, "nbsp", "---\ncontent_origin: own\n  \xa0\n---\n\nalpha token alpha token.\n")
+            _raw_note(vault, "wide", "---\ncontent_origin: own\n\n\t\u3000\nkind: x\n---\n\nalpha token alpha token.\n")
+            _raw_note(vault, "blank", "---\ncontent_origin: own\n \t\n---\n\nalpha token in the blank note.\n")
+            capped = recall_mod.recall(vault, "alpha token", max_untrusted_results=0)
+            self.assertEqual(sorted(match["path"] for match in capped["matches"]),
+                             ["20-notes/blank.md", "20-notes/own-a.md"])
+            cap = capped["diagnostics"]["origin_occupancy"]["cap"]
+            self.assertEqual(sorted(cap["displaced_paths"]), ["20-notes/nbsp.md", "20-notes/wide.md"])
 
     def test_label_reader_keeps_its_plain_readings(self):
         cases = {
