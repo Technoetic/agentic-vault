@@ -21,6 +21,7 @@ section. A killed run can leave unreferenced notes and a lock behind.
 from __future__ import annotations
 
 import argparse
+import bisect
 from datetime import datetime, timezone
 import errno
 import hashlib
@@ -1801,8 +1802,11 @@ def _is_extractive_summary(section_bytes: bytes, summary: str) -> bool:
     Compaction that only truncates or drops text never rewords it (arXiv:2609.26779).
     The span must occur in the section bytes as they are and in the visible text the
     policy-drift audit reads (hidden markup, HTML comments and link reference
-    definitions removed), and not inside an HTML tag, so words lifted out of a
-    comment, a definition title or an attribute value do not count.
+    definitions removed). Its own text outside tags must be non-empty and must occur
+    in that visible text once tags are removed the way the audit removes them, so a
+    quoted attribute value stays inside its tag even when it holds an angle bracket.
+    The span may hold whole tags but may not begin or end inside one, so words lifted
+    out of a comment, a definition title or an attribute value do not count.
     """
     try:
         source = section_bytes.decode('utf-8')
@@ -1812,14 +1816,27 @@ def _is_extractive_summary(section_bytes: bytes, summary: str) -> bool:
         return False
     visible = _strip_all_html_comments(_strip_all_md_link_defs(
         sanitize_hidden_text(source, preserve_lines=True), raw_lines=_split_cm_lines(source)))
+    shown = _strip_html_tags_linear(summary)
+    if not shown.strip() or shown not in _strip_html_tags_linear(visible):
+        return False
     tags = [found.span() for found in _INLINE_HTML_TAG.finditer(visible)]
+    lows = [low for low, _ in tags]
+
+    def tag_end_around(position: int) -> int:
+        # The matches are in order and do not overlap, so at most one holds the position.
+        index = bisect.bisect_right(lows, position) - 1
+        return tags[index][1] if index >= 0 and tags[index][0] < position < tags[index][1] else -1
+
+    size = len(summary)
     start = visible.find(summary)
     while start != -1:
-        end = start + len(summary)
         # A span may hold whole tags; it may not begin or end inside one.
-        if not any(low < start < high or low < end < high for low, high in tags):
+        begins_in, ends_in = tag_end_around(start), tag_end_around(start + size)
+        if begins_in == -1 and ends_in == -1:
             return True
-        start = visible.find(summary, start + 1)
+        # Go straight past the tag: every start before that is refused by the same tag,
+        # so the walk takes at most two steps per tag whatever the number of occurrences.
+        start = visible.find(summary, max(start + 1, begins_in, ends_in - size))
     return False
 
 

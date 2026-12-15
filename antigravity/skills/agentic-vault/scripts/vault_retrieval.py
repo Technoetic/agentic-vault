@@ -51,11 +51,17 @@ ORIGIN_OCCUPANCY_SCHEMA = "agentic-vault/origin-occupancy/v1"
 # content_origin values of the capture frontmatter; only "own" is the vault owner's text.
 ORIGIN_UNTRUSTED_LABELS = ("forwarded", "url", "via_bot", "unrecognized")
 ORIGIN_LABELS = ("own", "unlabeled", *ORIGIN_UNTRUSTED_LABELS)
-# Any spelling of the key at the start of a frontmatter line, or after a separator that some
-# readers take for a line end; only the plain one on its own line is read as a label.
-_ORIGIN_KEY = re.compile(
-    r"""(?:^|[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029])[\s{\[,"'-]*content_origin["']?\s*:""", re.IGNORECASE)
+_ORIGIN_KEY_NAME = "content_origin"
 _LINE_END = re.compile(r"\r\n|\r|\n")
+# The other characters str.splitlines() ends a line at; a sibling reader may split there.
+_OTHER_LINE_END = re.compile(r"[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+# Numeric escapes and the escaped line break of a double-quoted YAML scalar. YAML 1.1 readers
+# also break lines at NEL, LS and PS; CR and CRLF are already split away.
+_YAML_NUMERIC_ESCAPE = re.compile(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))")
+_YAML_ESCAPED_BREAK = re.compile(r"\\[\n\x85\u2028\u2029][ \t]*")
+# Characters that can start a second key on the line of another key, or let its value be reused as one.
+_YAML_KEY_OPENER = re.compile(r"[,{}\[\]&]")
+_LEADING_BLANK = re.compile(r"[\s\ufeff]*")
 
 
 def _time(value: object) -> datetime:
@@ -444,31 +450,91 @@ def _same_policy_stamp(vault: Path, expected: tuple) -> bool:
         return False
 
 
+def _decode_numeric_escapes(text: str) -> str:
+    if "\\" not in text:
+        return text
+
+    def char(found: re.Match) -> str:
+        code = int(found.group(1) or found.group(2) or found.group(3), 16)
+        return chr(code) if code <= 0x10FFFF else ""
+
+    return _YAML_NUMERIC_ESCAPE.sub(char, text)
+
+
 def _origin_label(text: str) -> str:
-    """Root frontmatter content_origin as one of ORIGIN_LABELS; an unclear label is "unrecognized"."""
+    """Root frontmatter content_origin as one of ORIGIN_LABELS; an unclear label is "unrecognized".
+
+    A line reader, not a YAML parser, and linear in the frontmatter it reads. It fails closed:
+    the label is trusted only when the key is named once, on one plain line of its own, before
+    any line that some reader takes for the closing line. Every other naming of the key is an
+    unclear label, except inside the plain value of another key's own line.
+    """
     # Only CR and LF end a line here. Other separators stay inside the line, so a closing
     # line or a second key hidden behind one is not taken for the end of the frontmatter.
     lines = _LINE_END.split(text, MAX_METADATA_LINES + 1)
+    header = lines[1:MAX_METADATA_LINES + 1]
     if lines[0].strip() != "---":
-        return "unlabeled"
+        # A reader that also ends lines at VT, FF, NEL and the like sees an opening line here.
+        cut = _OTHER_LINE_END.search(lines[0])
+        if cut is None or lines[0][:cut.start()].strip() != "---":
+            # No frontmatter for the readers here. One that skips a byte-order mark or leading blank
+            # lines, or takes a longer marker or content on the marker line, may still see some:
+            # then any naming of the key in the lines it could read is unclear.
+            top = _LINE_END.split(text[_LEADING_BLANK.match(text).end():], MAX_METADATA_LINES)[:MAX_METADATA_LINES]
+            if top[0].startswith("---") and any(
+                    _ORIGIN_KEY_NAME in _decode_numeric_escapes(line).casefold() for line in top):
+                return "unrecognized"
+            return "unlabeled"
+        header = [lines[0][cut.start():], *header]
+    # Readers differ on the closing line: some take "---" with white space around it, some
+    # only the exact line. The key is looked for up to the last line any of them reads.
+    lenient = strict = None
+    for position, line in enumerate(header):
+        if lenient is None and line.strip() == "---":
+            lenient = position
+        if line == "---":
+            strict = position
+            break
+    if lenient is None:
+        # No closing line within the bound: the rest could hold a label this did not read.
+        return "unrecognized"
+    region = header if strict is None else header[:strict]
     found = None
-    for line in lines[1:MAX_METADATA_LINES + 1]:
-        if line.strip() == "---":
-            return "unlabeled" if found is None else found
-        if not _ORIGIN_KEY.search(line):
+    unclear = False
+    named = 0
+    for position, line in enumerate(region):
+        plain = _decode_numeric_escapes(line).casefold()
+        count = plain.count(_ORIGIN_KEY_NAME)
+        if not count:
             continue
+        named += count
         match = _FIELD.match(line)
-        if found is not None or not match or match.group(1) != "content_origin":
-            # Twice, quoted, indented, spaced before the colon or in another case.
-            found = "unrecognized"
+        if match and match.group(1) == _ORIGIN_KEY_NAME and count == 1 and found is None and position < lenient:
+            try:
+                value = _scalar(match.group(2))
+            except (ValueError, json.JSONDecodeError, RecursionError):
+                value = ""
+            found = value if value == "own" or value in ORIGIN_UNTRUSTED_LABELS[:3] else "unrecognized"
+            # A plain YAML value goes on over indented lines, so the value read here would not be all of it.
+            after = next((later for later in header[position + 1:] if later.strip()), "")
+            unclear = unclear or after[:1].isspace()
+        elif (match and match.group(1).casefold() != _ORIGIN_KEY_NAME and not _OTHER_LINE_END.search(line)
+              and not _YAML_KEY_OPENER.search(plain, 0, plain.rfind(_ORIGIN_KEY_NAME))):
+            # Named inside the plain value of another key's own line: no reader takes that for a key.
             continue
-        try:
-            value = _scalar(match.group(2))
-        except (ValueError, json.JSONDecodeError, RecursionError):
-            value = ""
-        found = value if value == "own" or value in ORIGIN_UNTRUSTED_LABELS[:3] else "unrecognized"
-    # No closing line within the bound: the rest could hold a label this did not read.
-    return "unrecognized"
+        else:
+            # Twice, quoted, indented, spaced before the colon, in another case, in a flow mapping,
+            # behind an anchor, a tag, an explicit-key mark or a separator, or after a closing line.
+            unclear = True
+    if not unclear:
+        joined = "\n".join(region)
+        if "\\" in joined:
+            # An escaped line break joins the two halves of a double-quoted scalar, so the key may be spelled across one.
+            joined = _decode_numeric_escapes(_YAML_ESCAPED_BREAK.sub("", joined))
+            unclear = joined.casefold().count(_ORIGIN_KEY_NAME) != named
+    if unclear:
+        return "unrecognized"
+    return "unlabeled" if found is None else found
 
 
 def _build_origin_occupancy(selected: list[dict], documents: dict, cap, displaced: list[str], withheld=()) -> dict:
@@ -1087,11 +1153,16 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     if miss_diagnostics:
         revoked_paths = {p.casefold() for p in revocations.affected_paths} if revocations.enabled else set()
         revoked_excluded = 0
+        capped_unlisted = 0
         eligible_meta = []
         for rel, doc in eligible.items():
             if rel.casefold() in revoked_paths or not doc["text"].strip():
                 if rel.casefold() in revoked_paths:
                     revoked_excluded += 1
+                continue
+            if max_untrusted_results is not None and doc["origin"] in ORIGIN_UNTRUSTED_LABELS:
+                # Under a cap the near-key list names no note of a capped label, like diagnostics.temporal.
+                capped_unlisted += 1
                 continue
             eligible_meta.append((rel, _legacy._near_key_title(doc["text"], Path(rel).stem)))
         diagnostics["miss_diagnostics"] = _legacy._build_miss_diagnostics(
@@ -1105,6 +1176,13 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             superseded_excluded=diagnostics.get("superseded_excluded", 0),
             revoked_excluded=revoked_excluded,
         )
+        missed = diagnostics["miss_diagnostics"]
+        if missed["triggered"]:
+            if capped_unlisted:
+                missed["not_answered"].append("capped_origin_notes_not_listed")
+            if displaced and missed["why"] == "no_matching_terms_in_searched_notes":
+                # The terms did match: the cap passed over every note that held them.
+                missed["why"] = "filtered_by_origin_cap"
     if separate_channel_scores:
         diagnostics["channel_score_separation"] = True
         for match in selected:
