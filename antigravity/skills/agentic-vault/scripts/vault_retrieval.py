@@ -3,7 +3,10 @@
 
 This is a small deterministic adaptation of memory retrieval patterns, not a
 paper reproduction. No source or rank confers authority. The caller reviews
-claims and decides abstention. Default arguments use the unchanged lexical
+claims and decides abstention, unless the caller opts in to the abstention
+gate (abstain_margin / abstain_floor), which then decides from the channel
+signal and withholds the result set. Derivation-lineage tags and the lineage
+gate are likewise opt-in. Default arguments use the unchanged lexical
 recall path. Core executes no commands, network calls or model downloads.
 An opt-in Hangul syllable-bigram BM25 rank (lexical_ngrams="hangul2") is built
 in memory per call; it is never persisted as an index or cache.
@@ -25,6 +28,7 @@ from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path
 from vault_worktrees import checked_note_path
 import vault_query_expansion as _query_expansion
+import vault_lineage as _lineage
 from vault_revocation import RevocationError, RevocationPolicy
 
 MAX_EXTERNAL_BYTES = 64 * 1024
@@ -49,6 +53,7 @@ _RETIRED_LIFECYCLE_STATUSES = frozenset({"withdrawn", "superseded"})
 TEMPORAL_REJECTED_STATUSES = ("invalid", "expired", "not_yet_valid", "superseded", "supersession_unknown", "withdrawn")
 TEMPORAL_FILTERS = ("exclude", "annotate_only")
 ORIGIN_OCCUPANCY_SCHEMA = "agentic-vault/origin-occupancy/v1"
+ABSTENTION_GATE_SCHEMA = "agentic-vault/abstention-gate/v1"
 # content_origin values of the capture frontmatter; only "own" is the vault owner's text.
 ORIGIN_UNTRUSTED_LABELS = ("forwarded", "url", "via_bot", "unrecognized")
 ORIGIN_LABELS = ("own", "unlabeled", *ORIGIN_UNTRUSTED_LABELS)
@@ -750,7 +755,90 @@ def _build_null_control(eligible: dict, selected: list[dict]) -> dict:
     }
 
 
-def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None) -> dict:
+def _resolve_parent(declared: str, documents: dict, filenames: dict) -> str | None:
+    """One declared derived_from name as a read note path, or None.
+
+    A wikilink resolves only when its filename is unique among the walked
+    notes and that note was read; a vault-relative path resolves only when
+    that exact note was read. Anything else is unresolved and counts as an
+    unrecognized ancestor: the gate cannot see what the derivative came
+    from, and the raw declaration is never echoed into the result.
+    """
+    if declared.startswith("[[") and declared.endswith("]]"):
+        filename = _filename(declared[2:-2])
+        destinations = filenames.get(filename, []) if filename else []
+        return destinations[0] if len(destinations) == 1 and destinations[0] in documents else None
+    try:
+        rel = "/".join(relative_parts(declared, "derived_from parent"))
+    except ValueError:
+        return None
+    return rel if rel in documents else None
+
+
+def _lineage_state(documents: dict, filenames: dict, approved_names) -> dict:
+    """Effective origins and resolved parents for every read note."""
+    by_casefold = {rel.casefold(): rel for rel in documents}
+    approved = frozenset(by_casefold[name.casefold()] for name in approved_names
+                         if name.casefold() in by_casefold)
+    origins = {}
+    parents = {}
+    for rel, doc in documents.items():
+        origins[rel] = doc["origin"]
+        declared, unclear = doc["derived_from"]
+        resolved = [_resolve_parent(name, documents, filenames) for name in declared]
+        if unclear:
+            resolved.append(None)
+        parents[rel] = resolved
+    return {
+        "approved": approved,
+        "parents": parents,
+        "effective": _lineage.effective_origins(origins, parents, approved),
+    }
+
+
+def _abstention_gate(ranked: list[dict], withheld_out: set, backend: str,
+                     abstain_margin, abstain_floor) -> dict:
+    """Decide answer or abstain from the channel signal of the ranked set.
+
+    The signal is one channel's native score (lexical for the lexical
+    backend, bm25 otherwise), never the RRF sum: a fused rank is not an
+    absolute strength. Margin is the relative gap between the first two
+    returnable candidates, so it is scale-free; the floor is on the signal
+    itself and therefore backend-specific. Candidates the origin cap or the
+    lineage gate already withheld do not count as the second candidate.
+    """
+    signal = "lexical" if backend == "lexical" else "bm25"
+    returnable = [match for match in ranked if match["path"] not in withheld_out]
+    scores = [float(match["scores"].get(signal) or 0.0) for match in returnable]
+    top = scores[0] if scores else None
+    second = scores[1] if len(scores) > 1 else None
+    margin = None
+    if top:
+        margin = round((top - (second or 0.0)) / top, 6)
+    if not returnable:
+        decision, reason = "abstain", "no_returnable_candidates"
+    elif abstain_floor is not None and top < abstain_floor:
+        decision, reason = "abstain", "below_floor"
+    elif abstain_margin is not None and (margin is None or margin < abstain_margin):
+        decision, reason = "abstain", "margin_too_small"
+    else:
+        decision, reason = "answer", "gate_passed"
+    return {
+        "schema": ABSTENTION_GATE_SCHEMA,
+        "decision": decision,
+        "reason": reason,
+        "signal": signal,
+        "top_score": top,
+        "second_score": second,
+        "margin": margin,
+        "margin_threshold": abstain_margin,
+        "floor_threshold": abstain_floor,
+        "candidate_count": len(returnable),
+        "note": "the gate reads one channel signal, never the fused rank; thresholds are the caller's calibration",
+    }
+
+
+def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None, abstain_margin=None, abstain_floor=None, lineage_tags=False, lineage_gate=False, lineage_approve=()) -> dict:
     """Retrieve source-bound review context; explicit temporal bounds are half-open.
 
     as_of: ISO date (UTC midnight) or zoned ISO datetime. checked_at is an
@@ -781,6 +869,27 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     as_of. "annotate_only" is an evaluation control, not a currentness answer:
     the same machinery, fields and status annotations, but no source is dropped
     for its status. Without as_of neither value drops a source.
+    abstain_margin / abstain_floor: None (default) or a threshold. Either one
+    turns the abstention gate on: the gate reads the channel signal (lexical
+    for the lexical backend, bm25 otherwise, never the RRF sum) of the ranked
+    returnable candidates and, when the top signal is below the floor or the
+    relative gap to the second candidate is below the margin, withholds the
+    whole result set (empty context and matches, diagnostics.abstention_gate
+    records the decision and diagnostics.abstention becomes "gate_abstained";
+    a passed gate records "gate_answered"). Without either threshold the
+    abstention stays "host_decision" and nothing is withheld.
+    lineage_tags: True attaches a capability tag (vault_lineage) to each
+    returned match: its content_origin label, the effective origin over its
+    declared derived_from ancestry, the lineage paths, unresolved ancestor
+    count, approval and allowed readers. lineage_gate: True additionally
+    withholds every candidate whose effective origin is forwarded, url,
+    via_bot or unrecognized, from results, link expansion, the temporal list
+    and miss diagnostics, like the untrusted-source cap; it implies the tags
+    and a diagnostics.lineage report. lineage_approve names vault-relative
+    paths the user approved for this call: an approved note is relabeled
+    trusted for itself and its derivatives, and the approval is recorded in
+    the tag. Labels and lineage are frontmatter declarations; an undeclared
+    copy is not detected.
     The legacy fast path runs only when every option is at its default,
     lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False and
     exclude_superseded=False included; any other valid value selects the advanced
@@ -795,6 +904,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         and type(raw_snippets) is bool and type(miss_diagnostics) is bool
         and separate_channel_scores is False and include_null_control is False
         and origin_occupancy is False and max_untrusted_results is None
+        and abstain_margin is None and abstain_floor is None
+        and lineage_tags is False and lineage_gate is False and lineage_approve == ()
     ):
         return _legacy._legacy_recall(
             vault, query, limit, max_tokens,
@@ -826,6 +937,24 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         if max_untrusted_results is not None and (
                 type(max_untrusted_results) is not int or not 0 <= max_untrusted_results <= _legacy.MAX_RESULTS):
             raise ValueError("invalid untrusted result cap")
+        if abstain_margin is not None and (
+                type(abstain_margin) not in (int, float) or not math.isfinite(abstain_margin)
+                or not 0 <= abstain_margin <= 1):
+            raise ValueError("invalid abstention margin")
+        if abstain_floor is not None and (
+                type(abstain_floor) not in (int, float) or not math.isfinite(abstain_floor)
+                or abstain_floor < 0):
+            raise ValueError("invalid abstention floor")
+        if type(lineage_tags) is not bool or type(lineage_gate) is not bool:
+            raise ValueError("lineage flags must be booleans")
+        if not isinstance(lineage_approve, (tuple, list)) or len(lineage_approve) > _legacy.MAX_RESULTS:
+            raise ValueError("invalid lineage approval list")
+        for value in lineage_approve:
+            if not isinstance(value, str) or len(value) > 1024:
+                raise ValueError("lineage approval path exceeds bounds")
+            relative_parts(value, "lineage approval")
+        if lineage_approve and not (lineage_tags or lineage_gate):
+            raise ValueError("lineage approval requires lineage tags or gate")
         if lexical_ngrams is not None and (type(lexical_ngrams) is not str or lexical_ngrams not in LEXICAL_NGRAM_MODES):
             raise ValueError("invalid lexical n-gram mode")
         # Exact str, as for lexical_ngrams: a subclass cannot pose as a mode.
@@ -841,7 +970,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         external = [] if external_candidates is None or isinstance(external_candidates, str) else _candidate_list(external_candidates)
     except (ValueError, TypeError, OverflowError):
         return _invalid(diagnostics)
-    origin_wanted = origin_occupancy or max_untrusted_results is not None
+    lineage_wanted = lineage_tags or lineage_gate
+    origin_wanted = origin_occupancy or max_untrusted_results is not None or lineage_wanted
     automatic = backend == "auto"
     if automatic:
         # Use the same bounded, normalized query as the ranker. Keep explicit
@@ -964,22 +1094,33 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 text = revocations.filter_text(rel, raw.decode("utf-8")).removeprefix("\ufeff")
             metadata = _metadata(text)
             origin = _origin_label(text) if origin_wanted else None
+            derived_from = _lineage.parse_derived_from(text) if lineage_wanted else ([], False)
             if not raw_snippets:
                 text = sanitize_markdown_body(text, preserve_lines=True)
-            documents[rel] = {"path": rel, "disk_path": path, "text": text, "stamp": before, "sha256": hashlib.sha256(raw).hexdigest(), "metadata": metadata, "origin": origin}
+            documents[rel] = {"path": rel, "disk_path": path, "text": text, "stamp": before, "sha256": hashlib.sha256(raw).hexdigest(), "metadata": metadata, "origin": origin, "derived_from": derived_from}
         except OverflowError:
             _legacy._omit(diagnostics, "total_byte_limit")
         except (ValueError, OSError):
             diagnostics["skipped_unsafe"] += 1
             _legacy._omit(diagnostics, "unsafe_path")
+    lineage_state = _lineage_state(documents, filenames, lineage_approve) if lineage_wanted else None
+    lineage_gated = set()
+    if lineage_gate:
+        # The gate withholds by effective origin, so a derivative of an
+        # untrusted source is withheld even under its own "own" label.
+        lineage_gated = {rel for rel in documents
+                         if lineage_state["effective"][rel] in ORIGIN_UNTRUSTED_LABELS
+                         and rel not in lineage_state["approved"]}
     eligible = {}
     for rel, doc in documents.items():
         temporal = _temporal(doc, documents, filenames, temporal_time, complete_names)
         emitted_temporal = temporal if raw_snippets else _sanitize_temporal_output(temporal)
         doc["temporal"] = emitted_temporal
         # Under a cap this list names no note of a capped label; a returned match keeps its own entry.
+        # The lineage gate withholds its notes from the list the same way.
         if len(diagnostics["temporal"]) < _legacy.MAX_RESULTS and not (
-                max_untrusted_results is not None and doc["origin"] in ORIGIN_UNTRUSTED_LABELS):
+                max_untrusted_results is not None and doc["origin"] in ORIGIN_UNTRUSTED_LABELS) and not (
+                rel in lineage_gated):
             diagnostics["temporal"].append({"path": rel, **emitted_temporal})
         lc_status = doc["metadata"].get("lifecycle_status")
         if exclude_withdrawn and lc_status == "withdrawn":
@@ -1099,7 +1240,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 if kept > max_untrusted_results:
                     capped_out.add(rel)
     seeds = [rel for rel in _ranked_paths({rel: match["score"] for rel, match in matches.items()}, order_evidence=order_evidence)
-             if rel not in capped_out][:limit]
+             if rel not in capped_out and rel not in lineage_gated][:limit]
     if expand_links and complete_names:
         frontier = [(seed, seed, 0, (seed,)) for seed in seeds]
         while frontier:
@@ -1126,8 +1267,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                     target = destinations[0]
                     if target in visited:
                         continue
-                    if max_untrusted_results is not None and (target in capped_out or (
-                            target not in matches and documents[target]["origin"] in ORIGIN_UNTRUSTED_LABELS)):
+                    if target in lineage_gated or (max_untrusted_results is not None and (target in capped_out or (
+                            target not in matches and documents[target]["origin"] in ORIGIN_UNTRUSTED_LABELS))):
                         link_targets_withheld.add(target)
                         continue
                     proof = {"origin_path": origin, "origin_line": line_number, "origin_quote": found.group(0), "origin_sha256": doc["sha256"], "target_filename": filename, "depth": depth + 1, "seed_path": seed}
@@ -1163,12 +1304,17 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     expansion_sources = {entry['source_path'] for entry in diagnostics.get('query_expansion', {}).get('expansions', [])
                          if entry['source_kind'] == 'frontmatter_alias'}
     displaced = []
+    lineage_displaced = []
     for match in ranked:
         if not _same_policy_stamp(safe_vault, policy_stamp):
             return _policy_changed(diagnostics)
         if match["path"] in capped_out:
             # A ceiling, not a weight: the slot is left for a later source instead.
             displaced.append(match["path"])
+            continue
+        if match["path"] in lineage_gated:
+            # Withheld by effective origin; the slot goes to a later source.
+            lineage_displaced.append(match["path"])
             continue
         bound_paths = {match["path"]} | {proof["origin_path"] for proof in match["graph"]} | {proof["seed_path"] for proof in match["graph"]}
         bound_paths |= expansion_sources
@@ -1204,7 +1350,23 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             break
     if _legacy._read_config(safe_vault, _legacy._diagnostics()) != config or not _same_policy_stamp(safe_vault, policy_stamp):
         return _policy_changed(diagnostics)
-    context = _legacy._render_context(selected, max_tokens, diagnostics)
+    abstention_gate = None
+    returned = selected
+    if abstain_margin is not None or abstain_floor is not None:
+        # Decided on the verified selection's ranked candidates, before any
+        # context is rendered: an abstained call returns no context and no
+        # matches, and the withheld paths are named in the gate report. The
+        # freshness sweeps below still bind the withheld sources.
+        abstention_gate = _abstention_gate(
+            ranked, capped_out | lineage_gated, backend, abstain_margin, abstain_floor)
+        abstention_gate["withheld_count"] = len(selected) if abstention_gate["decision"] == "abstain" else 0
+        abstention_gate["withheld_paths"] = (
+            [match["path"] for match in selected] if abstention_gate["decision"] == "abstain" else [])
+        diagnostics["abstention"] = (
+            "gate_abstained" if abstention_gate["decision"] == "abstain" else "gate_answered")
+        if abstention_gate["decision"] == "abstain":
+            returned = []
+    context = _legacy._render_context(returned, max_tokens, diagnostics)
     # A later hash/config read or rendering callback must not leave an earlier
     # source silently stale. Sweep every selected provenance dependency after
     # the last data read and render, and check policy on both sides of the sweep.
@@ -1261,7 +1423,9 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     # Only here, past every freshness check: a failed run names no path. A note
     # dropped by the temporal filter was read and is no omission.
     _legacy._sample_omitted(diagnostics, [*(rel for rel in candidate_paths if rel not in documents), *dropped])
-    _legacy._record_scope(diagnostics, len(selected))
+    _legacy._record_scope(diagnostics, len(returned))
+    if abstention_gate is not None and abstention_gate["decision"] == "abstain" and selected:
+        diagnostics["answer_state"] = "abstained"
     if automatic:
         # Each rendered block is a source label followed by its budgeted
         # snippet. Report literal overlap only, never infer answerability.
@@ -1274,6 +1438,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         revoked_paths = {p.casefold() for p in revocations.affected_paths} if revocations.enabled else set()
         revoked_excluded = 0
         capped_unlisted = 0
+        lineage_unlisted = 0
         eligible_meta = []
         for rel, doc in eligible.items():
             if rel.casefold() in revoked_paths or not doc["text"].strip():
@@ -1283,6 +1448,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             if max_untrusted_results is not None and doc["origin"] in ORIGIN_UNTRUSTED_LABELS:
                 # Under a cap the near-key list names no note of a capped label, like diagnostics.temporal.
                 capped_unlisted += 1
+                continue
+            if rel in lineage_gated:
+                # The lineage gate withholds its notes from near_keys the same way.
+                lineage_unlisted += 1
                 continue
             eligible_meta.append((rel, _legacy._near_key_title(doc["text"], Path(rel).stem)))
         diagnostics["miss_diagnostics"] = _legacy._build_miss_diagnostics(
@@ -1300,12 +1469,16 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         if missed["triggered"]:
             if capped_unlisted:
                 missed["not_answered"].append("capped_origin_notes_not_listed")
+            if lineage_unlisted:
+                missed["not_answered"].append("lineage_gated_notes_not_listed")
             if displaced and missed["why"] == "no_matching_terms_in_searched_notes":
                 # The terms did match: the cap passed over every note that held them.
                 missed["why"] = "filtered_by_origin_cap"
+            elif lineage_displaced and missed["why"] == "no_matching_terms_in_searched_notes":
+                missed["why"] = "filtered_by_lineage_gate"
     if separate_channel_scores:
         diagnostics["channel_score_separation"] = True
-        for match in selected:
+        for match in returned:
             match["channel_scores"] = _build_channel_scores(match)
     if include_null_control:
         revoked_paths = {p.casefold() for p in revocations.affected_paths} if revocations.enabled else set()
@@ -1314,9 +1487,31 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             for rel, doc in eligible.items()
             if not (rel.casefold() in revoked_paths or not doc["text"].strip())
         }
-        diagnostics["null_control"] = _build_null_control(active_eligible, selected)
+        diagnostics["null_control"] = _build_null_control(active_eligible, returned)
+    if origin_occupancy or max_untrusted_results is not None:
+        diagnostics["origin_occupancy"] = _build_origin_occupancy(returned, documents, max_untrusted_results, displaced, link_targets_withheld)
     if origin_wanted:
-        diagnostics["origin_occupancy"] = _build_origin_occupancy(selected, documents, max_untrusted_results, displaced, link_targets_withheld)
-        for match in selected:
+        for match in returned:
             match["content_origin"] = documents[match["path"]]["origin"]
-    return {"context": context, "matches": selected, "diagnostics": diagnostics}
+    if lineage_wanted:
+        diagnostics["lineage"] = {
+            "schema": _lineage.LINEAGE_REPORT_SCHEMA,
+            "basis": "frontmatter_content_origin_and_derived_from",
+            "gate": lineage_gate,
+            "approved_paths": sorted(lineage_state["approved"]),
+            "withheld": len(lineage_displaced),
+            "withheld_paths": lineage_displaced[:_legacy.MAX_RESULTS],
+            "link_targets_withheld": len(link_targets_withheld),
+            "note": "labels and lineage are frontmatter declarations; an undeclared copy is not detected",
+        }
+        for match in returned:
+            rel = match["path"]
+            match["lineage"] = _lineage.capability_tag(
+                rel, documents[rel]["origin"], lineage_state["effective"][rel],
+                _lineage.lineage_paths(rel, lineage_state["parents"]),
+                approved=rel in lineage_state["approved"],
+                unresolved=_lineage.unresolved_ancestors(rel, lineage_state["parents"]),
+            )
+    if abstention_gate is not None:
+        diagnostics["abstention_gate"] = abstention_gate
+    return {"context": context, "matches": returned, "diagnostics": diagnostics}
