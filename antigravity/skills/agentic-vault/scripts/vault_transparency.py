@@ -305,7 +305,7 @@ _NON_RENDERING = re.compile(
     r"|math|iframe|object|select|textarea|option|canvas|video|audio"
     r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
     r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?</\1[^>]*>",
-    re.S)
+    re.S | re.IGNORECASE)
 _TAG = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
 
 
@@ -326,8 +326,8 @@ def _key_block_header(folded: str, verb: str,
     """
     import unicodedata
 
-    text = _TAG.sub("", folded if keep_contents
-                    else _NON_RENDERING.sub("", folded))
+    text = folded if keep_contents else _TAG.sub(
+        "", _NON_RENDERING.sub("", folded))
     for wide in (False, True):
         squashed = "".join(
             char if char.isascii() and char.isalnum()
@@ -336,6 +336,8 @@ def _key_block_header(folded: str, verb: str,
             and unicodedata.category(char)[0] in "LMNS" else ""
             for char in text)
         if verb == "end":
+            if text.lstrip().startswith("["):
+                return False
             match = _VERB_PATTERNS[verb].match(squashed)
             if match is not None:
                 rest = squashed[match.end():]

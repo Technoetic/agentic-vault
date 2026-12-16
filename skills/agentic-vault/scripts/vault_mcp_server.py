@@ -239,12 +239,17 @@ _CREDENTIAL_PATTERNS = tuple(_wildcard(word) for word in _CREDENTIAL_WORDS)
 _VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
 
 
+_NON_RENDERING_NAMES = (
+    "script", "style", "template", "noscript", "title", "dialog",
+    "datalist", "head", "svg", "math", "iframe", "object", "select",
+    "textarea", "option", "canvas", "video", "audio", "progress",
+    "meter", "noembed", "noframes", "rp", "map", "picture", "popover")
 _NON_RENDERING = re.compile(
     r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
     r"|math|iframe|object|select|textarea|option|canvas|video|audio"
     r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
     r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?</\1[^>]*>",
-    re.S)
+    re.S | re.IGNORECASE)
 _TAG = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
 
 
@@ -265,8 +270,8 @@ def _key_block_header(folded: str, verb: str,
     """
     import unicodedata
 
-    text = _TAG.sub("", folded if keep_contents
-                    else _NON_RENDERING.sub("", folded))
+    text = folded if keep_contents else _TAG.sub(
+        "", _NON_RENDERING.sub("", folded))
     for wide in (False, True):
         squashed = "".join(
             char if char.isascii() and char.isalnum()
@@ -275,6 +280,8 @@ def _key_block_header(folded: str, verb: str,
             and unicodedata.category(char)[0] in "LMNS" else ""
             for char in text)
         if verb == "end":
+            if text.lstrip().startswith("["):
+                return False
             match = _VERB_PATTERNS[verb].match(squashed)
             if match is not None:
                 rest = squashed[match.end():]
@@ -318,15 +325,35 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     # preserving line alignment, so a fake footer inside one cannot
     # close a block. A header hidden inside one still opens a block
     # through the keep-contents variant on the original line.
-    visible = _NON_RENDERING.sub(
-        lambda match: "\n" * match.group(0).count("\n"), cleaned)
+    def _blank(match):
+        return "\n" * match.group(0).count("\n")
+
+    visible = cleaned
+    while True:
+        stripped = _NON_RENDERING.sub(_blank, visible)
+        if stripped == visible:
+            break
+        visible = stripped
+    # Footer detection is stricter: greedy per-element removal and
+    # unclosed elements swallow the rest, so a footer that only
+    # renders inside a non-rendering element cannot close a block.
+    end_text = text
+    for name in _NON_RENDERING_NAMES:
+        end_text = re.sub(
+            r"<" + name + r"\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>"
+            r".*</" + name + r"[^>]*>",
+            _blank, end_text, flags=re.S | re.IGNORECASE)
+        end_text = re.sub(
+            r"<" + name + r"\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*",
+            _blank, end_text, flags=re.S | re.IGNORECASE)
     # The sanitizer preserves line count, so the pre-sanitizer lines
     # align and a header it removed still opens a block.
     source = text.split("\n")
     if len(source) != len(cleaned.split("\n")):
         source = cleaned.split("\n")
-    for original, line in zip(source, visible.split("\n")):
-        folded = _fold(line)
+    for original, line, end_line in zip(
+            source, visible.split("\n"), end_text.split("\n")):
+        folded = _fold(end_line)
         if in_key_block:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
