@@ -342,7 +342,7 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     def _footer_scan(scan: str) -> str:
         for pattern in (r"<!--.*-->", r"<\?.*\?>",
                         r"<!\[CDATA\[.*\]\]>", r"%%.*%%",
-                        r"\$\$.*\$\$", r"\$[^$]*\$", r"<!.*?>", r"</\s+[^>]*>",
+                        r"\$\$.*\$\$", r"\$\$.*", r"\$[^$]*\$", r"<!.*?>", r"</\s+[^>]*>",
                         r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
                         r"%%.*", r"\$\$.*"):
             scan = re.sub(pattern, _blank, scan,
