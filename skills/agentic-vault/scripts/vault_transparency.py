@@ -311,6 +311,13 @@ def _note(value):
     return value
 
 
+def _keyid(value) -> str:
+    if (not isinstance(value, str) or not value or len(value) > 512
+            or contains_sensitive(value)):
+        raise TransparencyError("invalid_keyid")
+    return value
+
+
 def _origin(value) -> str:
     if (not isinstance(value, str) or not _ORIGIN_RE.fullmatch(value)
             or contains_sensitive(value)):
@@ -402,6 +409,8 @@ def _log_parts(log) -> tuple:
         raise TransparencyError("invalid_log_path")
     if parts[-1].casefold().endswith(".md"):
         raise TransparencyError("invalid_log_path")
+    if contains_sensitive("/".join(parts)):
+        raise TransparencyError("invalid_log_path")
     return parts
 
 
@@ -450,6 +459,8 @@ def _read_regular(path: Path, limit: int) -> bytes:
 
 
 def _write_new(path: Path, data: bytes, *, force: bool = False) -> None:
+    if contains_sensitive(str(path)):
+        raise TransparencyError("invalid_or_unwritable_output")
     if not path.parent.is_dir():
         raise TransparencyError("output_parent_not_found")
     try:
@@ -501,6 +512,9 @@ def _validate_entry(value, index: int) -> dict:
     if _timestamp(value["timestamp"]) != value["timestamp"]:
         raise TransparencyError("log_malformed")
     if "note" in value and _note(value["note"]) is None:
+        raise TransparencyError("log_malformed")
+    if contains_sensitive(value["subject"]) or (
+            "note" in value and contains_sensitive(value["note"])):
         raise TransparencyError("log_malformed")
     _hash_hex(value["leaf_hash"], "log_malformed")
     if not hmac.compare_digest(_entry_leaf(value).hex(), value["leaf_hash"]):
@@ -671,6 +685,31 @@ def _read_key(path) -> bytes:
     return data
 
 
+_CREDENTIAL_KEY = re.compile(
+    r"(?:password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|"
+    r"authorization|[a-z0-9_]*api[_-]?key|secret|token|credential|"
+    r"비밀\s?번호|비번|패스워드|인증\s?키|액세스\s?키|api\s?키)\Z",
+    re.IGNORECASE)
+
+
+def _labelled_secret(value) -> bool:
+    """A credential-labelled key with any non-empty value, nested or not.
+
+    The shared filter covers labelled scalars; a labelled list or object
+    still embeds the credential in a shared envelope.
+    """
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if (isinstance(key, str) and _CREDENTIAL_KEY.fullmatch(key.strip())
+                    and child not in (None, "", [], {})):
+                return True
+            if _labelled_secret(child):
+                return True
+    elif isinstance(value, list):
+        return any(_labelled_secret(item) for item in value)
+    return False
+
+
 def build_envelope(subject_name: str, subject_sha256: str, predicate: dict,
                    predicate_type: str = DEFAULT_PREDICATE_TYPE) -> tuple:
     """An unsigned DSSE envelope and its in-toto Statement."""
@@ -688,7 +727,7 @@ def build_envelope(subject_name: str, subject_sha256: str, predicate: dict,
         sensitive = contains_sensitive(predicate)
     except ValueError:
         raise TransparencyError("invalid_predicate") from None
-    if sensitive:
+    if sensitive or _labelled_secret(predicate):
         raise TransparencyError("invalid_predicate")
     statement = {
         "_type": STATEMENT_TYPE,
@@ -741,7 +780,7 @@ def _validate_statement(value) -> dict:
         sensitive = contains_sensitive(value["predicate"])
     except ValueError:
         raise TransparencyError("invalid_statement") from None
-    if sensitive:
+    if sensitive or _labelled_secret(value["predicate"]):
         raise TransparencyError("invalid_statement")
     return value
 
@@ -1030,16 +1069,15 @@ def _cmd_wrap(args) -> tuple:
             raise TransparencyError("invalid_signature_file")
         entry = {"sig": _b64encode(signature)}
         if args.keyid:
-            if contains_sensitive(args.keyid):
-                raise TransparencyError("invalid_keyid")
-            entry["keyid"] = args.keyid
+            entry["keyid"] = _keyid(args.keyid)
         envelope["signatures"].append(entry)
         kinds.append("external_signature_attached_unverified")
     if args.hmac_key_file:
         key = _read_key(args.hmac_key_file)
         signature = hmac.new(key, pae, hashlib.sha256).digest()
         envelope["signatures"].append(
-            {"keyid": args.keyid or "hmac-sha256", "sig": _b64encode(signature)})
+            {"keyid": _keyid(args.keyid) if args.keyid else "hmac-sha256",
+             "sig": _b64encode(signature)})
         kinds.append("hmac_shared_secret")
     if args.pae_output:
         _write_new(Path(args.pae_output), pae, force=args.force)

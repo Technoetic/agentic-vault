@@ -751,7 +751,7 @@ class VaultMcpServer:
         if not isinstance(uri, str) or not uri.startswith(RESOURCE_URI_PREFIX):
             raise _RpcError(INVALID_PARAMS, "invalid resource uri")
         encoded = uri[len(RESOURCE_URI_PREFIX):]
-        if not encoded or len(encoded) > MAX_PATH_CHARS * 3 or "?" in encoded or "#" in encoded:
+        if not encoded or len(encoded) > MAX_PATH_CHARS * 12 or "?" in encoded or "#" in encoded:
             raise _RpcError(INVALID_PARAMS, "invalid resource uri")
         try:
             rel_path = unquote(encoded, encoding="utf-8", errors="strict")

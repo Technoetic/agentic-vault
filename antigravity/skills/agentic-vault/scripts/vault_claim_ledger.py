@@ -216,7 +216,8 @@ def validate_ledger(ledger) -> None:
         if type(claim) is not dict or not {"id", "text"} <= set(claim) \
                 or not set(claim) <= {"id", "text", "citations"}:
             _reject("invalid_claim")
-        if type(claim["id"]) is not str or not _ID_RE.fullmatch(claim["id"]):
+        if (type(claim["id"]) is not str or not _ID_RE.fullmatch(claim["id"])
+                or contains_sensitive(claim["id"])):
             _reject("invalid_claim_id")
         if not _clean_text(claim["text"], MAX_CLAIM_TEXT_CHARS):
             _reject("invalid_claim_text")
@@ -555,16 +556,18 @@ def check_claim_ledger(ledger, vault) -> dict:
                 valid_citations += 1
                 valid_for_claim += 1
                 valid_sources.add(canonical)
+            shown_source = ("[redacted]" if contains_sensitive(citation["source"])
+                            else citation["source"])
             for code in errors:
                 findings.append({"code": code, "claim_id": claim["id"],
                                  "claim_index": claim_index,
                                  "citation_index": citation_index,
-                                 "source": citation["source"]})
+                                 "source": shown_source})
             citation_rows.append({
                 "claim_id": claim["id"],
                 "claim_index": claim_index,
                 "citation_index": citation_index,
-                "source": citation["source"],
+                "source": shown_source,
                 "valid": valid,
                 "errors": errors,
             })
