@@ -179,7 +179,7 @@ def _clean_text(value, ceiling, *, nonempty=True):
                          0x17B4, 0x17B5, 0x2065)
         or 0xFE00 <= ord(char) <= 0xFE0F
         or 0xFFF0 <= ord(char) <= 0xFFF8
-        or 0xE0080 <= ord(char) <= 0xE01EF
+        or 0xE0000 <= ord(char) <= 0xE0FFF
         or unicodedata.category(char) in ("Cc", "Cf", "Cs")
         for char in value
     )
@@ -360,7 +360,7 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
                                     0x17B4, 0x17B5, 0x2065)
                    or 0xFE00 <= ord(char) <= 0xFE0F
                    or 0xFFF0 <= ord(char) <= 0xFFF8
-                   or 0xE0080 <= ord(char) <= 0xE01EF
+                   or 0xE0000 <= ord(char) <= 0xE0FFF
                    for char in rel):
                 continue
             try:
@@ -470,7 +470,8 @@ class _SourceCache:
         canonical = resolved.relative_to(
             Path(self._vault).resolve(strict=True)).as_posix()
         lines = text.splitlines()
-        prefix = [0]
+        from array import array
+        prefix = array("q", [0])
         for line in lines:
             prefix.append(prefix[-1] + len(line) + 1)
         return (text, normalize_span_text(text), canonical, lines, prefix), None

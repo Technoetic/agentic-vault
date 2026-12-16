@@ -277,10 +277,8 @@ def _hash_bytes(value, code="invalid_hash") -> bytes:
 
 _IGNORABLES = dict.fromkeys(
     [0x180B, 0x180C, 0x180D, 0x180F, 0x17B4, 0x17B5, 0x2065]
-    + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0080, 0xE0100)))
-_KEY_BLOCK = re.compile(
-    r"-{3,16}\s*begin\b[^\n]{0,64}?\b(?:private[\s\-_]+key|secret[\s\-_]+key"
-    r"|credential|secret|token|password|api[\s\-_]+key)\b")
+    + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0000, 0xE1000)))
+_KEY_BLOCK = re.compile(r"(?:[-=_*~]{2,}|[‐-―−﹘─]{2,})[\s._]*begin(?![a-z0-9])[^\n]{0,200}?(?:private|secret|credential|token|password|passwd|passphrase|mnemonic|bearer|key|개인키|비밀키|인증키|토큰|비밀번호|패스워드|시크릿|비밀\s?번호|액세스\s?키|api\s?키)")
 
 
 def _sensitive(value) -> bool:

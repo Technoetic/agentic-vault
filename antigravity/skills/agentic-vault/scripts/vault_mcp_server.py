@@ -208,7 +208,7 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
 
 _IGNORABLES = dict.fromkeys(
     [0x180B, 0x180C, 0x180D, 0x180F, 0x17B4, 0x17B5, 0x2065]
-    + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0080, 0xE0100)))
+    + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0000, 0xE1000)))
 
 
 def _fold(text: str) -> str:
@@ -217,12 +217,8 @@ def _fold(text: str) -> str:
         _html.unescape(text)).translate(_IGNORABLES).casefold()
 
 
-_KEY_BLOCK_BEGIN = re.compile(
-    r"-{3,16}\s*begin\b[^\n]{0,64}?\b(?:private[\s\-_]+key|secret[\s\-_]+key"
-    r"|credential|secret|token|password|api[\s\-_]+key)\b")
-_KEY_BLOCK_END = re.compile(
-    r"-{3,16}\s*end\b[^\n]{0,64}?\b(?:private[\s\-_]+key|secret[\s\-_]+key"
-    r"|credential|secret|token|password|api[\s\-_]+key)\b[^\n]{0,32}-{3,16}")
+_KEY_BLOCK_BEGIN = re.compile(r"(?:[-=_*~]{2,}|[‐-―−﹘─]{2,})[\s._]*begin(?![a-z0-9])[^\n]{0,200}?(?:private|secret|credential|token|password|passwd|passphrase|mnemonic|bearer|key|개인키|비밀키|인증키|토큰|비밀번호|패스워드|시크릿|비밀\s?번호|액세스\s?키|api\s?키)")
+_KEY_BLOCK_END = re.compile(r"(?:[-=_*~]{2,}|[‐-―−﹘─]{2,})[\s._]*end(?![a-z0-9])[^\n]{0,200}?(?:private|secret|credential|token|password|passwd|passphrase|mnemonic|bearer|key|개인키|비밀키|인증키|토큰|비밀번호|패스워드|시크릿|비밀\s?번호|액세스\s?키|api\s?키)[^\n]{0,32}(?:[-=_*~]{2,}|[‐-―−﹘─]{2,})")
 
 
 def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
