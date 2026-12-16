@@ -230,21 +230,28 @@ def _key_block_header(folded: str, verb: str) -> bool:
     """A credential block header in folded text, however it is punctuated.
 
     Separators, boundary runs and padding are not trusted: the line is
-    squashed to letters and digits, then the verb must be followed by a
-    credential word. A punctuation character must be present so ordinary
-    prose starting a sentence does not open a block.
+    squashed to letters and digits, then any occurrence of the verb must
+    be followed by a credential word. Punctuation must precede the
+    credential word so ordinary prose does not open a block.
     """
-    verb_at = folded.find(verb)
-    if verb_at == -1 or not any(
-            not char.isalnum() and not char.isspace()
-            for char in folded[:verb_at]):
-        return False
     squashed = re.sub(r"[^a-z0-9가-힣]+", "", folded)
-    start = squashed.find(verb)
-    if start == -1:
-        return False
-    window = squashed[start + len(verb):start + len(verb) + 2000]
-    return any(word in window for word in _CREDENTIAL_WORDS)
+    start = 0
+    while True:
+        at = squashed.find(verb, start)
+        if at == -1:
+            return False
+        window = squashed[at + len(verb):]
+        hits = [window.find(word) for word in _CREDENTIAL_WORDS]
+        hits = [hit for hit in hits if hit != -1]
+        if hits:
+            # Punctuation somewhere before the credential word in the
+            # original line: headers carry a boundary, prose does not.
+            word_at = min(hits)
+            folded_word = folded.find(window[word_at:word_at + 2])
+            head = folded if folded_word == -1 else folded[:folded_word]
+            if any(not char.isalnum() and not char.isspace() for char in head):
+                return True
+        start = at + 1
 
 
 
@@ -266,10 +273,10 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
         if in_key_block:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
-            if "end" in folded and _key_block_header(folded, "end"):
+            if _key_block_header(folded, "end"):
                 in_key_block = False
             continue
-        if "begin" in folded and _key_block_header(folded, "begin"):
+        if _key_block_header(folded, "begin"):
             redactions += 1
             out_lines.append(REDACTION_MARKER)
             # An end header on the same line does not cancel the block:
@@ -654,7 +661,7 @@ class VaultMcpServer:
                 folded_note = _fold(raw_note.decode("utf-8", "ignore"))
             except OSError:
                 folded_note = ""
-            if "begin" in folded_note and _key_block_header(folded_note, "begin"):
+            if _key_block_header(folded_note, "begin"):
                 # A snippet has no block context; withhold the match
                 # rather than risk surfacing key-block body lines.
                 dropped = True

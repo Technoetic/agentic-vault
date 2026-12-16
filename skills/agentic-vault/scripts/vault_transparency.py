@@ -291,21 +291,28 @@ def _key_block_header(folded: str, verb: str) -> bool:
     """A credential block header in folded text, however it is punctuated.
 
     Separators, boundary runs and padding are not trusted: the line is
-    squashed to letters and digits, then the verb must be followed by a
-    credential word. A punctuation character must be present so ordinary
-    prose starting a sentence does not open a block.
+    squashed to letters and digits, then any occurrence of the verb must
+    be followed by a credential word. Punctuation must precede the
+    credential word so ordinary prose does not open a block.
     """
-    verb_at = folded.find(verb)
-    if verb_at == -1 or not any(
-            not char.isalnum() and not char.isspace()
-            for char in folded[:verb_at]):
-        return False
     squashed = re.sub(r"[^a-z0-9가-힣]+", "", folded)
-    start = squashed.find(verb)
-    if start == -1:
-        return False
-    window = squashed[start + len(verb):start + len(verb) + 2000]
-    return any(word in window for word in _CREDENTIAL_WORDS)
+    start = 0
+    while True:
+        at = squashed.find(verb, start)
+        if at == -1:
+            return False
+        window = squashed[at + len(verb):]
+        hits = [window.find(word) for word in _CREDENTIAL_WORDS]
+        hits = [hit for hit in hits if hit != -1]
+        if hits:
+            # Punctuation somewhere before the credential word in the
+            # original line: headers carry a boundary, prose does not.
+            word_at = min(hits)
+            folded_word = folded.find(window[word_at:word_at + 2])
+            head = folded if folded_word == -1 else folded[:folded_word]
+            if any(not char.isalnum() and not char.isspace() for char in head):
+                return True
+        start = at + 1
 
 
 
@@ -320,7 +327,7 @@ def _sensitive(value) -> bool:
             import html as _html
             folded = _filter_normalized(_html.unescape(item)).translate(
                 _IGNORABLES).casefold()
-            if "begin" in folded and _key_block_header(folded, "begin"):
+            if _key_block_header(folded, "begin"):
                 return True
         elif isinstance(item, dict):
             stack.extend(item.keys())
@@ -772,6 +779,8 @@ def _labelled_secret(value) -> bool:
     """
     if isinstance(value, dict):
         for key, child in value.items():
+            if isinstance(key, str) and _has_control(key):
+                return True
             if isinstance(key, str):
                 normalized = _filter_normalized(key).strip()
                 if (_CREDENTIAL_KEY.fullmatch(normalized)
