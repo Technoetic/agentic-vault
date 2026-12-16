@@ -451,7 +451,9 @@ class VaultMcpServer:
         scope = WorktreeScope(self._vault)
         readable = []
         for rel_path, _path in paths:
-            if _is_sensitive(rel_path):
+            if _is_sensitive(rel_path) or "\\" in rel_path:
+                continue
+            if len(rel_path) > MAX_PATH_CHARS:
                 continue
             if scope.inside(tuple(rel_path.split("/"))):
                 continue
@@ -550,9 +552,17 @@ class VaultMcpServer:
         status = diagnostics.get("status", "unavailable")
         if status != "ok":
             raise _ToolError(f"recall unavailable: {status}", status=status)
+        config, _status = self._load_config()
+        visible = set(self._visible_notes(config)[0]) if config else set()
         redactions = 0
         matches = []
+        dropped = False
         for match in result["matches"]:
+            if str(match.get("path", "")) not in visible:
+                # Recall walks registered copies only; the MCP surface
+                # refuses linked copies and unreadable notes everywhere.
+                dropped = True
+                continue
             path, count, _ = _clean_capped(
                 str(match.get("path", "")), markdown=False,
                 max_chars=MAX_PATH_CHARS, max_bytes=4_096)
@@ -572,8 +582,12 @@ class VaultMcpServer:
                 "score": match.get("score"),
                 "snippet": snippet,
             })
+        raw_context = result["context"]
+        if dropped:
+            raw_context = "\n\n".join(
+                f"{match['path']}: {match['snippet']}" for match in matches)
         context, count, context_truncated = _clean_capped(
-            result["context"], markdown=True,
+            raw_context, markdown=True,
             max_chars=MAX_CONTEXT_CHARS, max_bytes=MAX_TEXT_BYTES)
         redactions += count
         structured = {

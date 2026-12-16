@@ -336,6 +336,10 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
             if metadata.st_size > MAX_SOURCE_BYTES:
                 continue
             rel = "/".join(rel_parts)
+            if "\\" in rel or len(rel) > MAX_SOURCE_CHARS:
+                continue
+            if any(unicodedata.category(char) == "Cf" for char in rel):
+                continue
             try:
                 relative_parts(rel, "source")
             except ValueError:
@@ -381,6 +385,8 @@ class _SourceCache:
 
     def _read(self, source: str):
         if "\\" in source or not source.casefold().endswith(".md"):
+            return None, "invalid_source_path"
+        if contains_sensitive(source):
             return None, "invalid_source_path"
         try:
             parts = relative_parts(source, "source")

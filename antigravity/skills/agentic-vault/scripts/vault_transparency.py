@@ -312,7 +312,8 @@ def _note(value):
 
 
 def _origin(value) -> str:
-    if not isinstance(value, str) or not _ORIGIN_RE.fullmatch(value):
+    if (not isinstance(value, str) or not _ORIGIN_RE.fullmatch(value)
+            or contains_sensitive(value)):
         raise TransparencyError("invalid_origin")
     return value
 
@@ -678,9 +679,16 @@ def build_envelope(subject_name: str, subject_sha256: str, predicate: dict,
             or "\n" in subject_name or contains_sensitive(subject_name)):
         raise TransparencyError("invalid_subject_name")
     if (not isinstance(predicate_type, str) or not predicate_type
-            or len(predicate_type) > 512 or any(ord(c) < 33 for c in predicate_type)):
+            or len(predicate_type) > 512 or any(ord(c) < 33 for c in predicate_type)
+            or contains_sensitive(predicate_type)):
         raise TransparencyError("invalid_predicate_type")
     if not isinstance(predicate, dict):
+        raise TransparencyError("invalid_predicate")
+    try:
+        sensitive = contains_sensitive(predicate)
+    except ValueError:
+        raise TransparencyError("invalid_predicate") from None
+    if sensitive:
         raise TransparencyError("invalid_predicate")
     statement = {
         "_type": STATEMENT_TYPE,
@@ -724,11 +732,16 @@ def _validate_statement(value) -> dict:
         _hash_hex(digest["sha256"], "invalid_statement")
     if (not isinstance(value["predicateType"], str)
             or not value["predicateType"] or len(value["predicateType"]) > 512
-            or any(ord(c) < 33 for c in value["predicateType"])):
+            or any(ord(c) < 33 for c in value["predicateType"])
+            or contains_sensitive(value["predicateType"])):
         raise TransparencyError("invalid_statement")
     if not isinstance(value["predicate"], dict):
         raise TransparencyError("invalid_statement")
-    if contains_sensitive(_encode(value["predicate"]).decode("utf-8")):
+    try:
+        sensitive = contains_sensitive(value["predicate"])
+    except ValueError:
+        raise TransparencyError("invalid_statement") from None
+    if sensitive:
         raise TransparencyError("invalid_statement")
     return value
 
@@ -752,7 +765,8 @@ def parse_envelope(data: bytes) -> tuple:
                 or "sig" not in signature:
             raise TransparencyError("invalid_envelope")
         if "keyid" in signature and (not isinstance(signature["keyid"], str)
-                                     or len(signature["keyid"]) > 512):
+                                     or len(signature["keyid"]) > 512
+                                     or contains_sensitive(signature["keyid"])):
             raise TransparencyError("invalid_envelope")
         if not _b64decode(signature["sig"], "invalid_envelope",
                           MAX_SIGNATURE_BYTES):
@@ -1016,6 +1030,8 @@ def _cmd_wrap(args) -> tuple:
             raise TransparencyError("invalid_signature_file")
         entry = {"sig": _b64encode(signature)}
         if args.keyid:
+            if contains_sensitive(args.keyid):
+                raise TransparencyError("invalid_keyid")
             entry["keyid"] = args.keyid
         envelope["signatures"].append(entry)
         kinds.append("external_signature_attached_unverified")
