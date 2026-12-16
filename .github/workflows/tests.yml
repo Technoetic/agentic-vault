@@ -102,6 +102,10 @@ jobs:
         run: python scripts/evaluate_abstention_gate.py
       - name: Lineage gate red-team fixture (no model calls)
         run: python scripts/evaluate_lineage_gate.py
+      - name: Transparency log fixture (no model calls)
+        run: python scripts/evaluate_transparency_log.py
+      - name: Claim ledger fixture (no model calls)
+        run: python scripts/evaluate_claim_ledger.py
       - name: Lesson observation scorer (scripted demo; no host or model calls)
         run: python scripts/evaluate_lesson_cue_effects.py
       - name: Compile Python sources

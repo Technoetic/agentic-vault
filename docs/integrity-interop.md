@@ -1,0 +1,143 @@
+# Transparency log, MCP read-only server and claim ledger (v0.79.0)
+
+Three opt-in surfaces for integrity and interoperation. None of them changes a
+default result, makes a model or network call, or embeds an external judgment
+API. The patterns are reimplemented from RFC 9162 (IETF), DSSE and
+in-toto/attestation (Apache-2.0), the Model Context Protocol specification
+(MIT to Apache-2.0 transition; permissive either way) and the measurement
+language of ALCE and FActScore (MIT). No external code is copied.
+
+## Transparency log and DSSE envelope (`vault_transparency.py`)
+
+`skills/agentic-vault/scripts/vault_transparency.py` keeps a local append-only
+log of caller-declared events (note changes, handoffs, exports) as an
+RFC 9162 Merkle tree: leaf hashes are `SHA-256(0x00 || data)`, node hashes
+`SHA-256(0x01 || left || right)`, and the empty tree root is `SHA-256("")`.
+Each JSONL entry binds its index, kind, vault-relative subject, content
+SHA-256, caller-declared timestamp and leaf hash; reading the log revalidates
+every field and recomputes every leaf hash, so a tampered or malformed log
+fails closed and refuses further appends.
+
+- `append --vault V --kind K --subject PATH (--content-sha256 HEX | --hash-subject) [--timestamp TS] [--note TEXT] [--log PATH]`
+  appends one entry (default log `00-meta/transparency-log.jsonl`) and reports
+  the new tree size and root.
+- `root --vault V [--log PATH]` reports the current tree size and root hash.
+- `prove-inclusion --vault V (--index N | --leaf-hash HEX) [--log PATH]` and
+  `verify-inclusion --leaf-hash HEX --index N --tree-size N --root HEX (--proof HEX,... | --proof-file PATH)`
+  produce and check an inclusion proof.
+- `prove-consistency --vault V --first-size N [--second-size N] [--log PATH]`
+  and `verify-consistency --first-size N --first-root HEX --second-size N --second-root HEX (--proof HEX,... | --proof-file PATH)`
+  produce and check a consistency proof between two tree sizes.
+- `checkpoint --vault V [--origin NAME] [--log PATH] [--output PATH] [--force]`
+  prints signable checkpoint text (origin, tree size, base64 root) in the
+  signed-tree-head shape; `--output` writes it without clobbering unless
+  `--force` is given.
+- `verify --vault V [--log PATH] [--checkpoint PATH | --expected-root HEX --expected-size N] [--origin NAME]`
+  recomputes the whole log and compares it against a past root kept outside
+  the vault, including the prefix check after the log has grown, so a
+  rewritten history is detected.
+- `wrap --subject-file PATH [--subject-name NAME] [--checkpoint PATH] [--predicate-type URI] [--predicate-json JSON | --predicate-file PATH] [--signature-file PATH --keyid ID] [--hmac-key-file PATH] [--pae-output PATH] [--output PATH] [--force]`
+  wraps an artifact in an in-toto Statement v1 inside a DSSE envelope
+  (`payloadType` `application/vnd.in-toto+json`). The engine makes no
+  asymmetric signature: an external signature (cosign, minisign) is attached
+  with `--signature-file`, `--pae-output` exports the exact DSSE PAE bytes an
+  external signer signs, and `--hmac-key-file` adds an HMAC from a key read
+  only from that file and never printed.
+- `verify-envelope --envelope PATH [--subject-file PATH] [--hmac-key-file PATH]`
+  decodes the payload, compares subject digests and verifies an HMAC when
+  present. External signatures are counted and reported as unverified.
+
+Every report names its claim level (`integrity_claim`): `none_unsigned`,
+`hmac_shared_secret` or `external_signature_attached_unverified`. The log is
+a local file: an attacker who rewrites both the log and every checkpoint
+defeats detection, so rewrite detection holds only when a past root is kept
+outside the vault. Entries are caller declarations; the log does not
+authenticate that an event happened. An unsigned envelope is not an integrity
+claim. `scripts/evaluate_transparency_log.py` is a deterministic synthetic
+fixture: twelve entries, checkpoints kept outside at five points, inclusion
+and consistency proofs, five tamper shapes detected, a no-log control that
+detects nothing, and the simultaneous-rewrite boundary counted separately.
+
+## MCP read-only server (`vault_mcp_server.py`)
+
+`skills/agentic-vault/scripts/vault_mcp_server.py --vault V` serves the vault
+over stdio as a Model Context Protocol server, specification 2025-11-25 with
+older versions (2025-06-18, 2025-03-26, 2024-11-05) accepted in negotiation;
+an unknown version, including the stateless 2026-07-28 revision, is answered
+with 2025-11-25 so the client decides whether to continue. Transport is
+newline-delimited JSON-RPC 2.0. `--self-test` runs offline checks against a
+synthetic vault (or read-only against `--vault`) and `--version` prints the
+server version.
+
+Tools are read-only (`readOnlyHint` true); there is no write, delete or
+execute tool:
+
+- `vault_recall` — bounded lexical recall through the existing engine
+  (query at most 1,000 characters, limit 1 to 20).
+- `vault_read_note` — one vault-relative `.md` note. Path escapes, absolute
+  paths, deny zones, excluded directories, symlinks, hardlinks and
+  non-regular files are refused with one uniform "note is not available"
+  error, so the tool is not an existence oracle.
+- `vault_list_notes` — visible note paths with prefix and limit bounds and a
+  truncation marker.
+- `vault_health` — config presence, visible note count and zone counts only.
+  Without a config, health still answers and the content tools fail closed.
+
+`resources/list` and `resources/read` expose the same notes as
+`vault://note/<percent-encoded path>`; prompts, sampling, logging and
+subscribe are not declared and answer `-32601`. Vault text is data, not
+instructions: every result carries a `content_boundary` marker, tool
+descriptions and the initialize instructions state the same boundary, and
+returned text passes hidden-text sanitization and secret-pattern masking
+before it leaves, with size caps on text and on the whole response. Input
+lines are capped, malformed JSON answers a parse error and serving
+continues, and stdin EOF ends the server normally.
+
+## Claim citation ledger (`vault_claim_ledger.py`)
+
+`skills/agentic-vault/scripts/vault_claim_ledger.py` checks a caller-authored
+ledger (`agentic-vault/claim-ledger/v1`): atomic claims, each with citations
+to a vault-relative source note and the exact span said to back it (quoted
+text or a 1-based inclusive line range) plus the span SHA-256. The check is
+deterministic link verification only — the source exists inside the vault and
+outside every deny zone, the span text is actually present, and the declared
+hash matches the normalized span (Unicode NFC, whitespace runs collapsed to
+one ASCII space, ends stripped; case and punctuation preserved).
+
+- `check --vault V --ledger PATH` (or `--ledger -` for stdin) prints the
+  inspection report; exit 0 when clean, 1 on findings, 2 on structural or
+  input errors.
+- `measure --vault V --ledger PATH` prints only the metrics and finding-code
+  counts, with the same exit-code rule.
+- `template` prints an empty ledger skeleton. An empty ledger itself fails
+  `check` (`empty_ledger`), so a ledger that claims nothing cannot pass a
+  gate.
+
+Metrics borrow the ALCE and FActScore measurement language, redefined
+deterministically and always reported with numerator and denominator:
+`citation_recall` (claims with at least one citation over all claims),
+`citation_precision` (valid citations over all citations),
+`supported_claim_rate` (claims with at least one fully verified citation
+link over all claims) and `source_coverage` (distinct validly cited sources
+over eligible vault sources). "Supported" here means the citation link is
+deterministically confirmed; it never means the claim follows semantically
+from the source. That judgment stays outside the engine.
+`scripts/evaluate_claim_ledger.py` is a deterministic synthetic fixture with
+a clean and a flawed ledger scored against exact expected metrics.
+
+## Boundaries
+
+- The transparency log detects history rewriting only against a root kept
+  outside the vault. It does not authenticate events, and the engine creates
+  no asymmetric signature; external signature verification is the external
+  tool's job and HMAC proves only shared-secret possession.
+- The MCP server is stdio only and read-only. Returned vault text is
+  sanitized and masked, but a host that treats tool results as instructions
+  can still be misled by ordinary visible text; the boundary marker is a
+  declaration the host must honor.
+- The claim ledger verifies that citations are real and spans match. It does
+  not judge truth, entailment or sufficiency, and a hash computed over the
+  raw span instead of the normalized span is a mismatch by contract.
+- Fixture figures are measured on deterministic synthetic inputs. They do
+  not show performance on a real vault or against a real attack, and no
+  figure from a cited paper is reproduced here.
