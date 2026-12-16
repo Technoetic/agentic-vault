@@ -226,32 +226,36 @@ _CREDENTIAL_WORDS = (
 )
 
 
-def _key_block_header(folded: str, verb: str) -> bool:
-    """A credential block header in folded text, however it is punctuated.
+# Cyrillic and Greek lookalikes folded to the Latin letters they mimic,
+# so a visually identical header cannot slip past the squash.
+_CONFUSABLES = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
+    "\u0441": "c", "\u0443": "y", "\u0445": "x", "\u0456": "i",
+    "\u0458": "j", "\u0455": "s", "\u04bb": "h", "\u043a": "k",
+    "\u043c": "m", "\u043d": "h", "\u0442": "t", "\u0432": "b",
+    "\u03b1": "a", "\u03b5": "e", "\u03bf": "o", "\u03c1": "p",
+    "\u03c4": "t", "\u03bd": "v", "\u03ba": "k", "\u03b9": "i",
+    "\u03c7": "x", "\u03b2": "b", "\u03b7": "n", "\u03bc": "u",
+})
 
-    Separators, boundary runs and padding are not trusted: the line is
-    squashed to letters and digits, then any occurrence of the verb must
-    be followed by a credential word. Punctuation must precede the
-    credential word so ordinary prose does not open a block.
+
+def _key_block_header(folded: str, verb: str) -> bool:
+    """A credential block header in folded text, however it is written.
+
+    Separators, boundary runs, padding, decoy words and lookalike
+    letters are not trusted: the line is squashed to letters and
+    digits, and the verb followed anywhere later by a credential word
+    opens (or closes) a block. Prose that mentions both is masked too;
+    over-masking is the fail-closed side. Linear in the line length.
     """
-    squashed = re.sub(r"[^a-z0-9가-힣]+", "", folded)
-    start = 0
-    while True:
-        at = squashed.find(verb, start)
-        if at == -1:
-            return False
-        window = squashed[at + len(verb):]
-        hits = [window.find(word) for word in _CREDENTIAL_WORDS]
-        hits = [hit for hit in hits if hit != -1]
-        if hits:
-            # Punctuation somewhere before the credential word in the
-            # original line: headers carry a boundary, prose does not.
-            word_at = min(hits)
-            folded_word = folded.find(window[word_at:word_at + 2])
-            head = folded if folded_word == -1 else folded[:folded_word]
-            if any(not char.isalnum() and not char.isspace() for char in head):
-                return True
-        start = at + 1
+    squashed = re.sub(
+        r"[^a-z0-9가-힣]+", "", folded.translate(_CONFUSABLES))
+    at = squashed.find(verb)
+    if at == -1:
+        return False
+    rest = at + len(verb)
+    return any(squashed.find(word, rest) != -1
+               for word in _CREDENTIAL_WORDS)
 
 
 
