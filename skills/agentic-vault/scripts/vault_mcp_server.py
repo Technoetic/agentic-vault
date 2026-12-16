@@ -273,10 +273,14 @@ def _key_block_header(folded: str, verb: str) -> bool:
             for char in text)
         if verb == "end":
             match = _VERB_PATTERNS[verb].match(squashed)
-            if match is not None and any(
-                    pattern.match(squashed, match.end())
-                    for pattern in _CREDENTIAL_PATTERNS):
-                return True
+            if match is not None:
+                rest = squashed[match.end():]
+                for qualifier in ("", "rsa", "ec", "dsa", "openssh",
+                                  "pgp", "ssh", "encrypted"):
+                    if rest.startswith(qualifier) and any(
+                            pattern.match(rest, len(qualifier))
+                            for pattern in _CREDENTIAL_PATTERNS):
+                        return True
             continue
         match = _VERB_PATTERNS[verb].search(squashed)
         if match is not None and any(
