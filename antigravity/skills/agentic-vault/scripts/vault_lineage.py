@@ -36,11 +36,11 @@ READERS = ("host", "egress", "action")
 _KEY_NAME = "derived_from"
 _FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$")
 _LIST_ITEM = re.compile(r"^[ \t]*-[ \t]+(.+)$")
-_LINE_END = re.compile(r"\r\n|\r|\n|\x0b|\x0c|\x85|\u2028|\u2029")
+_LINE_END = re.compile(r"\r\n|\r|\n|\x0b|\x0c|\x1c|\x1d|\x1e|\x85|\u2028|\u2029")
 MAX_FRONTMATTER_LINES = 128
 # YAML also breaks lines at NEL/LS/PS and treats VT/FF as separation space; a
 # key named after one of those is a naming this line reader must not miss.
-_SEPARATORS = "\x0b\x0c\x85\u2028\u2029"
+_SEPARATORS = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 _NUMERIC_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))")
 
 
@@ -90,7 +90,7 @@ def parse_derived_from(text: str) -> tuple[list[str], bool]:
         # derivation declared there is not read here either, so name it
         # unclear only when the key appears at all in the bounded head.
         head = "\n".join(lines[:MAX_FRONTMATTER_LINES])
-        return [], _names_key(text) and head.lstrip("\ufeff \t\n\x0b\x0c\x85\u2028\u2029").startswith("---")
+        return [], _names_key(text) and head.lstrip("\ufeff \t\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029").startswith("---")
     header = lines[1:MAX_FRONTMATTER_LINES + 1]
     closing = next((i for i, line in enumerate(header) if line == "---"), None)
     if closing is None:
@@ -133,6 +133,13 @@ def parse_derived_from(text: str) -> tuple[list[str], bool]:
                 unclear = True
             else:
                 parents.append(scalar)
+            peek = index
+            while peek < len(region) and (
+                    not region[peek].strip()
+                    or region[peek].lstrip(" \t").startswith("#")):
+                peek += 1
+            if peek < len(region) and region[peek][:1] in (" ", "\t"):
+                unclear = True
             continue
         # Block list: "- item" lines below the key. Blank and comment lines
         # may stand between items in YAML, so they do not end the list; the
@@ -149,6 +156,12 @@ def parse_derived_from(text: str) -> tuple[list[str], bool]:
                 continue
             item = _LIST_ITEM.match(region[index])
             if not item:
+                if region[index][:1] in (" ", "\t"):
+                    # A plain-scalar continuation of the previous item: the
+                    # item value a YAML reader sees is not the one read.
+                    unclear = True
+                    index += 1
+                    continue
                 break
             index += 1
             scalar = _scalar(item.group(1).strip())
