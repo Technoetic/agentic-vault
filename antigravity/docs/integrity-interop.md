@@ -147,7 +147,14 @@ a clean and a flawed ledger scored against exact expected metrics.
   shapes it knows (comments, `display:none` and similar); presentational
   hiding such as `aria-hidden` or same-color text, folded `<details>`
   bodies, link titles, and a secret split across lines can still pass, as
-  with the pattern-based secret filter generally.
+  with the pattern-based secret filter generally. Credential-block masking
+  is likewise a pattern scan: headers and footers hidden in markup, math
+  or labels are broadly caught, but combinations where one hidden
+  construct consumes another's closing delimiter (for example inline math
+  eating an image alt's or label definition's closer, or a comment eating
+  an attribute quote) can still let a fake footer close a block early and
+  release the body unmasked. The scan assumes no real credential sits in
+  the vault in plain text; it does not replace that assumption.
 - The claim ledger verifies that citations are real and spans match. It does
   not judge truth, entailment or sufficiency, and a hash computed over the
   raw span instead of the normalized span is a mismatch by contract.
