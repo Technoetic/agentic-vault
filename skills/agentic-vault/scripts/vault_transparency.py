@@ -275,6 +275,9 @@ def _hash_bytes(value, code="invalid_hash") -> bytes:
 
 
 
+_IGNORABLES = dict.fromkeys(
+    [0x180B, 0x180C, 0x180D, 0x180F, 0x17B4, 0x17B5, 0x2065]
+    + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0080, 0xE0100)))
 _KEY_BLOCK = re.compile(
     r"-{3,16}\s*begin\b[^\n]{0,64}?\b(?:private[\s\-_]+key|secret[\s\-_]+key"
     r"|credential|secret|token|password|api[\s\-_]+key)\b")
@@ -288,7 +291,9 @@ def _sensitive(value) -> bool:
     while stack:
         item = stack.pop()
         if isinstance(item, str):
-            folded = _filter_normalized(item).casefold()
+            import html as _html
+            folded = _filter_normalized(_html.unescape(item)).translate(
+                _IGNORABLES).casefold()
             if "begin" in folded and _KEY_BLOCK.search(folded):
                 return True
         elif isinstance(item, dict):
@@ -306,7 +311,8 @@ def _kind(value) -> str:
 
 
 def _subject(value) -> str:
-    if not isinstance(value, str) or len(value) > MAX_SUBJECT_CHARS:
+    if (not isinstance(value, str) or len(value) > MAX_SUBJECT_CHARS
+            or _has_control(value)):
         raise TransparencyError("invalid_subject")
     try:
         parts = relative_parts(value, "subject")
@@ -341,8 +347,8 @@ def _note(value):
 def _has_control(value: str) -> bool:
     return any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
                or char in "\u2028\u2029"
-               or ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0,
-                                  0x180B, 0x180C, 0x180D, 0x17B4, 0x17B5)
+               or ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0)
+               or ord(char) in _IGNORABLES
                or 0xFE00 <= ord(char) <= 0xFE0F
                or 0xE0100 <= ord(char) <= 0xE01EF for char in value)
 
@@ -435,7 +441,8 @@ def _closed(root: Path, parts: tuple) -> bool:
 
 
 def _log_parts(log) -> tuple:
-    if not isinstance(log, str) or len(log) > MAX_SUBJECT_CHARS:
+    if (not isinstance(log, str) or len(log) > MAX_SUBJECT_CHARS
+            or _has_control(log)):
         raise TransparencyError("invalid_log_path")
     try:
         parts = relative_parts(log, "log")

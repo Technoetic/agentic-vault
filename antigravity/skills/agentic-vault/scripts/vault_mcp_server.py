@@ -206,6 +206,17 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
     return "\n".join(out_lines), removed
 
 
+_IGNORABLES = dict.fromkeys(
+    [0x180B, 0x180C, 0x180D, 0x180F, 0x17B4, 0x17B5, 0x2065]
+    + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0080, 0xE0100)))
+
+
+def _fold(text: str) -> str:
+    import html as _html
+    return secret_filter._normalized(
+        _html.unescape(text)).translate(_IGNORABLES).casefold()
+
+
 _KEY_BLOCK_BEGIN = re.compile(
     r"-{3,16}\s*begin\b[^\n]{0,64}?\b(?:private[\s\-_]+key|secret[\s\-_]+key"
     r"|credential|secret|token|password|api[\s\-_]+key)\b")
@@ -228,7 +239,7 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     in_key_block = False
     out_lines: list[str] = []
     for line in cleaned.split("\n"):
-        folded = secret_filter._normalized(line).casefold()
+        folded = _fold(line)
         if in_key_block:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
@@ -487,8 +498,8 @@ class VaultMcpServer:
                    or char in "\u2028\u2029" for char in rel_path):
                 continue
             if "%%" in rel_path or any(
-                    ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0,
-                                  0x180B, 0x180C, 0x180D, 0x17B4, 0x17B5)
+                    ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0)
+                    or ord(char) in _IGNORABLES
                     or 0xFE00 <= ord(char) <= 0xFE0F
                     or 0xE0100 <= ord(char) <= 0xE01EF for char in rel_path):
                 continue
@@ -527,7 +538,12 @@ class VaultMcpServer:
         """
         unavailable = _ToolError("note is not available", status="unavailable")
         if len(rel_path) > MAX_PATH_CHARS or any(
-                unicodedata.category(char) == "Cs" for char in rel_path):
+                unicodedata.category(char) in ("Cc", "Cf", "Cs")
+                or char in "\u2028\u2029"
+                or ord(char) in _IGNORABLES
+                or ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0)
+                or 0xFE00 <= ord(char) <= 0xFE0F
+                for char in rel_path):
             raise unavailable
         config, _status = self._load_config()
         if config is None:
@@ -612,8 +628,7 @@ class VaultMcpServer:
                 continue
             try:
                 raw_note = (self._vault / str(match["path"])).read_bytes()
-                folded_note = secret_filter._normalized(
-                    raw_note.decode("utf-8", "ignore")).casefold()
+                folded_note = _fold(raw_note.decode("utf-8", "ignore"))
             except OSError:
                 folded_note = ""
             if "begin" in folded_note and _KEY_BLOCK_BEGIN.search(folded_note):

@@ -174,7 +174,12 @@ def _clean_text(value, ceiling, *, nonempty=True):
         (ord(char) < 32 and char not in "\n\t")
         or 0xD800 <= ord(char) <= 0xDFFF
         or char in "\u2028\u2029"
-        or ord(char) in (0x180B, 0x180C, 0x180D, 0x17B4, 0x17B5)
+        or ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0,
+                         0x180B, 0x180C, 0x180D, 0x180F,
+                         0x17B4, 0x17B5, 0x2065)
+        or 0xFE00 <= ord(char) <= 0xFE0F
+        or 0xFFF0 <= ord(char) <= 0xFFF8
+        or 0xE0080 <= ord(char) <= 0xE01EF
         or unicodedata.category(char) in ("Cc", "Cf", "Cs")
         for char in value
     )
@@ -350,7 +355,12 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
                 continue
             if any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
                    or char in "\u2028\u2029"
-                   or ord(char) in (0x180B, 0x180C, 0x180D, 0x17B4, 0x17B5)
+                   or ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0,
+                                    0x180B, 0x180C, 0x180D, 0x180F,
+                                    0x17B4, 0x17B5, 0x2065)
+                   or 0xFE00 <= ord(char) <= 0xFE0F
+                   or 0xFFF0 <= ord(char) <= 0xFFF8
+                   or 0xE0080 <= ord(char) <= 0xE01EF
                    for char in rel):
                 continue
             try:
@@ -459,8 +469,11 @@ class _SourceCache:
             return None, "source_not_utf8"
         canonical = resolved.relative_to(
             Path(self._vault).resolve(strict=True)).as_posix()
-        return (text, normalize_span_text(text), canonical,
-                text.splitlines()), None
+        lines = text.splitlines()
+        prefix = [0]
+        for line in lines:
+            prefix.append(prefix[-1] + len(line) + 1)
+        return (text, normalize_span_text(text), canonical, lines, prefix), None
 
 
 # --- Checking and measurement ------------------------------------------------
@@ -499,11 +512,13 @@ def _check_citation(citation, cache: _SourceCache):
             if span["end_line"] > len(lines):
                 errors.append("span_line_range_out_of_bounds")
             else:
-                chosen = lines[span["start_line"] - 1:span["end_line"]]
-                if sum(len(line) + 1 for line in chosen) > MAX_SPAN_CHARS:
+                prefix = loaded[4]
+                span_chars = prefix[span["end_line"]] - prefix[span["start_line"] - 1]
+                if span_chars > MAX_SPAN_CHARS:
                     errors.append("span_too_large")
                 else:
-                    span_text = "\n".join(chosen)
+                    span_text = "\n".join(
+                        lines[span["start_line"] - 1:span["end_line"]])
                     if not normalize_span_text(span_text):
                         errors.append("span_not_found")
     elif type(span) is str:
