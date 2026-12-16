@@ -833,7 +833,8 @@ def _abstention_gate(ranked: list[dict], withheld_out: set, dropped: set,
     scores = [score for score in scores if score > 0]
     top = scores[0] if scores else None
     second = scores[1] if len(scores) > 1 else None
-    margin = round((top - (second or 0.0)) / top, 6) if top else None
+    raw_margin = (top - (second or 0.0)) / top if top else None
+    margin = round(raw_margin, 6) if raw_margin is not None else None
     if not returnable:
         decision, reason = "abstain", "no_returnable_candidates"
     elif not scores:
@@ -842,7 +843,7 @@ def _abstention_gate(ranked: list[dict], withheld_out: set, dropped: set,
         reason = "below_floor" if abstain_floor else "margin_too_small"
     elif abstain_floor is not None and top < abstain_floor:
         decision, reason = "abstain", "below_floor"
-    elif abstain_margin is not None and margin < abstain_margin:
+    elif abstain_margin is not None and raw_margin < abstain_margin:
         decision, reason = "abstain", "margin_too_small"
     else:
         decision, reason = "answer", "gate_passed"
@@ -928,7 +929,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         and separate_channel_scores is False and include_null_control is False
         and origin_occupancy is False and max_untrusted_results is None
         and abstain_margin is None and abstain_floor is None
-        and lineage_tags is False and lineage_gate is False and lineage_approve == ()
+        and lineage_tags is False and lineage_gate is False and lineage_approve in ((), [])
     ):
         return _legacy._legacy_recall(
             vault, query, limit, max_tokens,

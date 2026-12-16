@@ -36,7 +36,7 @@ READERS = ("host", "egress", "action")
 _KEY_NAME = "derived_from"
 _FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$")
 _LIST_ITEM = re.compile(r"^[ \t]*-[ \t]+(.+)$")
-_LINE_END = re.compile(r"\r\n|\r|\n")
+_LINE_END = re.compile(r"\r\n|\r|\n|\x0b|\x0c|\x85|\u2028|\u2029")
 MAX_FRONTMATTER_LINES = 128
 # YAML also breaks lines at NEL/LS/PS and treats VT/FF as separation space; a
 # key named after one of those is a naming this line reader must not miss.
@@ -90,7 +90,7 @@ def parse_derived_from(text: str) -> tuple[list[str], bool]:
         # derivation declared there is not read here either, so name it
         # unclear only when the key appears at all in the bounded head.
         head = "\n".join(lines[:MAX_FRONTMATTER_LINES])
-        return [], _names_key(text) and head.lstrip("\ufeff \t\n").startswith("---")
+        return [], _names_key(text) and head.lstrip("\ufeff \t\n\x0b\x0c\x85\u2028\u2029").startswith("---")
     header = lines[1:MAX_FRONTMATTER_LINES + 1]
     closing = next((i for i, line in enumerate(header) if line == "---"), None)
     if closing is None:
@@ -119,7 +119,7 @@ def parse_derived_from(text: str) -> tuple[list[str], bool]:
             # Named in another key's value only when that line is a plain
             # field of its own and holds no flow opener or YAML line
             # separator before the name.
-            prefix = decoded[:decoded.casefold().find(_KEY_NAME)]
+            prefix = decoded[:decoded.casefold().rfind(_KEY_NAME)]
             if match and match.group(1).casefold() != _KEY_NAME and not any(
                     char in prefix for char in ",{}[]&" + _SEPARATORS):
                 continue

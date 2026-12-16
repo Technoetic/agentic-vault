@@ -896,7 +896,7 @@ def recall(
         and separate_channel_scores is False and include_null_control is False
         and origin_occupancy is False and max_untrusted_results is None
         and abstain_margin is None and abstain_floor is None
-        and lineage_tags is False and lineage_gate is False and lineage_approve == ()
+        and lineage_tags is False and lineage_gate is False and lineage_approve in ((), [])
     ):
         return _legacy_recall(
             vault, query, limit, max_tokens,
