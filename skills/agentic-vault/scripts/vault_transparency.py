@@ -278,7 +278,35 @@ def _hash_bytes(value, code="invalid_hash") -> bytes:
 _IGNORABLES = dict.fromkeys(
     [0x180B, 0x180C, 0x180D, 0x180F, 0x17B4, 0x17B5, 0x2065]
     + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0000, 0xE1000)))
-_KEY_BLOCK = re.compile(r"(?:[-=_*~]{2,}|[‐-―−﹘─]{2,})[\s._]*begin(?![a-z0-9])[^\n]{0,200}?(?:private|secret|credential|token|password|passwd|passphrase|mnemonic|bearer|key|개인키|비밀키|인증키|토큰|비밀번호|패스워드|시크릿|비밀\s?번호|액세스\s?키|api\s?키)")
+
+_CREDENTIAL_WORDS = (
+    "private", "secret", "credential", "token", "password", "passwd",
+    "passphrase", "mnemonic", "bearer", "key",
+    "개인키", "비밀키", "인증키", "토큰", "비밀번호", "패스워드", "시크릿",
+    "비밀번호", "액세스키", "api키",
+)
+
+
+def _key_block_header(folded: str, verb: str) -> bool:
+    """A credential block header in folded text, however it is punctuated.
+
+    Separators, boundary runs and padding are not trusted: the line is
+    squashed to letters and digits, then the verb must be followed by a
+    credential word. A punctuation character must be present so ordinary
+    prose starting a sentence does not open a block.
+    """
+    verb_at = folded.find(verb)
+    if verb_at == -1 or not any(
+            not char.isalnum() and not char.isspace()
+            for char in folded[:verb_at]):
+        return False
+    squashed = re.sub(r"[^a-z0-9가-힣]+", "", folded)
+    start = squashed.find(verb)
+    if start == -1:
+        return False
+    window = squashed[start + len(verb):start + len(verb) + 2000]
+    return any(word in window for word in _CREDENTIAL_WORDS)
+
 
 
 def _sensitive(value) -> bool:
@@ -292,7 +320,7 @@ def _sensitive(value) -> bool:
             import html as _html
             folded = _filter_normalized(_html.unescape(item)).translate(
                 _IGNORABLES).casefold()
-            if "begin" in folded and _KEY_BLOCK.search(folded):
+            if "begin" in folded and _key_block_header(folded, "begin"):
                 return True
         elif isinstance(item, dict):
             stack.extend(item.keys())
@@ -337,7 +365,7 @@ def _note(value):
     if value is None:
         return None
     if (not isinstance(value, str) or len(value) > MAX_NOTE_CHARS
-            or "\x00" in value):
+            or "\x00" in value or _has_control(value)):
         raise TransparencyError("invalid_note")
     return value
 
@@ -753,6 +781,8 @@ def _labelled_secret(value) -> bool:
                 return True
     elif isinstance(value, (list, tuple)):
         return any(_labelled_secret(item) for item in value)
+    elif isinstance(value, str):
+        return _has_control(value)
     return False
 
 

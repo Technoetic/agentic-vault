@@ -514,7 +514,7 @@ def _check_citation(citation, cache: _SourceCache):
                 errors.append("span_line_range_out_of_bounds")
             else:
                 prefix = loaded[4]
-                span_chars = prefix[span["end_line"]] - prefix[span["start_line"] - 1]
+                span_chars = prefix[span["end_line"]] - prefix[span["start_line"] - 1] - 1
                 if span_chars > MAX_SPAN_CHARS:
                     errors.append("span_too_large")
                 else:

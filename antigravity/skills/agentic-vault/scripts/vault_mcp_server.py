@@ -217,8 +217,35 @@ def _fold(text: str) -> str:
         _html.unescape(text)).translate(_IGNORABLES).casefold()
 
 
-_KEY_BLOCK_BEGIN = re.compile(r"(?:[-=_*~]{2,}|[‐-―−﹘─]{2,})[\s._]*begin(?![a-z0-9])[^\n]{0,200}?(?:private|secret|credential|token|password|passwd|passphrase|mnemonic|bearer|key|개인키|비밀키|인증키|토큰|비밀번호|패스워드|시크릿|비밀\s?번호|액세스\s?키|api\s?키)")
-_KEY_BLOCK_END = re.compile(r"(?:[-=_*~]{2,}|[‐-―−﹘─]{2,})[\s._]*end(?![a-z0-9])[^\n]{0,200}?(?:private|secret|credential|token|password|passwd|passphrase|mnemonic|bearer|key|개인키|비밀키|인증키|토큰|비밀번호|패스워드|시크릿|비밀\s?번호|액세스\s?키|api\s?키)[^\n]{0,32}(?:[-=_*~]{2,}|[‐-―−﹘─]{2,})")
+
+_CREDENTIAL_WORDS = (
+    "private", "secret", "credential", "token", "password", "passwd",
+    "passphrase", "mnemonic", "bearer", "key",
+    "개인키", "비밀키", "인증키", "토큰", "비밀번호", "패스워드", "시크릿",
+    "비밀번호", "액세스키", "api키",
+)
+
+
+def _key_block_header(folded: str, verb: str) -> bool:
+    """A credential block header in folded text, however it is punctuated.
+
+    Separators, boundary runs and padding are not trusted: the line is
+    squashed to letters and digits, then the verb must be followed by a
+    credential word. A punctuation character must be present so ordinary
+    prose starting a sentence does not open a block.
+    """
+    verb_at = folded.find(verb)
+    if verb_at == -1 or not any(
+            not char.isalnum() and not char.isspace()
+            for char in folded[:verb_at]):
+        return False
+    squashed = re.sub(r"[^a-z0-9가-힣]+", "", folded)
+    start = squashed.find(verb)
+    if start == -1:
+        return False
+    window = squashed[start + len(verb):start + len(verb) + 2000]
+    return any(word in window for word in _CREDENTIAL_WORDS)
+
 
 
 def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
@@ -239,10 +266,10 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
         if in_key_block:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
-            if "end" in folded and _KEY_BLOCK_END.search(folded):
+            if "end" in folded and _key_block_header(folded, "end"):
                 in_key_block = False
             continue
-        if "begin" in folded and _KEY_BLOCK_BEGIN.search(folded):
+        if "begin" in folded and _key_block_header(folded, "begin"):
             redactions += 1
             out_lines.append(REDACTION_MARKER)
             # An end header on the same line does not cancel the block:
@@ -257,7 +284,7 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
             redactions += 1
             line = REDACTION_MARKER
         out_lines.append(line)
-    result = "\n".join(out_lines)
+    result = "\n".join(out_lines).translate(_IGNORABLES)
     if _is_sensitive(result):
         return WITHHELD_TEXT, redactions + 1
     return result, redactions
@@ -627,7 +654,7 @@ class VaultMcpServer:
                 folded_note = _fold(raw_note.decode("utf-8", "ignore"))
             except OSError:
                 folded_note = ""
-            if "begin" in folded_note and _KEY_BLOCK_BEGIN.search(folded_note):
+            if "begin" in folded_note and _key_block_header(folded_note, "begin"):
                 # A snippet has no block context; withhold the match
                 # rather than risk surfacing key-block body lines.
                 dropped = True
