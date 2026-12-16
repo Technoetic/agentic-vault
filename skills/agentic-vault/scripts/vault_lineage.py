@@ -63,12 +63,12 @@ def _names_key(text: str) -> bool:
     an escaped break count as namings. This is detection for failing closed,
     not a YAML parser.
     """
-    joined = re.sub(r"\\(?:\r\n|\r|\n|\x0b|\x0c|\x85|\u2028|\u2029)[ \t]*", "", text)
+    joined = re.sub(r"\\(?:\r\n|\r|\n|\x0b|\x0c|\x1c|\x1d|\x1e|\x85|\u2028|\u2029)[ \t]*", "", text)
     return _KEY_NAME in _decode_escapes(joined).casefold()
 
 
 def _normalized_key_count(text: str) -> int:
-    joined = re.sub(r"\\(?:\r\n|\r|\n|\x0b|\x0c|\x85|\u2028|\u2029)[ \t]*", "", text)
+    joined = re.sub(r"\\(?:\r\n|\r|\n|\x0b|\x0c|\x1c|\x1d|\x1e|\x85|\u2028|\u2029)[ \t]*", "", text)
     return _decode_escapes(joined).casefold().count(_KEY_NAME)
 
 

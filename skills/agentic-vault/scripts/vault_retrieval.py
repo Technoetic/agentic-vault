@@ -64,7 +64,7 @@ _OTHER_LINE_END = re.compile(r"[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 # Numeric escapes and the escaped line break of a double-quoted YAML scalar. YAML 1.1 readers
 # also break lines at NEL, LS and PS; CR and CRLF are already split away.
 _YAML_NUMERIC_ESCAPE = re.compile(r"\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))")
-_YAML_ESCAPED_BREAK = re.compile(r"\\[\n\x85\u2028\u2029][ \t]*")
+_YAML_ESCAPED_BREAK = re.compile(r"\\[\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029][ \t]*")
 # Characters that can start a second key on the line of another key, or let its value be reused as one.
 _YAML_KEY_OPENER = re.compile(r"[,{}\[\]&]")
 _LEADING_BLANK = re.compile(r"[\s\ufeff]*")

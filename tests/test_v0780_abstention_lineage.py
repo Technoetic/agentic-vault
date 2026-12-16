@@ -273,6 +273,7 @@ class LineageGateTests(unittest.TestCase):
             ("---\nderived_from:\n  - notes/good.md\n    notes/evil.md\n---\n",
              (["notes/good.md"], True)),
             ("---\ntitle: a\x1cderived_from: [[A]]\n---\n", (["[[A]]"], False)),
+            ("---\n? \"derived_\\\x1c   from\"\n: [[A]]\n--- \n", ([], True)),
             ("---\n\"derived\\u005ffrom\": [[A]]\n---\n", ([], True)),
             ("---\ntitle: a\u0085derived_from: [[A]]\n---\n", (["[[A]]"], False)),
             ("---\nderived_from:\n  - [[A]]\n  -\n  - notes/b.md\n---\n",
@@ -389,6 +390,12 @@ class LineageGateTests(unittest.TestCase):
             self.assertNotIn("notes/forwarded.md", json.dumps(expansion))
             self.assertNotIn("notes/forwarded.md",
                              [match["path"] for match in result["matches"]])
+
+    def test_origin_label_escaped_break_separators_fail_closed(self):
+        for separator in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e"):
+            with self.subTest(separator=repr(separator)):
+                text = f'---\n? "content_\\{separator}   origin"\n: forwarded\n---\n'
+                self.assertEqual(retrieval_mod._origin_label(text), "unrecognized")
 
     def test_evaluation_fixture_passes(self):
         report = evaluate_lineage_gate.evaluate()
