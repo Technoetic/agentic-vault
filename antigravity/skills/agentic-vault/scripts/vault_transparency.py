@@ -385,7 +385,7 @@ def _closed(root: Path, parts: tuple) -> bool:
     scope = WorktreeScope(root)
     # A linked copy is not the vault's own file, and the zones as seen
     # from inside a copy close the same paths as in the vault itself.
-    return scope.inside_registered(parts) or scope.denied(parts, zones)
+    return scope.inside(parts) or scope.denied(parts, zones)
 
 
 def _log_parts(log) -> tuple:
@@ -457,7 +457,9 @@ def _write_new(path: Path, data: bytes, *, force: bool = False) -> None:
         existing = None
     except OSError:
         raise TransparencyError("invalid_or_unwritable_output") from None
-    if existing is not None and not stat.S_ISREG(existing.st_mode):
+    if existing is not None and (not stat.S_ISREG(existing.st_mode)
+                                  or existing.st_nlink != 1):
+        # A hardlink alias would overwrite the file it points at.
         raise TransparencyError("invalid_or_unwritable_output")
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
@@ -673,7 +675,7 @@ def build_envelope(subject_name: str, subject_sha256: str, predicate: dict,
     """An unsigned DSSE envelope and its in-toto Statement."""
     if (not isinstance(subject_name, str) or not subject_name
             or len(subject_name) > MAX_SUBJECT_CHARS or "\x00" in subject_name
-            or "\n" in subject_name):
+            or "\n" in subject_name or contains_sensitive(subject_name)):
         raise TransparencyError("invalid_subject_name")
     if (not isinstance(predicate_type, str) or not predicate_type
             or len(predicate_type) > 512 or any(ord(c) < 33 for c in predicate_type)):
@@ -714,7 +716,7 @@ def _validate_statement(value) -> dict:
         name = subject["name"]
         if (not isinstance(name, str) or not name
                 or len(name) > MAX_SUBJECT_CHARS or "\x00" in name
-                or "\n" in name):
+                or "\n" in name or contains_sensitive(name)):
             raise TransparencyError("invalid_statement")
         digest = subject["digest"]
         if not isinstance(digest, dict) or set(digest) != {"sha256"}:
@@ -725,6 +727,8 @@ def _validate_statement(value) -> dict:
             or any(ord(c) < 33 for c in value["predicateType"])):
         raise TransparencyError("invalid_statement")
     if not isinstance(value["predicate"], dict):
+        raise TransparencyError("invalid_statement")
+    if contains_sensitive(_encode(value["predicate"]).decode("utf-8")):
         raise TransparencyError("invalid_statement")
     return value
 

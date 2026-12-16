@@ -448,14 +448,27 @@ class VaultMcpServer:
         deny_zones, exclude_dirs = self._zones(config)
         diagnostics = _legacy._diagnostics()
         paths = _legacy._markdown_paths(self._vault, deny_zones, exclude_dirs, diagnostics)
+        scope = WorktreeScope(self._vault)
         readable = []
         for rel_path, _path in paths:
+            if _is_sensitive(rel_path):
+                continue
+            if scope.inside(tuple(rel_path.split("/"))):
+                continue
             try:
                 metadata = (self._vault / rel_path).lstat()
             except OSError:
                 continue
-            if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
-                readable.append(rel_path)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                continue
+            if metadata.st_size > _legacy.MAX_FILE_BYTES:
+                continue
+            try:
+                raw = (self._vault / rel_path).read_bytes()
+                raw.decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            readable.append(rel_path)
         return readable, diagnostics
 
     def _read_note(self, rel_path: str) -> dict:
@@ -477,7 +490,7 @@ class VaultMcpServer:
         deny_zones, exclude_dirs = self._zones(config)
         if _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None:
             raise unavailable
-        if WorktreeScope(self._vault).inside_registered(parts):
+        if WorktreeScope(self._vault).inside(parts):
             # A linked copy is not the vault's own note; listing and recall
             # already leave it out, so direct reads refuse it the same way.
             raise unavailable

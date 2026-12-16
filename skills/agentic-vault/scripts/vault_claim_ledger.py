@@ -64,6 +64,7 @@ import sys
 import unicodedata
 
 from vault_paths import relative_parts, resolve_note_path, zone_matches
+from secret_filter import contains_sensitive
 from vault_worktrees import WorktreeScope, checked_note_path
 
 LEDGER_SCHEMA = "agentic-vault/claim-ledger/v1"
@@ -312,7 +313,7 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
                 continue
             if scope.denied(rel_parts, rules):
                 continue
-            if scope.registered(child):
+            if scope.linked(child) or scope.registered(child):
                 # A linked copy is not the vault's own source.
                 continue
             kept.append(name)
@@ -333,6 +334,18 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 continue
             if metadata.st_size > MAX_SOURCE_BYTES:
+                continue
+            rel = "/".join(rel_parts)
+            try:
+                relative_parts(rel, "source")
+            except ValueError:
+                continue
+            if contains_sensitive(rel):
+                continue
+            try:
+                with child.open("rb") as stream:
+                    stream.read().decode("utf-8-sig")
+            except (OSError, UnicodeError):
                 continue
             count += 1
             if count > MAX_VAULT_SOURCES:
@@ -381,7 +394,7 @@ class _SourceCache:
             return None, "denied_source"
         if self._scope.denied(parts, self._exclude_dirs):
             return None, "excluded_source"
-        if self._scope.inside_registered(parts):
+        if self._scope.inside(parts):
             return None, "excluded_source"
         try:
             resolved = checked_note_path(
@@ -457,12 +470,13 @@ def _check_citation(citation, cache: _SourceCache):
             if span["end_line"] > len(lines):
                 errors.append("span_line_range_out_of_bounds")
             else:
-                span_text = "\n".join(lines[span["start_line"] - 1:span["end_line"]])
-                if len(span_text) > MAX_SPAN_CHARS:
+                chosen = lines[span["start_line"] - 1:span["end_line"]]
+                if sum(len(line) + 1 for line in chosen) > MAX_SPAN_CHARS:
                     errors.append("span_too_large")
-                    span_text = None
-                elif not normalize_span_text(span_text):
-                    errors.append("span_not_found")
+                else:
+                    span_text = "\n".join(chosen)
+                    if not normalize_span_text(span_text):
+                        errors.append("span_not_found")
     elif type(span) is str:
         span_text = span
     if digest is None:
@@ -618,7 +632,15 @@ def _read_ledger_argument(value: str) -> dict:
         raw = sys.stdin.buffer.read(MAX_LEDGER_BYTES + 1)
     else:
         try:
-            with open(value, "rb") as handle:
+            metadata = Path(value).lstat()
+        except OSError:
+            _reject("ledger_unreadable")
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            _reject("ledger_unreadable")
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+            with os.fdopen(os.open(value, flags), "rb") as handle:
                 raw = handle.read(MAX_LEDGER_BYTES + 1)
         except OSError:
             _reject("ledger_unreadable")
