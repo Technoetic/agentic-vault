@@ -480,6 +480,8 @@ class VaultMcpServer:
         refusal is not an existence oracle for closed zones.
         """
         unavailable = _ToolError("note is not available", status="unavailable")
+        if len(rel_path) > MAX_PATH_CHARS:
+            raise unavailable
         config, _status = self._load_config()
         if config is None:
             raise _ToolError("vault configuration unavailable", status="config_unavailable")

@@ -34,6 +34,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import unicodedata
 
 from secret_filter import contains_sensitive
 from vault_paths import relative_parts, zone_matches
@@ -273,7 +274,8 @@ def _hash_bytes(value, code="invalid_hash") -> bytes:
 
 
 def _kind(value) -> str:
-    if not isinstance(value, str) or not _KIND_RE.fullmatch(value):
+    if (not isinstance(value, str) or not _KIND_RE.fullmatch(value)
+            or contains_sensitive(value)):
         raise TransparencyError("invalid_kind")
     return value
 
@@ -313,6 +315,7 @@ def _note(value):
 
 def _keyid(value) -> str:
     if (not isinstance(value, str) or not value or len(value) > 512
+            or any(ord(char) < 33 or ord(char) == 127 for char in value)
             or contains_sensitive(value)):
         raise TransparencyError("invalid_keyid")
     return value
@@ -700,12 +703,17 @@ def _labelled_secret(value) -> bool:
     """
     if isinstance(value, dict):
         for key, child in value.items():
-            if (isinstance(key, str) and _CREDENTIAL_KEY.fullmatch(key.strip())
-                    and child not in (None, "", [], {})):
-                return True
+            if isinstance(key, str):
+                normalized = unicodedata.normalize("NFKC", key)
+                normalized = "".join(
+                    char for char in normalized
+                    if unicodedata.category(char) != "Cf").strip()
+                if (_CREDENTIAL_KEY.fullmatch(normalized)
+                        and child not in (None, "", [], {}, ())):
+                    return True
             if _labelled_secret(child):
                 return True
-    elif isinstance(value, list):
+    elif isinstance(value, (list, tuple)):
         return any(_labelled_secret(item) for item in value)
     return False
 
@@ -803,10 +811,11 @@ def parse_envelope(data: bytes) -> tuple:
         if not isinstance(signature, dict) or not set(signature) <= {"keyid", "sig"} \
                 or "sig" not in signature:
             raise TransparencyError("invalid_envelope")
-        if "keyid" in signature and (not isinstance(signature["keyid"], str)
-                                     or len(signature["keyid"]) > 512
-                                     or contains_sensitive(signature["keyid"])):
-            raise TransparencyError("invalid_envelope")
+        if "keyid" in signature:
+            try:
+                _keyid(signature["keyid"])
+            except TransparencyError:
+                raise TransparencyError("invalid_envelope") from None
         if not _b64decode(signature["sig"], "invalid_envelope",
                           MAX_SIGNATURE_BYTES):
             raise TransparencyError("invalid_envelope")
