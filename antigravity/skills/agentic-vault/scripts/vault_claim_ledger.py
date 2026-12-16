@@ -171,6 +171,7 @@ def _clean_text(value, ceiling, *, nonempty=True):
     return not any(
         (ord(char) < 32 and char not in "\n\t")
         or 0xD800 <= ord(char) <= 0xDFFF
+        or char in "\u2028\u2029"
         or unicodedata.category(char) in ("Cc", "Cf", "Cs")
         for char in value
     )
@@ -339,7 +340,8 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
             rel = "/".join(rel_parts)
             if "\\" in rel or len(rel) > MAX_SOURCE_CHARS:
                 continue
-            if any(unicodedata.category(char) == "Cf" for char in rel):
+            if any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
+                   or char in "\u2028\u2029" for char in rel):
                 continue
             try:
                 relative_parts(rel, "source")

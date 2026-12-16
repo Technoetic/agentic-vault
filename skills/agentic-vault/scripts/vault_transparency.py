@@ -315,14 +315,15 @@ def _note(value):
 
 
 def _has_control(value: str) -> bool:
-    return any(unicodedata.category(char) in ("Cc", "Cf")
+    return any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
                or char in "\u2028\u2029" for char in value)
 
 
 def _keyid(value) -> str:
     if (not isinstance(value, str) or not value or len(value) > 512
-            or any(ord(char) < 33 for char in value) or _has_control(value)
-            or contains_sensitive(value)):
+            or any(ord(char) < 33 or unicodedata.category(char) == "Zs"
+                   for char in value)
+            or _has_control(value) or contains_sensitive(value)):
         raise TransparencyError("invalid_keyid")
     return value
 
@@ -731,7 +732,8 @@ def build_envelope(subject_name: str, subject_sha256: str, predicate: dict,
         raise TransparencyError("invalid_subject_name")
     if (not isinstance(predicate_type, str) or not predicate_type
             or len(predicate_type) > 512
-            or any(ord(c) < 33 for c in predicate_type)
+            or any(ord(c) < 33 or unicodedata.category(c) == "Zs"
+                   for c in predicate_type)
             or _has_control(predicate_type)
             or contains_sensitive(predicate_type)):
         raise TransparencyError("invalid_predicate_type")
@@ -787,7 +789,8 @@ def _validate_statement(value) -> dict:
         _hash_hex(digest["sha256"], "invalid_statement")
     if (not isinstance(value["predicateType"], str)
             or not value["predicateType"] or len(value["predicateType"]) > 512
-            or any(ord(c) < 33 for c in value["predicateType"])
+            or any(ord(c) < 33 or unicodedata.category(c) == "Zs"
+                   for c in value["predicateType"])
             or _has_control(value["predicateType"])
             or contains_sensitive(value["predicateType"])):
         raise TransparencyError("invalid_statement")

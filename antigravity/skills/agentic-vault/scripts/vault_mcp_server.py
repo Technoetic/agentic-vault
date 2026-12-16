@@ -32,6 +32,7 @@ import argparse
 import json
 import stat
 import sys
+import unicodedata
 import tempfile
 from pathlib import Path
 from typing import Sequence
@@ -154,8 +155,16 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
         if in_comment:
             if "-->" in line:
                 in_comment = False
-            out_lines.append("")
-            continue
+                line = line.split("-->", 1)[1]
+                if "<!--" in line:
+                    # Reprocess the remainder as a fresh line below.
+                    pass
+                else:
+                    out_lines.append(line)
+                    continue
+            else:
+                out_lines.append("")
+                continue
         stripped = line.lstrip(" ")
         indent = len(line) - len(stripped)
         if fence_char:
@@ -180,6 +189,17 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
                 in_comment = True
             out_lines.append("")
             continue
+        # A comment inside a heading, list item or other container is the
+        # same hidden shape; remove complete spans and track open ones.
+        while "<!--" in line:
+            start = line.index("<!--")
+            end = line.find("-->", start + 4)
+            removed += 1
+            if end == -1:
+                line = line[:start]
+                in_comment = True
+                break
+            line = line[:start] + line[end + 3:]
         out_lines.append(line)
     return "\n".join(out_lines), removed
 
@@ -198,22 +218,20 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     in_key_block = False
     out_lines: list[str] = []
     for line in cleaned.split("\n"):
+        folded = secret_filter._normalized(line).casefold()
         if in_key_block:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
-            if "-----" in line and "END" in line:
+            if "-----" in folded and "end" in folded:
                 in_key_block = False
             continue
         matches = list(secret_filter.SENSITIVE.finditer(line))
         if matches:
             redactions += len(matches)
-            starts_block = any(
-                "BEGIN" in match.group(0) and "-----" in match.group(0)
-                for match in matches
-            )
+            starts_block = "begin" in folded and "-----" in folded
             if starts_block:
                 out_lines.append(REDACTION_MARKER)
-                if not ("-----" in line and "END" in line):
+                if not ("-----" in folded and "end" in folded):
                     in_key_block = True
                 continue
             line = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
@@ -452,6 +470,9 @@ class VaultMcpServer:
         readable = []
         for rel_path, _path in paths:
             if _is_sensitive(rel_path) or "\\" in rel_path:
+                continue
+            if any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
+                   or char in "\u2028\u2029" for char in rel_path):
                 continue
             if len(rel_path) > MAX_PATH_CHARS:
                 continue
@@ -847,7 +868,8 @@ class VaultMcpServer:
             return _error_response(None, INVALID_REQUEST, "invalid request")
         request_id = message.get("id")
         id_valid = (
-            (isinstance(request_id, str) and len(request_id) <= 128)
+            (isinstance(request_id, str) and len(request_id) <= 128
+             and not any(0xD800 <= ord(char) <= 0xDFFF for char in request_id))
             or (isinstance(request_id, int) and not isinstance(request_id, bool))
         )
         if "id" in message and not id_valid:
