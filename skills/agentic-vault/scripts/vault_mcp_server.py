@@ -226,36 +226,39 @@ _CREDENTIAL_WORDS = (
 )
 
 
-# Cyrillic and Greek lookalikes folded to the Latin letters they mimic,
-# so a visually identical header cannot slip past the squash.
-_CONFUSABLES = str.maketrans({
-    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p",
-    "\u0441": "c", "\u0443": "y", "\u0445": "x", "\u0456": "i",
-    "\u0458": "j", "\u0455": "s", "\u04bb": "h", "\u043a": "k",
-    "\u043c": "m", "\u043d": "h", "\u0442": "t", "\u0432": "b",
-    "\u03b1": "a", "\u03b5": "e", "\u03bf": "o", "\u03c1": "p",
-    "\u03c4": "t", "\u03bd": "v", "\u03ba": "k", "\u03b9": "i",
-    "\u03c7": "x", "\u03b2": "b", "\u03b7": "n", "\u03bc": "u",
-})
+def _wildcard(word: str) -> "re.Pattern[str]":
+    """Pattern matching a word with any letter replaced by a lookalike.
+
+    Non-ASCII letters squash to "?", so one pattern covers every
+    script's confusables without enumerating them.
+    """
+    return re.compile("".join(f"[{char}?]" for char in word))
+
+
+_CREDENTIAL_PATTERNS = tuple(_wildcard(word) for word in _CREDENTIAL_WORDS)
+_VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
 
 
 def _key_block_header(folded: str, verb: str) -> bool:
     """A credential block header in folded text, however it is written.
 
     Separators, boundary runs, padding, decoy words and lookalike
-    letters are not trusted: the line is squashed to letters and
-    digits, and the verb followed anywhere later by a credential word
-    opens (or closes) a block. Prose that mentions both is masked too;
-    over-masking is the fail-closed side. Linear in the line length.
+    letters from any script are not trusted: the line is squashed to
+    letters and digits (other letters become wildcards), and the verb
+    followed anywhere later by a credential word opens (or closes) a
+    block. Prose that mentions both is masked too; over-masking is
+    the fail-closed side.
     """
-    squashed = re.sub(
-        r"[^a-z0-9가-힣]+", "", folded.translate(_CONFUSABLES))
-    at = squashed.find(verb)
-    if at == -1:
+    squashed = "".join(
+        char if char.isascii() and char.isalnum()
+        or "\uac00" <= char <= "\ud7a3"
+        else "?" if char.isalpha() else ""
+        for char in folded)
+    match = _VERB_PATTERNS[verb].search(squashed)
+    if match is None:
         return False
-    rest = at + len(verb)
-    return any(squashed.find(word, rest) != -1
-               for word in _CREDENTIAL_WORDS)
+    return any(pattern.search(squashed, match.end())
+               for pattern in _CREDENTIAL_PATTERNS)
 
 
 
