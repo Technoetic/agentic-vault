@@ -36,6 +36,7 @@ import stat
 import sys
 import unicodedata
 
+from secret_filter import _normalized as _filter_normalized
 from secret_filter import contains_sensitive
 from vault_paths import relative_parts, zone_matches
 from vault_worktrees import WorktreeScope
@@ -313,9 +314,14 @@ def _note(value):
     return value
 
 
+def _has_control(value: str) -> bool:
+    return any(unicodedata.category(char) in ("Cc", "Cf")
+               or char in "\u2028\u2029" for char in value)
+
+
 def _keyid(value) -> str:
     if (not isinstance(value, str) or not value or len(value) > 512
-            or any(ord(char) < 33 or ord(char) == 127 for char in value)
+            or any(ord(char) < 33 for char in value) or _has_control(value)
             or contains_sensitive(value)):
         raise TransparencyError("invalid_keyid")
     return value
@@ -691,7 +697,8 @@ def _read_key(path) -> bytes:
 _CREDENTIAL_KEY = re.compile(
     r"(?:password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|"
     r"authorization|[a-z0-9_]*api[_-]?key|secret|token|credential|"
-    r"비밀\s?번호|비번|패스워드|인증\s?키|액세스\s?키|api\s?키)\Z",
+    r"비밀\s?번호|비번|패스워드|인증\s?키|액세스\s?키|api\s?키|"
+    r"암호|토큰|시크릿)\Z",
     re.IGNORECASE)
 
 
@@ -704,10 +711,7 @@ def _labelled_secret(value) -> bool:
     if isinstance(value, dict):
         for key, child in value.items():
             if isinstance(key, str):
-                normalized = unicodedata.normalize("NFKC", key)
-                normalized = "".join(
-                    char for char in normalized
-                    if unicodedata.category(char) != "Cf").strip()
+                normalized = _filter_normalized(key).strip()
                 if (_CREDENTIAL_KEY.fullmatch(normalized)
                         and child not in (None, "", [], {}, ())):
                     return True
@@ -722,11 +726,13 @@ def build_envelope(subject_name: str, subject_sha256: str, predicate: dict,
                    predicate_type: str = DEFAULT_PREDICATE_TYPE) -> tuple:
     """An unsigned DSSE envelope and its in-toto Statement."""
     if (not isinstance(subject_name, str) or not subject_name
-            or len(subject_name) > MAX_SUBJECT_CHARS or "\x00" in subject_name
-            or "\n" in subject_name or contains_sensitive(subject_name)):
+            or len(subject_name) > MAX_SUBJECT_CHARS
+            or _has_control(subject_name) or contains_sensitive(subject_name)):
         raise TransparencyError("invalid_subject_name")
     if (not isinstance(predicate_type, str) or not predicate_type
-            or len(predicate_type) > 512 or any(ord(c) < 33 for c in predicate_type)
+            or len(predicate_type) > 512
+            or any(ord(c) < 33 for c in predicate_type)
+            or _has_control(predicate_type)
             or contains_sensitive(predicate_type)):
         raise TransparencyError("invalid_predicate_type")
     if not isinstance(predicate, dict):
@@ -763,6 +769,8 @@ def _validate_statement(value) -> dict:
     if not isinstance(subjects, list) or not 1 <= len(subjects) <= MAX_SUBJECTS:
         raise TransparencyError("invalid_statement")
     names = [s.get("name") if isinstance(s, dict) else None for s in subjects]
+    if any(not isinstance(name, str) for name in names):
+        raise TransparencyError("invalid_statement")
     if len(set(names)) != len(names):
         raise TransparencyError("invalid_statement")
     for subject in subjects:
@@ -770,8 +778,8 @@ def _validate_statement(value) -> dict:
             raise TransparencyError("invalid_statement")
         name = subject["name"]
         if (not isinstance(name, str) or not name
-                or len(name) > MAX_SUBJECT_CHARS or "\x00" in name
-                or "\n" in name or contains_sensitive(name)):
+                or len(name) > MAX_SUBJECT_CHARS or _has_control(name)
+                or contains_sensitive(name)):
             raise TransparencyError("invalid_statement")
         digest = subject["digest"]
         if not isinstance(digest, dict) or set(digest) != {"sha256"}:
@@ -780,6 +788,7 @@ def _validate_statement(value) -> dict:
     if (not isinstance(value["predicateType"], str)
             or not value["predicateType"] or len(value["predicateType"]) > 512
             or any(ord(c) < 33 for c in value["predicateType"])
+            or _has_control(value["predicateType"])
             or contains_sensitive(value["predicateType"])):
         raise TransparencyError("invalid_statement")
     if not isinstance(value["predicate"], dict):
