@@ -63,8 +63,13 @@ def _names_key(text: str) -> bool:
     an escaped break count as namings. This is detection for failing closed,
     not a YAML parser.
     """
-    joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("\\\r", "")
+    joined = re.sub(r"\\(?:\r\n|\r|\n|\x0b|\x0c|\x85|\u2028|\u2029)[ \t]*", "", text)
     return _KEY_NAME in _decode_escapes(joined).casefold()
+
+
+def _normalized_key_count(text: str) -> int:
+    joined = re.sub(r"\\(?:\r\n|\r|\n|\x0b|\x0c|\x85|\u2028|\u2029)[ \t]*", "", text)
+    return _decode_escapes(joined).casefold().count(_KEY_NAME)
 
 
 def parse_derived_from(text: str) -> tuple[list[str], bool]:
@@ -85,18 +90,18 @@ def parse_derived_from(text: str) -> tuple[list[str], bool]:
         # derivation declared there is not read here either, so name it
         # unclear only when the key appears at all in the bounded head.
         head = "\n".join(lines[:MAX_FRONTMATTER_LINES])
-        return [], _names_key(head) and head.lstrip("\ufeff \t\n").startswith("---")
+        return [], _names_key(text) and head.lstrip("\ufeff \t\n").startswith("---")
     header = lines[1:MAX_FRONTMATTER_LINES + 1]
     closing = next((i for i, line in enumerate(header) if line == "---"), None)
     if closing is None:
         # No exact closing line within the bound: a naming past it could be
-        # frontmatter for some reader, so any naming in the head is unclear.
-        return [], _names_key("\n".join(header))
+        # frontmatter for some reader, so any naming in the note is unclear.
+        return [], _names_key(text)
     region = header[:closing]
     parents: list[str] = []
     found = False
     region_text = "\n".join(region)
-    unclear = _names_key(region_text) and _KEY_NAME not in region_text.casefold()
+    unclear = _normalized_key_count(region_text) > region_text.casefold().count(_KEY_NAME)
     index = 0
     while index < len(region):
         line = region[index]
@@ -390,7 +395,8 @@ def lineage_truncated(path: str, parents: dict) -> bool:
 
 
 def capability_tag(path: str, origin: str, effective: str, lineage: list, *,
-                   approved: bool, unresolved: int = 0, truncated: bool = False) -> dict:
+                   approved: bool, unresolved: int = 0, truncated: bool = False,
+                   approved_ancestor: bool = False) -> dict:
     """The value-level tag attached to one returned match.
 
     Readers name where the value may go without a further decision: the
@@ -407,6 +413,7 @@ def capability_tag(path: str, origin: str, effective: str, lineage: list, *,
         "lineage_truncated": truncated,
         "unresolved_ancestors": unresolved,
         "approved": approved,
+        "approved_ancestor": approved_ancestor,
         "readers": list(READERS) if trusted or approved else ["host"],
         "note": "labels and lineage are frontmatter declarations; an undeclared copy is not detected",
     }

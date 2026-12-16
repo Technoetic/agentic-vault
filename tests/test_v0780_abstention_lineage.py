@@ -226,6 +226,8 @@ class LineageGateTests(unittest.TestCase):
             self.assertIn("notes/forwarded.md", paths)
             by_path = {match["path"]: match for match in result["matches"]}
             self.assertEqual(by_path["notes/summary.md"]["lineage"]["effective_origin"], "own")
+            self.assertTrue(by_path["notes/summary.md"]["lineage"]["approved_ancestor"])
+            self.assertFalse(by_path["notes/summary.md"]["lineage"]["approved"])
             self.assertEqual(result["diagnostics"]["lineage"]["approved_paths"],
                              ["notes/forwarded.md"])
 
@@ -269,6 +271,13 @@ class LineageGateTests(unittest.TestCase):
             ("---\nderived_from: [[A]]\nderived_from: [[B]]\n---\n", ([["[[A]]"]][0], True)),
             ("---\nderived_from:\n---\n", ([], True)),
             ("no frontmatter\n", ([], False)),
+            ("---\n? \"derived_\\\n   from\"\n: [[A]]\n---\n", ([], True)),
+            ("---\nderived_from: [[own]]\n? \"derived_\\\n   from\"\n: [[A]]\n---\n",
+             (["[[own]]"], True)),
+            ("\n\n---\n" + "filler: x\n" * 128 + "derived_from: [[A]]\n---\n",
+             ([], True)),
+            ("---\ncontent_origin: own\n--- \n" + "filler: x\n" * 128
+             + "derived_from: [[A]]\n---\n", ([], True)),
         ]
         for text, expected in cases:
             with self.subTest(text=text):

@@ -1142,7 +1142,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             # The successor is withheld by the gate; its path and hash do
             # not ride along in another note's temporal entry.
             emitted_temporal = {key: value for key, value in emitted_temporal.items()
-                                if key != "supersession_source"}
+                                if key not in ("supersession_source", "superseded_by",
+                                               "superseded_at")}
         doc["temporal"] = emitted_temporal
         # Under a cap this list names no note of a capped label; a returned match keeps its own entry.
         # The lineage gate withholds its notes from the list the same way.
@@ -1299,12 +1300,15 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                     target = destinations[0]
                     if target in visited:
                         continue
+                    withheld_link = False
                     if target in lineage_gated:
                         lineage_link_targets_withheld.add(target)
-                        continue
+                        withheld_link = True
                     if max_untrusted_results is not None and (target in capped_out or (
                             target not in matches and documents[target]["origin"] in ORIGIN_UNTRUSTED_LABELS)):
                         cap_link_targets_withheld.add(target)
+                        withheld_link = True
+                    if withheld_link:
                         continue
                     proof = {"origin_path": origin, "origin_line": line_number, "origin_quote": found.group(0), "origin_sha256": doc["sha256"], "target_filename": filename, "depth": depth + 1, "seed_path": seed}
                     propagation = matches[seed]["score"] * (0.5 ** (depth + 1))
@@ -1346,6 +1350,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         if match["path"] in capped_out:
             # A ceiling, not a weight: the slot is left for a later source instead.
             displaced.append(match["path"])
+            if match["path"] in lineage_gated:
+                lineage_displaced.append(match["path"])
             continue
         if match["path"] in lineage_gated:
             # Withheld by effective origin; the slot goes to a later source.
@@ -1468,7 +1474,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             if entry["path"] not in withheld_paths]
         for entry in diagnostics["temporal"]:
             if entry.get("supersession_source", {}).get("path") in withheld_paths:
-                entry.pop("supersession_source", None)
+                for key in ("supersession_source", "superseded_by", "superseded_at"):
+                    entry.pop(key, None)
         expansion = diagnostics.get("query_expansion")
         if expansion:
             removed_terms = set()
@@ -1575,6 +1582,9 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 approved=rel in lineage_state["approved"],
                 unresolved=_lineage.unresolved_ancestors(rel, lineage_state["parents"]),
                 truncated=_lineage.lineage_truncated(rel, lineage_state["parents"]),
+                approved_ancestor=any(
+                    ancestor in lineage_state["approved"]
+                    for ancestor in _lineage.lineage_paths(rel, lineage_state["parents"])),
             )
     if abstention_gate is not None:
         diagnostics["abstention_gate"] = abstention_gate
