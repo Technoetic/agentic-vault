@@ -248,9 +248,9 @@ _NON_RENDERING = re.compile(
     r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
     r"|math|iframe|object|select|textarea|option|canvas|video|audio"
     r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
-    r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?</\1[^>]*>",
+    r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*?</\1[^>]*>",
     re.S | re.IGNORECASE)
-_TAG = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+_TAG = re.compile(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>")
 
 
 def _key_block_header(folded: str, verb: str,
@@ -342,7 +342,7 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     def _footer_scan(scan: str) -> str:
         for pattern in (r"<!--.*-->", r"<\?.*\?>",
                         r"<!\[CDATA\[.*\]\]>", r"%%.*%%",
-                        r"\$\$.*\$\$", r"\$[^$\n]*\$", r"<!.*?>", r"</\s+[^>]*>",
+                        r"\$\$.*\$\$", r"\$[^$]*\$", r"<!.*?>", r"</\s+[^>]*>",
                         r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
                         r"%%.*", r"\$\$.*"):
             scan = re.sub(pattern, _blank, scan,
@@ -350,27 +350,27 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
         # Elements the sanitizer hides by attribute, plus popover and
         # frameset, swallow their contents for footer purposes.
         scan = re.sub(
-            r"<(\w+)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*"
+            r"<(\w+)\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
             r"(?:\bhidden\b|display\s*:\s*none"
             r"|visibility\s*:\s*hidden|\bpopover\b)"
-            r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*</\1[^>]*>",
+            r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*</\1[^>]*>",
             _blank, scan, flags=re.S | re.IGNORECASE)
         scan = re.sub(
-            r"<\w+\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*"
+            r"<\w+\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
             r"(?:\bhidden\b|display\s*:\s*none"
             r"|visibility\s*:\s*hidden|\bpopover\b)"
-            r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*",
+            r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
             _blank, scan, flags=re.S | re.IGNORECASE)
         for name in _NON_RENDERING_NAMES + ("frameset",):
             scan = re.sub(
-                r"<" + name + r"\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>"
+                r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>"
                 r".*</" + name + r"[^>]*>",
                 _blank, scan, flags=re.S | re.IGNORECASE)
             scan = re.sub(
-                r"<" + name + r"\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*",
+                r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
                 _blank, scan, flags=re.S | re.IGNORECASE)
         # Multiline tags (attribute values) and markdown labels.
-        scan = re.sub(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>",
+        scan = re.sub(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>",
                       _blank, scan, flags=re.S)
         scan = re.sub(r"\[.*\]\s*:", _blank, scan, flags=re.S)
         scan = re.sub(r"!\[.*\]\([^)]*\)", _blank, scan, flags=re.S)
