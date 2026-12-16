@@ -274,9 +274,33 @@ def _hash_bytes(value, code="invalid_hash") -> bytes:
     return bytes.fromhex(_hash_hex(value, code))
 
 
+
+_KEY_BLOCK = re.compile(
+    r"-{3,16}\s*begin\b[^\n]{0,64}?\b(?:private[\s\-_]+key|secret[\s\-_]+key"
+    r"|credential|secret|token|password|api[\s\-_]+key)\b")
+
+
+def _sensitive(value) -> bool:
+    """Secret-pattern or credential key-block content, at any nesting."""
+    if contains_sensitive(value):
+        return True
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            folded = _filter_normalized(item).casefold()
+            if "begin" in folded and _KEY_BLOCK.search(folded):
+                return True
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
+
 def _kind(value) -> str:
     if (not isinstance(value, str) or not _KIND_RE.fullmatch(value)
-            or contains_sensitive(value)):
+            or _sensitive(value)):
         raise TransparencyError("invalid_kind")
     return value
 
@@ -317,7 +341,8 @@ def _note(value):
 def _has_control(value: str) -> bool:
     return any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
                or char in "\u2028\u2029"
-               or ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0)
+               or ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0,
+                                  0x180B, 0x180C, 0x180D, 0x17B4, 0x17B5)
                or 0xFE00 <= ord(char) <= 0xFE0F
                or 0xE0100 <= ord(char) <= 0xE01EF for char in value)
 
@@ -326,14 +351,14 @@ def _keyid(value) -> str:
     if (not isinstance(value, str) or not value or len(value) > 512
             or any(ord(char) < 33 or unicodedata.category(char) == "Zs"
                    for char in value)
-            or _has_control(value) or contains_sensitive(value)):
+            or _has_control(value) or _sensitive(value)):
         raise TransparencyError("invalid_keyid")
     return value
 
 
 def _origin(value) -> str:
     if (not isinstance(value, str) or not _ORIGIN_RE.fullmatch(value)
-            or contains_sensitive(value)):
+            or _sensitive(value)):
         raise TransparencyError("invalid_origin")
     return value
 
@@ -422,7 +447,7 @@ def _log_parts(log) -> tuple:
         raise TransparencyError("invalid_log_path")
     if parts[-1].casefold().endswith(".md"):
         raise TransparencyError("invalid_log_path")
-    if contains_sensitive("/".join(parts)):
+    if _sensitive("/".join(parts)):
         raise TransparencyError("invalid_log_path")
     return parts
 
@@ -472,7 +497,7 @@ def _read_regular(path: Path, limit: int) -> bytes:
 
 
 def _write_new(path: Path, data: bytes, *, force: bool = False) -> None:
-    if contains_sensitive(str(path)):
+    if _sensitive(str(path)):
         raise TransparencyError("invalid_or_unwritable_output")
     if not path.parent.is_dir():
         raise TransparencyError("output_parent_not_found")
@@ -526,8 +551,8 @@ def _validate_entry(value, index: int) -> dict:
         raise TransparencyError("log_malformed")
     if "note" in value and _note(value["note"]) is None:
         raise TransparencyError("log_malformed")
-    if contains_sensitive(value["subject"]) or (
-            "note" in value and contains_sensitive(value["note"])):
+    if _sensitive(value["subject"]) or (
+            "note" in value and _sensitive(value["note"])):
         raise TransparencyError("log_malformed")
     _hash_hex(value["leaf_hash"], "log_malformed")
     if not hmac.compare_digest(_entry_leaf(value).hex(), value["leaf_hash"]):
@@ -571,7 +596,7 @@ def append_entry(vault, *, kind, subject, content_sha256, timestamp=None,
     if len(entries) >= MAX_ENTRIES:
         raise TransparencyError("log_too_large")
     subject = _subject(subject)
-    if contains_sensitive(subject):
+    if _sensitive(subject):
         raise TransparencyError("subject_contains_secret")
     entry = {
         "schema": ENTRY_SCHEMA,
@@ -583,7 +608,7 @@ def append_entry(vault, *, kind, subject, content_sha256, timestamp=None,
     }
     checked_note = _note(note)
     if checked_note is not None:
-        if contains_sensitive(checked_note):
+        if _sensitive(checked_note):
             raise TransparencyError("note_contains_secret")
         entry["note"] = checked_note
     entry["leaf_hash"] = _entry_leaf(entry).hex()
@@ -731,19 +756,19 @@ def build_envelope(subject_name: str, subject_sha256: str, predicate: dict,
     """An unsigned DSSE envelope and its in-toto Statement."""
     if (not isinstance(subject_name, str) or not subject_name
             or len(subject_name) > MAX_SUBJECT_CHARS
-            or _has_control(subject_name) or contains_sensitive(subject_name)):
+            or _has_control(subject_name) or _sensitive(subject_name)):
         raise TransparencyError("invalid_subject_name")
     if (not isinstance(predicate_type, str) or not predicate_type
             or len(predicate_type) > 512
             or any(ord(c) < 33 or unicodedata.category(c) == "Zs"
                    for c in predicate_type)
             or _has_control(predicate_type)
-            or contains_sensitive(predicate_type)):
+            or _sensitive(predicate_type)):
         raise TransparencyError("invalid_predicate_type")
     if not isinstance(predicate, dict):
         raise TransparencyError("invalid_predicate")
     try:
-        sensitive = contains_sensitive(predicate)
+        sensitive = _sensitive(predicate)
     except ValueError:
         raise TransparencyError("invalid_predicate") from None
     if sensitive or _labelled_secret(predicate):
@@ -784,7 +809,7 @@ def _validate_statement(value) -> dict:
         name = subject["name"]
         if (not isinstance(name, str) or not name
                 or len(name) > MAX_SUBJECT_CHARS or _has_control(name)
-                or contains_sensitive(name)):
+                or _sensitive(name)):
             raise TransparencyError("invalid_statement")
         digest = subject["digest"]
         if not isinstance(digest, dict) or set(digest) != {"sha256"}:
@@ -795,12 +820,12 @@ def _validate_statement(value) -> dict:
             or any(ord(c) < 33 or unicodedata.category(c) == "Zs"
                    for c in value["predicateType"])
             or _has_control(value["predicateType"])
-            or contains_sensitive(value["predicateType"])):
+            or _sensitive(value["predicateType"])):
         raise TransparencyError("invalid_statement")
     if not isinstance(value["predicate"], dict):
         raise TransparencyError("invalid_statement")
     try:
-        sensitive = contains_sensitive(value["predicate"])
+        sensitive = _sensitive(value["predicate"])
     except ValueError:
         raise TransparencyError("invalid_statement") from None
     if sensitive or _labelled_secret(value["predicate"]):

@@ -81,6 +81,7 @@ MAX_SOURCE_CHARS = 1024
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_ELIGIBLE_TOTAL_BYTES = 256 * 1024 * 1024
+MAX_SPAN_SEARCH_CHARS = 128 * 1024 * 1024
 MAX_CONFIG_BYTES = 256 * 1024
 MAX_VAULT_SOURCES = 20000
 MAX_ZONE_ENTRIES = 256
@@ -173,6 +174,7 @@ def _clean_text(value, ceiling, *, nonempty=True):
         (ord(char) < 32 and char not in "\n\t")
         or 0xD800 <= ord(char) <= 0xDFFF
         or char in "\u2028\u2029"
+        or ord(char) in (0x180B, 0x180C, 0x180D, 0x17B4, 0x17B5)
         or unicodedata.category(char) in ("Cc", "Cf", "Cs")
         for char in value
     )
@@ -307,7 +309,11 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
 
     scope = WorktreeScope(root)
     total_read = 0
+    items_seen = 0
     for current, dirnames, filenames in os.walk(root, onerror=_fail):
+        items_seen += len(dirnames) + len(filenames)
+        if items_seen > MAX_VAULT_SOURCES:
+            _reject("vault_too_large")
         current_path = Path(current)
         kept = []
         for name in sorted(dirnames):
@@ -343,7 +349,9 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
             if "\\" in rel or len(rel) > MAX_SOURCE_CHARS:
                 continue
             if any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
-                   or char in "\u2028\u2029" for char in rel):
+                   or char in "\u2028\u2029"
+                   or ord(char) in (0x180B, 0x180C, 0x180D, 0x17B4, 0x17B5)
+                   for char in rel):
                 continue
             try:
                 relative_parts(rel, "source")
@@ -382,6 +390,11 @@ class _SourceCache:
         self._scope = WorktreeScope(vault)
         self._cache = {}
         self._bytes_read = 0
+        self._search_chars = 0
+
+    def charge_search(self, chars: int) -> bool:
+        self._search_chars += chars
+        return self._search_chars <= MAX_SPAN_SEARCH_CHARS
 
     def read(self, source: str):
         """Return (text, None) or (None, error_code) for one declared source."""
@@ -477,7 +490,9 @@ def _check_citation(citation, cache: _SourceCache):
     elif text is not None:
         if type(span) is str:
             span_text = span
-            if normalize_span_text(span) not in normalized:
+            if not cache.charge_search(len(normalized)):
+                errors.append("span_search_budget_exceeded")
+            elif normalize_span_text(span) not in normalized:
                 errors.append("span_not_found")
         else:
             lines = loaded[3]

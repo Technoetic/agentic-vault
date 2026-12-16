@@ -207,8 +207,11 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
 
 
 _KEY_BLOCK_BEGIN = re.compile(
-    r"-{3,}\s*begin\b[^\n]*\b(?:private key|secret key|credential)")
-_KEY_BLOCK_END = re.compile(r"-{3,}\s*end\b[^\n]*-{3,}")
+    r"-{3,16}\s*begin\b[^\n]{0,64}?\b(?:private[\s\-_]+key|secret[\s\-_]+key"
+    r"|credential|secret|token|password|api[\s\-_]+key)\b")
+_KEY_BLOCK_END = re.compile(
+    r"-{3,16}\s*end\b[^\n]{0,64}?\b(?:private[\s\-_]+key|secret[\s\-_]+key"
+    r"|credential|secret|token|password|api[\s\-_]+key)\b[^\n]{0,32}-{3,16}")
 
 
 def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
@@ -229,14 +232,15 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
         if in_key_block:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
-            if _KEY_BLOCK_END.search(folded):
+            if "end" in folded and _KEY_BLOCK_END.search(folded):
                 in_key_block = False
             continue
-        if _KEY_BLOCK_BEGIN.search(folded):
+        if "begin" in folded and _KEY_BLOCK_BEGIN.search(folded):
             redactions += 1
             out_lines.append(REDACTION_MARKER)
-            if not _KEY_BLOCK_END.search(folded):
-                in_key_block = True
+            # An end header on the same line does not cancel the block:
+            # body lines may still follow.
+            in_key_block = True
             continue
         matches = list(secret_filter.SENSITIVE.finditer(line))
         if matches:
@@ -483,7 +487,8 @@ class VaultMcpServer:
                    or char in "\u2028\u2029" for char in rel_path):
                 continue
             if "%%" in rel_path or any(
-                    ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0)
+                    ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0,
+                                  0x180B, 0x180C, 0x180D, 0x17B4, 0x17B5)
                     or 0xFE00 <= ord(char) <= 0xFE0F
                     or 0xE0100 <= ord(char) <= 0xE01EF for char in rel_path):
                 continue
@@ -611,12 +616,11 @@ class VaultMcpServer:
                     raw_note.decode("utf-8", "ignore")).casefold()
             except OSError:
                 folded_note = ""
-            if _KEY_BLOCK_BEGIN.search(folded_note):
+            if "begin" in folded_note and _KEY_BLOCK_BEGIN.search(folded_note):
                 # A snippet has no block context; withhold the match
                 # rather than risk surfacing key-block body lines.
                 dropped = True
                 continue
-            if False:
                 # Recall walks registered copies only; the MCP surface
                 # refuses linked copies and unreadable notes everywhere.
                 dropped = True
