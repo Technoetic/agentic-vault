@@ -303,23 +303,30 @@ _VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
 def _key_block_header(folded: str, verb: str) -> bool:
     """A credential block header in folded text, however it is written.
 
-    Separators, boundary runs, padding, decoy words and lookalike
-    letters from any script are not trusted: the line is squashed to
-    letters and digits (other letters become wildcards), and the verb
-    followed anywhere later by a credential word opens (or closes) a
-    block. Prose that mentions both is masked too; over-masking is
-    the fail-closed side.
+    Separators, boundary runs, padding, decoy words, inline tags and
+    lookalike letters or letter-shaped symbols from any script are
+    not trusted: tags are stripped, the line is squashed to letters
+    and digits (other letters, and in a second pass symbols, become
+    wildcards), and the verb followed anywhere later by a credential
+    word opens (or closes) a block. Prose that mentions both is
+    masked too; over-masking is the fail-closed side.
     """
-    squashed = "".join(
-        char if char.isascii() and char.isalnum()
-        or "\uac00" <= char <= "\ud7a3"
-        else "?" if char.isalpha() else ""
-        for char in folded)
-    match = _VERB_PATTERNS[verb].search(squashed)
-    if match is None:
-        return False
-    return any(pattern.search(squashed, match.end())
-               for pattern in _CREDENTIAL_PATTERNS)
+    import unicodedata
+
+    text = re.sub(r"<[^>]*>", "", folded)
+    for symbols in (False, True):
+        squashed = "".join(
+            char if char.isascii() and char.isalnum()
+            or "\uac00" <= char <= "\ud7a3"
+            else "?" if char.isalpha() or symbols
+            and unicodedata.category(char).startswith("S") else ""
+            for char in text)
+        match = _VERB_PATTERNS[verb].search(squashed)
+        if match is not None and any(
+                pattern.search(squashed, match.end())
+                for pattern in _CREDENTIAL_PATTERNS):
+            return True
+    return False
 
 
 
