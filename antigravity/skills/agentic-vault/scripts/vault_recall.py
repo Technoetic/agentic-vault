@@ -883,6 +883,8 @@ def recall(
     raw_snippets: bool = False, miss_diagnostics: bool = False,
     separate_channel_scores: bool = False, include_null_control: bool = False,
     origin_occupancy: bool = False, max_untrusted_results=None,
+    abstain_margin=None, abstain_floor=None,
+    lineage_tags: bool = False, lineage_gate: bool = False, lineage_approve=(),
 ) -> dict:
     """Preserve legacy output by default; advanced options add source review data."""
     if (
@@ -893,6 +895,8 @@ def recall(
         and type(raw_snippets) is bool and type(miss_diagnostics) is bool
         and separate_channel_scores is False and include_null_control is False
         and origin_occupancy is False and max_untrusted_results is None
+        and abstain_margin is None and abstain_floor is None
+        and lineage_tags is False and lineage_gate is False and lineage_approve in ((), [])
     ):
         return _legacy_recall(
             vault, query, limit, max_tokens,
@@ -909,6 +913,11 @@ def recall(
         include_null_control=include_null_control,
         origin_occupancy=origin_occupancy,
         max_untrusted_results=max_untrusted_results,
+        abstain_margin=abstain_margin,
+        abstain_floor=abstain_floor,
+        lineage_tags=lineage_tags,
+        lineage_gate=lineage_gate,
+        lineage_approve=lineage_approve,
     )
 
 
@@ -950,6 +959,21 @@ def _parser() -> argparse.ArgumentParser:
                         help="opt-in count and snippet share of returned sources per content_origin label")
     parser.add_argument("--max-untrusted-results", type=int, default=None,
                         help="opt-in ceiling on returned sources labelled forwarded, url, via_bot or unclear")
+    parser.add_argument("--abstain-margin", type=float, default=None,
+                        help="opt-in abstention gate: withhold the result set when the relative "
+                             "channel-signal gap between the first two candidates is below this (0 to 1)")
+    parser.add_argument("--abstain-floor", type=float, default=None,
+                        help="opt-in abstention gate: withhold the result set when the top channel "
+                             "signal is below this floor (backend-specific scale)")
+    parser.add_argument("--lineage-tags", action="store_true",
+                        help="opt-in capability tag per returned source from its content_origin "
+                             "label and declared derived_from ancestry")
+    parser.add_argument("--lineage-gate", action="store_true",
+                        help="opt-in withholding of sources whose effective origin over their "
+                             "derived_from ancestry is forwarded, url, via_bot or unclear")
+    parser.add_argument("--lineage-approve", action="append", default=[],
+                        help="vault-relative path approved for this call; relabels it as trusted "
+                             "for itself and its derivatives (requires --lineage-tags or --lineage-gate)")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
@@ -971,6 +995,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         include_null_control=args.null_control,
         origin_occupancy=args.origin_occupancy,
         max_untrusted_results=args.max_untrusted_results,
+        abstain_margin=args.abstain_margin,
+        abstain_floor=args.abstain_floor,
+        lineage_tags=args.lineage_tags,
+        lineage_gate=args.lineage_gate,
+        lineage_approve=tuple(args.lineage_approve),
     )
     if args.format == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -981,6 +1010,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if diagnostics.get("lexical_ngram_channel", {}).get("status") == "ignored_lexical_backend":
             print("recall note: --lexical-ngrams is ignored by the lexical backend; use --backend bm25 or hybrid",
                   file=sys.stderr)
+        if diagnostics.get("abstention") == "gate_abstained":
+            gate = diagnostics.get("abstention_gate", {})
+            print(f"recall abstained: {gate.get('reason', 'gate')} "
+                  f"(withheld {gate.get('withheld_count', 0)} source(s))", file=sys.stderr)
         if diagnostics["status"] != "ok":
             print(f"recall unavailable: {diagnostics['status']}", file=sys.stderr)
         elif not diagnostics["search_complete"]:
