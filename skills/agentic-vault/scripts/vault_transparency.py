@@ -302,13 +302,15 @@ _VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
 
 _NON_RENDERING = re.compile(
     r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
-    r"|math|iframe|object|select|textarea|option)\b"
-    r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?</\1\s*>",
+    r"|math|iframe|object|select|textarea|option|canvas|video|audio"
+    r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
+    r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?</\1[^>]*>",
     re.S)
 _TAG = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
 
 
-def _key_block_header(folded: str, verb: str) -> bool:
+def _key_block_header(folded: str, verb: str,
+                      keep_contents: bool = False) -> bool:
     """A credential block header in folded text, however it is written.
 
     Separators, boundary runs, padding, decoy words, inline tags,
@@ -324,7 +326,8 @@ def _key_block_header(folded: str, verb: str) -> bool:
     """
     import unicodedata
 
-    text = _TAG.sub("", _NON_RENDERING.sub("", folded))
+    text = _TAG.sub("", folded if keep_contents
+                    else _NON_RENDERING.sub("", folded))
     for wide in (False, True):
         squashed = "".join(
             char if char.isascii() and char.isalnum()
@@ -370,7 +373,9 @@ def _sensitive(value) -> bool:
             import html as _html
             folded = _filter_normalized(_html.unescape(item)).translate(
                 _IGNORABLES).casefold()
-            if _key_block_header(folded, "begin"):
+            if _key_block_header(folded, "begin") or \
+                    _key_block_header(folded, "begin",
+                                      keep_contents=True):
                 return True
         elif isinstance(item, dict):
             stack.extend(item.keys())

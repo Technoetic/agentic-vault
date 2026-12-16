@@ -241,13 +241,15 @@ _VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
 
 _NON_RENDERING = re.compile(
     r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
-    r"|math|iframe|object|select|textarea|option)\b"
-    r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?</\1\s*>",
+    r"|math|iframe|object|select|textarea|option|canvas|video|audio"
+    r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
+    r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?</\1[^>]*>",
     re.S)
 _TAG = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
 
 
-def _key_block_header(folded: str, verb: str) -> bool:
+def _key_block_header(folded: str, verb: str,
+                      keep_contents: bool = False) -> bool:
     """A credential block header in folded text, however it is written.
 
     Separators, boundary runs, padding, decoy words, inline tags,
@@ -263,7 +265,8 @@ def _key_block_header(folded: str, verb: str) -> bool:
     """
     import unicodedata
 
-    text = _TAG.sub("", _NON_RENDERING.sub("", folded))
+    text = _TAG.sub("", folded if keep_contents
+                    else _NON_RENDERING.sub("", folded))
     for wide in (False, True):
         squashed = "".join(
             char if char.isascii() and char.isalnum()
@@ -311,7 +314,18 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     cleaned, redactions = _strip_block_html_comments(cleaned)
     in_key_block = False
     out_lines: list[str] = []
-    for line in cleaned.split("\n"):
+    # Non-rendering elements may span lines; remove them whole while
+    # preserving line alignment, so a fake footer inside one cannot
+    # close a block. A header hidden inside one still opens a block
+    # through the keep-contents variant on the original line.
+    visible = _NON_RENDERING.sub(
+        lambda match: "\n" * match.group(0).count("\n"), cleaned)
+    # The sanitizer preserves line count, so the pre-sanitizer lines
+    # align and a header it removed still opens a block.
+    source = text.split("\n")
+    if len(source) != len(cleaned.split("\n")):
+        source = cleaned.split("\n")
+    for original, line in zip(source, visible.split("\n")):
         folded = _fold(line)
         if in_key_block:
             redactions += 1
@@ -319,7 +333,9 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
             if _key_block_header(folded, "end"):
                 in_key_block = False
             continue
-        if _key_block_header(folded, "begin"):
+        if _key_block_header(_fold(original), "begin") or \
+                _key_block_header(_fold(original), "begin",
+                                  keep_contents=True):
             redactions += 1
             out_lines.append(REDACTION_MARKER)
             # An end header on the same line does not cancel the block:
@@ -704,7 +720,9 @@ class VaultMcpServer:
                 folded_note = _fold(raw_note.decode("utf-8", "ignore"))
             except OSError:
                 folded_note = ""
-            if _key_block_header(folded_note, "begin"):
+            if _key_block_header(folded_note, "begin") or \
+                _key_block_header(folded_note, "begin",
+                                  keep_contents=True):
                 # A snippet has no block context; withhold the match
                 # rather than risk surfacing key-block body lines.
                 dropped = True
