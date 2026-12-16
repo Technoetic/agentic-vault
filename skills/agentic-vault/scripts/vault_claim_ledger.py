@@ -64,7 +64,7 @@ import sys
 import unicodedata
 
 from vault_paths import relative_parts, resolve_note_path, zone_matches
-from vault_worktrees import checked_note_path
+from vault_worktrees import WorktreeScope, checked_note_path
 
 LEDGER_SCHEMA = "agentic-vault/claim-ledger/v1"
 CHECK_SCHEMA = "agentic-vault/claim-ledger-check/v1"
@@ -78,6 +78,7 @@ MAX_CLAIM_TEXT_CHARS = 2000
 MAX_SPAN_CHARS = 4000
 MAX_SOURCE_CHARS = 1024
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
+MAX_TOTAL_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_CONFIG_BYTES = 256 * 1024
 MAX_VAULT_SOURCES = 20000
 MAX_ZONE_ENTRIES = 128
@@ -243,26 +244,27 @@ def validate_ledger(ledger) -> None:
 def _vault_zones(vault: Path):
     """Return (deny_zones, exclude_dirs) from the vault config, fail closed.
 
-    A vault without a config is treated as having no configured zones;
-    ``.git`` is always denied. A present but unreadable or malformed config
-    is an error, never silently ignored.
+    A vault without a config is an error, never a vault without zones:
+    deleting the config must not open the gate. ``.git`` is always denied
+    and the reserved runtime folder is always excluded.
     """
     try:
         config_path = resolve_note_path(vault, CONFIG_PATH, (".git",))
     except (ValueError, OSError):
         _reject("invalid_vault")
     zones = {".git"}
-    exclude = set()
+    exclude = {"00-meta/.agentic-vault/runtime"}
     try:
         metadata = config_path.lstat()
     except FileNotFoundError:
-        return tuple(sorted(zones)), ()
+        _reject("vault_config_missing")
     except OSError:
         _reject("invalid_vault_config")
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_CONFIG_BYTES:
         _reject("invalid_vault_config")
     try:
-        raw = config_path.read_bytes()
+        with config_path.open("rb") as stream:
+            raw = stream.read(MAX_CONFIG_BYTES + 1)
     except OSError:
         _reject("invalid_vault_config")
     if len(raw) > MAX_CONFIG_BYTES:
@@ -291,6 +293,7 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
     def _fail(_error):
         _reject("vault_unreadable")
 
+    scope = WorktreeScope(root)
     for current, dirnames, filenames in os.walk(root, onerror=_fail):
         current_path = Path(current)
         kept = []
@@ -298,6 +301,9 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
             child = current_path / name
             rel_parts = child.relative_to(root).parts
             if child.is_symlink() or any(zone_matches(rel_parts, rule) for rule in rules):
+                continue
+            if scope.registered(child):
+                # A linked copy is not the vault's own source.
                 continue
             kept.append(name)
         dirnames[:] = kept
@@ -312,7 +318,7 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
                 metadata = child.lstat()
             except OSError:
                 _reject("vault_unreadable")
-            if not stat.S_ISREG(metadata.st_mode):
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 continue
             count += 1
             if count > MAX_VAULT_SOURCES:
@@ -321,12 +327,22 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
 
 
 class _SourceCache:
-    """Read each cited source once; never read a denied or escaping path."""
+    """Read each cited source once; never read a closed or escaping path.
 
-    def __init__(self, vault: Path, deny_zones):
+    Deny zones, excluded directories, the reserved runtime folder and
+    linked-worktree copies are all closed, matching what recall and the
+    eligible-source count treat as visible. Normalized text is cached with
+    the source so repeated citations do not re-normalize it, and the total
+    bytes read across distinct sources is bounded.
+    """
+
+    def __init__(self, vault: Path, deny_zones, exclude_dirs):
         self._vault = vault
         self._deny_zones = deny_zones
+        self._exclude_dirs = exclude_dirs
+        self._scope = WorktreeScope(vault)
         self._cache = {}
+        self._bytes_read = 0
 
     def read(self, source: str):
         """Return (text, None) or (None, error_code) for one declared source."""
@@ -345,8 +361,13 @@ class _SourceCache:
             return None, "unsafe_source_path"
         if any(zone_matches(parts, zone) for zone in self._deny_zones):
             return None, "denied_source"
+        if any(zone_matches(parts, zone) for zone in self._exclude_dirs):
+            return None, "excluded_source"
+        if self._scope.inside_registered(parts):
+            return None, "excluded_source"
         try:
-            resolved = checked_note_path(self._vault, source, self._deny_zones)
+            resolved = checked_note_path(
+                self._vault, source, (*self._deny_zones, *self._exclude_dirs))
         except ValueError as exc:
             if "denied zone" in str(exc):
                 return None, "denied_source"
@@ -359,20 +380,28 @@ class _SourceCache:
             return None, "source_missing"
         except OSError:
             return None, "source_unreadable_or_unsafe"
-        if not stat.S_ISREG(metadata.st_mode):
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            # A hardlink can alias a denied or outside file.
             return None, "source_unreadable_or_unsafe"
         if metadata.st_size > MAX_SOURCE_BYTES:
             return None, "source_too_large"
+        if self._bytes_read + metadata.st_size > MAX_TOTAL_SOURCE_BYTES:
+            return None, "source_budget_exceeded"
         try:
-            raw = resolved.read_bytes()
+            with resolved.open("rb") as stream:
+                raw = stream.read(MAX_SOURCE_BYTES + 1)
         except OSError:
             return None, "source_unreadable_or_unsafe"
         if len(raw) > MAX_SOURCE_BYTES:
             return None, "source_too_large"
+        self._bytes_read += len(raw)
         try:
-            return raw.decode("utf-8-sig"), None
+            text = raw.decode("utf-8-sig")
         except UnicodeError:
             return None, "source_not_utf8"
+        canonical = resolved.relative_to(
+            Path(self._vault).resolve(strict=True)).as_posix()
+        return (text, normalize_span_text(text), canonical), None
 
 
 # --- Checking and measurement ------------------------------------------------
@@ -389,7 +418,9 @@ def _check_citation(citation, cache: _SourceCache):
     """Return (valid, [error codes], canonical source or None)."""
     errors = []
     source = citation["source"]
-    text, source_error = cache.read(source)
+    loaded, source_error = cache.read(source)
+    text = loaded[0] if loaded is not None else None
+    normalized = loaded[1] if loaded is not None else None
     if source_error is not None:
         errors.append(source_error)
     span = citation.get("span")
@@ -400,7 +431,7 @@ def _check_citation(citation, cache: _SourceCache):
     elif text is not None:
         if type(span) is str:
             span_text = span
-            if normalize_span_text(span) not in normalize_span_text(text):
+            if normalize_span_text(span) not in normalized:
                 errors.append("span_not_found")
         else:
             lines = text.splitlines()
@@ -418,7 +449,7 @@ def _check_citation(citation, cache: _SourceCache):
         errors.append("invalid_span_sha256")
     elif span_text is not None and digest != span_sha256(span_text):
         errors.append("span_sha256_mismatch")
-    canonical = source if source_error is None else None
+    canonical = loaded[2] if loaded is not None else None
     return not errors, errors, canonical
 
 
@@ -442,7 +473,7 @@ def check_claim_ledger(ledger, vault) -> dict:
         _reject("invalid_vault")
     deny_zones, exclude_dirs = _vault_zones(vault)
     eligible_sources = _eligible_source_count(root, deny_zones, exclude_dirs)
-    cache = _SourceCache(vault, deny_zones)
+    cache = _SourceCache(vault, deny_zones, exclude_dirs)
 
     claims = ledger["claims"]
     id_counts = {}

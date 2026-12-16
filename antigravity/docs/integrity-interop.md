@@ -36,7 +36,7 @@ fails closed and refuses further appends.
   recomputes the whole log and compares it against a past root kept outside
   the vault, including the prefix check after the log has grown, so a
   rewritten history is detected.
-- `wrap --subject-file PATH [--subject-name NAME] [--checkpoint PATH] [--predicate-type URI] [--predicate-json JSON | --predicate-file PATH] [--signature-file PATH --keyid ID] [--hmac-key-file PATH] [--pae-output PATH] [--output PATH] [--force]`
+- `wrap --subject-file PATH [--subject-name NAME] [--checkpoint] [--predicate-type URI] [--predicate-json JSON | --predicate-file PATH] [--signature-file PATH --keyid ID] [--hmac-key-file PATH] [--pae-output PATH] [--output PATH] [--force]`
   wraps an artifact in an in-toto Statement v1 inside a DSSE envelope
   (`payloadType` `application/vnd.in-toto+json`). The engine makes no
   asymmetric signature: an external signature (cosign, minisign) is attached
@@ -48,7 +48,12 @@ fails closed and refuses further appends.
   present. External signatures are counted and reported as unverified.
 
 Every report names its claim level (`integrity_claim`): `none_unsigned`,
-`hmac_shared_secret` or `external_signature_attached_unverified`. The log is
+`hmac_shared_secret`, `external_signature_attached_unverified`, or
+`multiple_signatures` when both an external signature and an HMAC are
+attached. An empty signature is refused, never counted as attached. The
+log path and a hashed subject refuse the reserved `.git` and runtime
+paths always and configured deny zones when the vault has a config, and a
+`--note` carrying a secret pattern is refused instead of stored. The log is
 a local file: an attacker who rewrites both the log and every checkpoint
 defeats detection, so rewrite detection holds only when a past root is kept
 outside the vault. Entries are caller declarations; the log does not
@@ -100,7 +105,9 @@ ledger (`agentic-vault/claim-ledger/v1`): atomic claims, each with citations
 to a vault-relative source note and the exact span said to back it (quoted
 text or a 1-based inclusive line range) plus the span SHA-256. The check is
 deterministic link verification only — the source exists inside the vault and
-outside every deny zone, the span text is actually present, and the declared
+outside every deny zone, excluded directory, the reserved runtime folder
+and any linked-worktree copy (a missing vault config fails closed), the
+span text is actually present, and the declared
 hash matches the normalized span (Unicode NFC, whitespace runs collapsed to
 one ASCII space, ends stripped; case and punctuation preserved).
 
@@ -134,7 +141,11 @@ a clean and a flawed ledger scored against exact expected metrics.
 - The MCP server is stdio only and read-only. Returned vault text is
   sanitized and masked, but a host that treats tool results as instructions
   can still be misled by ordinary visible text; the boundary marker is a
-  declaration the host must honor.
+  declaration the host must honor. Sanitization covers hidden markup
+  shapes it knows (comments, `display:none` and similar); presentational
+  hiding such as `aria-hidden` or same-color text, link titles, and a
+  secret split across lines can still pass, as with the pattern-based
+  secret filter generally.
 - The claim ledger verifies that citations are real and spans match. It does
   not judge truth, entailment or sufficiency, and a hash computed over the
   raw span instead of the normalized span is a mismatch by contract.

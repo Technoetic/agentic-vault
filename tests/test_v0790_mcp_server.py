@@ -314,10 +314,15 @@ class ListAndHealthTests(McpServerTestCase):
         self.assertTrue(structured["truncated"])
         self.assertEqual(structured["total_visible"], 2)
 
-    def test_list_notes_denied_prefix_is_refused(self):
+    def test_list_notes_denied_prefix_looks_like_a_missing_folder(self):
+        # The refusal must not confirm that a closed zone has this name.
         server = self.server()
-        response = self.call(server, "vault_list_notes", {"prefix": "90-private"})
-        self.assertTrue(response["result"]["isError"])
+        denied = self.call(server, "vault_list_notes", {"prefix": "90-private"})
+        missing = self.call(server, "vault_list_notes", {"prefix": "no-such-folder"})
+        self.assertFalse(denied["result"]["isError"])
+        self.assertEqual(denied["result"]["structuredContent"]["paths"], [])
+        self.assertEqual(denied["result"]["structuredContent"],
+                         missing["result"]["structuredContent"])
 
     def test_health_reports_counts_without_content(self):
         server = self.server()
@@ -521,6 +526,53 @@ class SubprocessTests(McpServerTestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, "")
 
+
+
+
+class WorktreeCopyTests(unittest.TestCase):
+    """A linked copy must not reopen closed zones or serve stale notes."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.vault = _fixture_vault(Path(self.temporary.name) / "vault")
+        _note(self.vault, "archive/old/excluded.md", "Excluded marker.")
+        cfg = {"schema_version": 2, "vault_name": "v0790-test",
+               "deny_zones": ["90-private"],
+               "exclude_dirs": [".git", "80-archive", "archive/old"]}
+        (self.vault / "00-meta" / "vault-config.json").write_text(
+            json.dumps(cfg), encoding="utf-8")
+        _note(self.vault, "00-meta/.agentic-vault/runtime/rt.md", "Runtime marker.")
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.vault), *args],
+                           check=True, capture_output=True)
+        try:
+            git("init", "-q")
+            git("-c", "user.email=t@example.invalid", "-c", "user.name=t",
+                "add", "-A")
+            git("-c", "user.email=t@example.invalid", "-c", "user.name=t",
+                "commit", "-qm", "fixture")
+            git("worktree", "add", "-q", "-b", "copy", "wt")
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("git worktree unavailable")
+        self.server = mcp.VaultMcpServer(self.vault)
+        _initialize(self.server)
+
+    def read(self, path):
+        return self.server.handle_message(_request(
+            2, "tools/call",
+            {"name": "vault_read_note", "arguments": {"path": path}}))
+
+    def test_copy_paths_are_refused_like_missing_notes(self):
+        for path in ("wt/90-private/closed.md", "wt/archive/old/excluded.md",
+                     "wt/00-meta/.agentic-vault/runtime/rt.md",
+                     "wt/notes/hello.md"):
+            with self.subTest(path=path):
+                response = self.read(path)
+                self.assertTrue(response["result"]["isError"], response)
+                self.assertNotIn("marker", json.dumps(response).casefold()
+                                 .replace("gateway port marker", ""))
 
 if __name__ == "__main__":
     unittest.main()

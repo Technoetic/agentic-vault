@@ -41,7 +41,7 @@ import secret_filter
 import vault_recall as _legacy
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path
-from vault_worktrees import checked_note_path
+from vault_worktrees import WorktreeScope, checked_note_path
 
 
 for _stream in (sys.stdout, sys.stderr):
@@ -469,8 +469,14 @@ class VaultMcpServer:
         deny_zones, exclude_dirs = self._zones(config)
         if _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None:
             raise unavailable
+        if WorktreeScope(self._vault).inside_registered(parts):
+            # A linked copy is not the vault's own note; listing and recall
+            # already leave it out, so direct reads refuse it the same way.
+            raise unavailable
         try:
-            path = checked_note_path(self._vault, rel_path, deny_zones)
+            path = checked_note_path(
+                self._vault, rel_path,
+                (*deny_zones, *exclude_dirs, "00-meta/.agentic-vault/runtime"))
             metadata = path.stat()
         except (OSError, ValueError):
             raise unavailable from None
@@ -590,7 +596,12 @@ class VaultMcpServer:
                 raise _ToolError("prefix is not available", status="unavailable") from None
             deny_zones, exclude_dirs = self._zones(config)
             if _legacy._classified_skip(prefix_parts, deny_zones, exclude_dirs) is not None:
-                raise _ToolError("prefix is not available", status="unavailable")
+                # Same answer as a folder that does not exist: the refusal
+                # must not confirm that a closed zone has this name.
+                return _tool_result("(no notes)", {
+                    "paths": [], "count": 0, "total_visible": 0,
+                    "truncated": False, "search_complete": True,
+                })
         paths, diagnostics = self._visible_notes(config)
         if prefix_parts:
             folded_prefix = tuple(part.casefold() for part in prefix_parts)
@@ -672,7 +683,15 @@ class VaultMcpServer:
         paths = [path for path in paths if not _is_sensitive(path)]
         if offset > len(paths):
             raise _RpcError(INVALID_PARAMS, "invalid cursor")
-        page = paths[offset:offset + MAX_RESOURCE_PAGE]
+        page = []
+        page_bytes = 0
+        for path in paths[offset:offset + MAX_RESOURCE_PAGE]:
+            # Bound the page by bytes as well as count, so a vault of long
+            # paths still paginates instead of failing the response cap.
+            page_bytes += len(path.encode("utf-8")) * 2 + 256
+            if page and page_bytes > MAX_RESPONSE_BYTES // 2:
+                break
+            page.append(path)
         resources = []
         for path in page:
             name, _count, _ = _clean_capped(

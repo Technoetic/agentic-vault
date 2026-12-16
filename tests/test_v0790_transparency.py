@@ -523,5 +523,50 @@ class FixtureTests(unittest.TestCase):
         self.assertFalse(report["control_without_log_detected"])
 
 
+
+
+class ClosedSurfaceRegressionTests(unittest.TestCase):
+    """Reserved paths, secret notes, empty signatures and strict types."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.vault = _vault(Path(self.temporary.name), entries=1)
+
+    def test_log_inside_git_is_refused(self):
+        with self.assertRaises(transparency.TransparencyError):
+            transparency.append_entry(
+                self.vault, kind="note_change", subject="notes/note-0.md",
+                content_sha256="0" * 64, log=".git/hooks/log.jsonl")
+
+    def test_note_with_secret_pattern_is_refused(self):
+        secret = "sk-" + "A" * 24
+        with self.assertRaises(transparency.TransparencyError):
+            transparency.append_entry(
+                self.vault, kind="note_change", subject="notes/note-0.md",
+                content_sha256="0" * 64, note=f"key {secret}")
+
+    def test_float_index_and_null_note_are_malformed(self):
+        path = _log_path(self.vault)
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        for mutate in (lambda e: e.update(index=0.0),
+                       lambda e: e.update(note=None)):
+            broken = dict(entry)
+            mutate(broken)
+            body = {k: v for k, v in broken.items() if k != "leaf_hash"}
+            broken["leaf_hash"] = transparency.leaf_hash(
+                json.dumps(body, ensure_ascii=True, sort_keys=True,
+                           separators=(",", ":")).encode()).hex()
+            path.write_text(json.dumps(broken) + "\n", encoding="utf-8")
+            with self.assertRaises(transparency.TransparencyError):
+                transparency.read_log(self.vault)
+
+    def test_empty_signature_is_not_a_signature(self):
+        envelope, _statement = transparency.build_envelope(
+            "note.md", "0" * 64, {})
+        envelope["signatures"] = [{"sig": ""}]
+        with self.assertRaises(transparency.TransparencyError):
+            transparency.parse_envelope(json.dumps(envelope).encode())
+
 if __name__ == "__main__":
     unittest.main()

@@ -35,7 +35,8 @@ import re
 import stat
 import sys
 
-from vault_paths import relative_parts
+from secret_filter import contains_sensitive
+from vault_paths import relative_parts, zone_matches
 
 
 ENTRY_SCHEMA = "agentic-vault/transparency-entry/v1"
@@ -328,13 +329,59 @@ def _vault_root(vault) -> Path:
     return root.resolve()
 
 
+_RESERVED_PARTS = ((".git",), ("00-meta", ".agentic-vault", "runtime"))
+
+
+def _reserved(parts: tuple) -> bool:
+    folded = tuple(part.casefold() for part in parts)
+    return any(folded[:len(reserved)] == reserved for reserved in _RESERVED_PARTS)
+
+
+def _deny_zones(root: Path) -> tuple:
+    """Configured deny zones when the vault has a config, else none.
+
+    The log is operator-declared, so a missing config does not close it;
+    the reserved paths above always apply. A present but malformed config
+    is an error, never silently ignored.
+    """
+    config = root / "00-meta" / "vault-config.json"
+    try:
+        raw = _read_regular(config, 1024 * 1024)
+    except TransparencyError as exc:
+        if str(exc) == "input_not_found":
+            return ()
+        raise TransparencyError("invalid_vault_config") from None
+    parsed = _decode(raw)
+    if not isinstance(parsed, dict):
+        raise TransparencyError("invalid_vault_config")
+    entries = parsed.get("deny_zones", [])
+    if not isinstance(entries, list) or len(entries) > 256:
+        raise TransparencyError("invalid_vault_config")
+    zones = []
+    for entry in entries:
+        try:
+            zones.append("/".join(relative_parts(entry, "deny_zones")))
+        except (ValueError, TypeError):
+            raise TransparencyError("invalid_vault_config") from None
+    return tuple(zones)
+
+
+def _closed(root: Path, parts: tuple) -> bool:
+    if _reserved(parts):
+        return True
+    return any(zone_matches(parts, zone) for zone in _deny_zones(root))
+
+
 def _log_parts(log) -> tuple:
     if not isinstance(log, str) or len(log) > MAX_SUBJECT_CHARS:
         raise TransparencyError("invalid_log_path")
     try:
-        return relative_parts(log, "log")
+        parts = relative_parts(log, "log")
     except ValueError:
         raise TransparencyError("invalid_log_path") from None
+    if _reserved(parts):
+        raise TransparencyError("invalid_log_path")
+    return parts
 
 
 def _inside(root: Path, parts: tuple, *, create_parents: bool = False) -> Path:
@@ -413,7 +460,7 @@ def _validate_entry(value, index: int) -> dict:
         raise TransparencyError("log_malformed")
     if value["schema"] != ENTRY_SCHEMA:
         raise TransparencyError("log_malformed")
-    if value["index"] != index or isinstance(value["index"], bool):
+    if type(value["index"]) is not int or value["index"] != index:
         raise TransparencyError("index_mismatch")
     _kind(value["kind"])
     if _subject(value["subject"]) != value["subject"]:
@@ -421,8 +468,8 @@ def _validate_entry(value, index: int) -> dict:
     _hash_hex(value["content_sha256"], "log_malformed")
     if _timestamp(value["timestamp"]) != value["timestamp"]:
         raise TransparencyError("log_malformed")
-    if "note" in value:
-        _note(value["note"])
+    if "note" in value and _note(value["note"]) is None:
+        raise TransparencyError("log_malformed")
     _hash_hex(value["leaf_hash"], "log_malformed")
     if not hmac.compare_digest(_entry_leaf(value).hex(), value["leaf_hash"]):
         raise TransparencyError("entry_hash_mismatch")
@@ -432,7 +479,10 @@ def _validate_entry(value, index: int) -> dict:
 def read_log(vault, log: str = DEFAULT_LOG) -> list:
     """Validated entries of the vault log; a missing log is an empty tree."""
     root = _vault_root(vault)
-    path = _inside(root, _log_parts(log))
+    parts = _log_parts(log)
+    if _closed(root, parts):
+        raise TransparencyError("invalid_log_path")
+    path = _inside(root, parts)
     if not path.exists():
         return []
     data = _read_regular(path, MAX_LOG_BYTES)
@@ -471,6 +521,8 @@ def append_entry(vault, *, kind, subject, content_sha256, timestamp=None,
     }
     checked_note = _note(note)
     if checked_note is not None:
+        if contains_sensitive(checked_note):
+            raise TransparencyError("note_contains_secret")
         entry["note"] = checked_note
     entry["leaf_hash"] = _entry_leaf(entry).hex()
     line = _encode(entry) + b"\n"
@@ -626,14 +678,16 @@ def _validate_statement(value) -> dict:
             raise TransparencyError("invalid_statement")
         name = subject["name"]
         if (not isinstance(name, str) or not name
-                or len(name) > MAX_SUBJECT_CHARS or "\x00" in name):
+                or len(name) > MAX_SUBJECT_CHARS or "\x00" in name
+                or "\n" in name):
             raise TransparencyError("invalid_statement")
         digest = subject["digest"]
         if not isinstance(digest, dict) or set(digest) != {"sha256"}:
             raise TransparencyError("invalid_statement")
         _hash_hex(digest["sha256"], "invalid_statement")
     if (not isinstance(value["predicateType"], str)
-            or not value["predicateType"] or len(value["predicateType"]) > 512):
+            or not value["predicateType"] or len(value["predicateType"]) > 512
+            or any(ord(c) < 33 for c in value["predicateType"])):
         raise TransparencyError("invalid_statement")
     if not isinstance(value["predicate"], dict):
         raise TransparencyError("invalid_statement")
@@ -661,7 +715,9 @@ def parse_envelope(data: bytes) -> tuple:
         if "keyid" in signature and (not isinstance(signature["keyid"], str)
                                      or len(signature["keyid"]) > 512):
             raise TransparencyError("invalid_envelope")
-        _b64decode(signature["sig"], "invalid_envelope", MAX_SIGNATURE_BYTES)
+        if not _b64decode(signature["sig"], "invalid_envelope",
+                          MAX_SIGNATURE_BYTES):
+            raise TransparencyError("invalid_envelope")
     statement = _validate_statement(_decode(payload))
     return envelope, statement, payload
 
@@ -726,7 +782,10 @@ def _cmd_append(args) -> tuple:
     content_sha256 = args.content_sha256
     if args.hash_subject:
         root = _vault_root(args.vault)
-        path = _inside(root, tuple(_subject(args.subject).split("/")))
+        subject_parts = tuple(_subject(args.subject).split("/"))
+        if _closed(root, subject_parts):
+            raise TransparencyError("subject_in_closed_zone")
+        path = _inside(root, subject_parts)
         content_sha256 = hashlib.sha256(
             _read_regular(path, MAX_FILE_BYTES)).hexdigest()
     return append_entry(args.vault, kind=args.kind, subject=args.subject,
@@ -801,7 +860,8 @@ def _cmd_verify_consistency(args) -> tuple:
         "schema": CONSISTENCY_SCHEMA, "ok": ok, "first_size": first,
         "second_size": second, "first_root": first_root.hex(),
         "second_root": second_root.hex(), "proof": _proof_hex(proof),
-        "reason": "verified" if ok else "proof_does_not_bind_roots",
+        "reason": ("verified_empty_prefix_binds_no_root" if ok and first == 0
+                   else "verified" if ok else "proof_does_not_bind_roots"),
     }, 0 if ok else 1
 
 
@@ -822,6 +882,8 @@ def _cmd_checkpoint(args) -> tuple:
 
 def _cmd_verify(args) -> tuple:
     expected = None
+    if args.origin and not args.checkpoint:
+        raise TransparencyError("missing_argument")
     if args.checkpoint:
         try:
             text = _read_regular(Path(args.checkpoint), 4096).decode("ascii")
@@ -907,6 +969,8 @@ def _cmd_wrap(args) -> tuple:
         except UnicodeError:
             raise TransparencyError("invalid_signature_file") from None
         signature = _b64decode(text, "invalid_signature_file", MAX_SIGNATURE_BYTES)
+        if not signature:
+            raise TransparencyError("invalid_signature_file")
         entry = {"sig": _b64encode(signature)}
         if args.keyid:
             entry["keyid"] = args.keyid

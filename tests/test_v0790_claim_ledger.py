@@ -424,5 +424,62 @@ class ClaimLedgerCliTests(unittest.TestCase):
         self.assertEqual(flawed["supported_claim_count"], 1)
 
 
+
+
+class ClosedSourceRegressionTests(unittest.TestCase):
+    """Excluded, runtime, hardlinked and config-less sources stay closed."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.vault = _make_vault(Path(self.temporary.name) / "vault")
+        cfg = {"schema_version": 2, "vault_name": "v0790-test",
+               "deny_zones": ["90-private"], "exclude_dirs": [".git", "80-archive"]}
+        (self.vault / "00-meta" / "vault-config.json").write_text(
+            json.dumps(cfg), encoding="utf-8")
+        for rel, text in {
+                "80-archive/old.md": "# Old\nThe archived marker is OLD.\n",
+                "00-meta/.agentic-vault/runtime/rt.md":
+                    "# Runtime\nThe runtime marker is RT.\n"}.items():
+            path = self.vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+
+    def check(self, source, span):
+        return ledger_mod.check_claim_ledger(
+            _ledger(_claim("c1", [_citation(source, span)])), self.vault)
+
+    def test_excluded_and_runtime_sources_are_invalid(self):
+        report = self.check("80-archive/old.md", "The archived marker is OLD.")
+        self.assertFalse(report["ok"])
+        self.assertIn("excluded_source", _codes(report))
+        report = self.check("00-meta/.agentic-vault/runtime/rt.md",
+                            "The runtime marker is RT.")
+        self.assertFalse(report["ok"])
+        self.assertIn("excluded_source", _codes(report))
+
+    def test_coverage_never_exceeds_one(self):
+        report = ledger_mod.check_claim_ledger(_ledger(_claim("c1", [
+            _citation("notes/gateway.md", "The gateway port is 8080."),
+            _citation("80-archive/old.md", "The archived marker is OLD."),
+        ])), self.vault)
+        coverage = report["metrics"]["source_coverage"]
+        self.assertLessEqual(coverage["numerator"], coverage["denominator"])
+
+    def test_hardlink_to_denied_file_is_invalid(self):
+        import os
+        try:
+            os.link(self.vault / "90-private" / "secret.md",
+                    self.vault / "notes" / "hard.md")
+        except OSError:
+            self.skipTest("hardlinks unavailable")
+        report = self.check("notes/hard.md", "The private marker is ZXQW.")
+        self.assertFalse(report["ok"])
+
+    def test_missing_config_fails_closed(self):
+        (self.vault / "00-meta" / "vault-config.json").unlink()
+        with self.assertRaises(ledger_mod.ClaimLedgerError):
+            self.check("notes/gateway.md", "The gateway port is 8080.")
+
 if __name__ == "__main__":
     unittest.main()
