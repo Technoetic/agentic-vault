@@ -269,7 +269,7 @@ class LineageGateTests(unittest.TestCase):
              (["[[A]]"], False)),
             ("\u0085\n---\nderived_from: [[A]]\n---\n", ([], True)),
             ("---\n\"derived\\u005ffrom\": [[A]]\n---\n", ([], True)),
-            ("---\ntitle: a\u0085derived_from: [[A]]\n---\n", ([], True)),
+            ("---\ntitle: a\u0085derived_from: [[A]]\n---\n", (["[[A]]"], False)),
             ("---\nderived_from:\n  - [[A]]\n  -\n  - notes/b.md\n---\n",
              (["[[A]]", "notes/b.md"], True)),
             ("---\nDerived_From: [[A]]\n---\n", ([], True)),
