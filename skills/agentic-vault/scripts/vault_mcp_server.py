@@ -280,7 +280,9 @@ def _key_block_header(folded: str, verb: str,
             and unicodedata.category(char)[0] in "LMNS" else ""
             for char in text)
         if verb == "end":
-            if text.lstrip().startswith("["):
+            prefix = re.split(r"e[^a-z0-9]*n[^a-z0-9]*d", text,
+                              maxsplit=1)[0]
+            if "[" in prefix:
                 return False
             match = _VERB_PATTERNS[verb].match(squashed)
             if match is not None:
@@ -338,6 +340,10 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     # unclosed elements swallow the rest, so a footer that only
     # renders inside a non-rendering element cannot close a block.
     end_text = text
+    for pattern in (r"<!--.*-->", r"<\?.*\?>", r"<!\[CDATA\[.*\]\]>",
+                    r"%%.*%%", r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
+                    r"%%.*"):
+        end_text = re.sub(pattern, _blank, end_text, flags=re.S)
     for name in _NON_RENDERING_NAMES:
         end_text = re.sub(
             r"<" + name + r"\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>"

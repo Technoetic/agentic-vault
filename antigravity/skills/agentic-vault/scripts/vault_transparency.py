@@ -336,7 +336,9 @@ def _key_block_header(folded: str, verb: str,
             and unicodedata.category(char)[0] in "LMNS" else ""
             for char in text)
         if verb == "end":
-            if text.lstrip().startswith("["):
+            prefix = re.split(r"e[^a-z0-9]*n[^a-z0-9]*d", text,
+                              maxsplit=1)[0]
+            if "[" in prefix:
                 return False
             match = _VERB_PATTERNS[verb].match(squashed)
             if match is not None:
