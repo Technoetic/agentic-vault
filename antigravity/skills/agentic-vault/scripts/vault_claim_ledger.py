@@ -64,6 +64,7 @@ import sys
 import unicodedata
 
 from vault_paths import relative_parts, resolve_note_path, zone_matches
+from vault_worktrees import checked_note_path
 
 LEDGER_SCHEMA = "agentic-vault/claim-ledger/v1"
 CHECK_SCHEMA = "agentic-vault/claim-ledger-check/v1"
@@ -345,8 +346,10 @@ class _SourceCache:
         if any(zone_matches(parts, zone) for zone in self._deny_zones):
             return None, "denied_source"
         try:
-            resolved = resolve_note_path(self._vault, source, self._deny_zones)
-        except ValueError:
+            resolved = checked_note_path(self._vault, source, self._deny_zones)
+        except ValueError as exc:
+            if "denied zone" in str(exc):
+                return None, "denied_source"
             return None, "unsafe_source_path"
         except OSError:
             return None, "invalid_vault"

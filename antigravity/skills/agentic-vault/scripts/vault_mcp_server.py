@@ -41,6 +41,7 @@ import secret_filter
 import vault_recall as _legacy
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path
+from vault_worktrees import checked_note_path
 
 
 for _stream in (sys.stdout, sys.stderr):
@@ -469,7 +470,7 @@ class VaultMcpServer:
         if _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None:
             raise unavailable
         try:
-            path = resolve_note_path(self._vault, rel_path, deny_zones)
+            path = checked_note_path(self._vault, rel_path, deny_zones)
             metadata = path.stat()
         except (OSError, ValueError):
             raise unavailable from None
