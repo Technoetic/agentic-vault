@@ -52,8 +52,10 @@ Every report names its claim level (`integrity_claim`): `none_unsigned`,
 `multiple_signatures` when both an external signature and an HMAC are
 attached. An empty signature is refused, never counted as attached. The
 log path and a hashed subject refuse the reserved `.git` and runtime
-paths always and configured deny zones when the vault has a config, and a
-`--note` carrying a secret pattern is refused instead of stored. The log is
+paths, the deny zones with the engine defaults merged (deleting the
+config or its `deny_zones` key does not open them), and any
+linked-worktree copy; a `--note` or subject carrying a secret pattern is
+refused instead of stored. The log is
 a local file: an attacker who rewrites both the log and every checkpoint
 defeats detection, so rewrite detection holds only when a past root is kept
 outside the vault. Entries are caller declarations; the log does not
@@ -143,9 +145,9 @@ a clean and a flawed ledger scored against exact expected metrics.
   can still be misled by ordinary visible text; the boundary marker is a
   declaration the host must honor. Sanitization covers hidden markup
   shapes it knows (comments, `display:none` and similar); presentational
-  hiding such as `aria-hidden` or same-color text, link titles, and a
-  secret split across lines can still pass, as with the pattern-based
-  secret filter generally.
+  hiding such as `aria-hidden` or same-color text, folded `<details>`
+  bodies, link titles, and a secret split across lines can still pass, as
+  with the pattern-based secret filter generally.
 - The claim ledger verifies that citations are real and spans match. It does
   not judge truth, entailment or sufficiency, and a hash computed over the
   raw span instead of the normalized span is a mismatch by contract.

@@ -37,6 +37,7 @@ import sys
 
 from secret_filter import contains_sensitive
 from vault_paths import relative_parts, zone_matches
+from vault_worktrees import WorktreeScope
 
 
 ENTRY_SCHEMA = "agentic-vault/transparency-entry/v1"
@@ -320,6 +321,8 @@ def _origin(value) -> str:
 
 def _vault_root(vault) -> Path:
     root = Path(vault)
+    if root.is_symlink():
+        raise TransparencyError("vault_not_found")
     try:
         info = root.stat()
     except OSError:
@@ -338,23 +341,30 @@ def _reserved(parts: tuple) -> bool:
 
 
 def _deny_zones(root: Path) -> tuple:
-    """Configured deny zones when the vault has a config, else none.
+    """Deny zones with the engine defaults merged, like recall.
 
-    The log is operator-declared, so a missing config does not close it;
-    the reserved paths above always apply. A present but malformed config
-    is an error, never silently ignored.
+    The log is operator-declared, so a missing config does not close it,
+    but the default deny zones still apply; deleting the config or its
+    ``deny_zones`` key must not open them. A present but malformed config
+    is an error, never silently ignored. The config is read without
+    traversing a symlinked parent and never through a hardlink.
     """
-    config = root / "00-meta" / "vault-config.json"
+    from vault_healthcheck import DEFAULT_CONFIG, HealthcheckError, validate_config
     try:
+        config = _inside(root, ("00-meta", "vault-config.json"))
         raw = _read_regular(config, 1024 * 1024)
     except TransparencyError as exc:
         if str(exc) == "input_not_found":
-            return ()
+            return tuple(DEFAULT_CONFIG["deny_zones"])
         raise TransparencyError("invalid_vault_config") from None
     parsed = _decode(raw)
     if not isinstance(parsed, dict):
         raise TransparencyError("invalid_vault_config")
-    entries = parsed.get("deny_zones", [])
+    try:
+        merged = validate_config(parsed)
+    except HealthcheckError:
+        raise TransparencyError("invalid_vault_config") from None
+    entries = merged.get("deny_zones", [])
     if not isinstance(entries, list) or len(entries) > 256:
         raise TransparencyError("invalid_vault_config")
     zones = []
@@ -369,7 +379,13 @@ def _deny_zones(root: Path) -> tuple:
 def _closed(root: Path, parts: tuple) -> bool:
     if _reserved(parts):
         return True
-    return any(zone_matches(parts, zone) for zone in _deny_zones(root))
+    zones = (*_deny_zones(root), ".git", "00-meta/.agentic-vault/runtime")
+    if any(zone_matches(parts, zone) for zone in zones):
+        return True
+    scope = WorktreeScope(root)
+    # A linked copy is not the vault's own file, and the zones as seen
+    # from inside a copy close the same paths as in the vault itself.
+    return scope.inside_registered(parts) or scope.denied(parts, zones)
 
 
 def _log_parts(log) -> tuple:
@@ -380,6 +396,10 @@ def _log_parts(log) -> tuple:
     except ValueError:
         raise TransparencyError("invalid_log_path") from None
     if _reserved(parts):
+        raise TransparencyError("invalid_log_path")
+    if tuple(part.casefold() for part in parts) == ("00-meta", "vault-config.json"):
+        raise TransparencyError("invalid_log_path")
+    if parts[-1].casefold().endswith(".md"):
         raise TransparencyError("invalid_log_path")
     return parts
 
@@ -431,7 +451,16 @@ def _read_regular(path: Path, limit: int) -> bytes:
 def _write_new(path: Path, data: bytes, *, force: bool = False) -> None:
     if not path.parent.is_dir():
         raise TransparencyError("output_parent_not_found")
+    try:
+        existing = path.lstat()
+    except FileNotFoundError:
+        existing = None
+    except OSError:
+        raise TransparencyError("invalid_or_unwritable_output") from None
+    if existing is not None and not stat.S_ISREG(existing.st_mode):
+        raise TransparencyError("invalid_or_unwritable_output")
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
     flags |= os.O_TRUNC if force else os.O_EXCL
     flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -511,11 +540,14 @@ def append_entry(vault, *, kind, subject, content_sha256, timestamp=None,
     entries = read_log(vault, log)
     if len(entries) >= MAX_ENTRIES:
         raise TransparencyError("log_too_large")
+    subject = _subject(subject)
+    if contains_sensitive(subject):
+        raise TransparencyError("subject_contains_secret")
     entry = {
         "schema": ENTRY_SCHEMA,
         "index": len(entries),
         "kind": _kind(kind),
-        "subject": _subject(subject),
+        "subject": subject,
         "content_sha256": _hash_hex(content_sha256, "invalid_content_sha256"),
         "timestamp": _timestamp(timestamp),
     }
@@ -672,6 +704,9 @@ def _validate_statement(value) -> dict:
         raise TransparencyError("invalid_statement")
     subjects = value["subject"]
     if not isinstance(subjects, list) or not 1 <= len(subjects) <= MAX_SUBJECTS:
+        raise TransparencyError("invalid_statement")
+    names = [s.get("name") if isinstance(s, dict) else None for s in subjects]
+    if len(set(names)) != len(names):
         raise TransparencyError("invalid_statement")
     for subject in subjects:
         if not isinstance(subject, dict) or set(subject) != {"name", "digest"}:
@@ -951,11 +986,15 @@ def _cmd_wrap(args) -> tuple:
         if not isinstance(loaded, dict):
             raise TransparencyError("invalid_predicate")
         predicate = loaded
+        if args.predicate_type is None:
+            predicate_type = None
     if args.predicate_json is not None:
         loaded = _decode(args.predicate_json.encode("utf-8"))
         if not isinstance(loaded, dict):
             raise TransparencyError("invalid_predicate")
         predicate = loaded
+        if args.predicate_type is None:
+            predicate_type = None
     envelope, statement = build_envelope(
         subject_name, subject_sha256, predicate,
         predicate_type or DEFAULT_PREDICATE_TYPE)
@@ -1034,7 +1073,8 @@ def _cmd_verify_envelope(args) -> tuple:
         if not hmac_verified:
             ok, reason = False, "hmac_verification_failed"
     external = len(envelope["signatures"]) - (1 if hmac_verified else 0)
-    claim = ("hmac_shared_secret" if hmac_verified else
+    claim = ("multiple_signatures" if hmac_verified and external > 0 else
+             "hmac_shared_secret" if hmac_verified else
              "external_signature_attached_unverified" if envelope["signatures"]
              else "none_unsigned")
     return {

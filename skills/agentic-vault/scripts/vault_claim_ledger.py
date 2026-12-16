@@ -81,7 +81,7 @@ MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_CONFIG_BYTES = 256 * 1024
 MAX_VAULT_SOURCES = 20000
-MAX_ZONE_ENTRIES = 128
+MAX_ZONE_ENTRIES = 256
 CONFIG_PATH = "00-meta/vault-config.json"
 
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -260,7 +260,8 @@ def _vault_zones(vault: Path):
         _reject("vault_config_missing")
     except OSError:
         _reject("invalid_vault_config")
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_CONFIG_BYTES:
+    if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
+            or metadata.st_size > MAX_CONFIG_BYTES):
         _reject("invalid_vault_config")
     try:
         with config_path.open("rb") as stream:
@@ -271,6 +272,13 @@ def _vault_zones(vault: Path):
         _reject("invalid_vault_config")
     config = _decode_json(raw, "invalid_vault_config")
     if type(config) is not dict:
+        _reject("invalid_vault_config")
+    # Merge the engine defaults exactly like recall: deleting the
+    # deny_zones/exclude_dirs keys must not open the default zones.
+    from vault_healthcheck import HealthcheckError, validate_config
+    try:
+        config = validate_config(config)
+    except HealthcheckError:
         _reject("invalid_vault_config")
     for key, sink in (("deny_zones", zones), ("exclude_dirs", exclude)):
         entries = config.get(key, [])
@@ -302,6 +310,8 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
             rel_parts = child.relative_to(root).parts
             if child.is_symlink() or any(zone_matches(rel_parts, rule) for rule in rules):
                 continue
+            if scope.denied(rel_parts, rules):
+                continue
             if scope.registered(child):
                 # A linked copy is not the vault's own source.
                 continue
@@ -314,11 +324,15 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
             rel_parts = child.relative_to(root).parts
             if any(zone_matches(rel_parts, rule) for rule in rules):
                 continue
+            if scope.denied(rel_parts, rules):
+                continue
             try:
                 metadata = child.lstat()
             except OSError:
                 _reject("vault_unreadable")
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                continue
+            if metadata.st_size > MAX_SOURCE_BYTES:
                 continue
             count += 1
             if count > MAX_VAULT_SOURCES:
@@ -363,6 +377,10 @@ class _SourceCache:
             return None, "denied_source"
         if any(zone_matches(parts, zone) for zone in self._exclude_dirs):
             return None, "excluded_source"
+        if self._scope.denied(parts, self._deny_zones):
+            return None, "denied_source"
+        if self._scope.denied(parts, self._exclude_dirs):
+            return None, "excluded_source"
         if self._scope.inside_registered(parts):
             return None, "excluded_source"
         try:
@@ -401,7 +419,8 @@ class _SourceCache:
             return None, "source_not_utf8"
         canonical = resolved.relative_to(
             Path(self._vault).resolve(strict=True)).as_posix()
-        return (text, normalize_span_text(text), canonical), None
+        return (text, normalize_span_text(text), canonical,
+                text.splitlines()), None
 
 
 # --- Checking and measurement ------------------------------------------------
@@ -434,12 +453,15 @@ def _check_citation(citation, cache: _SourceCache):
             if normalize_span_text(span) not in normalized:
                 errors.append("span_not_found")
         else:
-            lines = text.splitlines()
+            lines = loaded[3]
             if span["end_line"] > len(lines):
                 errors.append("span_line_range_out_of_bounds")
             else:
                 span_text = "\n".join(lines[span["start_line"] - 1:span["end_line"]])
-                if not normalize_span_text(span_text):
+                if len(span_text) > MAX_SPAN_CHARS:
+                    errors.append("span_too_large")
+                    span_text = None
+                elif not normalize_span_text(span_text):
                     errors.append("span_not_found")
     elif type(span) is str:
         span_text = span

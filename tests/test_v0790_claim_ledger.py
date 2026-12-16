@@ -481,5 +481,37 @@ class ClosedSourceRegressionTests(unittest.TestCase):
         with self.assertRaises(ledger_mod.ClaimLedgerError):
             self.check("notes/gateway.md", "The gateway port is 8080.")
 
+
+
+class DefaultZoneTests(unittest.TestCase):
+    """Deleting zone keys must not open the engine default zones."""
+
+    def test_missing_zone_keys_keep_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = _make_vault(Path(tmp) / "vault")
+            (vault / "00-meta" / "vault-config.json").write_text(
+                json.dumps({"schema_version": 2}), encoding="utf-8")
+            for rel, span in (
+                    ("90-assets/secret.md", "The asset marker is A."),
+                    (".trash/trashed.md", "The trash marker is T.")):
+                path = vault / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"# X\n{span}\n", encoding="utf-8")
+                report = ledger_mod.check_claim_ledger(
+                    _ledger(_claim("c1", [_citation(rel, span)])), vault)
+                self.assertFalse(report["ok"], rel)
+
+    def test_line_span_over_cap_is_too_large(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = _make_vault(Path(tmp) / "vault")
+            big = vault / "notes" / "big.md"
+            big.write_text("# Big\n" + "x" * 5000 + "\n", encoding="utf-8")
+            citation = {"source": "notes/big.md",
+                        "span": {"start_line": 1, "end_line": 2},
+                        "span_sha256": "0" * 64}
+            report = ledger_mod.check_claim_ledger(
+                _ledger(_claim("c1", [citation])), vault)
+            self.assertIn("span_too_large", _codes(report))
+
 if __name__ == "__main__":
     unittest.main()

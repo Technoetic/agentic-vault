@@ -448,7 +448,15 @@ class VaultMcpServer:
         deny_zones, exclude_dirs = self._zones(config)
         diagnostics = _legacy._diagnostics()
         paths = _legacy._markdown_paths(self._vault, deny_zones, exclude_dirs, diagnostics)
-        return [rel_path for rel_path, _ in paths], diagnostics
+        readable = []
+        for rel_path, _path in paths:
+            try:
+                metadata = (self._vault / rel_path).lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+                readable.append(rel_path)
+        return readable, diagnostics
 
     def _read_note(self, rel_path: str) -> dict:
         """Return cleaned note text or raise _ToolError with a fixed message.
@@ -598,9 +606,11 @@ class VaultMcpServer:
             if _legacy._classified_skip(prefix_parts, deny_zones, exclude_dirs) is not None:
                 # Same answer as a folder that does not exist: the refusal
                 # must not confirm that a closed zone has this name.
+                _paths, diagnostics = self._visible_notes(config)
                 return _tool_result("(no notes)", {
                     "paths": [], "count": 0, "total_visible": 0,
-                    "truncated": False, "search_complete": True,
+                    "truncated": False,
+                    "search_complete": bool(diagnostics.get("search_complete")),
                 })
         paths, diagnostics = self._visible_notes(config)
         if prefix_parts:
@@ -672,7 +682,8 @@ class VaultMcpServer:
         cursor = params.get("cursor")
         offset = 0
         if cursor is not None:
-            if not isinstance(cursor, str) or not cursor.isdigit() or len(cursor) > 12:
+            if (not isinstance(cursor, str) or not cursor.isascii()
+                    or not cursor.isdigit() or len(cursor) > 12):
                 raise _RpcError(INVALID_PARAMS, "invalid cursor")
             offset = int(cursor)
         config, _status = self._load_config()

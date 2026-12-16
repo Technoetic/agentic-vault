@@ -568,5 +568,34 @@ class ClosedSurfaceRegressionTests(unittest.TestCase):
         with self.assertRaises(transparency.TransparencyError):
             transparency.parse_envelope(json.dumps(envelope).encode())
 
+
+
+class DefaultZoneAndStatementTests(unittest.TestCase):
+    def test_default_deny_zone_closed_without_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = _vault(Path(tmp), entries=0)
+            secret = vault / "90-assets" / "secret.md"
+            secret.parent.mkdir(parents=True)
+            secret.write_text("# S\nmarker\n", encoding="utf-8")
+            code, report = _run_cli([
+                "append", "--vault", str(vault), "--kind", "note_change",
+                "--subject", "90-assets/secret.md", "--hash-subject"])
+            self.assertNotEqual(code, 0, report)
+            with self.assertRaises(transparency.TransparencyError):
+                transparency.append_entry(
+                    vault, kind="note_change", subject="notes/note-0.md",
+                    content_sha256="0" * 64, log="90-assets/log.jsonl")
+
+    def test_duplicate_subject_names_are_invalid(self):
+        envelope, statement = transparency.build_envelope(
+            "a.txt", "0" * 64, {})
+        statement["subject"].append(
+            {"name": "a.txt", "digest": {"sha256": "1" * 64}})
+        envelope["payload"] = base64.b64encode(json.dumps(
+            statement, sort_keys=True, separators=(",", ":")).encode()
+        ).decode()
+        with self.assertRaises(transparency.TransparencyError):
+            transparency.parse_envelope(json.dumps(envelope).encode())
+
 if __name__ == "__main__":
     unittest.main()
