@@ -316,7 +316,10 @@ def _note(value):
 
 def _has_control(value: str) -> bool:
     return any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
-               or char in "\u2028\u2029" for char in value)
+               or char in "\u2028\u2029"
+               or ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0)
+               or 0xFE00 <= ord(char) <= 0xFE0F
+               or 0xE0100 <= ord(char) <= 0xE01EF for char in value)
 
 
 def _keyid(value) -> str:

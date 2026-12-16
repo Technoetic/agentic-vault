@@ -80,6 +80,7 @@ MAX_SPAN_CHARS = 4000
 MAX_SOURCE_CHARS = 1024
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_SOURCE_BYTES = 64 * 1024 * 1024
+MAX_ELIGIBLE_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_CONFIG_BYTES = 256 * 1024
 MAX_VAULT_SOURCES = 20000
 MAX_ZONE_ENTRIES = 256
@@ -305,6 +306,7 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
         _reject("vault_unreadable")
 
     scope = WorktreeScope(root)
+    total_read = 0
     for current, dirnames, filenames in os.walk(root, onerror=_fail):
         current_path = Path(current)
         kept = []
@@ -349,9 +351,12 @@ def _eligible_source_count(root: Path, deny_zones, exclude_dirs) -> int:
                 continue
             if contains_sensitive(rel):
                 continue
+            total_read += metadata.st_size
+            if total_read > MAX_ELIGIBLE_TOTAL_BYTES:
+                _reject("vault_too_large")
             try:
                 with child.open("rb") as stream:
-                    stream.read().decode("utf-8-sig")
+                    stream.read(MAX_SOURCE_BYTES + 1).decode("utf-8-sig")
             except (OSError, UnicodeError):
                 continue
             count += 1

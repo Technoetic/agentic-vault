@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import stat
 import sys
 import unicodedata
@@ -77,6 +78,7 @@ RECALL_MAX_TOKENS = 1_500
 MAX_LIST_LIMIT = 1_000
 DEFAULT_LIST_LIMIT = 200
 MAX_RESOURCE_PAGE = 500
+MAX_VISIBLE_TOTAL_BYTES = 64 * 1024 * 1024
 RESOURCE_URI_PREFIX = "vault://note/"
 
 BOUNDARY_NOTICE = (
@@ -204,6 +206,11 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
     return "\n".join(out_lines), removed
 
 
+_KEY_BLOCK_BEGIN = re.compile(
+    r"-{3,}\s*begin\b[^\n]*\b(?:private key|secret key|credential)")
+_KEY_BLOCK_END = re.compile(r"-{3,}\s*end\b[^\n]*-{3,}")
+
+
 def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     """Sanitize hidden text and redact secret-pattern matches.
 
@@ -222,18 +229,18 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
         if in_key_block:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
-            if "-----" in folded and "end" in folded:
+            if _KEY_BLOCK_END.search(folded):
                 in_key_block = False
+            continue
+        if _KEY_BLOCK_BEGIN.search(folded):
+            redactions += 1
+            out_lines.append(REDACTION_MARKER)
+            if not _KEY_BLOCK_END.search(folded):
+                in_key_block = True
             continue
         matches = list(secret_filter.SENSITIVE.finditer(line))
         if matches:
             redactions += len(matches)
-            starts_block = "begin" in folded and "-----" in folded
-            if starts_block:
-                out_lines.append(REDACTION_MARKER)
-                if not ("-----" in folded and "end" in folded):
-                    in_key_block = True
-                continue
             line = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
         if _is_sensitive(line):
             redactions += 1
@@ -468,11 +475,17 @@ class VaultMcpServer:
         paths = _legacy._markdown_paths(self._vault, deny_zones, exclude_dirs, diagnostics)
         scope = WorktreeScope(self._vault)
         readable = []
+        total_read = 0
         for rel_path, _path in paths:
             if _is_sensitive(rel_path) or "\\" in rel_path:
                 continue
             if any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
                    or char in "\u2028\u2029" for char in rel_path):
+                continue
+            if "%%" in rel_path or any(
+                    ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0)
+                    or 0xFE00 <= ord(char) <= 0xFE0F
+                    or 0xE0100 <= ord(char) <= 0xE01EF for char in rel_path):
                 continue
             if len(rel_path) > MAX_PATH_CHARS:
                 continue
@@ -486,8 +499,15 @@ class VaultMcpServer:
                 continue
             if metadata.st_size > _legacy.MAX_FILE_BYTES:
                 continue
+            if total_read + metadata.st_size > MAX_VISIBLE_TOTAL_BYTES:
+                diagnostics["search_complete"] = False
+                break
+            total_read += metadata.st_size
             try:
-                raw = (self._vault / rel_path).read_bytes()
+                with (self._vault / rel_path).open("rb") as stream:
+                    raw = stream.read(_legacy.MAX_FILE_BYTES + 1)
+                if len(raw) > _legacy.MAX_FILE_BYTES:
+                    continue
                 raw.decode("utf-8")
             except (OSError, UnicodeDecodeError):
                 continue
@@ -501,7 +521,8 @@ class VaultMcpServer:
         refusal is not an existence oracle for closed zones.
         """
         unavailable = _ToolError("note is not available", status="unavailable")
-        if len(rel_path) > MAX_PATH_CHARS:
+        if len(rel_path) > MAX_PATH_CHARS or any(
+                unicodedata.category(char) == "Cs" for char in rel_path):
             raise unavailable
         config, _status = self._load_config()
         if config is None:
@@ -582,6 +603,20 @@ class VaultMcpServer:
         dropped = False
         for match in result["matches"]:
             if str(match.get("path", "")) not in visible:
+                dropped = True
+                continue
+            try:
+                raw_note = (self._vault / str(match["path"])).read_bytes()
+                folded_note = secret_filter._normalized(
+                    raw_note.decode("utf-8", "ignore")).casefold()
+            except OSError:
+                folded_note = ""
+            if _KEY_BLOCK_BEGIN.search(folded_note):
+                # A snippet has no block context; withhold the match
+                # rather than risk surfacing key-block body lines.
+                dropped = True
+                continue
+            if False:
                 # Recall walks registered copies only; the MCP surface
                 # refuses linked copies and unreadable notes everywhere.
                 dropped = True
