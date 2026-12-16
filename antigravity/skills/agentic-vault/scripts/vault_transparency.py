@@ -300,27 +300,45 @@ _CREDENTIAL_PATTERNS = tuple(_wildcard(word) for word in _CREDENTIAL_WORDS)
 _VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
 
 
+_NON_RENDERING = re.compile(
+    r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
+    r"|math|iframe|object|select|textarea|option)\b"
+    r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?</\1\s*>",
+    re.S)
+_TAG = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+
+
 def _key_block_header(folded: str, verb: str) -> bool:
     """A credential block header in folded text, however it is written.
 
-    Separators, boundary runs, padding, decoy words, inline tags and
-    lookalike letters or letter-shaped symbols from any script are
-    not trusted: tags are stripped, the line is squashed to letters
-    and digits (other letters, and in a second pass symbols, become
-    wildcards), and the verb followed anywhere later by a credential
-    word opens (or closes) a block. Prose that mentions both is
-    masked too; over-masking is the fail-closed side.
+    Separators, boundary runs, padding, decoy words, inline tags,
+    non-rendering elements and lookalike letters, marks, numbers or
+    letter-shaped symbols from any script are not trusted: tags and
+    non-rendering contents are stripped, the line is squashed to
+    letters and digits (other characters become wildcards in a
+    second pass), and the verb followed anywhere later by a
+    credential word opens a block. Closing is narrower, because a
+    wide close would leak: the end verb must start the squashed line
+    with a credential word immediately after it. Prose that mentions
+    both is masked too; over-masking is the fail-closed side.
     """
     import unicodedata
 
-    text = re.sub(r"<[^>]*>", "", folded)
-    for symbols in (False, True):
+    text = _TAG.sub("", _NON_RENDERING.sub("", folded))
+    for wide in (False, True):
         squashed = "".join(
             char if char.isascii() and char.isalnum()
             or "\uac00" <= char <= "\ud7a3"
-            else "?" if char.isalpha() or symbols
-            and unicodedata.category(char).startswith("S") else ""
+            else "?" if char.isalpha() or wide
+            and unicodedata.category(char)[0] in "LMNS" else ""
             for char in text)
+        if verb == "end":
+            match = _VERB_PATTERNS[verb].match(squashed)
+            if match is not None and any(
+                    pattern.match(squashed, match.end())
+                    for pattern in _CREDENTIAL_PATTERNS):
+                return True
+            continue
         match = _VERB_PATTERNS[verb].search(squashed)
         if match is not None and any(
                 pattern.search(squashed, match.end())
