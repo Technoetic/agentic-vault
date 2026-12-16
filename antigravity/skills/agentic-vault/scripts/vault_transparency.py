@@ -348,6 +348,13 @@ def _key_block_header(folded: str, verb: str) -> bool:
                 pattern.search(squashed, match.end())
                 for pattern in _CREDENTIAL_PATTERNS):
             return True
+        # An unclosed non-rendering element merges its junk into the
+        # verb; a verb fragment plus a credential word still counts.
+        if any(fragment in squashed
+               for fragment in ("begi", "egin", "beg", "gin")) and any(
+                pattern.search(squashed)
+                for pattern in _CREDENTIAL_PATTERNS):
+            return True
     return False
 
 
