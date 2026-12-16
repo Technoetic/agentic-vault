@@ -339,31 +339,55 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     # Footer detection is stricter: greedy per-element removal and
     # unclosed elements swallow the rest, so a footer that only
     # renders inside a non-rendering element cannot close a block.
-    end_text = text
-    for pattern in (r"<!--.*-->", r"<\?.*\?>", r"<!\[CDATA\[.*\]\]>",
-                    r"%%.*%%", r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
-                    r"%%.*"):
-        end_text = re.sub(pattern, _blank, end_text, flags=re.S)
-    for name in _NON_RENDERING_NAMES:
-        end_text = re.sub(
-            r"<" + name + r"\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>"
-            r".*</" + name + r"[^>]*>",
-            _blank, end_text, flags=re.S | re.IGNORECASE)
-        end_text = re.sub(
-            r"<" + name + r"\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*",
-            _blank, end_text, flags=re.S | re.IGNORECASE)
+    def _footer_scan(scan: str) -> str:
+        for pattern in (r"<!--.*-->", r"<\?.*\?>",
+                        r"<!\[CDATA\[.*\]\]>", r"%%.*%%",
+                        r"\$\$.*\$\$", r"<!.*?>", r"</\s+[^>]*>",
+                        r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
+                        r"%%.*", r"\$\$.*"):
+            scan = re.sub(pattern, _blank, scan,
+                          flags=re.S | re.IGNORECASE)
+        # Elements the sanitizer hides by attribute, plus popover and
+        # frameset, swallow their contents for footer purposes.
+        scan = re.sub(
+            r"<(\w+)\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*"
+            r"(?:\bhidden\b|display\s*:\s*none"
+            r"|visibility\s*:\s*hidden|\bpopover\b)"
+            r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*</\1[^>]*>",
+            _blank, scan, flags=re.S | re.IGNORECASE)
+        for name in _NON_RENDERING_NAMES + ("frameset",):
+            scan = re.sub(
+                r"<" + name + r"\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>"
+                r".*</" + name + r"[^>]*>",
+                _blank, scan, flags=re.S | re.IGNORECASE)
+            scan = re.sub(
+                r"<" + name + r"\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*",
+                _blank, scan, flags=re.S | re.IGNORECASE)
+        # Multiline tags (attribute values) and markdown labels.
+        scan = re.sub(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>",
+                      _blank, scan, flags=re.S)
+        scan = re.sub(r"\[.*\]\s*:", _blank, scan, flags=re.S)
+        scan = re.sub(r"!\[.*\]\([^)]*\)", _blank, scan, flags=re.S)
+        return scan
+
+    # A footer must survive both the original-text scan and the
+    # sanitized-text scan, so anything either layer hides cannot
+    # close a block.
+    end_text = _footer_scan(text)
+    end_cleaned = _footer_scan(cleaned)
     # The sanitizer preserves line count, so the pre-sanitizer lines
     # align and a header it removed still opens a block.
     source = text.split("\n")
     if len(source) != len(cleaned.split("\n")):
         source = cleaned.split("\n")
-    for original, line, end_line in zip(
-            source, visible.split("\n"), end_text.split("\n")):
-        folded = _fold(end_line)
+    for original, line, end_line, end_clean in zip(
+            source, visible.split("\n"), end_text.split("\n"),
+            end_cleaned.split("\n")):
         if in_key_block:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
-            if _key_block_header(folded, "end"):
+            if _key_block_header(_fold(end_line), "end") and \
+                    _key_block_header(_fold(end_clean), "end"):
                 in_key_block = False
             continue
         if _key_block_header(_fold(original), "begin") or \
