@@ -113,14 +113,14 @@ def _frontmatter(text: str) -> dict[str, str]:
     fields: dict[str, str] = {}
     current = ""
     for line in text[4:end].split("\n"):
-        match = re.match(r"^([A-Za-z_][\w-]*)\s*:\s*(.*?)\s*$", line)
+        match = re.match(r"^([A-Za-z_][\w-]*)\s*:\s*(.*)$", line)
         if match:
             current = match.group(1).casefold()
-            fields[current] = match.group(2)
+            fields[current] = match.group(2).strip()
             continue
-        item = re.match(r"^\s+-\s+(.*?)\s*$", line)
+        item = re.match(r"^\s+-\s+(.*)$", line)
         if item and current and not fields.get(current):
-            fields[current] = item.group(1)
+            fields[current] = item.group(1).strip()
     return fields
 
 
