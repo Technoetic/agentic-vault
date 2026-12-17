@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="378" viewBox="0 0 800 378" role="img">
-  <title>Antigravity 생성 패키지 구성 · 194파일</title>
+  <title>Antigravity 생성 패키지 구성 · 196파일</title>
   <rect width="800" height="378" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
   <rect x="0" y="0" width="800" height="5" rx="2" fill="#FFBB54"/>
-  <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">Antigravity 생성 패키지 구성 · 194파일</text>
-  <text x="774" y="38" text-anchor="end" fill="#FFBB54" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.81.0 · antigravity/</text>
+  <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">Antigravity 생성 패키지 구성 · 196파일</text>
+  <text x="774" y="38" text-anchor="end" fill="#FFBB54" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.82.0 · antigravity/</text>
   <text x="250" y="88" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">엔진 스크립트 · scripts/</text>
   <rect x="262" y="70" width="408" height="26" rx="6" fill="#131621"/>
   <rect x="262" y="70" width="408" height="26" rx="6" fill="#00F5D4"/>
-  <text x="682" y="88" fill="#00F5D4" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">73개</text>
+  <text x="682" y="88" fill="#00F5D4" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">75개</text>
   <text x="250" y="130" text-anchor="end" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">연결 문서 사본 · docs/</text>
   <rect x="262" y="112" width="408" height="26" rx="6" fill="#131621"/>
   <rect x="262" y="112" width="354" height="26" rx="6" fill="#38BDF8"/>

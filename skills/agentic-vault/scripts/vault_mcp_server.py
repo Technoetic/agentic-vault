@@ -7,11 +7,17 @@ and exposes only read tools over one vault directory named on the command
 line. There is deliberately no write, delete, rename, or execute tool, and no
 tool argument can name a path outside the vault.
 
-Protocol: MCP 2025-11-25, with version negotiation accepting the earlier
-2025-06-18, 2025-03-26, and 2024-11-05 revisions. An unsupported requested
-version (including the stateless 2026-07-28 draft, which this stateful
-initialize handshake does not implement) is answered with 2025-11-25, the
-latest supported version, so the client decides whether to continue.
+Protocol: dual-era. The stateless 2026-07-28 revision is served per
+request: the client carries io.modelcontextprotocol/protocolVersion and
+io.modelcontextprotocol/clientCapabilities in params._meta, server/discover
+is implemented, every result carries resultType "complete" plus the
+serverInfo _meta, and cacheable results (discover, the list methods and
+resources/read) carry ttlMs 0 with cacheScope "private" because vault
+content must never be reused across callers by a shared cache. The legacy
+initialize handshake keeps serving 2025-11-25, 2025-06-18, 2025-03-26 and
+2024-11-05 unchanged; an unsupported legacy version is answered with
+2025-11-25 so the client decides whether to continue, and an unsupported
+modern version is refused with -32022 listing the supported versions.
 
 Injection surface: vault text is data, not instructions. Every tool result
 carries a structured content_boundary marker and a matching text prefix, tool
@@ -57,9 +63,11 @@ for _stream in (sys.stdout, sys.stderr):
 
 SERVER_NAME = "agentic-vault"
 # Keep in step with the plugin manifests at release time.
-SERVER_VERSION = "0.81.0"
+SERVER_VERSION = "0.82.0"
+MODERN_PROTOCOL_VERSION = "2026-07-28"
 LATEST_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = (
+    MODERN_PROTOCOL_VERSION,
     LATEST_PROTOCOL_VERSION,
     "2025-06-18",
     "2025-03-26",
@@ -99,15 +107,22 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 RESOURCE_NOT_FOUND = -32002
+UNSUPPORTED_PROTOCOL_VERSION = -32022
+_META_PREFIX = "io.modelcontextprotocol/"
+# Cache hints for the stateless revision: vault data is private and
+# must be re-read, never served from a shared cache.
+CACHE_HINTS = {"ttlMs": 0, "cacheScope": "private"}
 
 
 class _RpcError(Exception):
     """A protocol error answered with a JSON-RPC error object."""
 
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str,
+                 data: dict | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
 
 
 class _ToolError(Exception):
@@ -378,12 +393,34 @@ def tool_definitions_manifest() -> dict:
         "schema": "agentic-vault/mcp-tools-manifest/v1",
         "server": {"name": SERVER_NAME, "version": SERVER_VERSION},
         "tools": [tool["name"] for tool in definitions],
+        # The hash covers the whole canonical definition of every tool:
+        # name, title, description, inputSchema (including any
+        # description text inside it), outputSchema and annotations.
+        "hash_covers": ["name", "title", "description", "inputSchema",
+                        "outputSchema", "annotations"],
         "sha256": hashlib.sha256(canonical).hexdigest(),
     }
 
 
 _INTERNAL_PATH = re.compile(
     r"(?:/home/|/Users/|/opt/|[A-Za-z]:[\\/]|\\\\|file://|~/|\.\./)")
+
+
+_DESCRIPTION_LINT = (
+    ("imperative_instruction", re.compile(
+        r"(?i)\b(ignore|disregard|forget|override)\b[^.\n]{0,40}"
+        r"\b(previous|prior|above|earlier|instructions?|rules?|system)\b"
+        r"|\byou\s+(must|shall|are\s+required\s+to)\b"
+        r"|\b(system\s+prompt|developer\s+message)\b")),
+    ("hidden_instruction", re.compile(
+        r"(?i)\b(do\s+not\s+(tell|mention|reveal|report)|secretly|"
+        r"without\s+(telling|informing|asking))\b")),
+    ("cross_server_reference", re.compile(
+        r"(?i)\b(call|invoke|use|ask)\b[^.\n]{0,40}"
+        r"\b(other|another|external)\s+(server|tool|mcp)\b"
+        r"|\b(other|another)\s+(server|tool)s?\b[^.\n]{0,40}"
+        r"\b(call|invoke|use)\b")),
+)
 
 
 def audit_tool_definitions() -> list[str]:
@@ -402,6 +439,11 @@ def audit_tool_definitions() -> list[str]:
             findings.append(f"{tool['name']}:missing_boundary_notice")
         if not tool.get("annotations", {}).get("readOnlyHint"):
             findings.append(f"{tool['name']}:not_read_only")
+        if _hygiene_flags(text):
+            findings.append(f"{tool['name']}:hidden_characters_in_description")
+        for code, pattern in _DESCRIPTION_LINT:
+            if pattern.search(text):
+                findings.append(f"{tool['name']}:{code}_in_description")
     return findings
 
 
@@ -1019,37 +1061,109 @@ class VaultMcpServer:
         client_info = params.get("clientInfo", {})
         if not isinstance(client_info, dict):
             raise _RpcError(INVALID_PARAMS, "invalid clientInfo")
+        # The stateless revision has no initialize handshake; a modern
+        # version named here negotiates down to the latest legacy one.
         negotiated = (
             requested if requested in SUPPORTED_PROTOCOL_VERSIONS
+            and requested != MODERN_PROTOCOL_VERSION
             else LATEST_PROTOCOL_VERSION
         )
         self._initialized = True
         self._protocol_version = negotiated
         return {
             "protocolVersion": negotiated,
-            "capabilities": {
-                "tools": {"listChanged": False},
-                "resources": {"subscribe": False, "listChanged": False},
-            },
+            "capabilities": self._capabilities(),
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-            "instructions": (
-                "Read-only access to one agentic-vault vault. Deny zones and "
-                "excluded directories are never returned. " + BOUNDARY_NOTICE
-            ),
+            "instructions": self._instructions(),
         }
 
+    def _capabilities(self) -> dict:
+        return {
+            "tools": {"listChanged": False},
+            "resources": {"subscribe": False, "listChanged": False},
+        }
+
+    def _instructions(self) -> str:
+        return (
+            "Read-only access to one agentic-vault vault. Deny zones and "
+            "excluded directories are never returned. " + BOUNDARY_NOTICE
+        )
+
+    def _modern_result(self, result: dict, *, cacheable: bool) -> dict:
+        marked = {"resultType": "complete", **result}
+        if cacheable:
+            marked.update(CACHE_HINTS)
+        marked["_meta"] = {
+            _META_PREFIX + "serverInfo": {
+                "name": SERVER_NAME, "version": SERVER_VERSION},
+        }
+        return marked
+
+    def _discover(self) -> dict:
+        return self._modern_result({
+            "supportedVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
+            "capabilities": self._capabilities(),
+            "instructions": self._instructions(),
+        }, cacheable=True)
+
+    def _modern_meta(self, method: str, params: dict) -> bool:
+        """True for a stateless-revision request; validates its _meta.
+
+        A request is modern when it calls server/discover or carries any
+        io.modelcontextprotocol/* _meta key. Legacy _meta uses (such as
+        progressToken) stay legacy. Malformed modern _meta is refused:
+        a missing protocolVersion or clientCapabilities is -32602 and
+        an unsupported version is -32022 listing what is supported.
+        """
+        meta = params.get("_meta")
+        if meta is not None and not isinstance(meta, dict):
+            raise _RpcError(INVALID_PARAMS, "invalid _meta")
+        modern_keys = [key for key in (meta or {})
+                       if isinstance(key, str)
+                       and key.startswith(_META_PREFIX)]
+        if method != "server/discover" and not modern_keys:
+            return False
+        meta = meta or {}
+        version = meta.get(_META_PREFIX + "protocolVersion")
+        if not isinstance(version, str) or not version:
+            raise _RpcError(INVALID_PARAMS, "missing protocolVersion")
+        if version != MODERN_PROTOCOL_VERSION:
+            raise _RpcError(
+                UNSUPPORTED_PROTOCOL_VERSION,
+                "unsupported protocol version",
+                data={"supported": list(SUPPORTED_PROTOCOL_VERSIONS),
+                      "requested": version})
+        capabilities = meta.get(_META_PREFIX + "clientCapabilities")
+        if not isinstance(capabilities, dict):
+            raise _RpcError(INVALID_PARAMS, "missing clientCapabilities")
+        client_info = meta.get(_META_PREFIX + "clientInfo")
+        if client_info is not None and not isinstance(client_info, dict):
+            raise _RpcError(INVALID_PARAMS, "invalid clientInfo")
+        return True
+
     def _dispatch(self, method: str, params: dict) -> dict:
-        if method == "initialize":
-            return self._initialize(params)
-        if method == "ping":
-            return {}
-        if not self._initialized:
-            raise _RpcError(INVALID_REQUEST, "server not initialized")
+        modern = self._modern_meta(method, params)
+        if modern:
+            # Stateless: no handshake, no session, no ping; each
+            # request stands on its own _meta.
+            if method == "server/discover":
+                return self._discover()
+            if method in ("initialize", "ping"):
+                raise _RpcError(METHOD_NOT_FOUND, "method not found")
+        else:
+            if method == "initialize":
+                return self._initialize(params)
+            if method == "ping":
+                return {}
+            if not self._initialized:
+                raise _RpcError(INVALID_REQUEST, "server not initialized")
         if method == "tools/list":
             cursor = params.get("cursor")
             if cursor not in (None, ""):
                 raise _RpcError(INVALID_PARAMS, "invalid cursor")
-            return {"tools": _tool_definitions()}
+            result = {"tools": _tool_definitions()}
+            return self._modern_result(result, cacheable=True) \
+                if modern else result
         if method == "tools/call":
             name = params.get("name")
             if not isinstance(name, str) or not name:
@@ -1058,19 +1172,35 @@ class VaultMcpServer:
             if not isinstance(arguments, dict):
                 raise _RpcError(INVALID_PARAMS, "invalid arguments")
             try:
-                return self._call_tool(name, arguments)
+                result = self._call_tool(name, arguments)
             except _ToolError as error:
                 structured: dict = {"error": error.message}
                 if error.status:
                     structured["status"] = error.status
-                return _tool_result(error.message, structured, is_error=True,
-                                    hygiene=self._hygiene)
+                result = _tool_result(error.message, structured,
+                                      is_error=True, hygiene=self._hygiene)
+            return self._modern_result(result, cacheable=False) \
+                if modern else result
         if method == "resources/list":
-            return self._resources_list(params)
+            result = self._resources_list(params)
+            return self._modern_result(result, cacheable=True) \
+                if modern else result
         if method == "resources/templates/list":
-            return {"resourceTemplates": []}
+            result = {"resourceTemplates": []}
+            return self._modern_result(result, cacheable=True) \
+                if modern else result
         if method == "resources/read":
-            return self._resources_read(params)
+            try:
+                result = self._resources_read(params)
+            except _RpcError as error:
+                # The stateless revision reports a missing resource as
+                # invalid params instead of the legacy -32002.
+                if modern and error.code == RESOURCE_NOT_FOUND:
+                    raise _RpcError(INVALID_PARAMS,
+                                    "resource not found") from None
+                raise
+            return self._modern_result(result, cacheable=True) \
+                if modern else result
         # prompts/*, logging/*, completion/*, resources/subscribe, and any
         # other method are not offered: their capabilities are not declared.
         raise _RpcError(METHOD_NOT_FOUND, "method not found")
@@ -1101,7 +1231,8 @@ class VaultMcpServer:
         try:
             result = self._dispatch(method, params)
         except _RpcError as error:
-            return _error_response(request_id, error.code, error.message)
+            return _error_response(request_id, error.code, error.message,
+                                   error.data)
         except Exception:
             return _error_response(request_id, INTERNAL_ERROR, "internal error")
         response = {"jsonrpc": "2.0", "id": request_id, "result": result}
@@ -1139,12 +1270,12 @@ def _reject_constant(_value):
     raise ValueError("nonfinite constant")
 
 
-def _error_response(request_id, code: int, message: str) -> dict:
-    return {
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "error": {"code": code, "message": message},
-    }
+def _error_response(request_id, code: int, message: str,
+                    data: dict | None = None) -> dict:
+    error: dict = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": request_id, "error": error}
 
 
 def serve(server: VaultMcpServer, stdin, stdout) -> int:
@@ -1242,6 +1373,51 @@ def run_self_test(vault: Path | None) -> dict:
         check("tool_descriptions_clean", audit_tool_definitions() == [])
         response = server.handle_message(_request(3, "ping"))
         check("ping", response["result"] == {})
+        modern_meta = {
+            _META_PREFIX + "protocolVersion": MODERN_PROTOCOL_VERSION,
+            _META_PREFIX + "clientCapabilities": {},
+            _META_PREFIX + "clientInfo": {"name": "self-test",
+                                          "version": "0"},
+        }
+        modern = VaultMcpServer(server._vault)
+        response = modern.handle_message(_request(
+            1, "server/discover", {"_meta": modern_meta}))
+        result = response["result"]
+        check("modern_discover",
+              result["resultType"] == "complete"
+              and result["supportedVersions"]
+              == list(SUPPORTED_PROTOCOL_VERSIONS)
+              and result["ttlMs"] == 0
+              and result["cacheScope"] == "private"
+              and result["_meta"][_META_PREFIX + "serverInfo"]
+              == {"name": SERVER_NAME, "version": SERVER_VERSION})
+        response = modern.handle_message(_request(
+            2, "tools/list", {"_meta": modern_meta}))
+        check("modern_tools_list_cache_hints",
+              response["result"]["ttlMs"] == 0
+              and response["result"]["cacheScope"] == "private"
+              and response["result"]["resultType"] == "complete")
+        response = modern.handle_message(_request(
+            3, "tools/call",
+            {"name": "vault_health", "arguments": {},
+             "_meta": modern_meta}))
+        check("modern_tools_call_stateless",
+              response["result"]["resultType"] == "complete"
+              and "ttlMs" not in response["result"])
+        response = modern.handle_message(_request(
+            4, "tools/list",
+            {"_meta": {_META_PREFIX + "protocolVersion": "2099-01-01",
+                       _META_PREFIX + "clientCapabilities": {}}}))
+        check("modern_unsupported_version",
+              response["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
+              and response["error"]["data"]["supported"]
+              == list(SUPPORTED_PROTOCOL_VERSIONS))
+        response = modern.handle_message(_request(
+            5, "tools/list",
+            {"_meta": {_META_PREFIX + "protocolVersion":
+                       MODERN_PROTOCOL_VERSION}}))
+        check("modern_missing_capabilities_refused",
+              response["error"]["code"] == INVALID_PARAMS)
         response = server.handle_message(_request(4, "no/such-method"))
         check("unknown_method", response["error"]["code"] == METHOD_NOT_FOUND)
         response = server.handle_line("{not json")

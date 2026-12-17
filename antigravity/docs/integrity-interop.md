@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger and memory guard (v0.81.0)
+# Transparency log, MCP server, claim ledger, memory guard, consolidation and bi-temporal queries (v0.82.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -72,10 +72,21 @@ detects nothing, and the simultaneous-rewrite boundary counted separately.
 ## MCP read-only server (`vault_mcp_server.py`)
 
 `skills/agentic-vault/scripts/vault_mcp_server.py --vault V` serves the vault
-over stdio as a Model Context Protocol server, specification 2025-11-25 with
-older versions (2025-06-18, 2025-03-26, 2024-11-05) accepted in negotiation;
-an unknown version, including the stateless 2026-07-28 revision, is answered
-with 2025-11-25 so the client decides whether to continue. Transport is
+over stdio as a dual-era Model Context Protocol server. The stateless
+2026-07-28 revision is served per request: the client carries
+`io.modelcontextprotocol/protocolVersion` and
+`io.modelcontextprotocol/clientCapabilities` in `params._meta`,
+`server/discover` returns the supported versions, capabilities and
+instructions, every result carries `resultType: "complete"` plus the
+`serverInfo` `_meta`, and cacheable results (discover, the list methods and
+`resources/read`) carry `ttlMs: 0` with `cacheScope: "private"` because
+vault content must never be reused across callers by a shared cache. A
+missing required `_meta` field is `-32602`; an unsupported modern version
+is `-32022` listing the supported versions; a missing resource is `-32602`
+in this era. The legacy `initialize` handshake keeps serving 2025-11-25,
+2025-06-18, 2025-03-26 and 2024-11-05 unchanged, including the legacy
+`-32002` resource error; an unknown legacy version is answered with
+2025-11-25 so the client decides whether to continue. Transport is
 newline-delimited JSON-RPC 2.0. `--self-test` runs offline checks against a
 synthetic vault (or read-only against `--vault`) and `--version` prints the
 server version.
@@ -216,6 +227,47 @@ gate fired; it refuses to overwrite without `--overwrite`. Nothing is
 deleted, rewritten or promoted. Feeding the file to the MCP server with
 `--quarantine-file` is the only enforcement step, and it is the
 operator's explicit choice.
+
+## Dedup-first consolidation proposals (`vault_consolidation.py`)
+
+`propose --vault V [--threshold 0.8] [--error-budget 0.01]
+[--blocking rare-shingle|minhash-lsh]` emits hash-bound dry-run merge
+proposals (`agentic-vault/consolidation-proposal/v1`). Candidate pairs come
+from a rare-shingle inverted index (MinHash/LSH banding, reimplemented on
+`hashlib` because datasketch is MIT but pulls numpy/scipy, is the
+large-store option); blocking only proposes candidates and every pair is
+re-verified with exact Jaccard and containment over word shingles. Each
+proposal names a representative candidate, the pair scores and a bounded
+diff preview, plus merge-accountability fields: the false-merge rate
+measured at the threshold on the synthetic labelled fixture, the error
+budget the threshold is derived against, the human decision record that
+must be filled in, and the undo shape. Pairs whose negation or numbers
+differ are reported as blocked, never proposed. There is no apply path:
+nothing is merged, moved, deleted or rewritten. `evaluate` publishes the
+fixture false-merge rate per threshold; on the current fixture it is 0 at
+every threshold from 0.5 to 0.9, which is a fixture result, not a vault
+guarantee.
+
+## Bi-temporal ledger queries (`vault_bitemporal.py`)
+
+The fact ledger records valid time (`valid_from`/`valid_until`) and the
+recorded date; this module adds the transaction-time axis without touching
+the certificate-bound ledger module. An opt-in `retracted_at` column closes
+the half-open interval `[recorded, retracted_at)` during which the system
+believed a row. `believed --vault V --path LEDGER --as-believed-at DATE
+[--as-of DATE]` answers what was believed on a transaction date,
+optionally restricted to facts valid on `as_of`; rows with no usable
+recorded date are reported as unknown, never guessed into the timeline,
+and a ledger without the column parses exactly as before.
+`proposals --vault V --path LEDGER` proposes `retracted_at` (the newer
+row's recorded date) for open rows a newer confirmed row contradicts;
+applying a proposal is an explicit human edit and undo is clearing the
+cell. `evaluate` scores a synthetic FactConsolidation-shaped fixture with
+current-value and lookback accuracy kept separate (both 1.0 on the current
+fixture); no external dataset is vendored. The pattern follows the
+bi-temporal fact model of Graphiti (Apache-2.0) and the knowledge-update
+evaluation shape of LongMemEval (MIT code; data not vendored), reimplemented
+without their extraction or judging machinery.
 
 ## Boundaries
 
