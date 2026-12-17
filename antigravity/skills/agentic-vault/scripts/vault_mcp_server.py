@@ -29,6 +29,7 @@ an independent reimplementation of the pattern, not copied reference code.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import stat
@@ -40,6 +41,7 @@ from typing import Sequence
 from urllib.parse import quote, unquote
 
 import secret_filter
+import vault_credential_scan as _scan
 import vault_recall as _legacy
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path
@@ -55,7 +57,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 SERVER_NAME = "agentic-vault"
 # Keep in step with the plugin manifests at release time.
-SERVER_VERSION = "0.79.0"
+SERVER_VERSION = "0.80.0"
 LATEST_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = (
     LATEST_PROTOCOL_VERSION,
@@ -206,108 +208,11 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
     return "\n".join(out_lines), removed
 
 
-_IGNORABLES = dict.fromkeys(
-    [0x180B, 0x180C, 0x180D, 0x180F, 0x17B4, 0x17B5, 0x2065]
-    + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0000, 0xE1000)))
-
-
-def _fold(text: str) -> str:
-    import html as _html
-    return secret_filter._normalized(
-        _html.unescape(text)).translate(_IGNORABLES).casefold()
-
-
-
-_CREDENTIAL_WORDS = (
-    "private", "secret", "credential", "token", "password", "passwd",
-    "passphrase", "mnemonic", "bearer", "key",
-    "개인키", "비밀키", "인증키", "토큰", "비밀번호", "패스워드", "시크릿",
-    "비밀번호", "액세스키", "api키",
-)
-
-
-def _wildcard(word: str) -> "re.Pattern[str]":
-    """Pattern matching a word with any letter replaced by a lookalike.
-
-    Non-ASCII letters squash to "?", so one pattern covers every
-    script's confusables without enumerating them.
-    """
-    return re.compile("".join(f"[{char}?]" for char in word))
-
-
-_CREDENTIAL_PATTERNS = tuple(_wildcard(word) for word in _CREDENTIAL_WORDS)
-_VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
-
-
-_NON_RENDERING_NAMES = (
-    "script", "style", "template", "noscript", "title", "dialog",
-    "datalist", "head", "svg", "math", "iframe", "object", "select",
-    "textarea", "option", "canvas", "video", "audio", "progress",
-    "meter", "noembed", "noframes", "rp", "map", "picture", "popover")
-_NON_RENDERING = re.compile(
-    r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
-    r"|math|iframe|object|select|textarea|option|canvas|video|audio"
-    r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
-    r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*?</\1[^>]*>",
-    re.S | re.IGNORECASE)
-_TAG = re.compile(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>")
-
-
-def _key_block_header(folded: str, verb: str,
-                      keep_contents: bool = False) -> bool:
-    """A credential block header in folded text, however it is written.
-
-    Separators, boundary runs, padding, decoy words, inline tags,
-    non-rendering elements and lookalike letters, marks, numbers or
-    letter-shaped symbols from any script are not trusted: tags and
-    non-rendering contents are stripped, the line is squashed to
-    letters and digits (other characters become wildcards in a
-    second pass), and the verb followed anywhere later by a
-    credential word opens a block. Closing is narrower, because a
-    wide close would leak: the end verb must start the squashed line
-    with a credential word immediately after it. Prose that mentions
-    both is masked too; over-masking is the fail-closed side.
-    """
-    import unicodedata
-
-    text = folded if keep_contents else _TAG.sub(
-        "", _NON_RENDERING.sub("", folded))
-    for wide in (False, True):
-        squashed = "".join(
-            char if char.isascii() and char.isalnum()
-            or "\uac00" <= char <= "\ud7a3"
-            else "?" if char.isalpha() or wide
-            and unicodedata.category(char)[0] in "LMNS" else ""
-            for char in text)
-        if verb == "end":
-            prefix = re.split(r"e[^a-z0-9]*n[^a-z0-9]*d", text,
-                              maxsplit=1)[0]
-            if "[" in prefix:
-                return False
-            match = _VERB_PATTERNS[verb].match(squashed)
-            if match is not None:
-                rest = squashed[match.end():]
-                for qualifier in ("", "rsa", "ec", "dsa", "openssh",
-                                  "pgp", "ssh", "encrypted"):
-                    if rest.startswith(qualifier) and any(
-                            pattern.match(rest, len(qualifier))
-                            for pattern in _CREDENTIAL_PATTERNS):
-                        return True
-            continue
-        match = _VERB_PATTERNS[verb].search(squashed)
-        if match is not None and any(
-                pattern.search(squashed, match.end())
-                for pattern in _CREDENTIAL_PATTERNS):
-            return True
-        # An unclosed non-rendering element merges its junk into the
-        # verb; a verb fragment plus a credential word still counts.
-        if any(fragment in squashed
-               for fragment in ("begi", "egin", "beg", "gin")) and any(
-                pattern.search(squashed)
-                for pattern in _CREDENTIAL_PATTERNS):
-            return True
-    return False
-
+_IGNORABLES = _scan.IGNORABLES
+_fold = _scan.fold
+_NON_RENDERING = _scan._NON_RENDERING
+_NON_RENDERING_NAMES = _scan.NON_RENDERING_NAMES
+_key_block_header = _scan.key_block_header
 
 
 def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
@@ -321,12 +226,10 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     """
     cleaned = sanitize_markdown_body(text) if markdown else sanitize_hidden_text(text)
     cleaned, redactions = _strip_block_html_comments(cleaned)
-    in_key_block = False
     out_lines: list[str] = []
     # Non-rendering elements may span lines; remove them whole while
-    # preserving line alignment, so a fake footer inside one cannot
-    # close a block. A header hidden inside one still opens a block
-    # through the keep-contents variant on the original line.
+    # preserving line alignment, so their contents are not released as
+    # if they were visible note text.
     def _blank(match):
         return "\n" * match.group(0).count("\n")
 
@@ -336,74 +239,19 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
         if stripped == visible:
             break
         visible = stripped
-    # Footer detection is stricter: greedy per-element removal and
-    # unclosed elements swallow the rest, so a footer that only
-    # renders inside a non-rendering element cannot close a block.
-    def _footer_scan(scan: str) -> str:
-        for pattern in (r"<!--.*-->", r"<\?.*\?>",
-                        r"<!\[CDATA\[.*\]\]>", r"%%.*%%",
-                        r"\$\$.*\$\$", r"\$\$.*", r"\$[^$]*\$", r"<!.*?>", r"</\s+[^>]*>",
-                        r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
-                        r"%%.*", r"\$\$.*"):
-            scan = re.sub(pattern, _blank, scan,
-                          flags=re.S | re.IGNORECASE)
-        # Elements the sanitizer hides by attribute, plus popover and
-        # frameset, swallow their contents for footer purposes.
-        scan = re.sub(
-            r"<(\w+)\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
-            r"(?:\bhidden\b|display\s*:\s*none"
-            r"|visibility\s*:\s*hidden|\bpopover\b)"
-            r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*</\1[^>]*>",
-            _blank, scan, flags=re.S | re.IGNORECASE)
-        scan = re.sub(
-            r"<\w+\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
-            r"(?:\bhidden\b|display\s*:\s*none"
-            r"|visibility\s*:\s*hidden|\bpopover\b)"
-            r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
-            _blank, scan, flags=re.S | re.IGNORECASE)
-        for name in _NON_RENDERING_NAMES + ("frameset",):
-            scan = re.sub(
-                r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>"
-                r".*</" + name + r"[^>]*>",
-                _blank, scan, flags=re.S | re.IGNORECASE)
-            scan = re.sub(
-                r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
-                _blank, scan, flags=re.S | re.IGNORECASE)
-        # Multiline tags (attribute values) and markdown labels.
-        scan = re.sub(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>",
-                      _blank, scan, flags=re.S)
-        scan = re.sub(r"\[.*\]\s*:", _blank, scan, flags=re.S)
-        scan = re.sub(r"!\[.*\]\([^)]*\)", _blank, scan, flags=re.S)
-        return scan
-
-    # A footer must survive both the original-text scan and the
-    # sanitized-text scan, so anything either layer hides cannot
-    # close a block.
-    end_text = _footer_scan(text)
-    end_cleaned = _footer_scan(cleaned)
-    # The sanitizer preserves line count, so the pre-sanitizer lines
-    # align and a header it removed still opens a block.
-    source = text.split("\n")
-    if len(source) != len(cleaned.split("\n")):
-        source = cleaned.split("\n")
-    for original, line, end_line, end_clean in zip(
-            source, visible.split("\n"), end_text.split("\n"),
-            end_cleaned.split("\n")):
-        if in_key_block:
+    # Credential blocks are masked by the shared fail-closed scanner:
+    # opening is wide, closing requires a plain footer, a plain region
+    # and an unambiguous prefix context, so hidden-syntax combinations
+    # cannot fake a footer and release the body after it.
+    if len(visible.split("\n")) != len(text.split("\n")):
+        # Line alignment is what ties masking to the original text;
+        # without it nothing is released.
+        return WITHHELD_TEXT, redactions + 1
+    masked = _scan.masked_line_reasons(text, cleaned)
+    for index, line in enumerate(visible.split("\n")):
+        if index in masked:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
-            if _key_block_header(_fold(end_line), "end") and \
-                    _key_block_header(_fold(end_clean), "end"):
-                in_key_block = False
-            continue
-        if _key_block_header(_fold(original), "begin") or \
-                _key_block_header(_fold(original), "begin",
-                                  keep_contents=True):
-            redactions += 1
-            out_lines.append(REDACTION_MARKER)
-            # An end header on the same line does not cancel the block:
-            # body lines may still follow.
-            in_key_block = True
             continue
         matches = list(secret_filter.SENSITIVE.finditer(line))
         if matches:
@@ -443,8 +291,138 @@ def _clean_capped(text: str, *, markdown: bool,
     return capped, redactions, truncated
 
 
-def _tool_result(text: str, structured: dict, *, is_error: bool = False) -> dict:
-    body = TEXT_BOUNDARY_PREFIX + text
+
+# --- opt-in result hygiene -------------------------------------------------
+#
+# With --mcp-hygiene, vault-derived text is additionally wrapped in an
+# explicit envelope: invisible or direction-changing characters are
+# shown as literal unicode escapes instead of being silently dropped,
+# the body delimiter cannot be forged from inside the body, and the
+# structured result carries source and trust labels plus the flags
+# that fired. This is labelling and visibility, not a guarantee that
+# a host model will treat the content as data.
+
+HYGIENE_BEGIN = "[vault-data begin]"
+HYGIENE_END = "[vault-data end]"
+
+_BIDI_CONTROLS = frozenset(
+    list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A))
+    + [0x200E, 0x200F, 0x061C])
+_ZERO_WIDTH = frozenset(
+    [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD, 0x034F, 0x180E])
+
+
+def _hygiene_flags(text: str) -> list[str]:
+    flags = []
+    if any(unicodedata.category(char) == "Cc" and char not in "\n\t"
+           for char in text):
+        flags.append("control_character")
+    if any(ord(char) in _BIDI_CONTROLS for char in text):
+        flags.append("bidi_control")
+    if any(0xE0000 <= ord(char) <= 0xE007F for char in text):
+        flags.append("tag_block")
+    if any(ord(char) in _ZERO_WIDTH for char in text):
+        flags.append("zero_width")
+    if any(0xFE00 <= ord(char) <= 0xFE0F
+           or 0xE0100 <= ord(char) <= 0xE01EF for char in text):
+        flags.append("variation_selector")
+    return flags
+
+
+def _visualize(text: str) -> tuple[str, int]:
+    """Show invisible/direction-changing characters as unicode escapes."""
+    out = []
+    shown = 0
+    for char in text:
+        code = ord(char)
+        if (unicodedata.category(char) in ("Cc", "Cf", "Cs")
+                and char not in "\n\t") \
+                or code in _BIDI_CONTROLS or code in _ZERO_WIDTH \
+                or 0xE0000 <= code <= 0xE007F \
+                or 0xFE00 <= code <= 0xFE0F \
+                or 0xE0100 <= code <= 0xE01EF:
+            out.append(f"\\u{code:04X}" if code <= 0xFFFF
+                       else f"\\U{code:08X}")
+            shown += 1
+        else:
+            out.append(char)
+    return "".join(out), shown
+
+
+def _visualize_value(value):
+    if isinstance(value, str):
+        return _visualize(value)[0]
+    if isinstance(value, list):
+        return [_visualize_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _visualize_value(item) for key, item in value.items()}
+    return value
+
+
+def tool_definitions_manifest() -> dict:
+    """Canonical hash of the tool definitions, for client-side pinning.
+
+    A client that records this hash can detect a later server (or a
+    man in the middle) silently changing tool names, descriptions or
+    schemas between sessions.
+    """
+    definitions = _tool_definitions()
+    canonical = json.dumps(
+        definitions, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")
+    return {
+        "schema": "agentic-vault/mcp-tools-manifest/v1",
+        "server": {"name": SERVER_NAME, "version": SERVER_VERSION},
+        "tools": [tool["name"] for tool in definitions],
+        "sha256": hashlib.sha256(canonical).hexdigest(),
+    }
+
+
+_INTERNAL_PATH = re.compile(
+    r"(?:/home/|/Users/|[A-Za-z]:\\|~/|\.\./)")
+
+
+def audit_tool_definitions() -> list[str]:
+    """Self-audit: descriptions must carry no credential or local path."""
+    findings = []
+    for tool in _tool_definitions():
+        text = tool.get("description", "") + " " + tool.get("title", "")
+        if secret_filter.contains_sensitive(text) \
+                or _scan.contains_credential_block(text):
+            findings.append(f"{tool['name']}:credential_in_description")
+        if _INTERNAL_PATH.search(text):
+            findings.append(f"{tool['name']}:internal_path_in_description")
+        if BOUNDARY_NOTICE not in tool.get("description", ""):
+            findings.append(f"{tool['name']}:missing_boundary_notice")
+        if not tool.get("annotations", {}).get("readOnlyHint"):
+            findings.append(f"{tool['name']}:not_read_only")
+    return findings
+
+
+def _tool_result(text: str, structured: dict, *, is_error: bool = False,
+                 hygiene: bool = False) -> dict:
+    if hygiene:
+        flags = _hygiene_flags(text)
+        shown_text, shown = _visualize(text)
+        # The delimiter lines cannot be forged from inside the body.
+        shown_text = shown_text.replace(
+            HYGIENE_BEGIN, "[vault-data begin (escaped)]").replace(
+            HYGIENE_END, "[vault-data end (escaped)]")
+        body = (TEXT_BOUNDARY_PREFIX + HYGIENE_BEGIN + "\n" + shown_text
+                + "\n" + HYGIENE_END)
+        structured = _visualize_value(structured)
+        structured = {
+            **structured,
+            "hygiene": {
+                "source": "vault",
+                "trust": "untrusted_data",
+                "flags": flags,
+                "visualized_characters": shown,
+                "tools_sha256": tool_definitions_manifest()["sha256"],
+            },
+        }
+    else:
+        body = TEXT_BOUNDARY_PREFIX + text
     return {
         "content": [{"type": "text", "text": body}],
         "structuredContent": {"content_boundary": dict(CONTENT_BOUNDARY), **structured},
@@ -611,7 +589,8 @@ def _tool_definitions() -> list[dict]:
 class VaultMcpServer:
     """One read-only MCP server bound to one vault directory."""
 
-    def __init__(self, vault: Path) -> None:
+    def __init__(self, vault: Path, *, hygiene: bool = False,
+                 quarantine_paths: frozenset = frozenset()) -> None:
         if isinstance(vault, (str, bytes)) or not isinstance(vault, Path):
             raise ValueError("vault must be a Path")
         # Validate the caller-supplied root itself (a symlinked root is
@@ -620,6 +599,8 @@ class VaultMcpServer:
         self._vault = vault.resolve(strict=True)
         if not self._vault.is_dir():
             raise ValueError("vault is not a directory")
+        self._hygiene = hygiene
+        self._quarantine_paths = frozenset(quarantine_paths)
         self._initialized = False
         self._protocol_version: str | None = None
 
@@ -644,6 +625,8 @@ class VaultMcpServer:
         readable = []
         total_read = 0
         for rel_path, _path in paths:
+            if rel_path in self._quarantine_paths:
+                continue
             if _is_sensitive(rel_path) or "\\" in rel_path:
                 continue
             if any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
@@ -708,6 +691,8 @@ class VaultMcpServer:
             raise unavailable from None
         deny_zones, exclude_dirs = self._zones(config)
         if _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None:
+            raise unavailable
+        if "/".join(parts) in self._quarantine_paths:
             raise unavailable
         if WorktreeScope(self._vault).inside(parts):
             # A linked copy is not the vault's own note; listing and recall
@@ -780,12 +765,10 @@ class VaultMcpServer:
                 continue
             try:
                 raw_note = (self._vault / str(match["path"])).read_bytes()
-                folded_note = _fold(raw_note.decode("utf-8", "ignore"))
+                note_text = raw_note.decode("utf-8", "ignore")
             except OSError:
-                folded_note = ""
-            if _key_block_header(folded_note, "begin") or \
-                _key_block_header(folded_note, "begin",
-                                  keep_contents=True):
+                note_text = ""
+            if _scan.contains_credential_block(note_text):
                 # A snippet has no block context; withhold the match
                 # rather than risk surfacing key-block body lines.
                 dropped = True
@@ -836,14 +819,14 @@ class VaultMcpServer:
             "redactions": redactions,
         }
         text = context if context else "No matching notes in scope."
-        return _tool_result(text, structured)
+        return _tool_result(text, structured, hygiene=self._hygiene)
 
     def _tool_read_note(self, arguments: dict) -> dict:
         values = _validate_arguments(arguments, {
             "path": ("string", True, None, 1, MAX_PATH_CHARS),
         })
         note = self._read_note(values["path"])
-        return _tool_result(note["text"], note)
+        return _tool_result(note["text"], note, hygiene=self._hygiene)
 
     def _tool_list_notes(self, arguments: dict) -> dict:
         values = _validate_arguments(arguments, {
@@ -869,7 +852,7 @@ class VaultMcpServer:
                     "paths": [], "count": 0, "total_visible": 0,
                     "truncated": False,
                     "search_complete": bool(diagnostics.get("search_complete")),
-                })
+                }, hygiene=self._hygiene)
         paths, diagnostics = self._visible_notes(config)
         if prefix_parts:
             folded_prefix = tuple(part.casefold() for part in prefix_parts)
@@ -900,7 +883,7 @@ class VaultMcpServer:
             "search_complete": bool(diagnostics.get("search_complete")),
         }
         text = "\n".join(shown) if shown else "(no notes)"
-        return _tool_result(text, structured)
+        return _tool_result(text, structured, hygiene=self._hygiene)
 
     def _tool_health(self, arguments: dict) -> dict:
         _validate_arguments(arguments, {})
@@ -932,7 +915,7 @@ class VaultMcpServer:
             f"config_present: {str(structured['config_present']).lower()}\n"
             f"note_count: {structured['note_count']}"
         )
-        return _tool_result(text, structured)
+        return _tool_result(text, structured, hygiene=self._hygiene)
 
     # -- resources --------------------------------------------------------
 
@@ -1059,7 +1042,8 @@ class VaultMcpServer:
                 structured: dict = {"error": error.message}
                 if error.status:
                     structured["status"] = error.status
-                return _tool_result(error.message, structured, is_error=True)
+                return _tool_result(error.message, structured, is_error=True,
+                                    hygiene=self._hygiene)
         if method == "resources/list":
             return self._resources_list(params)
         if method == "resources/templates/list":
@@ -1228,6 +1212,13 @@ def run_self_test(vault: Path | None) -> dict:
                         "vault_list_notes", "vault_health"]
               and all(tool["annotations"]["readOnlyHint"]
                       for tool in response["result"]["tools"]))
+        manifest = tool_definitions_manifest()
+        check("tools_manifest_hash",
+              len(manifest["sha256"]) == 64
+              and manifest["tools"] == names
+              and tool_definitions_manifest()["sha256"]
+              == manifest["sha256"])
+        check("tool_descriptions_clean", audit_tool_definitions() == [])
         response = server.handle_message(_request(3, "ping"))
         check("ping", response["result"] == {})
         response = server.handle_message(_request(4, "no/such-method"))
@@ -1288,6 +1279,18 @@ def run_self_test(vault: Path | None) -> dict:
                 "# Closed\nselftest marker behind a deny zone.\n",
                 encoding="utf-8", newline="\n")
             exercise(VaultMcpServer(root), synthetic=True)
+            hygienic = VaultMcpServer(root, hygiene=True)
+            hygienic.handle_message(_request(
+                1, "initialize", _initialize_params(LATEST_PROTOCOL_VERSION)))
+            response = hygienic.handle_message(_request(2, "tools/call", {
+                "name": "vault_read_note",
+                "arguments": {"path": "notes/hello.md"}}))
+            structured = response["result"]["structuredContent"]
+            text = response["result"]["content"][0]["text"]
+            check("hygiene_envelope",
+                  structured["hygiene"]["trust"] == "untrusted_data"
+                  and HYGIENE_BEGIN in text and HYGIENE_END in text
+                  and "hidden-selftest" not in text)
     return {
         "ok": all(item["ok"] for item in checks),
         "server": {"name": SERVER_NAME, "version": SERVER_VERSION},
@@ -1296,11 +1299,35 @@ def run_self_test(vault: Path | None) -> dict:
     }
 
 
+
+def _load_quarantine_paths(path: Path) -> frozenset:
+    """Paths from a memory-guard quarantine proposal file."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) \
+            or data.get("schema") != "agentic-vault/quarantine-proposal/v1" \
+            or not isinstance(data.get("paths"), list) \
+            or not all(isinstance(item, str) for item in data["paths"]):
+        raise ValueError("invalid quarantine proposal")
+    return frozenset(data["paths"])
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only MCP stdio server for one agentic-vault vault.")
     parser.add_argument("--vault", type=Path,
                         help="vault directory to serve (read-only)")
+    parser.add_argument("--mcp-hygiene", action="store_true",
+                        help="wrap tool results in a hygiene envelope: "
+                             "invisible characters are visualized, the "
+                             "body delimiter is unforgeable, and source, "
+                             "trust and flags are labelled")
+    parser.add_argument("--quarantine-file", type=Path,
+                        help="quarantine proposal file from "
+                             "vault_memory_guard.py; proposed paths are "
+                             "excluded from listing, recall and reads")
+    parser.add_argument("--tools-manifest", action="store_true",
+                        help="print the canonical tool-definitions "
+                             "manifest and its SHA-256, then exit")
     parser.add_argument("--self-test", action="store_true",
                         help="run offline checks and print a JSON report; "
                              "without --vault a synthetic vault is used")
@@ -1311,6 +1338,10 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.tools_manifest:
+        print(json.dumps(tool_definitions_manifest(),
+                         ensure_ascii=False, indent=2))
+        return 0
     if args.self_test:
         try:
             report = run_self_test(args.vault)
@@ -1322,7 +1353,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.vault is None:
         _parser().error("--vault is required")
     try:
-        server = VaultMcpServer(args.vault)
+        quarantine = (_load_quarantine_paths(args.quarantine_file)
+                      if args.quarantine_file else frozenset())
+        server = VaultMcpServer(args.vault, hygiene=args.mcp_hygiene,
+                                quarantine_paths=quarantine)
     except (OSError, ValueError):
         print("vault unavailable: not a usable vault directory", file=sys.stderr)
         return 2

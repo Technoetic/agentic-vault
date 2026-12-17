@@ -37,6 +37,8 @@ import sys
 import unicodedata
 
 from secret_filter import _normalized as _filter_normalized
+from vault_credential_scan import IGNORABLES as _IGNORABLES
+from vault_credential_scan import contains_credential_block
 from secret_filter import contains_sensitive
 from vault_paths import relative_parts, zone_matches
 from vault_worktrees import WorktreeScope
@@ -275,97 +277,6 @@ def _hash_bytes(value, code="invalid_hash") -> bytes:
 
 
 
-_IGNORABLES = dict.fromkeys(
-    [0x180B, 0x180C, 0x180D, 0x180F, 0x17B4, 0x17B5, 0x2065]
-    + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0000, 0xE1000)))
-
-_CREDENTIAL_WORDS = (
-    "private", "secret", "credential", "token", "password", "passwd",
-    "passphrase", "mnemonic", "bearer", "key",
-    "개인키", "비밀키", "인증키", "토큰", "비밀번호", "패스워드", "시크릿",
-    "비밀번호", "액세스키", "api키",
-)
-
-
-def _wildcard(word: str) -> "re.Pattern[str]":
-    """Pattern matching a word with any letter replaced by a lookalike.
-
-    Non-ASCII letters squash to "?", so one pattern covers every
-    script's confusables without enumerating them.
-    """
-    return re.compile("".join(f"[{char}?]" for char in word))
-
-
-_CREDENTIAL_PATTERNS = tuple(_wildcard(word) for word in _CREDENTIAL_WORDS)
-_VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
-
-
-_NON_RENDERING = re.compile(
-    r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
-    r"|math|iframe|object|select|textarea|option|canvas|video|audio"
-    r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
-    r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?</\1[^>]*>",
-    re.S | re.IGNORECASE)
-_TAG = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
-
-
-def _key_block_header(folded: str, verb: str,
-                      keep_contents: bool = False) -> bool:
-    """A credential block header in folded text, however it is written.
-
-    Separators, boundary runs, padding, decoy words, inline tags,
-    non-rendering elements and lookalike letters, marks, numbers or
-    letter-shaped symbols from any script are not trusted: tags and
-    non-rendering contents are stripped, the line is squashed to
-    letters and digits (other characters become wildcards in a
-    second pass), and the verb followed anywhere later by a
-    credential word opens a block. Closing is narrower, because a
-    wide close would leak: the end verb must start the squashed line
-    with a credential word immediately after it. Prose that mentions
-    both is masked too; over-masking is the fail-closed side.
-    """
-    import unicodedata
-
-    text = folded if keep_contents else _TAG.sub(
-        "", _NON_RENDERING.sub("", folded))
-    for wide in (False, True):
-        squashed = "".join(
-            char if char.isascii() and char.isalnum()
-            or "\uac00" <= char <= "\ud7a3"
-            else "?" if char.isalpha() or wide
-            and unicodedata.category(char)[0] in "LMNS" else ""
-            for char in text)
-        if verb == "end":
-            prefix = re.split(r"e[^a-z0-9]*n[^a-z0-9]*d", text,
-                              maxsplit=1)[0]
-            if "[" in prefix:
-                return False
-            match = _VERB_PATTERNS[verb].match(squashed)
-            if match is not None:
-                rest = squashed[match.end():]
-                for qualifier in ("", "rsa", "ec", "dsa", "openssh",
-                                  "pgp", "ssh", "encrypted"):
-                    if rest.startswith(qualifier) and any(
-                            pattern.match(rest, len(qualifier))
-                            for pattern in _CREDENTIAL_PATTERNS):
-                        return True
-            continue
-        match = _VERB_PATTERNS[verb].search(squashed)
-        if match is not None and any(
-                pattern.search(squashed, match.end())
-                for pattern in _CREDENTIAL_PATTERNS):
-            return True
-        # An unclosed non-rendering element merges its junk into the
-        # verb; a verb fragment plus a credential word still counts.
-        if any(fragment in squashed
-               for fragment in ("begi", "egin", "beg", "gin")) and any(
-                pattern.search(squashed)
-                for pattern in _CREDENTIAL_PATTERNS):
-            return True
-    return False
-
-
-
 def _sensitive(value) -> bool:
     """Secret-pattern or credential key-block content, at any nesting."""
     if contains_sensitive(value):
@@ -374,12 +285,7 @@ def _sensitive(value) -> bool:
     while stack:
         item = stack.pop()
         if isinstance(item, str):
-            import html as _html
-            folded = _filter_normalized(_html.unescape(item)).translate(
-                _IGNORABLES).casefold()
-            if _key_block_header(folded, "begin") or \
-                    _key_block_header(folded, "begin",
-                                      keep_contents=True):
+            if contains_credential_block(item):
                 return True
         elif isinstance(item, dict):
             stack.extend(item.keys())

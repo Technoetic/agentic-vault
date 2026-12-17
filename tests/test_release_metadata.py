@@ -22,15 +22,15 @@ HEALTHCHECK_SCRIPT = (
     REPO_ROOT / "skills" / "agentic-vault" / "scripts" / "vault_healthcheck.py"
 )
 
-EXPECTED = "0.79.0"
-EXPECTED_PUBLIC_REF = "0.79.0"
+EXPECTED = "0.80.0"
+EXPECTED_PUBLIC_REF = "0.80.0"
 EXPECTED_BADGE_LINE = (
-    "[![Version](https://img.shields.io/badge/v0.79.0-10B981?style=for-the-badge)]"
-    "(docs/releases/v0.79.0.md)"
+    "[![Version](https://img.shields.io/badge/v0.80.0-10B981?style=for-the-badge)]"
+    "(docs/releases/v0.80.0.md)"
 )
 EXPECTED_TREE_LINE = (
     "├── .claude-plugin/                    "
-    "← plugin.json · marketplace.json (v0.79.0 · MIT)"
+    "← plugin.json · marketplace.json (v0.80.0 · MIT)"
 )
 EXPECTED_HEALTHCHECK_SECTIONS = (
     "healthcheck 섹션 11이 **토큰 예산**",
@@ -4203,7 +4203,7 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
 
     def test_release_integrity_names_the_release_and_the_read_back(self) -> None:
         integrity = _folded((REPO_ROOT / "docs/release-integrity.md").read_text(encoding="utf-8"))
-        self.assertIn("현재 v0.79.0의 최종 소스·CI·ZIP/blob 대조와 재빌드 명세는 [릴리스 검증](verification/v0.79.0.md)",
+        self.assertIn("현재 v0.80.0의 최종 소스·CI·ZIP/blob 대조와 재빌드 명세는 [릴리스 검증](verification/v0.80.0.md)",
                       integrity)
         # The two settings applied for the candidate are read back for this release.
         self.assertIn("v0.52.1은 태그를 push하기 직전에 두 설정을 다시 읽어 그대로 켜져 있는지 확인한다"
@@ -4213,20 +4213,20 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
     def test_security_and_docs_index_name_the_release_and_the_candidate(self) -> None:
         security = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
         versions = _section(security, "## Supported versions")
-        self.assertIn("| 0.79.0 (latest) | Yes. Security fixes target the latest source version. |",
+        self.assertIn("| 0.80.0 (latest) | Yes. Security fixes target the latest source version. |",
                       versions.splitlines())
-        self.assertIn("| 0.78.0 and earlier | No. Upgrade to 0.79.0. From 0.72.0 through 0.79.0 the seven "
+        self.assertIn("| 0.79.0 and earlier | No. Upgrade to 0.80.0. From 0.72.0 through 0.80.0 the seven "
                       "certificate-bound checker files are unchanged", versions)
         self.assertIn("From 0.55.0 to 0.71.0 the seven certificate-bound checker files are unchanged", versions)
         self.assertIn("The unpublished v0.77.0, v0.53.1, v0.52.0, v0.40.0,", versions)
         summary = next(line for line in security.splitlines() if line.startswith("- 보안 수정 대상은 최신"))
-        for literal in ("최신 0.79.0 소스다.", "0.78.0 이하는 0.79.0로 갱신한다.", "0.55.0부터 0.71.0 사이는",
+        for literal in ("최신 0.80.0 소스다.", "0.79.0 이하는 0.80.0로 갱신한다.", "0.55.0부터 0.71.0 사이는",
                         "0.52.0은", "게시하지 않은 후보다.", "태그는 그대로 있고 GitHub 릴리스는 없으며"):
             with self.subTest(summary=literal):
                 self.assertIn(literal, summary)
         index = (REPO_ROOT / "docs/README.md").read_text(encoding="utf-8")
         row = next(line for line in index.splitlines() if line.startswith("| [releases/](releases/) |"))
-        self.assertIn("최신 소스는 [v0.79.0](releases/v0.79.0.md)이며 [검증 기록](verification/v0.79.0.md)에서 확인한다. "
+        self.assertIn("최신 소스는 [v0.80.0](releases/v0.80.0.md)이며 [검증 기록](verification/v0.80.0.md)에서 확인한다. "
                       "[v0.52.0](releases/v0.52.0.md)은 긴 Windows TEMP 경로 시험 문제로 대체한 미공개 후보이며 "
                       "태그와 당시 기록을 보존한다.", row)
 
@@ -4317,7 +4317,7 @@ class V0532ReleaseMetadataTests(unittest.TestCase):
         antigravity = (REPO_ROOT / "docs" / "antigravity.md").read_text(encoding="utf-8")
         self.assertNotIn("Stop에 정수 `executionNum`이", antigravity)
         self.assertIn("원시 이벤트 SHA-256", antigravity)
-        self.assertIn("tree/v0.79.0/antigravity", antigravity)
+        self.assertIn("tree/v0.80.0/antigravity", antigravity)
         jarvis = _published_text("v0.53.2", "skills/agentic-vault/scripts/jarvis_bridge.py")
         self.assertNotIn("D:/NS", jarvis)
 
@@ -6642,7 +6642,7 @@ class V0780ReleaseMetadataTests(unittest.TestCase):
                         "--lineage-tags", "--lineage-gate", "--lineage-approve",
                         "--backend auto", "--preview", "--origin-occupancy",
                         "--max-untrusted-results", "--miss-diagnostics", "engine=0.67.0",
-                        "byte-identical from v0.72.0 through v0.79.0",
+                        "byte-identical from v0.72.0 through v0.80.0",
                         CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
             with self.subTest(description=literal):
                 self.assertIn(literal, description)
@@ -6720,14 +6720,14 @@ class V0790ReleaseMetadataTests(unittest.TestCase):
 
     def test_v0790_engine_stamps_and_generated_package(self) -> None:
         scripts = HEALTHCHECK_SCRIPT.parent
-        self.assertEqual(_module_constant(HEALTHCHECK_SCRIPT, "ENGINE_VERSION"), "0.79.0")
+        self.assertEqual(_module_constant(HEALTHCHECK_SCRIPT, "ENGINE_VERSION"), EXPECTED)
         install = (scripts / "vault_install_state.py").read_text(encoding="utf-8")
-        self.assertIn('add_argument("--engine-version", default="0.79.0")', install)
+        self.assertIn(f'add_argument("--engine-version", default="{EXPECTED}")', install)
         for filename in ("deny-guard.py", "ps-parse.ps1"):
             first = (REPO_ROOT / "assets/adapters/deny-guard" / filename).read_text(encoding="utf-8-sig").splitlines()[0]
             self.assertTrue(first.endswith(" engine=0.67.0"), first)
         package = REPO_ROOT / "antigravity"
-        self.assertEqual(json.loads((package / "plugin.json").read_text(encoding="utf-8"))["version"], "0.79.0")
+        self.assertEqual(json.loads((package / "plugin.json").read_text(encoding="utf-8"))["version"], EXPECTED)
         self.assertEqual(len(list((package / "skills").glob("*/SKILL.md"))), 13)
         for name in ("vault_transparency.py", "vault_mcp_server.py", "vault_claim_ledger.py"):
             with self.subTest(engine=name):
@@ -6735,7 +6735,7 @@ class V0790ReleaseMetadataTests(unittest.TestCase):
 
     def test_codex_and_manifest_name_v0790(self) -> None:
         guide = (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")
-        self.assertEqual(next(line for line in guide.splitlines() if line.startswith("## ")), self.CODEX_EN)
+        self.assertIn(self.CODEX_EN, guide)
         section = _folded(_section(guide, self.CODEX_EN))
         for literal in ("]" + "(integrity-interop.md)",
                         "](releases/v0.79.0.md)", "](verification/v0.79.0.md)", *self.FEATURES,
@@ -6744,12 +6744,118 @@ class V0790ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, section)
         manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
         description = manifest["interface"]["longDescription"]
-        for literal in ("Release v0.79.0", "vault_transparency.py", "vault_mcp_server.py",
+        for literal in ("v0.79.0 surfaces remain", "vault_transparency.py", "vault_mcp_server.py",
                         "vault_claim_ledger.py", "--abstain-margin", "--abstain-floor",
                         "--lineage-tags", "--lineage-gate", "--lineage-approve",
                         "--backend auto", "--preview", "--origin-occupancy",
                         "--max-untrusted-results", "--miss-diagnostics", "engine=0.67.0",
-                        "byte-identical from v0.72.0 through v0.79.0",
+                        "byte-identical from v0.72.0 through v0.80.0",
+                        CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
+            with self.subTest(description=literal):
+                self.assertIn(literal, description)
+
+
+class V0800ReleaseMetadataTests(unittest.TestCase):
+    RELEASE = REPO_ROOT / "docs" / "releases" / "v0.80.0.md"
+    VERIFICATION = REPO_ROOT / "docs" / "verification" / "v0.80.0.md"
+    CODEX_EN = "## v0.80.0 — Fail-closed credential scan, MCP hygiene and memory guard"
+    FEATURES = (
+        "vault_credential_scan.py",
+        "vault_mcp_server.py",
+        "vault_memory_guard.py",
+        "credential_unclosed",
+        "--mcp-hygiene",
+        "--tools-manifest",
+        "--quarantine-file",
+        "audit_mapping_only_not_compliance",
+        "proposal_only_not_a_verdict",
+        "missing_provenance",
+        "instruction_shaped",
+        "engine=0.80.0",
+        "engine=0.67.0",
+        CHECKER_SHA256_V0720,
+    )
+
+    def test_release_note_uses_only_absolute_links(self) -> None:
+        import re
+
+        text = self.RELEASE.read_text(encoding="utf-8")
+        self.assertTrue(text.splitlines()[0].startswith("# v0.80.0 — "), text.splitlines()[0])
+        self.assertEqual(
+            [line for line in text.splitlines() if line.startswith("## ")],
+            ["## 변경", "## 기본 결과 변경", "## 하위호환·업그레이드", "## 검증", "## 알려진 경계"],
+        )
+        for literal in ("현재 설치 ref는 `v0.80.0`이다.", *self.FEATURES,
+                        "tests/test_v0800_security_closure.py",
+                        "scripts/evaluate_credential_scan.py",
+                        "과잉 가림"):
+            with self.subTest(release=literal):
+                self.assertIn(literal, text)
+        default_changes = _section(text, "## 기본 결과 변경")
+        for literal in ("기본 결과는 v0.79.0과 같습니다", "자격증명 블록 닫기",
+                        "engine=0.80.0", CHECKER_SHA256_V0720):
+            with self.subTest(default_change=literal):
+                self.assertIn(literal, default_changes)
+        targets = re.findall(r"\]\(([^)\s]+)\)", text)
+        self.assertTrue(targets)
+        for target in targets:
+            with self.subTest(link=target):
+                self.assertTrue(target.startswith("https://"), target)
+
+    def test_verification_contract_pins_gates_and_the_review_before_the_tag(self) -> None:
+        import re
+
+        text = self.VERIFICATION.read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[0], "# v0.80.0 verification contract")
+        self.assertEqual(
+            [line for line in text.splitlines() if line.startswith("## ")],
+            ["## Scope", "## Feature evidence", "## Default-result comparison",
+             "## Required release gates", "## Boundaries"],
+        )
+        folded = _folded(text)
+        for literal in (*self.FEATURES, "CORE_CLI_SCRIPTS", "scripts/verify_release_claims.py",
+                        "BEFORE publishing the GitHub Release",
+                        "before the merge and before the tag",
+                        "at most three rounds"):
+            with self.subTest(verification=literal):
+                self.assertIn(literal, folded)
+        on_disk = sorted(path.stem for path in (REPO_ROOT / "tests").glob("test_v0800_*.py"))
+        self.assertGreater(len(on_disk), 0)
+        self.assertEqual(sorted(set(re.findall(r"tests[/.](test_v0800_[a-z0-9_]+)", text))), on_disk)
+
+    def test_v0800_engine_stamps_and_generated_package(self) -> None:
+        scripts = HEALTHCHECK_SCRIPT.parent
+        self.assertEqual(_module_constant(HEALTHCHECK_SCRIPT, "ENGINE_VERSION"), "0.80.0")
+        install = (scripts / "vault_install_state.py").read_text(encoding="utf-8")
+        self.assertIn('add_argument("--engine-version", default="0.80.0")', install)
+        for filename in ("deny-guard.py", "ps-parse.ps1"):
+            first = (REPO_ROOT / "assets/adapters/deny-guard" / filename).read_text(encoding="utf-8-sig").splitlines()[0]
+            self.assertTrue(first.endswith(" engine=0.67.0"), first)
+        package = REPO_ROOT / "antigravity"
+        self.assertEqual(json.loads((package / "plugin.json").read_text(encoding="utf-8"))["version"], "0.80.0")
+        self.assertEqual(len(list((package / "skills").glob("*/SKILL.md"))), 13)
+        for name in ("vault_credential_scan.py", "vault_mcp_server.py", "vault_memory_guard.py"):
+            with self.subTest(engine=name):
+                self.assertTrue((package / "skills/agentic-vault/scripts" / name).is_file())
+
+    def test_codex_and_manifest_name_v0800(self) -> None:
+        guide = (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")
+        self.assertEqual(next(line for line in guide.splitlines() if line.startswith("## ")), self.CODEX_EN)
+        section = _folded(_section(guide, self.CODEX_EN))
+        for literal in ("]" + "(integrity-interop.md)",
+                        "](releases/v0.80.0.md)", "](verification/v0.80.0.md)", *self.FEATURES,
+                        "/vault-upgrade", "checker_sha256"):
+            with self.subTest(codex=literal):
+                self.assertIn(literal, section)
+        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+        description = manifest["interface"]["longDescription"]
+        for literal in ("Release v0.80.0", "vault_credential_scan.py", "vault_mcp_server.py",
+                        "vault_memory_guard.py", "--mcp-hygiene", "--tools-manifest",
+                        "--quarantine-file", "--abstain-margin", "--abstain-floor",
+                        "--lineage-tags", "--lineage-gate", "--lineage-approve",
+                        "--backend auto", "--preview", "--origin-occupancy",
+                        "--max-untrusted-results", "--miss-diagnostics", "engine=0.67.0",
+                        "byte-identical from v0.72.0 through v0.80.0",
                         CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
             with self.subTest(description=literal):
                 self.assertIn(literal, description)

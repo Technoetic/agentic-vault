@@ -1,4 +1,4 @@
-# Transparency log, MCP read-only server and claim ledger (v0.79.0)
+# Transparency log, MCP server, claim ledger and memory guard (v0.80.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -100,6 +100,47 @@ before it leaves, with size caps on text and on the whole response. Input
 lines are capped, malformed JSON answers a parse error and serving
 continues, and stdin EOF ends the server normally.
 
+Credential blocks are masked by the shared fail-closed scanner
+(`vault_credential_scan.py`, also used by the transparency log's field
+validation). Opening is wide: a begin verb followed anywhere later by a
+credential word, however disguised, starts masking, including a header
+split across two lines. Closing is structural, not pattern-enumerating: a
+footer closes a block only when the footer line is plain (boundary runs
+and the end header words, no markup-significant character), every line
+from the header to the footer is plain in the same sense, the text before
+the header leaves no hidden construct possibly open (comments, CDATA,
+processing instructions, Obsidian comments, math spans, code fences and
+spans, non-rendering or attribute-hidden elements, folded details,
+unclosed tags, quotes or link brackets, frontmatter, footnote and label
+definitions), and the footer also survives the older dual footer scans of
+the original and sanitized text. Anything ambiguous masks to the end of
+the note with a reason code (`credential_header`, `credential_body`,
+`credential_footer`, `credential_unclosed`). A markup-decorated header or
+footer therefore never closes a block; over-masking is the accepted cost.
+`scripts/evaluate_credential_scan.py` is a deterministic synthetic
+fixture, including a seeded differential fuzz, for these rules.
+
+Three opt-in additions sit on the same server:
+
+- `--mcp-hygiene` wraps every tool result, errors included, in a hygiene
+  envelope: invisible or direction-changing characters that survive
+  sanitization are shown as literal unicode escapes instead of passing
+  silently, the `[vault-data begin]` / `[vault-data end]` delimiter
+  cannot be forged from inside the body, and the structured result
+  carries `hygiene` with `source`, `trust` (`untrusted_data`), the flags
+  that fired (`control_character`, `bidi_control`, `tag_block`,
+  `zero_width`, `variation_selector`), the visualized count and the
+  tool-definitions hash. Without the flag, output is unchanged.
+- `--tools-manifest` prints the canonical tool-definitions manifest
+  (`agentic-vault/mcp-tools-manifest/v1`) with the SHA-256 of the sorted,
+  compact JSON of `tools/list`, so a client can pin the definitions it
+  first saw and detect a later silent change. Tool descriptions are
+  self-audited in tests: no credential material, no internal path, the
+  boundary notice present, every tool read-only.
+- `--quarantine-file PATH` excludes the paths in a memory-guard
+  quarantine proposal (below) from listing, recall and direct reads,
+  with the same uniform refusal as a missing note.
+
 ## Claim citation ledger (`vault_claim_ledger.py`)
 
 `skills/agentic-vault/scripts/vault_claim_ledger.py` checks a caller-authored
@@ -134,6 +175,40 @@ from the source. That judgment stays outside the engine.
 `scripts/evaluate_claim_ledger.py` is a deterministic synthetic fixture with
 a clean and a flawed ledger scored against exact expected metrics.
 
+## Memory guard audit and quarantine proposals (`vault_memory_guard.py`)
+
+`skills/agentic-vault/scripts/vault_memory_guard.py audit --vault V`
+prints a read-only JSON audit (`agentic-vault/memory-guard-audit/v1`) of
+the visible notes, mapping the existing defences — provenance gating,
+lineage propagation, the secret filter, hidden-text sanitizing — onto
+the memory and context poisoning risk class that OWASP's agentic
+applications list names ASI06, in this project's own words. No
+compliance with that list is claimed (`claim`:
+`audit_mapping_only_not_compliance`), and findings are quarantine
+proposals, never verdicts.
+
+Signals per note: `missing_provenance` (no source, origin or
+derived-from frontmatter), `source_missing` (a declared source note
+does not exist), `instruction_shaped` (directives addressed at a future
+reader), `secret_present` (secret-pattern or credential-block material),
+`authority_claim` (approval or permission asserted without provenance)
+and `hidden_text` (the sanitizer would change the note). Each finding
+carries lifecycle gate decisions in this project's own terms: `write`
+(may the note enter long-lived memory as written), `recall` (may it
+surface by default), `promote` (may a personal or temporary note become
+shared or long-term, which requires provenance) and `cross_reuse` (may
+another agent reuse it as trusted context). `audit` exits 0 with no
+findings, 1 with findings, 2 on input errors. Deny zones and excluded
+directories are not scanned.
+
+`quarantine-proposal --vault V --output PATH` writes the proposal file
+(`agentic-vault/quarantine-proposal/v1`, `claim`:
+`proposal_only_not_a_verdict`) listing the paths whose write or recall
+gate fired; it refuses to overwrite without `--overwrite`. Nothing is
+deleted, rewritten or promoted. Feeding the file to the MCP server with
+`--quarantine-file` is the only enforcement step, and it is the
+operator's explicit choice.
+
 ## Boundaries
 
 - The transparency log detects history rewriting only against a root kept
@@ -145,16 +220,22 @@ a clean and a flawed ledger scored against exact expected metrics.
   can still be misled by ordinary visible text; the boundary marker is a
   declaration the host must honor. Sanitization covers hidden markup
   shapes it knows (comments, `display:none` and similar); presentational
-  hiding such as `aria-hidden` or same-color text, folded `<details>`
-  bodies, link titles, and a secret split across lines can still pass, as
-  with the pattern-based secret filter generally. Credential-block masking
-  is likewise a pattern scan: headers and footers hidden in markup, math
-  or labels are broadly caught, but combinations where one hidden
-  construct consumes another's closing delimiter (for example inline math
-  eating an image alt's or label definition's closer, or a comment eating
-  an attribute quote) can still let a fake footer close a block early and
-  release the body unmasked. The scan assumes no real credential sits in
-  the vault in plain text; it does not replace that assumption.
+  hiding such as `aria-hidden` or same-color text, link titles, and a
+  secret split across lines can still pass, as with the pattern-based
+  secret filter generally. Credential-block closing is structural: a
+  fake footer inside any markup combination cannot close a block, because
+  closing requires a plain footer, a plain region and an unambiguous
+  prefix context. The residual boundary is the opposite direction —
+  over-masking: a decorated or prose-mentioned block, a block after an
+  unclosed construct, or a block deep in a very long note masks to the
+  end of the note. A credential with no begin header at all is only as
+  covered as the secret-pattern filter. The scan assumes no real
+  credential sits in the vault in plain text; it does not replace that
+  assumption. The hygiene envelope is labelling and visibility, not a
+  guarantee a host model treats content as data, and the tools-manifest
+  hash only helps a client that pins and compares it. The memory guard
+  proposes; it does not judge, delete or certify, and its signal patterns
+  can both miss disguised instructions and flag innocent prose.
 - The claim ledger verifies that citations are real and spans match. It does
   not judge truth, entailment or sufficiency, and a hash computed over the
   raw span instead of the normalized span is a mismatch by contract.
