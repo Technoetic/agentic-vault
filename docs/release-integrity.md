@@ -9,8 +9,8 @@ GitHub 기능 설명은 공식 문서 [Immutable releases](https://docs.github.c
 직접 조회·실행한 측정값이며 각 항목에 대상 수를 적는다. 저장소의 현재 불변 릴리스 설정은
 2026-10-20 API 조회에서 `"enabled": true`, `"enforced_by_owner": false`였다. v0.23.0과 v0.24.0은
 불변 릴리스로 게시됐고(같은 날 `gh release view`의 `isImmutable`이 둘 다 `true`), v0.25.0도 2026-10-19
-게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.80.0의 최종 소스·CI·ZIP/blob 대조와
-재빌드 명세는 [릴리스 검증](verification/v0.80.0.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
+게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.81.0의 최종 소스·CI·ZIP/blob 대조와
+재빌드 명세는 [릴리스 검증](verification/v0.81.0.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
 `post-publication.json`에 보관한다. 게시 전 대기 상태를 검증 통과로 해석하지 않는다.
 
 ## 공개 자산
@@ -243,8 +243,8 @@ python scripts/release_rebuild.py check --spec verification.json --zip agentic-v
   `eol=lf` 없이 `text`나 `text=auto`인 파일이다(이때는 플랫폼의 `core.eol`이 줄 끝을 정한다). 이런 파일이
   있으면 L2 상태는 `partial`이다. v0.25.0 태그의 `text` 속성은 모두 `eol=lf`와 함께 쓰여 해당 파일이 없다.
 - **출력과 종료 코드:** JSON으로 `l1`·`l2` 단계별 상태, 개수, 빠진·남는·다른·위험 항목 이름(각 50개까지)을
-  출력한다. 이름 속 제어 문자와 서식 문자는 `\u202e`처럼 바꿔 적는다. 파일 내용은 출력하지 않는다. 일치든
-  불일치든 종료 코드 0이다. 사용법 오류, 없는 태그, git 실패는 종료 코드 2와 오류 코드만 출력한다.
+  출력한다. 이름 속 제어 문자와 서식 문자는 `\u202e`처럼 바꿔 적는다. 파일 내용은 출력하지 않는다. 기본 호출은 일치든
+  불일치든 보고 전용 종료 코드 0이며, v0.81.0부터 `--strict-exit`를 주면 L1/L2·명세 일치 시 `0`(`VERIFIED`), 불일치·거부 시 `1`(`NOT_VERIFIED`)을 반환한다. 사용법 오류, 없는 태그, git 실패 또는 예상 외 내부 예외는 종료 코드 2(`NO_VERDICT`)와 오류 코드만 출력한다.
 - **git 2.40 미만:** `git check-attr --source`가 실패하면 L1 결과는 그대로 출력하고, L2는 대조하지 않고
   `refused`(사유 `git_check_attr_failed`)로 보고한다. 종료 코드는 0이다.
 - **한도:** ZIP 256 MiB, 항목 20,000개, 압축을 푼 크기 합 512 MiB를 넘으면 L2는 대조하지 않고 `refused`로 보고한다.
@@ -498,15 +498,29 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
   막아 준다고 가정하지 말라고 적는다.
 - 해시 고정은 CI의 pip-audit 설치에만 적용된다. 플러그인 런타임은 계속 표준 라이브러리만 쓰며 새 런타임 의존성은 없다.
 
-## 릴리스 주장·문서 일치·설치 상태·플러그인 SHA 핀 검증 CLI (v0.63.0, v0.67.0·v0.68.0 확장)
+## 릴리스 주장·오프라인 검증·경계 인벤토리·호환성 게이트 CLI (v0.63.0–v0.81.0)
 
-게시 전 릴리스 주장과 정확한 번들 트리 소속은 `scripts/verify_release_claims.py`로, 문서↔코드 양방향 CLI·보안 범위 일치와 적대적 감사 보고서 스키마(v0.68.0 선택형 `--forbid-not-read`·`--require-read-clean` 포함)는 `scripts/verify_doc_code_parity.py`([감사 규약](security-audit-protocol.md))로 기계 검증한다. 볼트 설치 상태 스냅숏은 `vault_install_state.py record --engine-version`으로 엔진 판을 고정하고, 관리 파일 제거가 필요할 때만 `vault_install_state.py uninstall --apply`를 사용한다. v0.67.0([CVE-2026-86063](https://nvd.nist.gov/vuln/detail/CVE-2026-86063))부터는 `vault_install_state.py verify-pins --plugins-manifest` 또는 `vault_install_state.py status --plugins-manifest`로 `git` 하위 프로세스 없이 `.git/HEAD`·`packed-refs`·연결 worktree `commondir`를 직접 읽어 설치된 플러그인의 실제 40자 Git 커밋 SHA가 매니페스트의 고정 SHA와 일치하는지 내용 비노출로 검증할 수 있다(`verify-pins` 종료 코드: `0` = `verified`, `1` = `mismatch`/`unverifiable`, `2` = 매니페스트 누락·스키마/경로 오류).
+게시 전 릴리스 주장과 정확한 번들 트리 소속은 `scripts/verify_release_claims.py`(v0.81.0부터 `verification.json` 중복 JSON 키 거부 및 미포착 예외→`2` 가드 포함)로, 문서↔코드 양방향 CLI·보안 범위 일치와 적대적 감사 보고서 스키마(v0.68.0 선택형 `--forbid-not-read`·`--require-read-clean` 포함)는 `scripts/verify_doc_code_parity.py`([감사 규약](security-audit-protocol.md))로 기계 검증한다. 볼트 설치 상태 스냅숏은 `vault_install_state.py record --engine-version`으로 엔진 판을 고정하고, 관리 파일 제거가 필요할 때만 `vault_install_state.py uninstall --apply`를 사용한다. v0.67.0([CVE-2026-86063](https://nvd.nist.gov/vuln/detail/CVE-2026-86063))부터는 `vault_install_state.py verify-pins --plugins-manifest` 또는 `vault_install_state.py status --plugins-manifest`로 `git` 하위 프로세스 없이 `.git/HEAD`·`packed-refs`·연결 worktree `commondir`를 직접 읽어 설치된 플러그인의 실제 40자 Git 커밋 SHA가 매니페스트의 고정 SHA와 일치하는지 내용 비노출로 검증할 수 있다(`verify-pins` 종료 코드: `0` = `verified`, `1` = `mismatch`/`unverifiable`, `2` = 매니페스트 누락·스키마/경로 오류).
+
+v0.81.0부터 아래 오프라인 검증·경계 감사·계약 호환성 CLI 네 종이 더해지며, 모두 네트워크 호출 없이 엄격 3-way 종료 코드(`0=VERIFIED`, `1=NOT_VERIFIED`, `2=NO_VERDICT`)를 따른다.
+
+| 상태 구분 | 이 저장소가 오프라인으로 보장·검증하는 범위 | 대응 명령 |
+|---|---|---|
+| **현재 보장(오프라인 검증 가능)** | `SHA256SUMS` 대조, 태그 소스 L1/L2 ZIP 재빌드, `verification.json` 주장·필드 diff, 런타임 AST 네트워크 0건·경계 호출 목록 일치, 정준 프로토콜 벡터 일치, 직전 `v*` 태그 대비 공개 계약 비삭제 | `verify_release_offline.py`, `verify_boundary_inventory.py`, `generate_protocol_vectors.py`, `verify_contract_compat.py` |
+| **선택형 / 외부 도구 의존** | GitHub 불변 릴리스 증명(`gh release verify`), 외부 비대칭 서명(`cosign`·`minisign`), `--strict-exit`·`--require-lf`·`--require-independent-review`·`--allowlist` | `gh release verify-asset`, 선택 플래그 명시 실행 |
+| **보장하지 않음** | 외부 비대칭 서명 자체의 런타임 검증, OS 샌드박스 수준의 실행 격리, 같은 이름의 플래그·스키마 내부 의미 변화 자동 판정 | [보안 정책](../SECURITY.md) |
 
 ```bash
-python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.80.0.md --checksums SHA256SUMS --tag v0.80.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
+python scripts/release_rebuild.py check --repo . --tag v0.81.0 --zip agentic-vault-0.81.0.zip --spec verification.json --tz UTC0 --strict-exit
+python scripts/verify_release_offline.py --tag v0.81.0 --repo . --checksums SHA256SUMS --zip agentic-vault-0.81.0.zip --verification verification.json --release-note docs/releases/v0.81.0.md --envelope release.dsse.json --envelope-subject agentic-vault-0.81.0.zip --envelope-subject-name agentic-vault-0.81.0.zip --hmac-key-file hmac.key --hmac-keyid hmac-sha256 --tz UTC0 --expected-checker-sha256 <SHA256> --require-independent-review --require-lf --json
+python scripts/verify_boundary_inventory.py --repo . --tsv ci/boundary-access.tsv --check --json
+python scripts/generate_protocol_vectors.py --check --out tests/fixtures/protocol_vectors.json --json
+python scripts/generate_protocol_vectors.py --write --out tests/fixtures/protocol_vectors.json --json
+python scripts/verify_contract_compat.py --repo . --base-ref v0.80.0 --allowlist breaking-changes.json --json
+python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.81.0.md --checksums SHA256SUMS --tag v0.81.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
 python scripts/verify_doc_code_parity.py --repo . --json
 python scripts/verify_doc_code_parity.py --repo . --audit-report audit-report.json --forbid-not-read --require-read-clean skills/agentic-vault/scripts/vault_coverage.py --json
-python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.80.0
+python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.81.0
 python skills/agentic-vault/scripts/vault_install_state.py status --vault <VAULT> --plugins-manifest <INSTALLED_PLUGINS_JSON> --format json
 python skills/agentic-vault/scripts/vault_install_state.py verify-pins --plugins-manifest <INSTALLED_PLUGINS_JSON> --format json
 python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault <VAULT> --apply

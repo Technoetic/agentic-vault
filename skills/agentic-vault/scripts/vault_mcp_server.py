@@ -57,7 +57,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 SERVER_NAME = "agentic-vault"
 # Keep in step with the plugin manifests at release time.
-SERVER_VERSION = "0.80.0"
+SERVER_VERSION = "0.81.0"
 LATEST_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = (
     LATEST_PROTOCOL_VERSION,
