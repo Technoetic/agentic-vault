@@ -95,8 +95,8 @@ class McpDualEraTests(unittest.TestCase):
         response = self.server.handle_message(
             request(1, "tools/list", params))
         self.assertEqual(response["error"]["code"], -32022)
-        self.assertIn("2026-07-28",
-                      response["error"]["data"]["supported"])
+        self.assertEqual(response["error"]["data"]["supported"],
+                         ["2026-07-28"])
 
     def test_modern_missing_capabilities_refused(self):
         params = {"_meta": {
@@ -254,6 +254,51 @@ class BitemporalTests(unittest.TestCase):
         result = bitemporal.believed_at(text, as_believed_at="2026-02-01")
         self.assertEqual(len(result["believed"]), 1)
         self.assertIsNone(result["believed"][0]["retracted_at"])
+
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    def test_diff_preview_masks_secrets(self):
+        secret = "password = hunter2secretvalue"
+        notes = [
+            {"path": "a.md", "text": "shared body words here today\n" + secret},
+            {"path": "b.md", "text": "shared body words here today\n" + secret + " x"},
+        ]
+        report = consolidation.propose(notes, threshold=0.3)
+        self.assertNotIn("hunter2secretvalue", json.dumps(report))
+
+    def test_korean_negation_blocked(self):
+        common = " ".join(f"단어{i}" for i in range(60))
+        notes = [
+            {"path": "a.md", "text": common + " 보류한다"},
+            {"path": "b.md", "text": common + " 보류하지 않는다"},
+        ]
+        report = consolidation.propose(notes, threshold=0.5)
+        self.assertEqual(report["proposals"], [])
+        self.assertTrue(report["blocked_pairs"])
+
+    def test_bitemporal_alias_and_unconfirmed(self):
+        text = (
+            "| subject | relation | value | until | recorded | status |\n"
+            "|---|---|---|---|---|---|\n"
+            "| alpha | owner | kim | 2026-02-01 | 2026-01-02 | confirmed |\n"
+            "| beta | owner | lee | | 2026-01-02 | proposed |\n")
+        result = bitemporal.believed_at(
+            text, as_believed_at="2026-04-01", as_of="2026-04-01")
+        self.assertEqual(result["believed"], [])
+        self.assertEqual(len(result["unconfirmed"]), 1)
+
+    def test_invalidation_picks_earliest_unretracted(self):
+        text = (
+            "| subject | relation | value | recorded | retracted_at | status |\n"
+            "|---|---|---|---|---|---|\n"
+            "| alpha | owner | kim | 2026-01-02 | | confirmed |\n"
+            "| alpha | owner | park | 2026-05-01 | | confirmed |\n"
+            "| alpha | owner | lee | 2026-03-01 | 2026-04-01 | confirmed |\n"
+            "| alpha | owner | choi | 2026-04-15 | | confirmed |\n")
+        report = bitemporal.invalidation_proposals(text)
+        self.assertEqual(report["proposals"][0]["proposed_retracted_at"],
+                         "2026-04-15")
 
 
 if __name__ == "__main__":

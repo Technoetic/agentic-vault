@@ -28,6 +28,7 @@ from datetime import date
 from pathlib import Path
 from typing import Sequence
 
+import secret_filter
 import vault_state as _state
 
 
@@ -39,17 +40,23 @@ MAX_ROWS = 256
 MAX_TABLES = 8
 
 ALIASES = {
-    "subject": ("subject", "entity", "주체", "대상"),
-    "relation": ("relation", "predicate", "property", "항목", "관계"),
-    "value": ("value", "fact", "값", "사실"),
-    "valid_from": ("valid_from", "effective_from", "유효 시작", "유효시작"),
-    "valid_until": ("valid_until", "effective_until", "유효 종료",
-                    "유효종료"),
+    "subject": ("subject", "entity", "주체", "대상", "주어"),
+    "relation": ("relation", "predicate", "property", "항목", "관계",
+                 "속성"),
+    "value": ("value", "fact", "값", "사실", "내용"),
+    "valid_from": ("valid_from", "from", "effective_from", "시작일",
+                   "유효 시작", "유효시작", "유효시작일"),
+    "valid_until": ("valid_until", "valid_to", "until",
+                    "effective_until", "종료일", "유효 종료", "유효종료",
+                    "유효종료일"),
     "recorded": ("recorded", "recorded_at", "observed_at", "기록일",
-                 "기록시각"),
+                 "기록시각", "관측일"),
     "retracted_at": ("retracted_at", "retracted", "철회일", "철회시각"),
-    "superseded_by": ("superseded_by", "superseded", "대체 항목"),
-    "status": ("status", "state", "상태"),
+    "superseded_by": ("superseded_by", "superseded", "대체 항목",
+                      "대체항목", "후속항목", "대체됨"),
+    "status": ("status", "state", "상태", "확정여부"),
+    "scope": ("scope", "범위"),
+    "polarity": ("polarity", "극성"),
 }
 _ALIAS = {alias.casefold(): field
           for field, aliases in ALIASES.items() for alias in aliases}
@@ -113,13 +120,25 @@ def parse_rows(text: str) -> list[dict]:
     rows: list[dict] = []
     tables = 0
     index = 0
-    in_fence = False
+    fence = ""
     while index + 1 < len(lines):
         line = lines[index]
-        if line.lstrip().startswith(("```", "~~~")):
-            in_fence = not in_fence
+        stripped = line.lstrip()
+        marker = ""
+        for char in ("`", "~"):
+            run = len(stripped) - len(stripped.lstrip(char))
+            if run >= 3:
+                marker = char * run
+                break
+        if marker:
+            if not fence:
+                fence = marker
+            elif marker[0] == fence[0] and len(marker) >= len(fence) \
+                    and not stripped[len(marker):].strip():
+                fence = ""
             index += 1
             continue
+        in_fence = bool(fence)
         if in_fence:
             index += 1
             continue
@@ -130,7 +149,10 @@ def parse_rows(text: str) -> list[dict]:
             index += 1
             continue
         columns = [_ALIAS.get(cell.strip().casefold()) for cell in header]
-        if not _IDENTITY.issubset({c for c in columns if c}):
+        known = [c for c in columns if c]
+        if len(known) != len(set(known)):
+            raise BitemporalError("duplicate_column")
+        if not _IDENTITY.issubset(set(known)):
             index += 1
             continue
         tables += 1
@@ -151,13 +173,21 @@ def parse_rows(text: str) -> list[dict]:
     return rows
 
 
+def _masked(value: str) -> str:
+    try:
+        return "[redacted]" if secret_filter.contains_sensitive(value) \
+            else value
+    except ValueError:
+        return "[redacted]"
+
+
 def _row_view(row: dict) -> dict:
     fields = row["fields"]
     return {
         "line": row["line"],
         "subject": fields.get("subject", ""),
         "relation": fields.get("relation", ""),
-        "value": fields.get("value", ""),
+        "value": _masked(fields.get("value", "")),
         "valid_from": fields.get("valid_from", "") or None,
         "valid_until": fields.get("valid_until", "") or None,
         "recorded": fields.get("recorded", "") or None,
@@ -182,11 +212,23 @@ def believed_at(text: str, *, as_believed_at: str,
     valid_on = _date(as_of) if as_of is not None else None
     if as_of is not None and valid_on is None:
         raise BitemporalError("invalid_as_of")
-    believed_rows, unknown, retracted = [], [], []
+    believed_rows, unknown, retracted, unconfirmed = [], [], [], []
     for row in parse_rows(text):
         fields = row["fields"]
         status = fields.get("status", "").strip().casefold()
         if status in _REJECTED:
+            continue
+        if status and status not in _CONFIRMED:
+            unconfirmed.append(_row_view(row))
+            continue
+        for field in ("valid_from", "valid_until"):
+            raw = fields.get(field, "").strip()
+            if raw and _date(raw) is None:
+                unknown.append(_row_view(row))
+                break
+        else:
+            pass
+        if unknown and unknown[-1]["line"] == row["line"]:
             continue
         recorded = _date(fields.get("recorded", ""))
         if recorded is None:
@@ -217,6 +259,9 @@ def believed_at(text: str, *, as_believed_at: str,
         "believed": believed_rows,
         "retracted_before": retracted,
         "unknown_recorded": unknown,
+        "unconfirmed": unconfirmed,
+        "ledger_sha256": hashlib.sha256(
+            text.encode("utf-8")).hexdigest(),
         "claim": "declared_dates_only_not_truth",
     }
 
@@ -243,6 +288,7 @@ def invalidation_proposals(text: str) -> dict:
         old_recorded = _date(old_fields.get("recorded", ""))
         if old_recorded is None:
             continue
+        candidates = []
         for new in rows:
             if new is old:
                 continue
@@ -256,23 +302,33 @@ def invalidation_proposals(text: str) -> dict:
             if new_fields.get("status", "").strip().casefold() \
                     not in _CONFIRMED:
                 continue
+            if new_fields.get("retracted_at", "").strip():
+                continue
+            if any(new_fields.get(field, "") != old_fields.get(field, "")
+                   for field in ("scope", "polarity")):
+                continue
             new_recorded = _date(new_fields.get("recorded", ""))
             if new_recorded is None or new_recorded <= old_recorded:
                 continue
-            proposals.append({
-                "subject": old_fields.get("subject", ""),
-                "relation": old_fields.get("relation", ""),
-                "old_line": old["line"],
-                "old_value": old_fields.get("value", ""),
-                "new_line": new["line"],
-                "new_value": new_fields.get("value", ""),
-                "proposed_retracted_at": new_recorded.isoformat(),
-                "undo": "clear the retracted_at cell on the old row",
-            })
-            break
+            candidates.append((new_recorded, new))
+        if not candidates:
+            continue
+        new_recorded, new = min(candidates, key=lambda item: item[0])
+        proposals.append({
+            "subject": old_fields.get("subject", ""),
+            "relation": old_fields.get("relation", ""),
+            "old_line": old["line"],
+            "old_value": _masked(old_fields.get("value", "")),
+            "new_line": new["line"],
+            "new_value": _masked(new["fields"].get("value", "")),
+            "proposed_retracted_at": new_recorded.isoformat(),
+            "undo": "clear the retracted_at cell on the old row",
+        })
     report = {
         "schema": PROPOSAL_SCHEMA,
         "claim": "proposal_only_not_applied",
+        "ledger_sha256": hashlib.sha256(
+            text.encode("utf-8")).hexdigest(),
         "proposals": proposals,
     }
     report["proposal_sha256"] = hashlib.sha256(json.dumps(

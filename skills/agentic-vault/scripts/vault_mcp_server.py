@@ -430,6 +430,8 @@ def audit_tool_definitions() -> list[str]:
         text = tool.get("description", "") + " " + tool.get("title", "")
         text += " " + json.dumps(tool.get("inputSchema", {}),
                                  ensure_ascii=False)
+        text += " " + json.dumps(tool.get("outputSchema", {}),
+                                 ensure_ascii=False)
         if secret_filter.contains_sensitive(text) \
                 or _scan.contains_credential_block(text):
             findings.append(f"{tool['name']}:credential_in_description")
@@ -1117,7 +1119,9 @@ class VaultMcpServer:
         """
         meta = params.get("_meta")
         if meta is not None and not isinstance(meta, dict):
-            raise _RpcError(INVALID_PARAMS, "invalid _meta")
+            if method == "server/discover":
+                raise _RpcError(INVALID_PARAMS, "invalid _meta")
+            return False
         modern_keys = [key for key in (meta or {})
                        if isinstance(key, str)
                        and key.startswith(_META_PREFIX)]
@@ -1131,8 +1135,10 @@ class VaultMcpServer:
             raise _RpcError(
                 UNSUPPORTED_PROTOCOL_VERSION,
                 "unsupported protocol version",
-                data={"supported": list(SUPPORTED_PROTOCOL_VERSIONS),
-                      "requested": version})
+                # Only the stateless revision is acceptable in _meta;
+                # legacy versions are served via initialize instead.
+                data={"supported": [MODERN_PROTOCOL_VERSION],
+                      "requested": version[:64]})
         capabilities = meta.get(_META_PREFIX + "clientCapabilities")
         if not isinstance(capabilities, dict):
             raise _RpcError(INVALID_PARAMS, "missing clientCapabilities")
@@ -1411,7 +1417,7 @@ def run_self_test(vault: Path | None) -> dict:
         check("modern_unsupported_version",
               response["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
               and response["error"]["data"]["supported"]
-              == list(SUPPORTED_PROTOCOL_VERSIONS))
+              == [MODERN_PROTOCOL_VERSION])
         response = modern.handle_message(_request(
             5, "tools/list",
             {"_meta": {_META_PREFIX + "protocolVersion":

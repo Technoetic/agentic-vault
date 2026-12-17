@@ -33,6 +33,7 @@ from typing import Sequence
 
 import vault_recall as _legacy
 from vault_hidden_text import sanitize_markdown_body
+from vault_mcp_server import _clean_text
 
 
 PROPOSAL_SCHEMA = "agentic-vault/consolidation-proposal/v1"
@@ -40,6 +41,9 @@ EVALUATION_SCHEMA = "agentic-vault/consolidation-evaluation/v1"
 MAX_NOTES = 5_000
 MAX_NOTE_BYTES = 256 * 1024
 MAX_PAIRS = 2_000
+MAX_CANDIDATE_PAIRS = 200_000
+MAX_TOTAL_BYTES = 64 * 1024 * 1024
+MAX_SIGNATURE_SHINGLES = 2_000
 DEFAULT_THRESHOLD = 0.8
 DEFAULT_ERROR_BUDGET = 0.01
 SHINGLE_SIZE = 3
@@ -92,6 +96,11 @@ def _minhash(shingle_set: frozenset) -> tuple:
     """
     if not shingle_set:
         return tuple([2 ** 64 - 1] * MINHASH_PERMUTATIONS)
+    # Bound signature cost: a deterministic sorted sample stands in
+    # for very large shingle sets; exact Jaccard still decides.
+    if len(shingle_set) > MAX_SIGNATURE_SHINGLES:
+        shingle_set = frozenset(
+            sorted(shingle_set)[:MAX_SIGNATURE_SHINGLES])
     signature = []
     for salt in range(MINHASH_PERMUTATIONS):
         best = min(
@@ -153,7 +162,11 @@ def _risk_flags(left_text: str, right_text: str) -> list[str]:
     """Differences a merge must not silently absorb."""
     flags = []
     left_tokens, right_tokens = set(tokens(left_text)), set(tokens(right_text))
-    if (left_tokens & _NEGATION) != (right_tokens & _NEGATION):
+    stems = ("않", "아니", "없", "금지", "불가")
+    def negated(token_set):
+        return bool(token_set & _NEGATION) or any(
+            stem in token for token in token_set for stem in stems)
+    if negated(left_tokens) != negated(right_tokens):
         flags.append("negation_differs")
     if sorted(_NUMBER.findall(left_text)) != sorted(
             _NUMBER.findall(right_text)):
@@ -163,6 +176,10 @@ def _risk_flags(left_text: str, right_text: str) -> list[str]:
 
 def _diff_preview(left_text: str, right_text: str,
                   left_name: str, right_name: str) -> list[str]:
+    # The preview leaves the process in proposal JSON, so it passes
+    # the same secret masking as the MCP surface.
+    left_text = _clean_text(left_text, markdown=True)[0]
+    right_text = _clean_text(right_text, markdown=True)[0]
     diff = difflib.unified_diff(
         left_text.splitlines(), right_text.splitlines(),
         fromfile=left_name, tofile=right_name, lineterm="", n=1)
@@ -196,7 +213,11 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
             [_minhash(item) for item in shingle_sets])
     else:
         candidates = _blocking_pairs(shingle_sets)
+    candidates_truncated = len(candidates) > MAX_CANDIDATE_PAIRS
+    if candidates_truncated:
+        candidates = set(sorted(candidates)[:MAX_CANDIDATE_PAIRS])
     proposals, blocked = [], []
+    blocked_truncated = False
     for left, right in sorted(candidates):
         scores = pair_scores(shingle_sets[left], shingle_sets[right])
         if scores["jaccard"] < threshold:
@@ -209,6 +230,9 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
             "risk_flags": flags,
         }
         if flags:
+            if len(blocked) >= MAX_PAIRS:
+                blocked_truncated = True
+                continue
             blocked.append(entry)
             continue
         # Representative: the longer note, ties broken by path order so
@@ -221,6 +245,10 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
                 (left, right), key=lambda i: notes[i]["path"])
         other = right if representative == left else left
         entry.update({
+            "source_sha256": {
+                notes[i]["path"]: hashlib.sha256(
+                    notes[i]["text"].encode("utf-8")).hexdigest()
+                for i in (left, right)},
             "representative": notes[representative]["path"],
             "duplicate_of_candidate": notes[other]["path"],
             "diff_preview": _diff_preview(
@@ -230,10 +258,12 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
         proposals.append(entry)
         if len(proposals) >= MAX_PAIRS:
             break
-    measured = evaluate_thresholds()
-    at_threshold = min(
-        measured["thresholds"],
-        key=lambda row: abs(row["threshold"] - threshold))
+    measured = evaluate_thresholds(
+        tuple(sorted({0.5, 0.6, 0.7, 0.8, 0.9, threshold})))
+    at_threshold = next(row for row in measured["thresholds"]
+                        if row["threshold"] == threshold)
+    within_budget = [row["threshold"] for row in measured["thresholds"]
+                     if row["false_merge_rate"] <= error_budget]
     report = {
         "schema": PROPOSAL_SCHEMA,
         "claim": "dry_run_proposal_only_no_apply_path",
@@ -241,6 +271,8 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
         "threshold": threshold,
         "notes_scanned": len(notes),
         "candidate_pairs": len(candidates),
+        "candidates_truncated": candidates_truncated,
+        "blocked_truncated": blocked_truncated,
         "proposals": proposals,
         "blocked_pairs": blocked,
         "merge_accountability": {
@@ -249,11 +281,16 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
             "measured_on": "synthetic labelled fixture "
                            "(evaluate_thresholds); not a vault guarantee",
             "error_budget": error_budget,
+            "within_error_budget":
+                at_threshold["false_merge_rate"] <= error_budget,
+            "lowest_threshold_within_budget":
+                min(within_budget) if within_budget else None,
             "threshold_derivation":
-                "lowest fixture threshold whose measured false-merge "
-                "rate stays within the error budget; the caller "
-                "threshold is reported as given and never lowered "
-                "silently",
+                "the caller threshold is measured exactly on the "
+                "fixture and reported as given, never lowered "
+                "silently; lowest_threshold_within_budget is the "
+                "lowest measured grid threshold whose false-merge "
+                "rate stays within the error budget",
             "decision_record": {
                 "status": "pending_human_review",
                 "required_fields": ["reviewer", "decision",
@@ -359,17 +396,23 @@ def propose_vault(vault: Path, *, threshold: float = DEFAULT_THRESHOLD,
     paths = _legacy._markdown_paths(
         root, deny_zones, exclude_dirs, diagnostics)
     notes, truncated = [], False
+    total_bytes = 0
     for rel_path, path in paths:
-        if len(notes) >= MAX_NOTES:
+        if len(notes) >= MAX_NOTES or total_bytes > MAX_TOTAL_BYTES:
             truncated = True
             break
         try:
-            raw = path.read_bytes()
-        except OSError:
-            continue
-        if len(raw) > MAX_NOTE_BYTES:
+            # Same safe read as recall: no symlink following, hardlink
+            # aliases refused, size checked before allocation.
+            raw, stable = _legacy._read_regular_bytes(
+                path, MAX_NOTE_BYTES)
+        except (OSError, ValueError, OverflowError):
             truncated = True
             continue
+        if not stable:
+            truncated = True
+            continue
+        total_bytes += len(raw)
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
