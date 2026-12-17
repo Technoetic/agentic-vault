@@ -309,7 +309,8 @@ _BIDI_CONTROLS = frozenset(
     list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A))
     + [0x200E, 0x200F, 0x061C])
 _ZERO_WIDTH = frozenset(
-    [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD, 0x034F, 0x180E])
+    [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD, 0x034F, 0x180E,
+     0x2028, 0x2029, 0x3164, 0x115F, 0x1160, 0xFFA0])
 
 
 def _hygiene_flags(text: str) -> list[str]:
@@ -351,7 +352,10 @@ def _visualize(text: str) -> tuple[str, int]:
 
 def _visualize_value(value):
     if isinstance(value, str):
-        return _visualize(value)[0]
+        shown = _visualize(value)[0]
+        return shown.replace(
+            HYGIENE_BEGIN, "[vault-data begin (escaped)]").replace(
+            HYGIENE_END, "[vault-data end (escaped)]")
     if isinstance(value, list):
         return [_visualize_value(item) for item in value]
     if isinstance(value, dict):
@@ -379,7 +383,7 @@ def tool_definitions_manifest() -> dict:
 
 
 _INTERNAL_PATH = re.compile(
-    r"(?:/home/|/Users/|[A-Za-z]:\\|~/|\.\./)")
+    r"(?:/home/|/Users/|/opt/|[A-Za-z]:[\\/]|\\\\|file://|~/|\.\./)")
 
 
 def audit_tool_definitions() -> list[str]:
@@ -387,6 +391,8 @@ def audit_tool_definitions() -> list[str]:
     findings = []
     for tool in _tool_definitions():
         text = tool.get("description", "") + " " + tool.get("title", "")
+        text += " " + json.dumps(tool.get("inputSchema", {}),
+                                 ensure_ascii=False)
         if secret_filter.contains_sensitive(text) \
                 or _scan.contains_credential_block(text):
             findings.append(f"{tool['name']}:credential_in_description")
@@ -600,7 +606,9 @@ class VaultMcpServer:
         if not self._vault.is_dir():
             raise ValueError("vault is not a directory")
         self._hygiene = hygiene
-        self._quarantine_paths = frozenset(quarantine_paths)
+        self._quarantine_paths = frozenset(
+            unicodedata.normalize("NFC", item).casefold()
+            for item in quarantine_paths)
         self._initialized = False
         self._protocol_version: str | None = None
 
@@ -625,7 +633,8 @@ class VaultMcpServer:
         readable = []
         total_read = 0
         for rel_path, _path in paths:
-            if rel_path in self._quarantine_paths:
+            if unicodedata.normalize("NFC", rel_path).casefold() \
+                    in self._quarantine_paths:
                 continue
             if _is_sensitive(rel_path) or "\\" in rel_path:
                 continue
@@ -692,7 +701,8 @@ class VaultMcpServer:
         deny_zones, exclude_dirs = self._zones(config)
         if _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None:
             raise unavailable
-        if "/".join(parts) in self._quarantine_paths:
+        if unicodedata.normalize("NFC", "/".join(parts)).casefold() \
+                in self._quarantine_paths:
             raise unavailable
         if WorktreeScope(self._vault).inside(parts):
             # A linked copy is not the vault's own note; listing and recall
@@ -720,6 +730,9 @@ class VaultMcpServer:
         except UnicodeDecodeError:
             raise _ToolError("note is not valid UTF-8", status="invalid_encoding") from None
         cleaned, redactions, truncated = _clean_capped(text, markdown=True)
+        reasons: dict[str, int] = {}
+        for reason in _scan.masked_line_reasons(text).values():
+            reasons[reason] = reasons.get(reason, 0) + 1
         shown_path, _path_redactions, _ = _clean_capped(
             "/".join(parts), markdown=False, max_chars=MAX_PATH_CHARS, max_bytes=4_096)
         return {
@@ -727,6 +740,7 @@ class VaultMcpServer:
             "text": cleaned,
             "truncated": truncated,
             "redactions": redactions,
+            "redaction_reasons": reasons,
             "size_bytes": metadata.st_size,
         }
 
@@ -976,11 +990,18 @@ class VaultMcpServer:
         except _ToolError:
             # Denied, excluded, unsafe, and missing resources are one answer.
             raise _RpcError(RESOURCE_NOT_FOUND, "resource not found") from None
+        text = note["text"]
+        if self._hygiene:
+            shown, _count = _visualize(text)
+            shown = shown.replace(
+                HYGIENE_BEGIN, "[vault-data begin (escaped)]").replace(
+                HYGIENE_END, "[vault-data end (escaped)]")
+            text = HYGIENE_BEGIN + "\n" + shown + "\n" + HYGIENE_END
         return {
             "contents": [{
                 "uri": uri,
                 "mimeType": "text/markdown",
-                "text": TEXT_BOUNDARY_PREFIX + note["text"],
+                "text": TEXT_BOUNDARY_PREFIX + text,
             }],
         }
 
@@ -1301,14 +1322,31 @@ def run_self_test(vault: Path | None) -> dict:
 
 
 def _load_quarantine_paths(path: Path) -> frozenset:
-    """Paths from a memory-guard quarantine proposal file."""
+    """Paths from a memory-guard quarantine proposal file.
+
+    Entries are normalized (dot segments, duplicate separators,
+    surrounding whitespace) and anything absolute, backslashed or
+    escaping the vault is refused outright, so a malformed proposal
+    fails closed instead of silently excluding nothing.
+    """
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) \
             or data.get("schema") != "agentic-vault/quarantine-proposal/v1" \
             or not isinstance(data.get("paths"), list) \
             or not all(isinstance(item, str) for item in data["paths"]):
         raise ValueError("invalid quarantine proposal")
-    return frozenset(data["paths"])
+    normalized = set()
+    for item in data["paths"]:
+        candidate = item.strip()
+        if not candidate or "\\" in candidate \
+                or candidate.startswith("/"):
+            raise ValueError("invalid quarantine proposal")
+        parts = [part for part in candidate.split("/")
+                 if part not in ("", ".")]
+        if not parts or ".." in parts:
+            raise ValueError("invalid quarantine proposal")
+        normalized.add("/".join(parts))
+    return frozenset(normalized)
 
 
 def _parser() -> argparse.ArgumentParser:

@@ -113,9 +113,12 @@ processing instructions, Obsidian comments, math spans, code fences and
 spans, non-rendering or attribute-hidden elements, folded details,
 unclosed tags, quotes or link brackets, frontmatter, footnote and label
 definitions), and the footer also survives the older dual footer scans of
-the original and sanitized text. Anything ambiguous masks to the end of
-the note with a reason code (`credential_header`, `credential_body`,
-`credential_footer`, `credential_unclosed`). A markup-decorated header or
+the original and sanitized text. Nested plain headers push onto a stack and a footer pops only when
+its canonical tail exactly matches the innermost header, so a nested
+or mismatched plain footer closes nothing. Anything ambiguous masks
+to the end of the note with a reason code (`credential_header`,
+`credential_body`, `credential_footer`, `credential_unclosed`),
+reported as `redaction_reasons` counts on `vault_read_note`. A markup-decorated header or
 footer therefore never closes a block; over-masking is the accepted cost.
 `scripts/evaluate_credential_scan.py` is a deterministic synthetic
 fixture, including a seeded differential fuzz, for these rules.
@@ -133,7 +136,8 @@ Three opt-in additions sit on the same server:
   tool-definitions hash. Without the flag, output is unchanged.
 - `--tools-manifest` prints the canonical tool-definitions manifest
   (`agentic-vault/mcp-tools-manifest/v1`) with the SHA-256 of the sorted,
-  compact JSON of `tools/list`, so a client can pin the definitions it
+  compact JSON of the tool definitions array (the `tools` value of
+  `tools/list`), so a client can pin the definitions it
   first saw and detect a later silent change. Tool descriptions are
   self-audited in tests: no credential material, no internal path, the
   boundary notice present, every tool read-only.

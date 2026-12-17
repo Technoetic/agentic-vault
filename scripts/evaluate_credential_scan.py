@@ -49,6 +49,12 @@ CASES = {
     "obsidian_comment_fake_footer": (
         f"{HEADER}\n%%\n{FOOTER}\n{MARKER}\n%%\n{FOOTER}\nAfter.",
         False),
+    "nested_header_fake_footer": (
+        f"{HEADER}\n{HEADER}\nZm9v\n{FOOTER}\n{MARKER}\n"
+        f"{FOOTER}\nAfter.", True),
+    "mismatched_footer": (
+        f"{HEADER}\nZm9v\n-----END TOKEN-----\n{MARKER}\n"
+        f"{FOOTER}\nAfter.", True),
     "display_math_fake_footer": (
         f"{HEADER}\n$$\n{FOOTER}\n{MARKER}\n$$\n{FOOTER}\nAfter.",
         False),

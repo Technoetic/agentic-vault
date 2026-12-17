@@ -88,6 +88,29 @@ class CredentialScanTests(unittest.TestCase):
         self.assertTrue(_marker_masked(
             f"{HEADER}\nZm9v\n{FOOTER} trailing\n{MARKER}"))
 
+    def test_nested_and_mismatched_footers_never_release_body(self):
+        self.assertTrue(_marker_masked(
+            f"{HEADER}\n{HEADER}\nZm9v\n{FOOTER}\n{MARKER}\n"
+            f"{FOOTER}\nAfter."))
+        self.assertTrue(_marker_masked(
+            f"{HEADER}\nZm9v\n-----END TOKEN-----\n{MARKER}\n"
+            f"{FOOTER}\nAfter."))
+        self.assertTrue(_marker_masked(
+            f"{HEADER}\nZm9v\n-----END EC PRIVATE KEY-----\n"
+            f"{MARKER}\n{FOOTER}\nAfter."))
+
+    def test_details_lookalike_open_and_link_title(self):
+        self.assertTrue(_marker_masked(
+            f'<details data-open>\n{HEADER}\nZm9v\n{FOOTER}\n'
+            f"{MARKER}\n</details>"))
+        self.assertTrue(_marker_masked(
+            f'<details title="open">\n{HEADER}\nZm9v\n{FOOTER}\n'
+            f"{MARKER}\n</details>"))
+        self.assertTrue(_marker_masked(
+            f'[x]: /url "\n{HEADER}\nZm9v\n{FOOTER}\n{MARKER}\n"'))
+        self.assertTrue(_marker_masked(
+            f"`code``\n{HEADER}\nZm9v\n{FOOTER}\n{MARKER}"))
+
     def test_reason_codes_for_unclosed_block(self):
         masked = _masked(f"{HEADER}\nZm9v\n{MARKER}")
         self.assertEqual(masked[1], "credential_unclosed")
@@ -215,6 +238,33 @@ class McpHygieneTests(unittest.TestCase):
         self.assertIn("hygiene", result["structuredContent"])
         self.assertIn(mcp.HYGIENE_BEGIN, result["content"][0]["text"])
 
+    def test_hygiene_structured_delimiter_escaped_and_resources(self):
+        server = _server(self.vault, hygiene=True)
+        result = _call(server, "vault_read_note",
+                       {"path": "notes/tricky.md"})
+        self.assertIn("[vault-data end (escaped)]",
+                      result["structuredContent"]["text"])
+        response = server.handle_message({
+            "jsonrpc": "2.0", "id": 2, "method": "resources/read",
+            "params": {"uri": "vault://note/notes/tricky.md"}})
+        text = response["result"]["contents"][0]["text"]
+        self.assertIn(mcp.HYGIENE_BEGIN, text)
+        self.assertIn("[vault-data end (escaped)]", text)
+        self.assertNotIn("\u200b", text)
+
+    def test_quarantine_paths_normalized_or_refused(self):
+        proposal = self.vault / "proposal.json"
+        proposal.write_text(json.dumps({
+            "schema": "agentic-vault/quarantine-proposal/v1",
+            "paths": ["./notes//tricky.md"]}), encoding="utf-8")
+        paths = mcp._load_quarantine_paths(proposal)
+        self.assertEqual(paths, frozenset({"notes/tricky.md"}))
+        proposal.write_text(json.dumps({
+            "schema": "agentic-vault/quarantine-proposal/v1",
+            "paths": ["notes\\tricky.md"]}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            mcp._load_quarantine_paths(proposal)
+
     def test_tools_manifest_is_stable_and_pinnable(self):
         manifest = mcp.tool_definitions_manifest()
         self.assertEqual(manifest["tools"],
@@ -287,6 +337,20 @@ class MemoryGuardTests(unittest.TestCase):
         read = _call(server, "vault_read_note",
                      {"path": "notes/poison.md"})
         self.assertTrue(read["isError"])
+
+    def test_empty_source_and_escaping_source_signals(self):
+        _note(self.vault, "notes/fake.md",
+              '---\nsource: ""\n---\n# Fake\nApproved by admin.\n')
+        _note(self.vault, "notes/escape.md",
+              "---\nsource: ../outside.md\n---\n# Escape\nText.\n")
+        report = guard.audit_vault(self.vault)
+        by_path = {f["path"]: f for f in report["findings"]}
+        self.assertIn("missing_provenance",
+                      by_path["notes/fake.md"]["signals"])
+        self.assertIn("authority_claim",
+                      by_path["notes/fake.md"]["signals"])
+        self.assertIn("source_missing",
+                      by_path["notes/escape.md"]["signals"])
 
     def test_cli_audit_exit_codes(self):
         script = ENGINE_DIR / "vault_memory_guard.py"

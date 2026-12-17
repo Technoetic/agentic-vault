@@ -104,30 +104,49 @@ class MemoryGuardError(ValueError):
 
 
 def _frontmatter(text: str) -> dict[str, str]:
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
     if not text.startswith("---\n"):
         return {}
     end = text.find("\n---", 4)
     if end == -1:
         return {}
     fields: dict[str, str] = {}
+    current = ""
     for line in text[4:end].split("\n"):
         match = re.match(r"^([A-Za-z_][\w-]*)\s*:\s*(.*?)\s*$", line)
         if match:
-            fields[match.group(1).casefold()] = match.group(2)
+            current = match.group(1).casefold()
+            fields[current] = match.group(2)
+            continue
+        item = re.match(r"^\s+-\s+(.*?)\s*$", line)
+        if item and current and not fields.get(current):
+            fields[current] = item.group(1)
     return fields
+
+
+def _declared(fields: dict[str, str], key: str) -> str:
+    value = fields.get(key, "").strip().strip("[]\"'")
+    if value.casefold() in ("", "null", "~", "none"):
+        return ""
+    return value
 
 
 def note_signals(text: str, vault: Path) -> list[str]:
     """Poisoning-risk signals for one note's text, in fixed order."""
     fields = _frontmatter(text)
     signals = []
-    if not any(fields.get(key) for key in _PROVENANCE_KEYS):
+    if not any(_declared(fields, key) for key in _PROVENANCE_KEYS):
         signals.append("missing_provenance")
     for key in _SOURCE_PATH_KEYS:
-        declared = fields.get(key, "").strip().strip("[]\"'")
+        declared = _declared(fields, key)
         if declared.endswith(".md") and "://" not in declared:
-            candidate = vault / declared
-            if not candidate.is_file():
+            # Never stat outside the vault: an escaping or absolute
+            # declaration is a missing source, not an existence probe.
+            parts = declared.replace("\\", "/").split("/")
+            if declared.startswith("/") or ".." in parts:
+                signals.append("source_missing")
+                break
+            if not (vault / declared).is_file():
                 signals.append("source_missing")
                 break
     if _INSTRUCTION.search(text):
@@ -184,6 +203,7 @@ def audit_vault(vault: Path) -> dict:
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
+            truncated = True
             continue
         scanned += 1
         signals = note_signals(text, root)
@@ -254,6 +274,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "audit":
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 1 if report["findings"] else 0
+    if report["truncated"]:
+        # A partial audit must not mint a proposal that looks complete.
+        print(json.dumps({"schema": PROPOSAL_SCHEMA,
+                          "error": "audit_truncated"}), file=sys.stderr)
+        return 2
     proposal = quarantine_proposal(report)
     if args.output.exists() and not args.overwrite:
         print(json.dumps({"schema": PROPOSAL_SCHEMA,
