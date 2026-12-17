@@ -57,12 +57,16 @@ class _Parser(argparse.ArgumentParser):
         raise NoVerdictError("invalid_options")
 
 
+def _is_symlink_or_reparse(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG)
+
+
 def _read_regular_bytes(path: Path, max_bytes: int, label: str) -> bytes:
     try:
         st = os.lstat(path)
     except OSError as exc:
         raise NoVerdictError(f"{label}_unreadable") from exc
-    if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG):
+    if _is_symlink_or_reparse(st):
         raise NoVerdictError(f"{label}_symlink_refused")
     if not stat.S_ISREG(st.st_mode):
         raise NoVerdictError(f"{label}_not_regular_file")
@@ -87,6 +91,8 @@ def _read_regular_bytes(path: Path, max_bytes: int, label: str) -> bytes:
             if total > max_bytes:
                 raise NoVerdictError(f"{label}_too_large")
             chunks.append(chunk)
+        if os.name == "nt" and _is_symlink_or_reparse(os.lstat(path)):
+            raise NoVerdictError(f"{label}_symlink_refused")
         return b"".join(chunks)
     except NoVerdictError:
         raise
@@ -101,7 +107,7 @@ def _read_regular_bytes(path: Path, max_bytes: int, label: str) -> bytes:
 
 
 def _parse_checksums_strict(raw: bytes) -> tuple[dict[str, str], list[str], bool]:
-    """Parse SHA256SUMS strictly: detect CRLF, duplicate names, malformed lines."""
+    """Parse SHA256SUMS strictly: detect CRLF, duplicate names, malformed lines, whitespace in names."""
     has_crlf = b"\r\n" in raw or b"\r" in raw
     try:
         text = raw.decode("utf-8")
@@ -118,8 +124,16 @@ def _parse_checksums_strict(raw: bytes) -> tuple[dict[str, str], list[str], bool
             problems.append(f"malformed_line:{lineno}")
             continue
         digest = parts[0].lower()
-        name = parts[1].strip().lstrip("*")
-        if not name or "/" in name or "\\" in name or ".." in name:
+        raw_name = parts[1].strip()
+        name = raw_name[1:] if raw_name.startswith("*") else raw_name
+        if (
+            not name
+            or "/" in name
+            or "\\" in name
+            or ".." in name
+            or "*" in name
+            or any(ch.isspace() or ord(ch) < 32 for ch in name)
+        ):
             problems.append(f"unsafe_entry_name:{lineno}")
             continue
         if name in entries:
@@ -136,7 +150,7 @@ def _sha256_regular_streaming(path: Path, max_bytes: int, label: str) -> str:
         st = os.lstat(path)
     except OSError as exc:
         raise NoVerdictError(f"{label}_unreadable") from exc
-    if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG):
+    if _is_symlink_or_reparse(st):
         raise NoVerdictError(f"{label}_symlink_refused")
     if not stat.S_ISREG(st.st_mode):
         raise NoVerdictError(f"{label}_not_regular_file")
@@ -151,6 +165,8 @@ def _sha256_regular_streaming(path: Path, max_bytes: int, label: str) -> str:
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode):
             raise NoVerdictError(f"{label}_not_regular_file")
+        if os.name != "nt" and (fst.st_ino != st.st_ino or fst.st_dev != st.st_dev):
+            raise NoVerdictError(f"{label}_changed_during_read")
         while True:
             chunk = os.read(fd, 1024 * 1024)
             if not chunk:
@@ -159,6 +175,8 @@ def _sha256_regular_streaming(path: Path, max_bytes: int, label: str) -> str:
             if total > max_bytes:
                 raise NoVerdictError(f"{label}_too_large")
             digest.update(chunk)
+        if os.name == "nt" and _is_symlink_or_reparse(os.lstat(path)):
+            raise NoVerdictError(f"{label}_symlink_refused")
     except NoVerdictError:
         raise
     except OSError as exc:
@@ -183,15 +201,41 @@ def _strict_json_object(raw: bytes, label: str) -> dict:
     return parsed
 
 
+def _extract_valid_rebuild_spec(ver_obj: dict | None) -> dict | None:
+    if not isinstance(ver_obj, dict) or "rebuild_spec" not in ver_obj:
+        return None
+    data = ver_obj["rebuild_spec"]
+    if not isinstance(data, dict) or data.get("schema") != release_rebuild.SPEC_SCHEMA:
+        raise NoVerdictError("invalid_spec")
+    try:
+        release_rebuild._validate_tag(data.get("tag"))
+        release_rebuild._validate_tz(data.get("tz"))
+    except release_rebuild.UsageError as exc:
+        raise NoVerdictError("invalid_spec") from exc
+    if (
+        not isinstance(data.get("prefix"), str)
+        or not release_rebuild._PREFIX.fullmatch(data["prefix"])
+        or data.get("format") != "zip"
+        or data.get("core_autocrlf") != "false"
+        or not isinstance(data.get("commit"), str)
+        or not release_rebuild._OID.fullmatch(data["commit"])
+        or not isinstance(data.get("expected_sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}\Z", data["expected_sha256"])
+        or not isinstance(data.get("git_version"), str)
+    ):
+        raise NoVerdictError("invalid_spec")
+    return data
+
+
 def _check_rebuild(
     *,
     repo: Path,
     tag: str,
     zip_path: Path,
-    spec_path: Path | None,
+    given_sha256: str,
+    spec: dict | None,
     tz_override: str | None,
 ) -> dict:
-    spec = release_rebuild._load_spec(spec_path) if spec_path else None
     if spec and tag != spec["tag"]:
         raise NoVerdictError("tag_mismatch_with_spec")
     version = release_rebuild._validate_tag(tag)
@@ -199,7 +243,6 @@ def _check_rebuild(
     prefix = spec["prefix"] if spec else f"{release_rebuild.PROJECT}-{version}/"
     commit = release_rebuild._resolve_tag(repo, tag)
     git_version = release_rebuild._git_version(repo)
-    given_sha256 = _sha256_regular_streaming(zip_path, release_rebuild.MAX_ZIP_BYTES, "zip")
     with tempfile.TemporaryDirectory(prefix="av-offline-verify-") as tmp:
         rebuilt = Path(tmp) / release_rebuild._asset_name(version)
         release_rebuild._archive(repo, tag, prefix, tz, rebuilt)
@@ -216,6 +259,145 @@ def _check_rebuild(
     }
     l2 = release_rebuild.check_members(zip_path, repo=repo, commit=commit, prefix=prefix)
     return {"tag": tag, "commit": commit, "l1": l1, "l2": l2}
+
+
+def _collect_receipt_fields(ver_obj: dict, zip_name: str) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """Collect ALL present zip_sha256, commit, and checker_sha256 fields safely (detecting split-brain)."""
+    zip_fields: dict[str, str] = {}
+    commit_fields: dict[str, str] = {}
+    checker_fields: dict[str, str] = {}
+
+    if isinstance(ver_obj.get("zip_sha256"), str):
+        zip_fields["verification.zip_sha256"] = ver_obj["zip_sha256"].lower()
+    archive = ver_obj.get("archive_check")
+    if isinstance(archive, dict):
+        if isinstance(archive.get("sha256"), str):
+            zip_fields["verification.archive_check.sha256"] = archive["sha256"].lower()
+        l1 = archive.get("l1")
+        if isinstance(l1, dict) and isinstance(l1.get("given_sha256"), str):
+            zip_fields["verification.archive_check.l1.given_sha256"] = l1["given_sha256"].lower()
+    artifacts = ver_obj.get("artifacts")
+    if isinstance(artifacts, dict):
+        art_entry = artifacts.get(zip_name)
+        if isinstance(art_entry, dict) and isinstance(art_entry.get("sha256"), str):
+            zip_fields[f"verification.artifacts.{zip_name}.sha256"] = art_entry["sha256"].lower()
+    spec = ver_obj.get("rebuild_spec")
+    if isinstance(spec, dict):
+        if isinstance(spec.get("expected_sha256"), str):
+            zip_fields["verification.rebuild_spec.expected_sha256"] = spec["expected_sha256"].lower()
+        if isinstance(spec.get("commit"), str):
+            commit_fields["verification.rebuild_spec.commit"] = spec["commit"]
+
+    if isinstance(ver_obj.get("commit"), str):
+        commit_fields["verification.commit"] = ver_obj["commit"]
+    if isinstance(ver_obj.get("source_commit"), str):
+        commit_fields["verification.source_commit"] = ver_obj["source_commit"]
+
+    for key in ("certificate", "warning_certificate"):
+        blk = ver_obj.get(key)
+        if isinstance(blk, dict) and isinstance(blk.get("checker_sha256"), str):
+            checker_fields[f"verification.{key}.checker_sha256"] = blk["checker_sha256"].lower()
+    replay = ver_obj.get("certificate_replay")
+    if isinstance(replay, dict):
+        for sub in ("source", "extracted_zip"):
+            blk = replay.get(sub)
+            if isinstance(blk, dict) and isinstance(blk.get("checker_sha256"), str):
+                checker_fields[f"verification.certificate_replay.{sub}.checker_sha256"] = blk["checker_sha256"].lower()
+
+    return zip_fields, commit_fields, checker_fields
+
+
+def _verify_envelope_bytes(
+    *,
+    env_raw: bytes,
+    subject_path: Path | None,
+    subject_name: str | None,
+    hmac_key_file: Path | None,
+    hmac_keyid: str | None,
+) -> tuple[dict, int]:
+    """Verify already-read DSSE envelope bytes directly via vault_transparency primitives (no re-open TOCTOU)."""
+    try:
+        envelope, statement, payload = vault_transparency.parse_envelope(env_raw)
+    except vault_transparency.TransparencyError as exc:
+        return {
+            "ok": False,
+            "reason": str(exc),
+            "integrity_claim": "none_unsigned",
+            "external_signatures_unverified": 0,
+            "conditions": [
+                {"condition": "envelope_structure", "status": "failed", "reason": str(exc)},
+                {"condition": "subject_digest", "status": "not_checked", "reason": "envelope_unparsed"},
+                {"condition": "hmac_signature", "status": "not_checked", "reason": "envelope_unparsed"},
+                {"condition": "external_signatures", "status": "not_checked", "reason": "envelope_unparsed"},
+            ],
+        }, EXIT_NOT_VERIFIED
+
+    conditions = [{"condition": "envelope_structure", "status": "passed", "reason": "valid"}]
+    ok = True
+    reason = "verified"
+
+    if subject_path is not None:
+        subj_bytes = _read_regular_bytes(subject_path, vault_transparency.MAX_FILE_BYTES, "envelope_subject")
+        digest = hashlib.sha256(subj_bytes).hexdigest()
+        name = subject_name or subject_path.name
+        matched = [s for s in statement["subject"] if s["name"] == name]
+        if not matched or not hmac.compare_digest(matched[0]["digest"]["sha256"], digest):
+            ok = False
+            if reason == "verified":
+                reason = "subject_digest_mismatch"
+            conditions.append({"condition": "subject_digest", "status": "failed", "reason": "subject_digest_mismatch"})
+        else:
+            conditions.append({"condition": "subject_digest", "status": "passed", "reason": "matched"})
+    else:
+        conditions.append({"condition": "subject_digest", "status": "not_checked", "reason": "no_subject_file"})
+
+    hmac_verified = False
+    if hmac_key_file is not None:
+        try:
+            key = vault_transparency._read_key(str(hmac_key_file))
+        except vault_transparency.TransparencyError as exc:
+            raise NoVerdictError(f"hmac_key_error:{exc}") from exc
+        wanted = hmac_keyid or "hmac-sha256"
+        pae = vault_transparency.dsse_pae(vault_transparency.PAYLOAD_TYPE, payload)
+        expected = hmac.new(key, pae, hashlib.sha256).digest()
+        for signature in envelope["signatures"]:
+            try:
+                sig_bytes = vault_transparency._b64decode(
+                    signature["sig"], "invalid_envelope", vault_transparency.MAX_SIGNATURE_BYTES
+                )
+            except vault_transparency.TransparencyError:
+                continue
+            if signature.get("keyid") == wanted and hmac.compare_digest(sig_bytes, expected):
+                hmac_verified = True
+        if not hmac_verified:
+            ok = False
+            if reason == "verified":
+                reason = "hmac_verification_failed"
+            conditions.append({"condition": "hmac_signature", "status": "failed", "reason": "hmac_verification_failed"})
+        else:
+            conditions.append({"condition": "hmac_signature", "status": "passed", "reason": "verified"})
+    else:
+        conditions.append({"condition": "hmac_signature", "status": "not_checked", "reason": "no_hmac_key_file"})
+
+    external = max(len(envelope["signatures"]) - (1 if hmac_verified else 0), 0)
+    conditions.append({
+        "condition": "external_signatures",
+        "status": "not_checked",
+        "reason": "external_signatures_not_verified_locally" if external > 0 else "no_external_signatures",
+    })
+    claim = (
+        "multiple_signatures" if hmac_verified and external > 0
+        else "hmac_shared_secret" if hmac_verified
+        else "external_signature_attached_unverified" if envelope["signatures"]
+        else "none_unsigned"
+    )
+    return {
+        "ok": ok,
+        "reason": reason,
+        "integrity_claim": claim,
+        "external_signatures_unverified": external,
+        "conditions": conditions,
+    }, EXIT_VERIFIED if ok else EXIT_NOT_VERIFIED
 
 
 def verify_offline(
@@ -248,12 +430,18 @@ def verify_offline(
             raise NoVerdictError(str(exc)) from exc
     if expected_checker_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}\Z", expected_checker_sha256):
         raise NoVerdictError("invalid_expected_checker_sha256")
+    if envelope_path is None and (
+        envelope_subject_path is not None or envelope_subject_name is not None or hmac_key_file is not None or hmac_keyid is not None
+    ):
+        raise NoVerdictError("envelope_required")
 
+    expected_zip_name = f"agentic-vault-{version}.zip"
     conditions: list[dict[str, object]] = []
     diffs: list[dict[str, object]] = []
     details: dict[str, object] = {}
 
-    # 1. SHA256SUMS format & artifact digest verification
+    # Read bounded inputs once upfront.
+    raw_sums: bytes | None = None
     checksums_map: dict[str, str] | None = None
     if checksums_path is not None:
         raw_sums = _read_regular_bytes(checksums_path, MAX_CHECKSUMS_BYTES, "checksums")
@@ -265,18 +453,11 @@ def verify_offline(
             "has_crlf": has_crlf,
             "problems": problems,
         }
-        if problems:
-            conditions.append({
-                "condition": "checksums_format",
-                "status": "failed",
-                "reason": ",".join(problems),
-            })
-        else:
-            conditions.append({
-                "condition": "checksums_format",
-                "status": "passed",
-                "reason": "valid",
-            })
+        conditions.append({
+            "condition": "checksums_format",
+            "status": "failed" if problems else "passed",
+            "reason": ",".join(problems) if problems else "valid",
+        })
     else:
         conditions.append({
             "condition": "checksums_format",
@@ -294,11 +475,11 @@ def verify_offline(
         ver_obj = _strict_json_object(ver_raw, "verification")
         ver_sha256 = hashlib.sha256(ver_raw).hexdigest()
 
+    # 1b. Artifact digests against SHA256SUMS
     if checksums_map is not None and (zip_path is not None or verification_path is not None):
         art_failures: list[str] = []
         checked_artifacts: list[str] = []
         if zip_path is not None and zip_sha256 is not None:
-            expected_zip_name = f"agentic-vault-{version}.zip"
             lookup_name = zip_path.name if zip_path.name in checksums_map else expected_zip_name
             checked_artifacts.append(lookup_name)
             expected_digest = checksums_map.get(lookup_name)
@@ -309,31 +490,20 @@ def verify_offline(
                 art_failures.append(f"digest_mismatch:{lookup_name}")
                 diffs.append({"field": f"checksums.{lookup_name}", "expected": expected_digest, "actual": zip_sha256})
         if verification_path is not None and ver_sha256 is not None:
-            lookup_ver = verification_path.name
-            if lookup_ver in checksums_map:
-                checked_artifacts.append(lookup_ver)
-                expected_v = checksums_map[lookup_ver]
-                if not hmac.compare_digest(expected_v, ver_sha256):
-                    art_failures.append(f"digest_mismatch:{lookup_ver}")
-                    diffs.append({"field": f"checksums.{lookup_ver}", "expected": expected_v, "actual": ver_sha256})
-        if art_failures:
-            conditions.append({
-                "condition": "checksums_artifacts",
-                "status": "failed",
-                "reason": ",".join(art_failures),
-            })
-        elif checked_artifacts:
-            conditions.append({
-                "condition": "checksums_artifacts",
-                "status": "passed",
-                "reason": "matched",
-            })
-        else:
-            conditions.append({
-                "condition": "checksums_artifacts",
-                "status": "not_checked",
-                "reason": "no_matching_artifact_in_checksums",
-            })
+            lookup_ver = verification_path.name if verification_path.name in checksums_map else "verification.json"
+            checked_artifacts.append(lookup_ver)
+            expected_v = checksums_map.get(lookup_ver)
+            if expected_v is None:
+                art_failures.append(f"missing_in_checksums:{lookup_ver}")
+                diffs.append({"field": f"checksums.{lookup_ver}", "expected": None, "actual": ver_sha256})
+            elif not hmac.compare_digest(expected_v, ver_sha256):
+                art_failures.append(f"digest_mismatch:{lookup_ver}")
+                diffs.append({"field": f"checksums.{lookup_ver}", "expected": expected_v, "actual": ver_sha256})
+        conditions.append({
+            "condition": "checksums_artifacts",
+            "status": "failed" if art_failures else "passed",
+            "reason": ",".join(art_failures) if art_failures else "matched",
+        })
     else:
         conditions.append({
             "condition": "checksums_artifacts",
@@ -343,15 +513,16 @@ def verify_offline(
 
     # 2. Reproducible ZIP rebuild (L1_bytes + L2_members_blobs)
     rebuild_report: dict | None = None
-    if zip_path is not None:
-        resolved_repo = release_rebuild._repo(str(repo) if repo is not None else None)
-        spec_arg = verification_path if (ver_obj is not None and "rebuild_spec" in ver_obj) else None
+    if zip_path is not None and zip_sha256 is not None:
+        spec_obj = _extract_valid_rebuild_spec(ver_obj)
         try:
+            resolved_repo = release_rebuild._repo(str(repo) if repo is not None else None)
             rebuild_report = _check_rebuild(
                 repo=resolved_repo,
                 tag=tag,
                 zip_path=zip_path,
-                spec_path=spec_arg,
+                given_sha256=zip_sha256,
+                spec=spec_obj,
                 tz_override=tz,
             )
         except release_rebuild.UsageError as exc:
@@ -378,32 +549,23 @@ def verify_offline(
             rebuild_failures.append(f"l2_{l2['status']}")
         if l1["given_matches_spec_sha256"] is False:
             rebuild_failures.append("spec_sha256_mismatch")
-            spec_expected = (ver_obj or {}).get("rebuild_spec", {}).get("expected_sha256")
             diffs.append({
                 "field": "rebuild_spec.expected_sha256",
-                "expected": spec_expected,
+                "expected": spec_obj["expected_sha256"] if spec_obj else None,
                 "actual": l1["given_sha256"],
             })
         if l1["spec_commit_matches"] is False:
             rebuild_failures.append("spec_commit_mismatch")
-            spec_commit = (ver_obj or {}).get("rebuild_spec", {}).get("commit")
             diffs.append({
                 "field": "rebuild_spec.commit",
-                "expected": spec_commit,
+                "expected": spec_obj["commit"] if spec_obj else None,
                 "actual": rebuild_report["commit"],
             })
-        if rebuild_failures:
-            conditions.append({
-                "condition": "zip_rebuild",
-                "status": "failed",
-                "reason": ",".join(rebuild_failures),
-            })
-        else:
-            conditions.append({
-                "condition": "zip_rebuild",
-                "status": "passed",
-                "reason": "l1_and_l2_matched",
-            })
+        conditions.append({
+            "condition": "zip_rebuild",
+            "status": "failed" if rebuild_failures else "passed",
+            "reason": ",".join(rebuild_failures) if rebuild_failures else "l1_and_l2_matched",
+        })
     else:
         conditions.append({
             "condition": "zip_rebuild",
@@ -412,7 +574,6 @@ def verify_offline(
         })
 
     # 3. Declarative release claims verification
-    claims_index: dict | None = None
     if verification_path is not None and release_note_path is not None and checksums_path is not None:
         _read_regular_bytes(release_note_path, MAX_NOTE_BYTES, "release_note")
         try:
@@ -433,18 +594,11 @@ def verify_offline(
             "passed": len(claims) - len(failed_claims),
             "failed_claims": failed_claims,
         }
-        if failed_claims:
-            conditions.append({
-                "condition": "release_claims",
-                "status": "failed",
-                "reason": f"{len(failed_claims)}_claims_failed",
-            })
-        else:
-            conditions.append({
-                "condition": "release_claims",
-                "status": "passed",
-                "reason": "all_claims_passed",
-            })
+        conditions.append({
+            "condition": "release_claims",
+            "status": "failed" if failed_claims else "passed",
+            "reason": f"{len(failed_claims)}_claims_failed" if failed_claims else "all_claims_passed",
+        })
     else:
         conditions.append({
             "condition": "release_claims",
@@ -452,101 +606,110 @@ def verify_offline(
             "reason": "verification_release_note_or_checksums_missing",
         })
 
-    # 4. Field-level cross-check between receipt (verification.json) and local measurements
-    receipt_checked = False
+    # 4. Field-level cross-check between receipt (verification.json), checksums, and local measurements
     receipt_mismatches: list[str] = []
     if ver_obj is not None:
         receipt_tag = ver_obj.get("tag")
-        if isinstance(receipt_tag, str):
-            receipt_checked = True
-            if receipt_tag != tag:
-                receipt_mismatches.append("tag_mismatch")
-                diffs.append({"field": "verification.tag", "expected": tag, "actual": receipt_tag})
-        if rebuild_report is not None:
-            receipt_commit = ver_obj.get("commit") or (ver_obj.get("rebuild_spec") or {}).get("commit")
-            if isinstance(receipt_commit, str):
-                receipt_checked = True
-                if receipt_commit != rebuild_report["commit"]:
-                    receipt_mismatches.append("commit_mismatch")
-                    diffs.append({
-                        "field": "verification.commit",
-                        "expected": rebuild_report["commit"],
-                        "actual": receipt_commit,
-                    })
-            receipt_zip_sha = (
-                ver_obj.get("zip_sha256")
-                or (ver_obj.get("archive_check") or {}).get("sha256")
-                or ((ver_obj.get("archive_check") or {}).get("l1") or {}).get("given_sha256")
-            )
-            if isinstance(receipt_zip_sha, str) and zip_sha256 is not None:
-                receipt_checked = True
-                if not hmac.compare_digest(receipt_zip_sha.lower(), zip_sha256):
-                    receipt_mismatches.append("zip_sha256_mismatch")
-                    diffs.append({
-                        "field": "verification.zip_sha256",
-                        "expected": zip_sha256,
-                        "actual": receipt_zip_sha.lower(),
-                    })
+        if not isinstance(receipt_tag, str) or receipt_tag != tag:
+            receipt_mismatches.append("tag_mismatch")
+            diffs.append({"field": "verification.tag", "expected": tag, "actual": receipt_tag})
+
+        zip_fields, commit_fields, checker_fields = _collect_receipt_fields(ver_obj, expected_zip_name)
+
+        # Split-brain check: all present ZIP sha256 fields inside verification.json must agree with each other.
+        unique_zips = sorted(set(zip_fields.values()))
+        if len(unique_zips) > 1:
+            receipt_mismatches.append("split_brain_zip_sha256")
+            for field_name, value in sorted(zip_fields.items()):
+                if value != unique_zips[0]:
+                    diffs.append({"field": field_name, "expected": unique_zips[0], "actual": value})
+
+        # Cross-check against measured ZIP sha256 and/or SHA256SUMS zip entry.
+        reference_zip_sha = zip_sha256 or (checksums_map.get(expected_zip_name) if checksums_map else None)
+        if zip_sha256 is not None and not zip_fields:
+            receipt_mismatches.append("zip_sha256_missing")
+            diffs.append({"field": "verification.zip_sha256", "expected": zip_sha256, "actual": None})
+        elif reference_zip_sha is not None and zip_fields:
+            for field_name, value in sorted(zip_fields.items()):
+                if not hmac.compare_digest(value, reference_zip_sha):
+                    if "zip_sha256_mismatch" not in receipt_mismatches:
+                        receipt_mismatches.append("zip_sha256_mismatch")
+                    diffs.append({"field": field_name, "expected": reference_zip_sha, "actual": value})
+
+        # Split-brain and measured commit check.
+        unique_commits = sorted(set(commit_fields.values()))
+        if len(unique_commits) > 1:
+            receipt_mismatches.append("split_brain_commit")
+            for field_name, value in sorted(commit_fields.items()):
+                if value != unique_commits[0]:
+                    diffs.append({"field": field_name, "expected": unique_commits[0], "actual": value})
+        if rebuild_report is not None and commit_fields:
+            for field_name, value in sorted(commit_fields.items()):
+                if value != rebuild_report["commit"]:
+                    if "commit_mismatch" not in receipt_mismatches:
+                        receipt_mismatches.append("commit_mismatch")
+                    diffs.append({"field": field_name, "expected": rebuild_report["commit"], "actual": value})
+
+        # Split-brain and expected checker_sha256 check.
+        unique_checkers = sorted(set(checker_fields.values()))
+        if len(unique_checkers) > 1:
+            receipt_mismatches.append("split_brain_checker_sha256")
+            for field_name, value in sorted(checker_fields.items()):
+                if value != unique_checkers[0]:
+                    diffs.append({"field": field_name, "expected": unique_checkers[0], "actual": value})
         if expected_checker_sha256 is not None:
-            cert = ver_obj.get("certificate") or ver_obj.get("warning_certificate") or {}
-            if not cert and isinstance(ver_obj.get("certificate_replay"), dict):
-                cert = ver_obj["certificate_replay"].get("source") or {}
-            actual_checker = cert.get("checker_sha256") if isinstance(cert, dict) else None
-            receipt_checked = True
-            if not isinstance(actual_checker, str) or not hmac.compare_digest(actual_checker, expected_checker_sha256):
-                receipt_mismatches.append("checker_sha256_mismatch")
-                diffs.append({
-                    "field": "verification.checker_sha256",
-                    "expected": expected_checker_sha256,
-                    "actual": actual_checker,
-                })
-    if not receipt_checked:
+            if not checker_fields:
+                receipt_mismatches.append("checker_sha256_missing")
+                diffs.append({"field": "verification.checker_sha256", "expected": expected_checker_sha256, "actual": None})
+            else:
+                for field_name, value in sorted(checker_fields.items()):
+                    if not hmac.compare_digest(value, expected_checker_sha256):
+                        if "checker_sha256_mismatch" not in receipt_mismatches:
+                            receipt_mismatches.append("checker_sha256_mismatch")
+                        diffs.append({"field": field_name, "expected": expected_checker_sha256, "actual": value})
+
         conditions.append({
             "condition": "receipt_diff",
-            "status": "not_checked",
-            "reason": "no_comparable_receipt_fields",
-        })
-    elif receipt_mismatches:
-        conditions.append({
-            "condition": "receipt_diff",
-            "status": "failed",
-            "reason": ",".join(receipt_mismatches),
+            "status": "failed" if receipt_mismatches else "passed",
+            "reason": ",".join(receipt_mismatches) if receipt_mismatches else "matched",
         })
     else:
         conditions.append({
             "condition": "receipt_diff",
-            "status": "passed",
-            "reason": "matched",
+            "status": "not_checked",
+            "reason": "no_verification_file",
         })
 
-    # 5. Optional in-toto/DSSE envelope verification (reuses vault_transparency)
+    # 5. Optional in-toto/DSSE envelope verification (direct over already-read bytes)
     if envelope_path is not None:
         env_raw = _read_regular_bytes(envelope_path, vault_transparency.MAX_ENVELOPE_BYTES, "envelope")
-        env_args = argparse.Namespace(
-            envelope=str(envelope_path),
-            subject_file=str(envelope_subject_path) if envelope_subject_path is not None else None,
+        env_report, env_rc = _verify_envelope_bytes(
+            env_raw=env_raw,
+            subject_path=envelope_subject_path,
             subject_name=envelope_subject_name,
-            hmac_key_file=str(hmac_key_file) if hmac_key_file is not None else None,
-            keyid=hmac_keyid,
+            hmac_key_file=hmac_key_file,
+            hmac_keyid=hmac_keyid,
         )
-        # Validate raw envelope upfront via vault_transparency.parse_envelope so symlink/size guards hold.
-        _ = env_raw
-        try:
-            env_report, env_rc = vault_transparency._cmd_verify_envelope(env_args)
-        except vault_transparency.TransparencyError as exc:
-            raise NoVerdictError(f"envelope_error:{exc}") from exc
-        details["dsse_envelope"] = {
-            "ok": env_report["ok"],
-            "reason": env_report["reason"],
-            "integrity_claim": env_report["integrity_claim"],
-            "external_signatures_unverified": env_report.get("external_signatures_unverified", 0),
-            "conditions": env_report.get("conditions", []),
-        }
-        conditions.append({
-            "condition": "dsse_envelope",
-            "status": "passed" if env_rc == 0 else "failed",
-            "reason": env_report["reason"],
-        })
+        details["dsse_envelope"] = env_report
+        if env_rc != EXIT_VERIFIED:
+            conditions.append({
+                "condition": "dsse_envelope",
+                "status": "failed",
+                "reason": env_report["reason"],
+            })
+        elif envelope_subject_path is None and hmac_key_file is None:
+            # Structure-only parsing (unsigned or unverified external signatures) is not an integrity claim.
+            conditions.append({
+                "condition": "dsse_envelope",
+                "status": "not_checked",
+                "reason": "envelope_structure_only_no_subject_or_hmac",
+            })
+        else:
+            conditions.append({
+                "condition": "dsse_envelope",
+                "status": "passed",
+                "reason": env_report["reason"],
+            })
     else:
         conditions.append({
             "condition": "dsse_envelope",

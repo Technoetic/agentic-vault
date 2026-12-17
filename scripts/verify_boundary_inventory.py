@@ -12,23 +12,28 @@ Scans every production runtime module under:
   - ``hooks/*.py``
   - ``assets/adapters/**/*.py``
 
-Detects four runtime boundary categories:
-  - ``network``      network/URL-fetch/socket/TLS/browser module imports or calls
-                     (must be 0 across runtime scope)
-  - ``subprocess``   process spawning (``subprocess.*``, ``os.system``, ``os.popen``,
-                     ``os.exec*``, ``os.spawn*``, ``os.startfile``)
-  - ``env``          process environment reads/writes (``os.environ``, ``os.getenv``,
-                     ``os.putenv``, ``os.unsetenv``)
+Detects four runtime boundary categories (including star-imports, union-set
+alias tracking resilient against dead-branch shadowing, ``builtins``/``__builtins__``,
+``getattr`` on guarded modules, and executable calls inside type annotations):
+  - ``network``      network/URL-fetch/socket/TLS/browser/asyncio-net/multiprocessing-conn
+                     module imports or calls (must be 0 across runtime scope)
+  - ``subprocess``   process spawning (``subprocess.*``, ``os.system``/``popen``/``exec*``/
+                     ``spawn*``/``startfile``, ``nt.*``/``posix.*``, ``multiprocessing``
+                     ``Process``/``Pool``/``get_context``, ``pty.spawn``/``fork``,
+                     ``asyncio.create_subprocess_*``, ``_posixsubprocess``, ``_winapi``)
+  - ``env``          process environment reads/writes (``os``/``nt``/``posix``
+                     ``environ``/``getenv``/``putenv``/``unsetenv``)
   - ``dynamic_exec`` dynamic execution/import/FFI (``eval``, ``exec``, ``compile``,
-                     ``__import__``, ``importlib.import_module``,
-                     ``importlib.util.spec_from_file_location``, ``runpy.*``,
-                     ``ctypes``)
+                     ``__import__``, ``builtins.*``, ``importlib.import_module``/
+                     ``__import__``/``util.spec_from_file_location``/``machinery.*``,
+                     ``runpy.*``, ``ctypes``/``_ctypes``)
 
 Verifies:
   1. Every detected ``(file, function, boundary)`` count matches ``ci/boundary-access.tsv``.
   2. Independent grand-total cross-check equals the sum of TSV counts.
   3. Zero ``network`` boundary hits exist in runtime scope.
-  4. Zero ``unittest.TestCase`` classes exist inside production runtime modules.
+  4. Zero ``unittest.TestCase`` / ``IsolatedAsyncioTestCase`` classes exist inside
+     production runtime modules.
   5. The TSV uses LF line endings, canonical sort order, positive integer counts,
      and only closed-enum ``use`` classifications.
 
@@ -66,6 +71,7 @@ VALID_USES = frozenset({
     "git-commit",
     "host-cli-readonly",
     "ps-parser",
+    "bounded-regex-worker",
     "git-env-sanitize",
     "path-lookup",
     "host-config-resolve",
@@ -88,15 +94,27 @@ _NETWORK_MODULES = frozenset({
     "xmlrpc",
     "webbrowser",
     "socketserver",
+    "multiprocessing.connection",
 })
 _NETWORK_PARENT_MEMBERS: dict[str, frozenset[str]] = {
     "urllib": frozenset({"request", "error"}),
     "http": frozenset({"client", "server"}),
     "xmlrpc": frozenset({"client", "server"}),
+    "multiprocessing": frozenset({"connection"}),
 }
+_ASYNCIO_NETWORK_ATTRS = frozenset({
+    "open_connection", "start_server", "open_unix_connection", "start_unix_server",
+})
+_ASYNCIO_SUBPROCESS_ATTRS = frozenset({
+    "create_subprocess_exec", "create_subprocess_shell",
+})
 _SUBPROCESS_ATTRS = frozenset({
     "run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput",
 })
+_MP_SUBPROCESS_ATTRS = frozenset({"Process", "Pool", "get_context"})
+_PTY_SUBPROCESS_ATTRS = frozenset({"spawn", "fork"})
+_LOWLEVEL_SUBPROCESS_MODULES = frozenset({"_posixsubprocess", "_winapi"})
+_OS_MODULES = frozenset({"os", "nt", "posix"})
 _OS_SUBPROCESS_ATTRS = frozenset({
     "system", "popen", "startfile", "posix_spawn", "posix_spawnp",
     "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
@@ -106,12 +124,36 @@ _OS_ENV_ATTRS = frozenset({
     "environ", "environb", "getenv", "getenvb", "putenv", "unsetenv",
 })
 _DYNAMIC_BUILTINS = frozenset({"eval", "exec", "compile", "__import__"})
-_IMPORTLIB_ATTRS = frozenset({"import_module"})
+_IMPORTLIB_ATTRS = frozenset({"import_module", "__import__"})
 _IMPORTLIB_UTIL_ATTRS = frozenset({"spec_from_file_location"})
+_IMPORTLIB_MACHINERY_ATTRS = frozenset({"SourceFileLoader", "SourcelessFileLoader", "ExtensionFileLoader"})
 _RUNPY_ATTRS = frozenset({"run_module", "run_path"})
-_CTYPES_LOAD_ATTRS = frozenset({"CDLL", "WinDLL", "OleDLL", "PyDLL", "cdll", "windll"})
-_DYNAMIC_MODULES = frozenset({"ctypes"})
-_GUARDED_GETATTR_MODULES = frozenset({"os", "subprocess", "importlib", "runpy", "ctypes", "urllib", "http", "socket", "ssl"})
+_CTYPES_LOAD_ATTRS = frozenset({"CDLL", "WinDLL", "OleDLL", "PyDLL", "cdll", "windll", "dlopen"})
+_DYNAMIC_MODULES = frozenset({"ctypes", "_ctypes"})
+_GUARDED_GETATTR_MODULES = frozenset({
+    "os", "nt", "posix", "subprocess", "multiprocessing", "pty", "asyncio",
+    "importlib", "runpy", "ctypes", "_ctypes", "builtins", "__builtins__",
+    "urllib", "http", "socket", "ssl",
+})
+_STAR_IMPORT_BOUNDARIES: dict[str, tuple[str, ...]] = {
+    "subprocess": ("subprocess",),
+    "multiprocessing": ("subprocess",),
+    "pty": ("subprocess",),
+    "asyncio": ("subprocess", "network"),
+    "_posixsubprocess": ("subprocess",),
+    "_winapi": ("subprocess",),
+    "os": ("subprocess", "env"),
+    "nt": ("subprocess", "env"),
+    "posix": ("subprocess", "env"),
+    "importlib": ("dynamic_exec",),
+    "importlib.util": ("dynamic_exec",),
+    "importlib.machinery": ("dynamic_exec",),
+    "runpy": ("dynamic_exec",),
+    "ctypes": ("dynamic_exec",),
+    "_ctypes": ("dynamic_exec",),
+    "builtins": ("dynamic_exec",),
+}
+_TESTCASE_NAMES = frozenset({"TestCase", "IsolatedAsyncioTestCase"})
 
 
 class InventoryError(Exception):
@@ -123,21 +165,53 @@ class _Parser(argparse.ArgumentParser):
         raise InventoryError("invalid_options")
 
 
+def _is_symlink_or_reparse(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG)
+
+
 def _read_regular_bytes(path: Path, label: str) -> bytes:
     try:
-        st = os.lstat(path)
+        lst = os.lstat(path)
     except OSError as exc:
         raise InventoryError(f"{label}_unreadable") from exc
-    if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG):
+    if _is_symlink_or_reparse(lst):
         raise InventoryError(f"{label}_symlink_refused")
-    if not stat.S_ISREG(st.st_mode):
+    if not stat.S_ISREG(lst.st_mode):
         raise InventoryError(f"{label}_not_regular_file")
-    if st.st_size > MAX_FILE_BYTES:
+    if lst.st_size > MAX_FILE_BYTES:
         raise InventoryError(f"{label}_too_large")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = -1
     try:
-        return path.read_bytes()
+        fd = os.open(os.fspath(path), flags)
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise InventoryError(f"{label}_not_regular_file")
+        if os.name != "nt" and (fst.st_ino != lst.st_ino or fst.st_dev != lst.st_dev):
+            raise InventoryError(f"{label}_changed_during_read")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, MAX_FILE_BYTES - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_FILE_BYTES:
+                raise InventoryError(f"{label}_too_large")
+            chunks.append(chunk)
+        if os.name == "nt" and _is_symlink_or_reparse(os.lstat(path)):
+            raise InventoryError(f"{label}_symlink_refused")
+        return b"".join(chunks)
+    except InventoryError:
+        raise
     except OSError as exc:
         raise InventoryError(f"{label}_unreadable") from exc
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _is_network_module(name: str) -> bool:
@@ -148,8 +222,18 @@ def _is_dynamic_module(name: str) -> bool:
     return name in _DYNAMIC_MODULES or any(name.startswith(mod + ".") for mod in _DYNAMIC_MODULES)
 
 
+def _is_lowlevel_subprocess_module(name: str) -> bool:
+    return name in _LOWLEVEL_SUBPROCESS_MODULES or any(
+        name.startswith(mod + ".") for mod in _LOWLEVEL_SUBPROCESS_MODULES
+    )
+
+
 def _iter_runtime_files(repo: Path) -> list[Path]:
-    if not repo.is_dir():
+    try:
+        repo_st = os.lstat(repo)
+    except OSError as exc:
+        raise InventoryError("invalid_repo") from exc
+    if _is_symlink_or_reparse(repo_st) or not stat.S_ISDIR(repo_st.st_mode):
         raise InventoryError("invalid_repo")
     collected: list[Path] = []
     engine_dir = repo / "skills" / "agentic-vault" / "scripts"
@@ -168,27 +252,94 @@ def _iter_runtime_files(repo: Path) -> list[Path]:
     return sorted(collected, key=lambda p: p.relative_to(repo).as_posix())
 
 
-def _is_unittest_testcase_base(base: ast.expr) -> bool:
-    if isinstance(base, ast.Name) and base.id == "TestCase":
-        return True
-    if isinstance(base, ast.Attribute) and base.attr == "TestCase":
-        return True
+def _has_future_annotations(tree: ast.Module) -> bool:
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+            continue
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":
+            if any(alias.name == "annotations" for alias in stmt.names):
+                return True
+            continue
+        break
     return False
+
+
+def _classify_chain(chain: str, attr: str) -> str | None:
+    root = chain.split(".", 1)[0]
+    if root == "subprocess" and attr in _SUBPROCESS_ATTRS:
+        return "subprocess"
+    if root in _OS_MODULES and attr in _OS_SUBPROCESS_ATTRS:
+        return "subprocess"
+    if root in _OS_MODULES and attr in _OS_ENV_ATTRS:
+        return "env"
+    if root == "multiprocessing" and attr in _MP_SUBPROCESS_ATTRS:
+        return "subprocess"
+    if root == "pty" and attr in _PTY_SUBPROCESS_ATTRS:
+        return "subprocess"
+    if root == "asyncio" and attr in _ASYNCIO_SUBPROCESS_ATTRS:
+        return "subprocess"
+    if root == "asyncio" and attr in _ASYNCIO_NETWORK_ATTRS:
+        return "network"
+    if chain in ("importlib.import_module", "importlib.__import__"):
+        return "dynamic_exec"
+    if chain == "importlib.util.spec_from_file_location":
+        return "dynamic_exec"
+    if chain.startswith("importlib.machinery.") and attr in _IMPORTLIB_MACHINERY_ATTRS:
+        return "dynamic_exec"
+    if root == "runpy" and attr in _RUNPY_ATTRS:
+        return "dynamic_exec"
+    if root in ("ctypes", "_ctypes") and attr in _CTYPES_LOAD_ATTRS:
+        return "dynamic_exec"
+    if root in ("builtins", "__builtins__") and attr in _DYNAMIC_BUILTINS:
+        return "dynamic_exec"
+    if _is_network_module(chain):
+        return "network"
+    if _is_lowlevel_subprocess_module(chain):
+        return "subprocess"
+    return None
+
+
+def _classify_from_symbol(mod: str, orig: str) -> str | None:
+    if mod == "subprocess" and orig in _SUBPROCESS_ATTRS:
+        return "subprocess"
+    if mod in _OS_MODULES and orig in _OS_SUBPROCESS_ATTRS:
+        return "subprocess"
+    if mod in _OS_MODULES and orig in _OS_ENV_ATTRS:
+        return "env"
+    if mod == "multiprocessing" and orig in _MP_SUBPROCESS_ATTRS:
+        return "subprocess"
+    if mod == "pty" and orig in _PTY_SUBPROCESS_ATTRS:
+        return "subprocess"
+    if mod == "asyncio" and orig in _ASYNCIO_SUBPROCESS_ATTRS:
+        return "subprocess"
+    if mod == "asyncio" and orig in _ASYNCIO_NETWORK_ATTRS:
+        return "network"
+    if (
+        (mod == "importlib" and orig in _IMPORTLIB_ATTRS)
+        or (mod == "importlib.util" and orig in _IMPORTLIB_UTIL_ATTRS)
+        or (mod == "importlib.machinery" and orig in _IMPORTLIB_MACHINERY_ATTRS)
+        or (mod == "runpy" and orig in _RUNPY_ATTRS)
+        or (mod in ("ctypes", "_ctypes") and orig in _CTYPES_LOAD_ATTRS)
+        or (mod == "builtins" and orig in _DYNAMIC_BUILTINS)
+    ):
+        return "dynamic_exec"
+    return None
 
 
 def scan_python_source(source: str, rel_path: str) -> tuple[dict[tuple[str, str, str], int], list[str]]:
     """Statically scan one Python module via AST.
 
-    Returns ``({(file, function, boundary): count}, [test_class_names])``.
-    Type annotations are ignored so type hints like ``process: subprocess.Popen``
-    do not produce false positives, while runtime aliasing and dynamic ``getattr``
-    on monitored modules are captured.
+    Uses union-set import binding maps so dead-branch alias shadowing cannot hide
+    a real boundary import. Passive type annotations are ignored when
+    ``from __future__ import annotations`` is active; otherwise executable calls
+    inside annotations are scanned.
     """
     try:
         tree = ast.parse(source, filename=rel_path)
     except SyntaxError as exc:
         raise InventoryError(f"syntax_error:{rel_path}") from exc
 
+    future_ann = _has_future_annotations(tree)
     counts: dict[tuple[str, str, str], int] = {}
     test_classes: list[str] = []
 
@@ -198,11 +349,11 @@ def scan_python_source(source: str, rel_path: str) -> tuple[dict[tuple[str, str,
 
     def _collect_local_imports(
         body: list[ast.stmt],
-        parent_mods: dict[str, str],
-        parent_froms: dict[str, tuple[str, str]],
-    ) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
-        mods = dict(parent_mods)
-        froms = dict(parent_froms)
+        parent_mods: dict[str, set[str]],
+        parent_froms: dict[str, set[tuple[str, str]]],
+    ) -> tuple[dict[str, set[str]], dict[str, set[tuple[str, str]]]]:
+        mods: dict[str, set[str]] = {k: set(v) for k, v in parent_mods.items()}
+        froms: dict[str, set[tuple[str, str]]] = {k: set(v) for k, v in parent_froms.items()}
         stack: list[ast.AST] = list(body)
         while stack:
             node = stack.pop()
@@ -211,46 +362,136 @@ def scan_python_source(source: str, rel_path: str) -> tuple[dict[tuple[str, str,
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     bound = alias.asname or alias.name.split(".", 1)[0]
-                    mods[bound] = alias.name if alias.asname else alias.name.split(".", 1)[0]
-                    if alias.asname:
-                        mods[alias.asname] = alias.name
+                    target = alias.name if alias.asname else alias.name.split(".", 1)[0]
+                    mods.setdefault(bound, set()).add(target)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 for alias in node.names:
-                    froms[alias.asname or alias.name] = (node.module, alias.name)
+                    if alias.name == "*":
+                        continue
+                    bound = alias.asname or alias.name
+                    froms.setdefault(bound, set()).add((node.module, alias.name))
             else:
                 stack.extend(ast.iter_child_nodes(node))
         return mods, froms
 
-    def _resolve_chain(node: ast.AST, mods: dict[str, str], froms: dict[str, tuple[str, str]]) -> str | None:
+    def _resolve_chains(
+        node: ast.AST,
+        mods: dict[str, set[str]],
+        froms: dict[str, set[tuple[str, str]]],
+    ) -> list[str]:
         parts: list[str] = []
         cur = node
         while isinstance(cur, ast.Attribute):
             parts.append(cur.attr)
             cur = cur.value
-        if isinstance(cur, ast.Name):
-            name = cur.id
-            if name in froms:
-                mod, orig = froms[name]
-                parts.append(orig)
-                parts.append(mod)
+        if not isinstance(cur, ast.Name):
+            return []
+        tail = ".".join(reversed(parts))
+        out: set[str] = set()
+        name = cur.id
+        for target in mods.get(name, set()):
+            out.add(f"{target}.{tail}" if tail else target)
+        for mod, orig in froms.get(name, set()):
+            prefix = f"{mod}.{orig}"
+            out.add(f"{prefix}.{tail}" if tail else prefix)
+        if not out:
+            out.add(f"{name}.{tail}" if tail else name)
+        return sorted(out)
+
+    def _is_testcase_base(
+        base: ast.expr,
+        mods: dict[str, set[str]],
+        froms: dict[str, set[tuple[str, str]]],
+    ) -> bool:
+        for chain in _resolve_chains(base, mods, froms):
+            leaf = chain.rsplit(".", 1)[-1]
+            if leaf in _TESTCASE_NAMES:
+                return True
+        return False
+
+    def _scan_annotation_calls(
+        ann: ast.expr | None,
+        fn: str,
+        mods: dict[str, set[str]],
+        froms: dict[str, set[tuple[str, str]]],
+    ) -> None:
+        if ann is None or future_ann:
+            return
+        stack: list[ast.AST] = [ann]
+        while stack:
+            sub = stack.pop()
+            if isinstance(sub, ast.Call):
+                _walk_expr_or_stmt(sub, fn, mods, froms)
             else:
-                parts.append(mods.get(name, name))
-            return ".".join(reversed(parts))
-        return None
+                stack.extend(ast.iter_child_nodes(sub))
+
+    def _check_getattr_call(
+        node: ast.Call,
+        fn: str,
+        mods: dict[str, set[str]],
+        froms: dict[str, set[tuple[str, str]]],
+    ) -> None:
+        if not node.args:
+            return
+        attr_name = (
+            node.args[1].value
+            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+            else None
+        )
+        recorded: set[str] = set()
+        for target in _resolve_chains(node.args[0], mods, froms):
+            root = target.split(".", 1)[0]
+            if root not in _GUARDED_GETATTR_MODULES:
+                continue
+            if root in ("urllib", "http", "socket", "ssl"):
+                recorded.add("network")
+            elif root == "subprocess" and (attr_name is None or attr_name in _SUBPROCESS_ATTRS):
+                recorded.add("subprocess")
+            elif root == "multiprocessing":
+                if attr_name == "connection":
+                    recorded.add("network")
+                elif attr_name is None or attr_name in _MP_SUBPROCESS_ATTRS:
+                    recorded.add("subprocess")
+            elif root == "pty" and (attr_name is None or attr_name in _PTY_SUBPROCESS_ATTRS):
+                recorded.add("subprocess")
+            elif root == "asyncio":
+                if attr_name in _ASYNCIO_NETWORK_ATTRS:
+                    recorded.add("network")
+                elif attr_name is None or attr_name in _ASYNCIO_SUBPROCESS_ATTRS:
+                    recorded.add("subprocess")
+            elif root in _OS_MODULES:
+                if attr_name in _OS_ENV_ATTRS:
+                    recorded.add("env")
+                elif attr_name is None or attr_name in _OS_SUBPROCESS_ATTRS:
+                    recorded.add("subprocess")
+            elif root in ("builtins", "__builtins__"):
+                if attr_name is None or attr_name in _DYNAMIC_BUILTINS or attr_name == "getattr":
+                    recorded.add("dynamic_exec")
+            elif root in ("importlib", "runpy", "ctypes", "_ctypes"):
+                recorded.add("dynamic_exec")
+        for boundary in sorted(recorded):
+            _bump(fn, boundary)
 
     def _walk_expr_or_stmt(
         node: ast.AST,
         fn: str,
-        mods: dict[str, str],
-        froms: dict[str, tuple[str, str]],
+        mods: dict[str, set[str]],
+        froms: dict[str, set[tuple[str, str]]],
     ) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             sub_fn = f"{fn}.{node.name}" if fn != "<module>" else node.name
-            # Scan decorators and defaults in enclosing scope, skip annotations.
             for dec in node.decorator_list:
                 _walk_expr_or_stmt(dec, fn, mods, froms)
             for default in (*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)):
                 _walk_expr_or_stmt(default, fn, mods, froms)
+            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                _scan_annotation_calls(arg.annotation, fn, mods, froms)
+            if node.args.vararg is not None:
+                _scan_annotation_calls(node.args.vararg.annotation, fn, mods, froms)
+            if node.args.kwarg is not None:
+                _scan_annotation_calls(node.args.kwarg.annotation, fn, mods, froms)
+            _scan_annotation_calls(node.returns, fn, mods, froms)
             sub_mods, sub_froms = _collect_local_imports(node.body, mods, froms)
             for stmt in node.body:
                 _walk_expr_or_stmt(stmt, sub_fn, sub_mods, sub_froms)
@@ -258,7 +499,7 @@ def scan_python_source(source: str, rel_path: str) -> tuple[dict[tuple[str, str,
 
         if isinstance(node, ast.ClassDef):
             sub_fn = f"{fn}.{node.name}" if fn != "<module>" else node.name
-            if any(_is_unittest_testcase_base(base) for base in node.bases):
+            if any(_is_testcase_base(base, mods, froms) for base in node.bases):
                 test_classes.append(sub_fn)
             for dec in node.decorator_list:
                 _walk_expr_or_stmt(dec, fn, mods, froms)
@@ -273,6 +514,7 @@ def scan_python_source(source: str, rel_path: str) -> tuple[dict[tuple[str, str,
 
         if isinstance(node, ast.AnnAssign):
             _walk_expr_or_stmt(node.target, fn, mods, froms)
+            _scan_annotation_calls(node.annotation, fn, mods, froms)
             if node.value is not None:
                 _walk_expr_or_stmt(node.value, fn, mods, froms)
             return
@@ -283,107 +525,63 @@ def scan_python_source(source: str, rel_path: str) -> tuple[dict[tuple[str, str,
                     _bump(fn, "network")
                 elif _is_dynamic_module(alias.name):
                     _bump(fn, "dynamic_exec")
+                elif _is_lowlevel_subprocess_module(alias.name):
+                    _bump(fn, "subprocess")
             return
 
         if isinstance(node, ast.ImportFrom) and node.module:
             if _is_network_module(node.module):
                 _bump(fn, "network")
-            elif _is_dynamic_module(node.module):
+                return
+            if _is_dynamic_module(node.module):
                 _bump(fn, "dynamic_exec")
-            else:
-                members = _NETWORK_PARENT_MEMBERS.get(node.module)
-                if members:
-                    for alias in node.names:
-                        if alias.name in members or alias.name == "*":
-                            _bump(fn, "network")
+                return
+            if _is_lowlevel_subprocess_module(node.module):
+                _bump(fn, "subprocess")
+                return
+            has_star = any(alias.name == "*" for alias in node.names)
+            if has_star and node.module in _STAR_IMPORT_BOUNDARIES:
+                for boundary in _STAR_IMPORT_BOUNDARIES[node.module]:
+                    _bump(fn, boundary)
+            members = _NETWORK_PARENT_MEMBERS.get(node.module)
+            if members:
+                for alias in node.names:
+                    if alias.name in members or alias.name == "*":
+                        _bump(fn, "network")
             return
 
         if isinstance(node, ast.Attribute):
-            chain = _resolve_chain(node, mods, froms)
-            if chain:
-                if chain.startswith("subprocess.") and node.attr in _SUBPROCESS_ATTRS:
-                    _bump(fn, "subprocess")
-                    return
-                if chain.startswith("os.") and node.attr in _OS_SUBPROCESS_ATTRS:
-                    _bump(fn, "subprocess")
-                    return
-                if chain.startswith("os.") and node.attr in _OS_ENV_ATTRS:
-                    _bump(fn, "env")
-                    return
-                if chain == "importlib.import_module":
-                    _bump(fn, "dynamic_exec")
-                    return
-                if chain == "importlib.util.spec_from_file_location":
-                    _bump(fn, "dynamic_exec")
-                    return
-                if chain.startswith("runpy.") and node.attr in _RUNPY_ATTRS:
-                    _bump(fn, "dynamic_exec")
-                    return
-                if chain.startswith("ctypes.") and node.attr in _CTYPES_LOAD_ATTRS:
-                    _bump(fn, "dynamic_exec")
-                    return
-                if _is_network_module(chain):
-                    _bump(fn, "network")
-                    return
+            hit_boundaries: set[str] = set()
+            for chain in _resolve_chains(node, mods, froms):
+                found = _classify_chain(chain, node.attr)
+                if found is not None:
+                    hit_boundaries.add(found)
+            if hit_boundaries:
+                for boundary in sorted(hit_boundaries):
+                    _bump(fn, boundary)
+                return
             _walk_expr_or_stmt(node.value, fn, mods, froms)
             return
 
         if isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name):
-                fname = node.func.id
-                if fname in _DYNAMIC_BUILTINS:
-                    _bump(fn, "dynamic_exec")
-                elif fname == "getattr" and node.args:
-                    target = _resolve_chain(node.args[0], mods, froms)
-                    if target in _GUARDED_GETATTR_MODULES:
-                        attr_name = (
-                            node.args[1].value
-                            if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
-                            and isinstance(node.args[1].value, str)
-                            else None
-                        )
-                        if target in ("urllib", "http", "socket", "ssl"):
-                            _bump(fn, "network")
-                        elif target == "subprocess" and (attr_name is None or attr_name in _SUBPROCESS_ATTRS):
-                            _bump(fn, "subprocess")
-                        elif target == "os":
-                            if attr_name in _OS_ENV_ATTRS:
-                                _bump(fn, "env")
-                            elif attr_name is None or attr_name in _OS_SUBPROCESS_ATTRS:
-                                _bump(fn, "subprocess")
-                        elif target in ("importlib", "runpy", "ctypes"):
-                            _bump(fn, "dynamic_exec")
-                elif fname in froms:
-                    mod, orig = froms[fname]
-                    if (mod == "subprocess" and orig in _SUBPROCESS_ATTRS) or (
-                        mod == "os" and orig in _OS_SUBPROCESS_ATTRS
-                    ):
-                        _bump(fn, "subprocess")
-                    elif mod == "os" and orig in _OS_ENV_ATTRS:
-                        _bump(fn, "env")
-                    elif (mod == "importlib" and orig in _IMPORTLIB_ATTRS) or (
-                        mod == "importlib.util" and orig in _IMPORTLIB_UTIL_ATTRS
-                    ) or (mod == "runpy" and orig in _RUNPY_ATTRS):
-                        _bump(fn, "dynamic_exec")
+            func_chains = _resolve_chains(node.func, mods, froms)
+            if any(c in ("getattr", "builtins.getattr", "__builtins__.getattr") for c in func_chains):
+                _check_getattr_call(node, fn, mods, froms)
             for child in ast.iter_child_nodes(node):
-                if child is node.func and isinstance(child, ast.Name) and child.id in froms:
-                    # Already accounted for above if it was an imported boundary function.
-                    continue
                 _walk_expr_or_stmt(child, fn, mods, froms)
             return
 
-        if isinstance(node, ast.Name) and node.id in froms:
-            mod, orig = froms[node.id]
-            if mod == "os" and orig in _OS_ENV_ATTRS:
-                _bump(fn, "env")
-            elif (mod == "subprocess" and orig in _SUBPROCESS_ATTRS) or (
-                mod == "os" and orig in _OS_SUBPROCESS_ATTRS
-            ):
-                _bump(fn, "subprocess")
-            elif (mod == "importlib" and orig in _IMPORTLIB_ATTRS) or (
-                mod == "importlib.util" and orig in _IMPORTLIB_UTIL_ATTRS
-            ) or (mod == "runpy" and orig in _RUNPY_ATTRS):
-                _bump(fn, "dynamic_exec")
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Load):
+                hit_boundaries: set[str] = set()
+                if node.id in _DYNAMIC_BUILTINS:
+                    hit_boundaries.add("dynamic_exec")
+                for mod, orig in froms.get(node.id, set()):
+                    found = _classify_from_symbol(mod, orig)
+                    if found is not None:
+                        hit_boundaries.add(found)
+                for boundary in sorted(hit_boundaries):
+                    _bump(fn, boundary)
             return
 
         for child in ast.iter_child_nodes(node):
@@ -542,8 +740,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
     args = parser.parse_args(argv)
 
-    repo = args.repo.resolve()
-    tsv_path = args.tsv.resolve() if args.tsv is not None else (repo / DEFAULT_TSV_REL)
+    # Pass raw Path objects (no .resolve()) so symlink guards in scan_repository / load_tsv act.
+    repo = args.repo
+    tsv_path = args.tsv if args.tsv is not None else (repo / DEFAULT_TSV_REL)
     report, exit_code = check_inventory(repo, tsv_path)
     if args.as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))

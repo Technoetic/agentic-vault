@@ -66,21 +66,53 @@ class _Parser(argparse.ArgumentParser):
         raise VectorError("invalid_options")
 
 
+def _is_symlink_or_reparse(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG)
+
+
 def _read_regular_bytes(path: Path, label: str) -> bytes:
     try:
         st = os.lstat(path)
     except OSError as exc:
         raise VectorError(f"{label}_unreadable") from exc
-    if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG):
+    if _is_symlink_or_reparse(st):
         raise VectorError(f"{label}_symlink_refused")
     if not stat.S_ISREG(st.st_mode):
         raise VectorError(f"{label}_not_regular_file")
     if st.st_size > MAX_VECTOR_BYTES:
         raise VectorError(f"{label}_too_large")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = -1
     try:
-        return path.read_bytes()
+        fd = os.open(os.fspath(path), flags)
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise VectorError(f"{label}_not_regular_file")
+        if os.name != "nt" and (fst.st_ino != st.st_ino or fst.st_dev != st.st_dev):
+            raise VectorError(f"{label}_changed_during_read")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, MAX_VECTOR_BYTES - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_VECTOR_BYTES:
+                raise VectorError(f"{label}_too_large")
+            chunks.append(chunk)
+        if os.name == "nt" and _is_symlink_or_reparse(os.lstat(path)):
+            raise VectorError(f"{label}_symlink_refused")
+        return b"".join(chunks)
+    except VectorError:
+        raise
     except OSError as exc:
         raise VectorError(f"{label}_unreadable") from exc
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _ref_leaf_hash(data: bytes) -> bytes:
@@ -91,6 +123,19 @@ def _ref_leaf_hash(data: bytes) -> bytes:
 def _ref_node_hash(left: bytes, right: bytes) -> bytes:
     """Independent RFC 9162 section 2.1 node hash formula: SHA-256(0x01 || left || right)."""
     return hashlib.sha256(b"\x01" + left + right).digest()
+
+
+def _ref_merkle_root(leaf_hashes: list[bytes]) -> bytes:
+    """Independent RFC 9162 section 2.1 MTH recursion over leaf hashes."""
+    n = len(leaf_hashes)
+    if n == 0:
+        return hashlib.sha256(b"").digest()
+    if n == 1:
+        return leaf_hashes[0]
+    k = 1
+    while (k << 1) < n:
+        k <<= 1
+    return _ref_node_hash(_ref_merkle_root(leaf_hashes[:k]), _ref_merkle_root(leaf_hashes[k:]))
 
 
 def _ref_dsse_pae(payload_type: str, payload: bytes) -> bytes:
@@ -270,10 +315,12 @@ def verify_vectors_live(vectors: dict) -> list[str]:
     for i, (raw, h) in enumerate(zip(raw_leaves, expected_leaf_hashes)):
         if _ref_leaf_hash(raw) != h or vault_transparency.leaf_hash(raw) != h:
             failures.append(f"merkle.leaf_hash:{i}")
-    if merkle["roots_by_size"]["0"] != hashlib.sha256(b"").hexdigest():
-        failures.append("merkle.empty_root")
-    if merkle["roots_by_size"]["2"] != _ref_node_hash(expected_leaf_hashes[0], expected_leaf_hashes[1]).hex():
-        failures.append("merkle.two_leaf_node_formula")
+    for size_key, expected_hex in merkle["roots_by_size"].items():
+        size = int(size_key)
+        ref_root = _ref_merkle_root(expected_leaf_hashes[:size]).hex()
+        eng_root = vault_transparency.merkle_root(expected_leaf_hashes[:size]).hex()
+        if ref_root != expected_hex or eng_root != expected_hex:
+            failures.append(f"merkle.root:{size}")
     for case in merkle["inclusion_proofs"]:
         leaf = bytes.fromhex(case["leaf_hash"])
         root = bytes.fromhex(case["root_hash"])
@@ -296,6 +343,10 @@ def verify_vectors_live(vectors: dict) -> list[str]:
 
     # 2. DSSE / in-toto / checkpoint independent verification
     dsse = vectors["dsse_intoto"]
+    ref_cp_b64 = base64.b64encode(bytes.fromhex(dsse["checkpoint_root_hash"])).decode("ascii")
+    ref_cp_text = f"{dsse['checkpoint_origin']}\n{dsse['checkpoint_tree_size']}\n{ref_cp_b64}\n"
+    if dsse["checkpoint_text"] != ref_cp_text:
+        failures.append("dsse.checkpoint_format_mismatch")
     parsed_cp = vault_transparency.parse_checkpoint(dsse["checkpoint_text"])
     if (
         parsed_cp["origin"] != dsse["checkpoint_origin"]
@@ -315,6 +366,9 @@ def verify_vectors_live(vectors: dict) -> list[str]:
     actual_sig = base64.b64decode(env["signatures"][0]["sig"])
     if not hmac.compare_digest(expected_sig, actual_sig):
         failures.append("dsse.hmac_positive")
+    tampered_sig = bytes([actual_sig[0] ^ 0xFF]) + actual_sig[1:]
+    if hmac.compare_digest(expected_sig, tampered_sig):
+        failures.append("dsse.hmac_negative")
 
     # 3. Claim ledger span independent normalization & SHA-256
     for case in vectors["claim_ledger_span"]:
@@ -395,8 +449,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
     args = parser.parse_args(argv)
 
-    out_path = args.out.resolve()
+    # Pass raw Path (no .resolve()) so symlink refusal via os.lstat() acts on the CLI argument.
+    out_path = args.out
     if args.write:
+        if os.path.lexists(out_path):
+            st = os.lstat(out_path)
+            if _is_symlink_or_reparse(st):
+                raise VectorError("out_symlink_refused")
+            if not stat.S_ISREG(st.st_mode):
+                raise VectorError("out_not_regular_file")
         vectors = build_vectors()
         live_failures = verify_vectors_live(vectors)
         if live_failures:

@@ -869,7 +869,7 @@ def parse_envelope(data: bytes) -> tuple:
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
-        print(json.dumps({"schema": ERROR_SCHEMA, "ok": False,
+        print(json.dumps({"schema": ERROR_SCHEMA, "ok": False, "verdict": "NO_VERDICT",
                           "error": "invalid_argument"}, sort_keys=True))
         raise SystemExit(2)
 

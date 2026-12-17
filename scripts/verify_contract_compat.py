@@ -4,9 +4,9 @@
 Adapted from the release-to-release monotonic contract check in
 ``pickle-com/credential-enclave`` (``secure-program/check.mjs``
 ``previousContract()`` / ``contractFailures()``, Apache-2.0); reimplemented
-cleanly for ``agentic-vault`` using ``git show`` and static Python ``ast``
-inspection (zero checkout mutation, zero execution of prior-tag code, zero
-network calls).
+cleanly for ``agentic-vault`` using ``git cat-file --batch`` and static Python
+``ast`` inspection (zero checkout mutation, zero execution of prior-tag code,
+zero network calls).
 
 Compares the current working tree against the highest strictly-lower ``v*``
 release tag (or an explicit ``--base-ref``) across four public surfaces:
@@ -14,7 +14,9 @@ release tag (or an explicit ``--base-ref``) across four public surfaces:
                        integrity/interoperation scripts present at base-ref.
   2. ``schemas``       Top-level ``*SCHEMA = "agentic-vault/..."`` contract
                        identifiers present at base-ref.
-  3. ``mcp_tools``     Public read-only MCP tool names in ``vault_mcp_server.py``.
+  3. ``mcp_tools``     Public read-only MCP tool names and ``readOnlyHint``
+                       flags in ``vault_mcp_server.py`` (including ``dict(var)``
+                       and ``{**var}`` annotation bindings).
   4. ``entrypoints``   Slash commands (``commands/*.md``) and generated
                        Antigravity skills (``antigravity/skills/*/SKILL.md``).
 
@@ -25,8 +27,9 @@ explicitly declared in an optional ``--allowlist`` JSON file
 Strict 3-way exit status:
   0  VERIFIED      current tree is a monotonic superset of base-ref contracts
   1  NOT_VERIFIED  one or more previously released contract items disappeared
-  2  NO_VERDICT    missing git/tags, invalid options/allowlist, unreadable file,
-                   or any unexpected internal error
+                   or an MCP tool weakened readOnlyHint
+  2  NO_VERDICT    missing git/tags, invalid options/allowlist, symlink/unreadable
+                   file, syntax error, or any unexpected internal error
 """
 from __future__ import annotations
 
@@ -59,6 +62,7 @@ GIT_TIMEOUT = 120
 MAX_FILE_BYTES = 4 * 1024 * 1024
 _REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _SEMVER_TAG_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)\Z")
+_OID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 _REPO_ENV = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -92,6 +96,55 @@ class _Parser(argparse.ArgumentParser):
         raise CompatError("invalid_options")
 
 
+def _is_symlink_or_reparse(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG)
+
+
+def _read_regular_bytes_nofollow(path: Path, label: str) -> bytes:
+    try:
+        lst = os.lstat(path)
+    except OSError as exc:
+        raise CompatError(f"{label}_unreadable") from exc
+    if _is_symlink_or_reparse(lst):
+        raise CompatError(f"{label}_symlink_refused")
+    if not stat.S_ISREG(lst.st_mode):
+        raise CompatError(f"{label}_not_regular_file")
+    if lst.st_size > MAX_FILE_BYTES:
+        raise CompatError(f"{label}_too_large")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = -1
+    try:
+        fd = os.open(os.fspath(path), flags)
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise CompatError(f"{label}_not_regular_file")
+        if os.name != "nt" and (fst.st_ino != lst.st_ino or fst.st_dev != lst.st_dev):
+            raise CompatError(f"{label}_changed_during_read")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, MAX_FILE_BYTES - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_FILE_BYTES:
+                raise CompatError(f"{label}_too_large")
+            chunks.append(chunk)
+        if os.name == "nt" and _is_symlink_or_reparse(os.lstat(path)):
+            raise CompatError(f"{label}_symlink_refused")
+        return b"".join(chunks)
+    except CompatError:
+        raise
+    except OSError as exc:
+        raise CompatError(f"{label}_unreadable") from exc
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _git_env() -> dict[str, str]:
     env = dict(os.environ)
     for key in list(env):
@@ -121,13 +174,13 @@ def _git(repo: Path, *args: str) -> bytes:
     return proc.stdout
 
 
-def _git_show_batch(repo: Path, ref: str, rel_paths: list[str]) -> dict[str, str]:
-    """Read many files from a git ref in one subprocess via `git cat-file --batch`."""
+def _git_show_batch(repo: Path, commit_oid: str, rel_paths: list[str]) -> dict[str, str]:
+    """Read many files from a validated commit OID in one subprocess via `git cat-file --batch`."""
     if not rel_paths:
         return {}
     if shutil.which("git") is None:
         raise CompatError("git_missing")
-    query = "".join(f"{ref}:{p}\n" for p in rel_paths).encode("utf-8")
+    query = "".join(f"{commit_oid}:{p}\n" for p in rel_paths).encode("utf-8")
     try:
         proc = subprocess.run(
             ["git", "cat-file", "--batch"],
@@ -160,8 +213,10 @@ def _git_show_batch(repo: Path, ref: str, rel_paths: list[str]) -> dict[str, str
         size = int(parts[2])
         if size > MAX_FILE_BYTES:
             raise CompatError(f"base_file_too_large:{rel}")
-        body = buf[pos:pos + size]
-        pos += size + 1  # trailing LF after blob
+        if pos + size + 1 > len(buf) or buf[pos + size : pos + size + 1] != b"\n":
+            raise CompatError("git_batch_truncated")
+        body = buf[pos : pos + size]
+        pos += size + 1
         try:
             results[rel] = body.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
@@ -169,25 +224,13 @@ def _git_show_batch(repo: Path, ref: str, rel_paths: list[str]) -> dict[str, str
     return results
 
 
-def _git_ls_tree_paths(repo: Path, ref: str, prefix: str) -> list[str]:
-    if shutil.which("git") is None:
-        raise CompatError("git_missing")
-    try:
-        proc = subprocess.run(
-            ["git", "ls-tree", "-r", "--name-only", ref, "--", prefix],
-            cwd=repo,
-            env=_git_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=GIT_TIMEOUT,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise CompatError("git_failed") from exc
-    if proc.returncode != 0:
-        return []
-    return sorted(line for line in proc.stdout.decode("utf-8", "replace").splitlines() if line)
+def _git_ls_tree_paths(repo: Path, commit_oid: str, prefix: str) -> list[str]:
+    out = _git(repo, "-c", "core.quotepath=false", "ls-tree", "-r", "-z", "--name-only", commit_oid, "--", prefix)
+    return sorted(
+        entry.decode("utf-8", "replace")
+        for entry in out.split(b"\0")
+        if entry
+    )
 
 
 def _parse_semver(version: str) -> tuple[int, int, int] | None:
@@ -198,10 +241,10 @@ def _parse_semver(version: str) -> tuple[int, int, int] | None:
 
 
 def _current_manifest_version(repo: Path) -> str:
-    manifest_path = repo / ".claude-plugin" / "plugin.json"
+    raw = _read_regular_bytes_nofollow(repo / ".claude-plugin" / "plugin.json", "manifest")
     try:
-        data = verify_release_claims._strict_json_loads(manifest_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError) as exc:
+        data = verify_release_claims._strict_json_loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise CompatError("invalid_manifest") from exc
     if not isinstance(data, dict) or not isinstance(data.get("version"), str):
         raise CompatError("invalid_manifest")
@@ -229,19 +272,26 @@ def resolve_previous_release_tag(repo: Path) -> str:
     return best_tag
 
 
-def extract_flags_from_source(source: str) -> set[str]:
+def _parse_ast(source: str, label: str) -> ast.Module:
+    try:
+        return ast.parse(source, filename=label)
+    except SyntaxError as exc:
+        raise CompatError(f"syntax_error:{label}") from exc
+
+
+def extract_flags_from_source(source: str, label: str = "<source>") -> set[str]:
     """Static AST extraction of public --flag strings (matches verify_doc_code_parity)."""
-    tree = ast.parse(source)
+    tree = _parse_ast(source, label)
     const_seqs: dict[str, list[str]] = {}
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-            vals = verify_doc_code_parity._const_string_seq(stmt.value, const_seqs)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            vals = verify_doc_code_parity._const_string_seq(node.value, const_seqs)
             if vals:
-                const_seqs[stmt.targets[0].id] = vals
-        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
-            vals = verify_doc_code_parity._const_string_seq(stmt.value, const_seqs)
+                const_seqs[node.targets[0].id] = vals
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            vals = verify_doc_code_parity._const_string_seq(node.value, const_seqs)
             if vals:
-                const_seqs[stmt.target.id] = vals
+                const_seqs[node.target.id] = vals
 
     flags: set[str] = set()
 
@@ -267,9 +317,9 @@ def extract_flags_from_source(source: str) -> set[str]:
     return flags
 
 
-def extract_schemas_from_source(source: str) -> set[str]:
+def extract_schemas_from_source(source: str, label: str = "<source>") -> set[str]:
     """Extract top-level *_SCHEMA string literals starting with 'agentic-vault/'."""
-    tree = ast.parse(source)
+    tree = _parse_ast(source, label)
     schemas: set[str] = set()
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
@@ -286,12 +336,64 @@ def extract_schemas_from_source(source: str) -> set[str]:
     return schemas
 
 
-def extract_mcp_tools_from_source(source: str) -> dict[str, bool]:
+def _resolve_static_dict(node: ast.AST, local_dicts: dict[str, dict[str, object]], depth: int = 0) -> dict[str, object] | None:
+    """Resolve static dict literals, local variable refs, `dict(...)`, `.copy()`, and `{**base, ...}`."""
+    if depth > 8:
+        return None
+    if isinstance(node, ast.Name):
+        found = local_dicts.get(node.id)
+        return dict(found) if found is not None else None
+    if isinstance(node, ast.Dict):
+        out: dict[str, object] = {}
+        for k, v in zip(node.keys, node.values):
+            if k is None:
+                unpacked = _resolve_static_dict(v, local_dicts, depth + 1)
+                if unpacked is None:
+                    return None
+                out.update(unpacked)
+            elif isinstance(k, ast.Constant) and isinstance(k.value, str):
+                out[k.value] = v.value if isinstance(v, ast.Constant) else None
+        return out
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id == "dict":
+            out = {}
+            if len(node.args) == 1:
+                base = _resolve_static_dict(node.args[0], local_dicts, depth + 1)
+                if base is None:
+                    return None
+                out.update(base)
+            elif len(node.args) > 1:
+                return None
+            for kw in node.keywords:
+                if kw.arg is None:
+                    unpacked = _resolve_static_dict(kw.value, local_dicts, depth + 1)
+                    if unpacked is None:
+                        return None
+                    out.update(unpacked)
+                else:
+                    out[kw.arg] = kw.value.value if isinstance(kw.value, ast.Constant) else None
+            return out
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "copy" and not node.args and not node.keywords:
+            return _resolve_static_dict(node.func.value, local_dicts, depth + 1)
+    return None
+
+
+def extract_mcp_tools_from_source(source: str, label: str = "vault_mcp_server.py") -> dict[str, bool]:
     """Extract declared MCP tool names and readOnlyHint flags statically via AST."""
-    tree = ast.parse(source)
+    tree = _parse_ast(source, label)
     tools: dict[str, bool] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == "_tool_definitions":
+            local_dicts: dict[str, dict[str, object]] = {}
+            for stmt in node.body:
+                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                    resolved = _resolve_static_dict(stmt.value, local_dicts)
+                    if resolved is not None:
+                        local_dicts[stmt.targets[0].id] = resolved
+                elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+                    resolved = _resolve_static_dict(stmt.value, local_dicts)
+                    if resolved is not None:
+                        local_dicts[stmt.target.id] = resolved
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Dict):
                     keys = [k.value if isinstance(k, ast.Constant) and isinstance(k.value, str) else None for k in sub.keys]
@@ -299,17 +401,9 @@ def extract_mcp_tools_from_source(source: str) -> dict[str, bool]:
                         mapping = {k: v for k, v in zip(keys, sub.values) if k is not None}
                         name_node = mapping.get("name")
                         if isinstance(name_node, ast.Constant) and isinstance(name_node.value, str):
-                            read_only = False
-                            ann = mapping.get("annotations")
-                            if isinstance(ann, ast.Dict):
-                                for ak, av in zip(ann.keys, ann.values):
-                                    if (
-                                        isinstance(ak, ast.Constant)
-                                        and ak.value == "readOnlyHint"
-                                        and isinstance(av, ast.Constant)
-                                        and av.value is True
-                                    ):
-                                        read_only = True
+                            ann_node = mapping.get("annotations")
+                            ann_dict = _resolve_static_dict(ann_node, local_dicts) if ann_node is not None else None
+                            read_only = bool(ann_dict is not None and ann_dict.get("readOnlyHint") is True)
                             tools[name_node.value] = read_only
     return tools
 
@@ -317,16 +411,10 @@ def extract_mcp_tools_from_source(source: str) -> dict[str, bool]:
 def _load_allowlist(path: Path | None) -> set[tuple[str, str]]:
     if path is None:
         return set()
+    raw = _read_regular_bytes_nofollow(path, "allowlist")
     try:
-        st = os.lstat(path)
-        if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG):
-            raise CompatError("allowlist_symlink_refused")
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
-            raise CompatError("invalid_allowlist")
-        data = verify_release_claims._strict_json_loads(path.read_text(encoding="utf-8"))
-    except CompatError:
-        raise
-    except (OSError, ValueError, RecursionError) as exc:
+        data = verify_release_claims._strict_json_loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise CompatError("invalid_allowlist") from exc
     if not isinstance(data, dict) or data.get("schema") != ALLOWLIST_SCHEMA:
         raise CompatError("invalid_allowlist")
@@ -348,12 +436,43 @@ def _load_allowlist(path: Path | None) -> set[tuple[str, str]]:
 
 
 def _read_working_text(path: Path) -> str | None:
-    if not path.is_file():
-        return None
     try:
-        return path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError) as exc:
+        lst = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
         raise CompatError(f"unreadable:{path.name}") from exc
+    if _is_symlink_or_reparse(lst):
+        raise CompatError(f"working_symlink_refused:{path.name}")
+    if not stat.S_ISREG(lst.st_mode):
+        return None
+    raw = _read_regular_bytes_nofollow(path, f"working:{path.name}")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise CompatError(f"unreadable:{path.name}") from exc
+
+
+def _iter_working_py_files(folder: Path) -> list[Path]:
+    if not folder.is_dir():
+        return []
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+        kept: list[str] = []
+        for d in sorted(dirnames):
+            if d == "__pycache__":
+                continue
+            dp = Path(dirpath) / d
+            try:
+                if not _is_symlink_or_reparse(os.lstat(dp)):
+                    kept.append(d)
+            except OSError:
+                continue
+        dirnames[:] = kept
+        for fname in sorted(filenames):
+            if fname.endswith(".py"):
+                found.append(Path(dirpath) / fname)
+    return found
 
 
 def check_contract_compatibility(
@@ -362,27 +481,31 @@ def check_contract_compatibility(
     base_ref: str | None = None,
     allowlist_path: Path | None = None,
 ) -> tuple[dict, int]:
-    if not repo.is_dir():
+    try:
+        repo_st = os.lstat(repo)
+    except OSError as exc:
+        raise CompatError("invalid_repo") from exc
+    if _is_symlink_or_reparse(repo_st) or not stat.S_ISDIR(repo_st.st_mode):
         raise CompatError("invalid_repo")
     resolved_base = base_ref or resolve_previous_release_tag(repo)
-    # Verify base ref resolves to a commit.
     base_commit = _git(repo, "rev-parse", "--verify", f"{resolved_base}^{{commit}}").decode("ascii", "replace").strip()
+    if not _OID_RE.fullmatch(base_commit):
+        raise CompatError("invalid_base_commit")
     allowed = _load_allowlist(allowlist_path)
 
     regressions: list[dict[str, str]] = []
     checked_counts = {"cli_scripts": 0, "cli_flags": 0, "schemas": 0, "mcp_tools": 0, "commands": 0, "antigravity_skills": 0}
 
-    # Batch-read all needed base-ref Python sources in a single git cat-file call.
     mcp_rel = "skills/agentic-vault/scripts/vault_mcp_server.py"
     base_py_files = [
         p for p in (
-            *(_git_ls_tree_paths(repo, resolved_base, "skills/agentic-vault/scripts")),
-            *(_git_ls_tree_paths(repo, resolved_base, "scripts")),
+            *(_git_ls_tree_paths(repo, base_commit, "skills/agentic-vault/scripts")),
+            *(_git_ls_tree_paths(repo, base_commit, "scripts")),
         )
         if p.endswith(".py")
     ]
     all_needed_base = list(dict.fromkeys((*CONTRACT_CLI_SCRIPTS, *base_py_files, mcp_rel)))
-    base_sources = _git_show_batch(repo, resolved_base, all_needed_base)
+    base_sources = _git_show_batch(repo, base_commit, all_needed_base)
 
     # 1. Public CLI flags across core scripts present at base_ref
     for rel in CONTRACT_CLI_SCRIPTS:
@@ -390,32 +513,31 @@ def check_contract_compatibility(
         if base_src is None:
             continue
         checked_counts["cli_scripts"] += 1
-        base_flags = extract_flags_from_source(base_src)
+        base_flags = extract_flags_from_source(base_src, f"{resolved_base}:{rel}")
         checked_counts["cli_flags"] += len(base_flags)
         cur_src = _read_working_text(repo / rel)
         if cur_src is None:
             if ("cli_script", rel) not in allowed:
                 regressions.append({"surface": "cli_script", "key": rel, "detail": "script_removed"})
             continue
-        cur_flags = extract_flags_from_source(cur_src)
+        cur_flags = extract_flags_from_source(cur_src, rel)
         for flag in sorted(base_flags - cur_flags):
             key = f"{rel}:{flag}"
             if ("cli_flag", key) not in allowed:
                 regressions.append({"surface": "cli_flag", "key": key, "detail": "flag_removed"})
 
-    # 2. Public *_SCHEMA constants across engine & verifier Python files at base_ref
+    # 2. Public *_SCHEMA constants across engine & verifier Python files at base_ref (recursive)
     base_schemas: set[str] = set()
     for rel in base_py_files:
         src = base_sources.get(rel)
         if src is not None:
-            base_schemas |= extract_schemas_from_source(src)
+            base_schemas |= extract_schemas_from_source(src, f"{resolved_base}:{rel}")
     cur_schemas: set[str] = set()
     for folder in (repo / "skills" / "agentic-vault" / "scripts", repo / "scripts"):
-        if folder.is_dir():
-            for py in sorted(folder.glob("*.py")):
-                src = _read_working_text(py)
-                if src is not None:
-                    cur_schemas |= extract_schemas_from_source(src)
+        for py in _iter_working_py_files(folder):
+            src = _read_working_text(py)
+            if src is not None:
+                cur_schemas |= extract_schemas_from_source(src, py.name)
     checked_counts["schemas"] = len(base_schemas)
     for schema_id in sorted(base_schemas - cur_schemas):
         if ("schema", schema_id) not in allowed:
@@ -424,10 +546,10 @@ def check_contract_compatibility(
     # 3. Public MCP tool surface (vault_mcp_server.py)
     base_mcp = base_sources.get(mcp_rel)
     if base_mcp is not None:
-        base_tools = extract_mcp_tools_from_source(base_mcp)
+        base_tools = extract_mcp_tools_from_source(base_mcp, f"{resolved_base}:{mcp_rel}")
         checked_counts["mcp_tools"] = len(base_tools)
         cur_mcp = _read_working_text(repo / mcp_rel)
-        cur_tools = extract_mcp_tools_from_source(cur_mcp) if cur_mcp is not None else {}
+        cur_tools = extract_mcp_tools_from_source(cur_mcp, mcp_rel) if cur_mcp is not None else {}
         for tool_name, was_ro in sorted(base_tools.items()):
             if tool_name not in cur_tools:
                 if ("mcp_tool", tool_name) not in allowed:
@@ -436,7 +558,7 @@ def check_contract_compatibility(
                 regressions.append({"surface": "mcp_tool", "key": tool_name, "detail": "read_only_hint_weakened"})
 
     # 4. Slash commands and Antigravity skills
-    base_commands = [p for p in _git_ls_tree_paths(repo, resolved_base, "commands") if p.endswith(".md")]
+    base_commands = [p for p in _git_ls_tree_paths(repo, base_commit, "commands") if p.endswith(".md")]
     checked_counts["commands"] = len(base_commands)
     for rel in base_commands:
         if not (repo / rel).is_file():
@@ -444,7 +566,7 @@ def check_contract_compatibility(
                 regressions.append({"surface": "command", "key": rel, "detail": "command_removed"})
 
     base_agy_skills = [
-        p for p in _git_ls_tree_paths(repo, resolved_base, "antigravity/skills") if p.endswith("/SKILL.md")
+        p for p in _git_ls_tree_paths(repo, base_commit, "antigravity/skills") if p.endswith("/SKILL.md")
     ]
     checked_counts["antigravity_skills"] = len(base_agy_skills)
     for rel in base_agy_skills:
@@ -481,10 +603,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
     args = parser.parse_args(argv)
 
+    # Pass raw Path objects (no .resolve()) so symlink guards in check_contract_compatibility / _load_allowlist act.
     report, exit_code = check_contract_compatibility(
-        args.repo.resolve(),
+        args.repo,
         base_ref=args.base_ref,
-        allowlist_path=args.allowlist.resolve() if args.allowlist is not None else None,
+        allowlist_path=args.allowlist,
     )
     if args.as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))

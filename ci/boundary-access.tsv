@@ -13,6 +13,7 @@ skills/agentic-vault/scripts/vault_cloud_sync.py	detect_cloud_sync_path	env	1	cl
 skills/agentic-vault/scripts/vault_cloud_sync.py	summarize_capabilities	env	1	cloud-sync-detect	Pass process environment to cloud-sync folder detection helper
 skills/agentic-vault/scripts/vault_commit.py	_git_environment	env	1	git-env-sanitize	Copy process environment while stripping GIT_CONFIG_* hook override keys
 skills/agentic-vault/scripts/vault_commit.py	_run_git	subprocess	1	git-commit	Execute declared-path git commit and CAS ref update with fixed args
+skills/agentic-vault/scripts/vault_declarative_rules.py	_regex_process	subprocess	1	bounded-regex-worker	Spawn isolated multiprocessing worker for bounded regex timeout evaluation
 skills/agentic-vault/scripts/vault_doctor.py	_found_only_in_current_directory	env	1	path-lookup	Inspect PATH entries to prevent shadowed current-directory binary execution
 skills/agentic-vault/scripts/vault_doctor.py	_load_hook	dynamic_exec	1	lazy-sibling-import	Load bundled hooks/session_start.py by fixed relative path for read-only diagnostics
 skills/agentic-vault/scripts/vault_doctor.py	_resolve_repo_root	env	1	host-config-resolve	Read CLAUDE_PLUGIN_ROOT to locate plugin metadata for diagnostics

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -200,6 +201,14 @@ class ThreeWayHardeningTests(unittest.TestCase):
                 rc = vault_transparency.main(["verify-envelope", "--envelope", "unused.json"])
         self.assertEqual(rc, 2)
 
+        # CLI usage error also includes verdict=NO_VERDICT and exits 2.
+        proc_bad = subprocess.run(
+            [sys.executable, str(ENGINE / "vault_transparency.py"), "verify-envelope", "--nonexistent-flag"],
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(proc_bad.returncode, 2)
+        self.assertEqual(json.loads(proc_bad.stdout)["verdict"], "NO_VERDICT")
+
     @unittest.skipUnless(GIT, "git is not installed")
     def test_release_rebuild_strict_exit_and_unexpected_error_exit_2(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av-v0810-rebuild-") as tmp:
@@ -382,7 +391,112 @@ class OfflineReleaseVerifierTests(unittest.TestCase):
             self.assertEqual(rc_diff, 1)
             diff_fields = {d["field"] for d in rep_diff["diffs"]}
             self.assertIn("verification.tag", diff_fields)
-            self.assertIn("verification.checker_sha256", diff_fields)
+            self.assertIn("verification.certificate.checker_sha256", diff_fields)
+
+    def test_offline_verifier_closes_split_brain_bare_envelope_checksum_whitespace_and_bad_types(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="av-v0810-offline3-") as tmp:
+            base = Path(tmp)
+            # 1) Checksums with internal whitespace or double asterisk fail format check.
+            sp_ws = base / "SHA256SUMS.ws"
+            sp_ws.write_bytes((("a" * 64) + "  bad name.zip\n").encode("ascii"))
+            rep_ws, rc_ws = verify_release_offline.verify_offline(tag="v0.81.0", checksums_path=sp_ws)
+            self.assertEqual(rc_ws, 1)
+            self.assertEqual(rep_ws["verdict"], "NOT_VERIFIED")
+
+            sp_star = base / "SHA256SUMS.star"
+            sp_star.write_bytes((("a" * 64) + "  **agentic-vault-0.81.0.zip\n").encode("ascii"))
+            rep_star, rc_star = verify_release_offline.verify_offline(tag="v0.81.0", checksums_path=sp_star)
+            self.assertEqual(rc_star, 1)
+
+            # 2) Contradicting SHA256SUMS vs verification.json without --zip fails closed.
+            vp_clash = base / "ver_copy.json"
+            vp_clash.write_text(
+                json.dumps({
+                    "tag": "v0.81.0",
+                    "zip_sha256": "a" * 64,
+                    "archive_check": "not-a-dict",
+                    "certificate": ["not-a-dict"],
+                    "rebuild_spec": "not-a-dict",
+                }),
+                encoding="utf-8",
+            )
+            ver_sha = hashlib.sha256(vp_clash.read_bytes()).hexdigest()
+            sp_clash = base / "SHA256SUMS.clash"
+            sp_clash.write_bytes(
+                f"{'b' * 64}  agentic-vault-0.81.0.zip\n{ver_sha}  verification.json\n".encode("ascii")
+            )
+            rep_clash, rc_clash = verify_release_offline.verify_offline(
+                tag="v0.81.0", checksums_path=sp_clash, verification_path=vp_clash
+            )
+            self.assertEqual(rc_clash, 1, rep_clash)
+            self.assertEqual(rep_clash["verdict"], "NOT_VERIFIED")
+            self.assertTrue(any(d["field"] == "verification.zip_sha256" for d in rep_clash["diffs"]))
+
+            # 3) Split-brain zip/commit/checker fields and missing tag inside verification.json fail closed.
+            vp_split = base / "split.json"
+            vp_split.write_text(
+                json.dumps({
+                    "zip_sha256": "a" * 64,
+                    "archive_check": {"sha256": "b" * 64},
+                    "commit": "1" * 40,
+                    "source_commit": "2" * 40,
+                    "certificate": {"checker_sha256": CHECKER_HEX},
+                    "certificate_replay": {"source": {"checker_sha256": "0" * 64}},
+                }),
+                encoding="utf-8",
+            )
+            rep_split, rc_split = verify_release_offline.verify_offline(
+                tag="v0.81.0", verification_path=vp_split, expected_checker_sha256=CHECKER_HEX
+            )
+            self.assertEqual(rc_split, 1, rep_split)
+            receipt_cond = next(c for c in rep_split["conditions"] if c["condition"] == "receipt_diff")
+            self.assertIn("tag_mismatch", receipt_cond["reason"])
+            self.assertIn("split_brain_zip_sha256", receipt_cond["reason"])
+            self.assertIn("split_brain_commit", receipt_cond["reason"])
+            self.assertIn("split_brain_checker_sha256", receipt_cond["reason"])
+
+            # 4) Bare unsigned OR externally-signed DSSE envelope without subject/HMAC -> NO_VERDICT (exit 2).
+            envelope, _ = vault_transparency.build_envelope(
+                "agentic-vault-0.81.0.zip", "a" * 64, {"k": "v"}, vault_transparency.DEFAULT_PREDICATE_TYPE
+            )
+            env_unsigned = base / "unsigned.dsse.json"
+            env_unsigned.write_text(json.dumps(envelope), encoding="utf-8")
+            rep_u, rc_u = verify_release_offline.verify_offline(tag="v0.81.0", envelope_path=env_unsigned)
+            self.assertEqual(rc_u, 2, rep_u)
+            self.assertEqual(rep_u["verdict"], "NO_VERDICT")
+
+            envelope["signatures"] = [{"keyid": "unverified-ext", "sig": "AAAA"}]
+            env_ext = base / "ext.dsse.json"
+            env_ext.write_text(json.dumps(envelope), encoding="utf-8")
+            rep_e, rc_e = verify_release_offline.verify_offline(tag="v0.81.0", envelope_path=env_ext)
+            self.assertEqual(rc_e, 2, rep_e)
+            self.assertEqual(rep_e["verdict"], "NO_VERDICT")
+
+            # 5) --hmac-key-file without --envelope -> NO_VERDICT (exit 2).
+            with self.assertRaises(verify_release_offline.NoVerdictError):
+                verify_release_offline.verify_offline(tag="v0.81.0", hmac_key_file=env_ext)
+
+            # 6) Invalid --repo exits cleanly 2 NO_VERDICT with no traceback.
+            dummy_zip = base / "agentic-vault-0.81.0.zip"
+            dummy_zip.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+            proc_bad_repo = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS / "verify_release_offline.py"),
+                    "--tag", "v0.81.0",
+                    "--repo", str(base / "does-not-exist"),
+                    "--zip", str(dummy_zip),
+                    "--json",
+                ],
+                capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+            self.assertEqual(proc_bad_repo.returncode, 2)
+            self.assertEqual(json.loads(proc_bad_repo.stdout)["verdict"], "NO_VERDICT")
+
+            # 7) Symlink refusal checked before .resolve() (mocked lstat for cross-platform determinism).
+            fake_link = mock.MagicMock(st_mode=stat.S_IFLNK | 0o777, st_size=10, st_ino=1, st_dev=1)
+            with mock.patch("os.lstat", return_value=fake_link):
+                with self.assertRaises(verify_release_offline.NoVerdictError):
+                    verify_release_offline._read_regular_bytes(sp_ws, 1024, "checksums")
 
 
 class BoundaryInventoryTests(unittest.TestCase):
@@ -475,6 +589,63 @@ class BoundaryInventoryTests(unittest.TestCase):
             self.assertTrue(any("tsv_invalid_use" in p for p in rep["tsv_problems"]))
             self.assertIn("tsv_not_canonically_sorted", rep["tsv_problems"])
 
+    def test_catches_evasion_vectors_multiprocessing_star_builtins_shadowing_and_annotations(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="av-v0810-bound4-") as tmp:
+            repo = Path(tmp)
+            scripts_dir = repo / "skills" / "agentic-vault" / "scripts"
+            scripts_dir.mkdir(parents=True)
+            (repo / "ci").mkdir()
+            tsv = repo / "ci" / "boundary-access.tsv"
+            tsv.write_bytes(b"file\tfunction\tboundary\tcount\tuse\tnote\n")
+
+            (scripts_dir / "evade.py").write_text(
+                "import builtins\n"
+                "import multiprocessing\n"
+                "import asyncio\n"
+                "import os\n"
+                "from subprocess import *\n"
+                "from unittest import IsolatedAsyncioTestCase as IAT\n"
+                "import subprocess as sp\n"
+                "if False:\n"
+                "    sp = object()\n"
+                "def dead_branch_shadow():\n"
+                "    return sp.run(['echo'])\n"
+                "def spawn_proc():\n"
+                "    ctx = multiprocessing.get_context('spawn')\n"
+                "    return ctx\n"
+                "def bare_eval_ref():\n"
+                "    g = eval\n"
+                "    return g('1')\n"
+                "def builtins_bypass():\n"
+                "    return builtins.__import__('urllib.request')\n"
+                "async def async_sub():\n"
+                "    return await asyncio.create_subprocess_exec('echo')\n"
+                "def live_annotation():\n"
+                "    def inner(x: os.system('echo')):\n"
+                "        return x\n"
+                "    return inner\n"
+                "class HiddenAsyncTest(IAT):\n"
+                "    pass\n",
+                encoding="utf-8",
+            )
+            rep, rc = verify_boundary_inventory.check_inventory(repo, tsv)
+            self.assertEqual(rc, 1, rep)
+            unlisted_by_fn = {(u["function"], u["boundary"]) for u in rep["unlisted"]}
+            self.assertIn(("dead_branch_shadow", "subprocess"), unlisted_by_fn)
+            self.assertIn(("spawn_proc", "subprocess"), unlisted_by_fn)
+            self.assertIn(("bare_eval_ref", "dynamic_exec"), unlisted_by_fn)
+            self.assertIn(("builtins_bypass", "dynamic_exec"), unlisted_by_fn)
+            self.assertIn(("async_sub", "subprocess"), unlisted_by_fn)
+            self.assertIn(("live_annotation", "subprocess"), unlisted_by_fn)
+            self.assertIn(("<module>", "subprocess"), unlisted_by_fn)  # from subprocess import *
+            self.assertEqual(len(rep["test_classes_in_runtime"]), 1)
+
+            # Symlink refusal on TSV checked before .resolve().
+            fake_link = mock.MagicMock(st_mode=stat.S_IFLNK | 0o777, st_size=10)
+            with mock.patch("os.lstat", return_value=fake_link):
+                with self.assertRaises(verify_boundary_inventory.InventoryError):
+                    verify_boundary_inventory._read_regular_bytes(tsv, "tsv")
+
 
 class GoldenVectorsTests(unittest.TestCase):
     def test_committed_protocol_vectors_match_generator_and_live_checks(self) -> None:
@@ -502,10 +673,24 @@ class GoldenVectorsTests(unittest.TestCase):
             self.assertEqual(proc_missing.returncode, 2)
             self.assertEqual(json.loads(proc_missing.stdout)["verdict"], "NO_VERDICT")
 
+            # Symlink refusal on vector file checked before .resolve().
+            fake_link = mock.MagicMock(st_mode=stat.S_IFLNK | 0o777, st_size=10)
+            with mock.patch("os.lstat", return_value=fake_link):
+                with self.assertRaises(generate_protocol_vectors.VectorError):
+                    generate_protocol_vectors._read_regular_bytes(drifted, "vectors")
+
 
 @unittest.skipUnless(GIT, "git is not installed")
 class CrossTagContractCompatTests(unittest.TestCase):
     def test_live_tree_is_monotonic_superset_of_v0800(self) -> None:
+        if not (ROOT / ".git").exists():
+            self.skipTest("not running inside a Git checkout (e.g. extracted release ZIP)")
+        tag_probe = subprocess.run(
+            [GIT, "-C", str(ROOT), "rev-parse", "--verify", "--quiet", "refs/tags/v0.80.0^{commit}"],
+            capture_output=True, text=True, check=False,
+        )
+        if tag_probe.returncode != 0:
+            self.skipTest("baseline tag v0.80.0 is not available in this Git clone")
         report, rc = verify_contract_compat.check_contract_compatibility(ROOT, base_ref="v0.80.0")
         self.assertEqual(rc, 0, report)
         self.assertEqual(report["verdict"], "VERIFIED")
@@ -513,6 +698,13 @@ class CrossTagContractCompatTests(unittest.TestCase):
         self.assertGreater(report["checked"]["cli_flags"], 100)
         self.assertGreater(report["checked"]["schemas"], 40)
         self.assertGreaterEqual(report["checked"]["mcp_tools"], 4)
+        # Verify real vault_mcp_server.py resolves readOnlyHint=True for all 4 tools.
+        mcp_src = (ROOT / "skills" / "agentic-vault" / "scripts" / "vault_mcp_server.py").read_text(encoding="utf-8")
+        mcp_tools = verify_contract_compat.extract_mcp_tools_from_source(mcp_src)
+        self.assertEqual(
+            mcp_tools,
+            {"vault_recall": True, "vault_read_note": True, "vault_list_notes": True, "vault_health": True},
+        )
 
     def test_removed_flag_schema_and_command_fail_closed_unless_allowlisted(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av-v0810-compat-") as tmp:
@@ -570,12 +762,14 @@ class CrossTagContractCompatTests(unittest.TestCase):
     def test_weakened_mcp_readonly_hint_and_invalid_allowlist_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av-v0810-compat2-") as tmp:
             base = Path(tmp)
+            # Match vault_mcp_server.py's real variable + dict(annotations) pattern.
             mcp_ro = (
                 "def _tool_definitions():\n"
+                "    annotations = {'readOnlyHint': True, 'destructiveHint': False}\n"
                 "    return [{\n"
                 "        'name': 'vault_health',\n"
                 "        'inputSchema': {'type': 'object'},\n"
-                "        'annotations': {'readOnlyHint': True},\n"
+                "        'annotations': dict(annotations),\n"
                 "    }]\n"
             ).encode("utf-8")
             repo = _make_git_repo(
@@ -586,13 +780,14 @@ class CrossTagContractCompatTests(unittest.TestCase):
                 },
                 tag="v0.1.0",
             )
-            # Weaken readOnlyHint to False -> must fail closed even without removal.
+            # Weaken readOnlyHint to False via dict copy -> must fail closed even without removal.
             (repo / "skills" / "agentic-vault" / "scripts" / "vault_mcp_server.py").write_text(
                 "def _tool_definitions():\n"
+                "    annotations = {'readOnlyHint': False, 'destructiveHint': False}\n"
                 "    return [{\n"
                 "        'name': 'vault_health',\n"
                 "        'inputSchema': {'type': 'object'},\n"
-                "        'annotations': {'readOnlyHint': False},\n"
+                "        'annotations': dict(annotations),\n"
                 "    }]\n",
                 encoding="utf-8",
             )
@@ -608,6 +803,12 @@ class CrossTagContractCompatTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 2)
             self.assertEqual(json.loads(proc.stdout)["verdict"], "NO_VERDICT")
+
+            # Symlink refusal on allowlist checked before .resolve().
+            fake_link = mock.MagicMock(st_mode=stat.S_IFLNK | 0o777, st_size=10)
+            with mock.patch("os.lstat", return_value=fake_link):
+                with self.assertRaises(verify_contract_compat.CompatError):
+                    verify_contract_compat._read_regular_bytes_nofollow(bad_allow, "allowlist")
 
 
 if __name__ == "__main__":
