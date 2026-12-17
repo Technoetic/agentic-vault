@@ -69,6 +69,10 @@ CORE_CLI_SCRIPTS: tuple[str, ...] = (
     "skills/agentic-vault/scripts/vault_assembly.py",
     "skills/agentic-vault/scripts/vault_review_plan.py",
     "scripts/verify_release_claims.py",
+    "scripts/verify_release_offline.py",
+    "scripts/verify_boundary_inventory.py",
+    "scripts/generate_protocol_vectors.py",
+    "scripts/verify_contract_compat.py",
     "scripts/verify_doc_code_parity.py",
     "scripts/eval_integrity.py",
 )
@@ -91,6 +95,10 @@ REQUIRED_SECURITY_SURFACES: tuple[tuple[str, str], ...] = (
     ("skills/agentic-vault/scripts/vault_instruction_hygiene.py", "vault_instruction_hygiene.py"),
     ("skills/agentic-vault/scripts/vault_append_io.py", "vault_append_io.py"),
     ("scripts/verify_release_claims.py", "verify_release_claims.py"),
+    ("scripts/verify_release_offline.py", "verify_release_offline.py"),
+    ("scripts/verify_boundary_inventory.py", "verify_boundary_inventory.py"),
+    ("scripts/generate_protocol_vectors.py", "generate_protocol_vectors.py"),
+    ("scripts/verify_contract_compat.py", "verify_contract_compat.py"),
     ("scripts/verify_doc_code_parity.py", "verify_doc_code_parity.py"),
 )
 

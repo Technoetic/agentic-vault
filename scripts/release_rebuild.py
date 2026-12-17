@@ -764,11 +764,24 @@ def main(argv=None) -> int:
         check.add_argument("--spec", help="rebuild_spec JSON, or a receipt with a rebuild_spec block")
         check.add_argument("--repo")
         check.add_argument("--tz", help="override the spec's TZ, e.g. KST-9 for releases before v0.26.0")
+        check.add_argument("--strict-exit", action="store_true",
+                           help="return exit 1 on mismatch/refused/partial instead of report-only exit 0")
         args = parser.parse_args(argv)
         result = _check(args) if args.command == "check" else _build(args)
         code = 0
+        if args.command == "check" and args.strict_exit:
+            l1 = result["l1"]
+            l2 = result["l2"]
+            spec_ok = (l1["given_matches_spec_sha256"] in (None, True)
+                       and l1["spec_commit_matches"] in (None, True))
+            ok = l1["status"] == "match" and l2["status"] == "match" and spec_ok
+            result["report_only"] = False
+            result["verdict"] = "VERIFIED" if ok else "NOT_VERIFIED"
+            code = 0 if ok else 1
     except UsageError as exc:
-        result, code = {"status": "error", "error": str(exc)}, 2
+        result, code = {"status": "error", "verdict": "NO_VERDICT", "error": str(exc)}, 2
+    except Exception:  # noqa: BLE001 - unexpected crash must exit 2 (NO_VERDICT), never 1
+        result, code = {"status": "error", "verdict": "NO_VERDICT", "error": "unexpected_error"}, 2
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return code
 

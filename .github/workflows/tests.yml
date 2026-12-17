@@ -112,6 +112,12 @@ jobs:
         run: python scripts/evaluate_lesson_cue_effects.py
       - name: Compile Python sources
         run: python -m compileall -q hooks skills/agentic-vault/scripts scripts
+      - name: Closed-list AST runtime boundary access inventory gate
+        run: python scripts/verify_boundary_inventory.py --check --json
+      - name: Canonical protocol test vectors parity gate
+        run: python scripts/generate_protocol_vectors.py --check --json
+      - name: Cross-tag monotonic backward-compatibility contract gate
+        run: python scripts/verify_contract_compat.py --json
       - name: Bidirectional doc-vs-code CLI and SECURITY parity gate
         run: python scripts/verify_doc_code_parity.py --repo . --json
       # Compare the committed tree with git's built-in empty tree so every

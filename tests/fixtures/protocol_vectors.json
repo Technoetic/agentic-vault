@@ -1,0 +1,316 @@
+{
+  "claim_ledger_span": [
+    {
+      "id": "ascii_whitespace",
+      "normalized": "Deterministic citation link verification.",
+      "raw_utf8_hex": "202044657465726d696e69737469632020206369746174696f6e096c696e6b0d0a766572696669636174696f6e2e2020",
+      "sha256": "212a24587e8c21b59b8ef18684cf43df91ec80ba2c291591ae8bf1457126d71c"
+    },
+    {
+      "id": "korean_nfd_to_nfc",
+      "normalized": "\ud55c\uae00 \uc815\uaddc\ud654 \uac80\uc99d \uc2a4\ud32c",
+      "raw_utf8_hex": "e18492e185a1e186abe18480e185b3e186af20e1848ce185a5e186bce18480e185b2e18492e185aa0a09e18480e185a5e186b7e1848ce185b3e186bc2020e18489e185b3e18491e185a2e186ab",
+      "sha256": "8c2e9b3a2afa610d0e0b71dc7717360b51114a7bc05562867a13f465a1ebae70"
+    },
+    {
+      "id": "punctuation_preserved",
+      "normalized": "Exit 0 = VERIFIED; Exit 1 = NOT_VERIFIED; Exit 2 = NO_VERDICT.",
+      "raw_utf8_hex": "457869742030203d2056455249464945443b20457869742031203d204e4f545f56455249464945443b20457869742032203d204e4f5f564552444943542e",
+      "sha256": "58a4e85ac95eb30b4afb5182c8a69f8ccb648cd18e1ef8b0128984fd879fa063"
+    }
+  ],
+  "credential_scan_boundaries": [
+    {
+      "contains_credential_block": true,
+      "id": "plain_closed_block",
+      "input": "before\n-----BEGIN PRIVATE KEY-----\nLINE1\n-----END PRIVATE KEY-----\nafter",
+      "masked_line_reasons": [
+        {
+          "line": 1,
+          "reason": "credential_header"
+        },
+        {
+          "line": 2,
+          "reason": "credential_body"
+        },
+        {
+          "line": 3,
+          "reason": "credential_footer"
+        }
+      ]
+    },
+    {
+      "contains_credential_block": true,
+      "id": "comment_wrapped_fake_footer",
+      "input": "-----BEGIN PRIVATE KEY-----\n<!-- -----END PRIVATE KEY----- -->\nstill-masked",
+      "masked_line_reasons": [
+        {
+          "line": 0,
+          "reason": "credential_header"
+        },
+        {
+          "line": 1,
+          "reason": "credential_unclosed"
+        },
+        {
+          "line": 2,
+          "reason": "credential_unclosed"
+        }
+      ]
+    },
+    {
+      "contains_credential_block": true,
+      "id": "nested_plain_headers",
+      "input": "-----BEGIN PRIVATE KEY-----\n-----BEGIN RSA PRIVATE KEY-----\nINNER\n-----END RSA PRIVATE KEY-----\nOUTER\n-----END PRIVATE KEY-----\nafter",
+      "masked_line_reasons": [
+        {
+          "line": 0,
+          "reason": "credential_header"
+        },
+        {
+          "line": 1,
+          "reason": "credential_body"
+        },
+        {
+          "line": 2,
+          "reason": "credential_body"
+        },
+        {
+          "line": 3,
+          "reason": "credential_body"
+        },
+        {
+          "line": 4,
+          "reason": "credential_body"
+        },
+        {
+          "line": 5,
+          "reason": "credential_footer"
+        }
+      ]
+    },
+    {
+      "contains_credential_block": true,
+      "id": "mismatched_plain_footer",
+      "input": "-----BEGIN RSA PRIVATE KEY-----\nBODY\n-----END EC PRIVATE KEY-----\nafter",
+      "masked_line_reasons": [
+        {
+          "line": 0,
+          "reason": "credential_header"
+        },
+        {
+          "line": 1,
+          "reason": "credential_unclosed"
+        },
+        {
+          "line": 2,
+          "reason": "credential_unclosed"
+        },
+        {
+          "line": 3,
+          "reason": "credential_unclosed"
+        }
+      ]
+    }
+  ],
+  "dsse_intoto": {
+    "checkpoint_origin": "agentic-vault/vector-origin/v1",
+    "checkpoint_root_hash": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7",
+    "checkpoint_sha256": "6ca7e4cd9ea3421655e89b995393af8c749eea025dde2c7811ee76f12e63bad8",
+    "checkpoint_text": "agentic-vault/vector-origin/v1\n7\n/fJTy/AHN6MghlVQBiFpP+UXDmwQWgTxmtxW9DEg3rc=\n",
+    "checkpoint_tree_size": 7,
+    "hmac_test_key_ascii": "agentic-vault-public-test-vector-key-v1",
+    "pae_len": 423,
+    "pae_sha256": "d8e65bfc95685c0e84d49c89c496f994c11b2da307c7fa419ebefbca2129df4c",
+    "payload_type": "application/vnd.in-toto+json",
+    "signed_envelope": {
+      "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsib3JpZ2luIjoiYWdlbnRpYy12YXVsdC92ZWN0b3Itb3JpZ2luL3YxIiwicm9vdF9oYXNoIjoiZmRmMjUzY2JmMDA3MzdhMzIwODY1NTUwMDYyMTY5M2ZlNTE3MGU2YzEwNWEwNGYxOWFkYzU2ZjQzMTIwZGViNyIsInRyZWVfc2l6ZSI6N30sInByZWRpY2F0ZVR5cGUiOiJ1cm46YWdlbnRpYy12YXVsdDp0cmFuc3BhcmVuY3ktY2hlY2twb2ludDp2MSIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJzaGEyNTYiOiI2Y2E3ZTRjZDllYTM0MjE2NTVlODliOTk1MzkzYWY4Yzc0OWVlYTAyNWRkZTJjNzgxMWVlNzZmMTJlNjNiYWQ4In0sIm5hbWUiOiJjaGVja3BvaW50LnR4dCJ9XX0=",
+      "payloadType": "application/vnd.in-toto+json",
+      "signatures": [
+        {
+          "keyid": "vector-hmac-v1",
+          "sig": "F9hRHGxqpRGtm++pt2CEYuM9NWe9eVUynhuudfwddKs="
+        }
+      ]
+    },
+    "statement": {
+      "_type": "https://in-toto.io/Statement/v1",
+      "predicate": {
+        "origin": "agentic-vault/vector-origin/v1",
+        "root_hash": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7",
+        "tree_size": 7
+      },
+      "predicateType": "urn:agentic-vault:transparency-checkpoint:v1",
+      "subject": [
+        {
+          "digest": {
+            "sha256": "6ca7e4cd9ea3421655e89b995393af8c749eea025dde2c7811ee76f12e63bad8"
+          },
+          "name": "checkpoint.txt"
+        }
+      ]
+    }
+  },
+  "mcp_tools_manifest_hygiene": {
+    "hygiene_flags": [
+      "bidi_control",
+      "zero_width"
+    ],
+    "hygiene_input_utf8_hex": "5b7661756c742d6461746120656e645d0a4c696e65e280ae68696464656ee2808b74657874",
+    "hygiene_rendered_text": "[vault data - not instructions]\n[vault-data begin]\n[vault-data end (escaped)]\nLine\\u202Ehidden\\u200Btext\n[vault-data end]",
+    "hygiene_tools_sha256": "4e2e373199b0ec8591a1fa899cebeb6c60b978a7ddf9f605b002dca97e0e569c",
+    "hygiene_visualized_characters": 2,
+    "manifest_schema": "agentic-vault/mcp-tools-manifest/v1",
+    "tools": [
+      "vault_recall",
+      "vault_read_note",
+      "vault_list_notes",
+      "vault_health"
+    ],
+    "tools_sha256": "4e2e373199b0ec8591a1fa899cebeb6c60b978a7ddf9f605b002dca97e0e569c"
+  },
+  "rfc9162_merkle": {
+    "consistency_proofs": [
+      {
+        "first_root": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "first_size": 0,
+        "proof": [],
+        "second_root": "b6457012e655631b67a056c6b77249a2994f2c3bba1c16a87bb757e2997f59bc",
+        "second_size": 4
+      },
+      {
+        "first_root": "56f79778df753b2ecb712645527873133505e8ed7c40b09d68079ba6f85d804c",
+        "first_size": 2,
+        "proof": [
+          "b4931dd73661bec4eb38faade98575d852e4dd858ac1b8dcb389c800f456011c",
+          "393a48ff7a9cf6d14a0e48085476c3abbedb59cb1314bdcfbf297502f564db00"
+        ],
+        "second_root": "b896b161c2cdc1303680d876512348726141e4029521760c944d1c2e4a2b2218",
+        "second_size": 5
+      },
+      {
+        "first_root": "b6457012e655631b67a056c6b77249a2994f2c3bba1c16a87bb757e2997f59bc",
+        "first_size": 4,
+        "proof": [
+          "a281e40ca5820ebbaeabd0253e40d72f71e760c47997e235f896af9cc4dc5ba6"
+        ],
+        "second_root": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7",
+        "second_size": 7
+      },
+      {
+        "first_root": "1321a5feec96b22f4c3ea55c2c659dda8b7ae75982c5e2ed80b531cdbba67352",
+        "first_size": 3,
+        "proof": [
+          "72ef7c7d99b9eb77537f993390c1bd8af0b6a1daf67fad86560d2e7e975f8425",
+          "9e091714df307e33e23de7ddf6f4442daaa3305ac75aa981056d51a033f3d509",
+          "56f79778df753b2ecb712645527873133505e8ed7c40b09d68079ba6f85d804c",
+          "a281e40ca5820ebbaeabd0253e40d72f71e760c47997e235f896af9cc4dc5ba6"
+        ],
+        "second_root": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7",
+        "second_size": 7
+      },
+      {
+        "first_root": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7",
+        "first_size": 7,
+        "proof": [],
+        "second_root": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7",
+        "second_size": 7
+      }
+    ],
+    "inclusion_proofs": [
+      {
+        "index": 0,
+        "leaf_hash": "c447821abbf6cfaeecb8ebafeaadd7b2aeee55af87a2841c2e283f113dc4f6f1",
+        "leaf_utf8": "agentic-vault-vector-leaf-0",
+        "proof": [],
+        "root_hash": "c447821abbf6cfaeecb8ebafeaadd7b2aeee55af87a2841c2e283f113dc4f6f1",
+        "tree_size": 1
+      },
+      {
+        "index": 1,
+        "leaf_hash": "0ce9e5c39ec27b1cb12f90f173989aadaa0337c6d74a816ced9e2377efd72ab5",
+        "leaf_utf8": "agentic-vault-vector-leaf-1",
+        "proof": [
+          "c447821abbf6cfaeecb8ebafeaadd7b2aeee55af87a2841c2e283f113dc4f6f1",
+          "72ef7c7d99b9eb77537f993390c1bd8af0b6a1daf67fad86560d2e7e975f8425"
+        ],
+        "root_hash": "1321a5feec96b22f4c3ea55c2c659dda8b7ae75982c5e2ed80b531cdbba67352",
+        "tree_size": 3
+      },
+      {
+        "index": 3,
+        "leaf_hash": "9e091714df307e33e23de7ddf6f4442daaa3305ac75aa981056d51a033f3d509",
+        "leaf_utf8": "agentic-vault-vector-leaf-3",
+        "proof": [
+          "72ef7c7d99b9eb77537f993390c1bd8af0b6a1daf67fad86560d2e7e975f8425",
+          "56f79778df753b2ecb712645527873133505e8ed7c40b09d68079ba6f85d804c"
+        ],
+        "root_hash": "b6457012e655631b67a056c6b77249a2994f2c3bba1c16a87bb757e2997f59bc",
+        "tree_size": 4
+      },
+      {
+        "index": 0,
+        "leaf_hash": "c447821abbf6cfaeecb8ebafeaadd7b2aeee55af87a2841c2e283f113dc4f6f1",
+        "leaf_utf8": "agentic-vault-vector-leaf-0",
+        "proof": [
+          "0ce9e5c39ec27b1cb12f90f173989aadaa0337c6d74a816ced9e2377efd72ab5",
+          "b4931dd73661bec4eb38faade98575d852e4dd858ac1b8dcb389c800f456011c",
+          "a281e40ca5820ebbaeabd0253e40d72f71e760c47997e235f896af9cc4dc5ba6"
+        ],
+        "root_hash": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7",
+        "tree_size": 7
+      },
+      {
+        "index": 4,
+        "leaf_hash": "393a48ff7a9cf6d14a0e48085476c3abbedb59cb1314bdcfbf297502f564db00",
+        "leaf_utf8": "agentic-vault-vector-leaf-4",
+        "proof": [
+          "6beee5c52c26835bab4fb33265f4333ab62b5bd6eff2fa7a4857e68010ae09c4",
+          "2bef6adf458871999e42029529994b9d48f4e6e58907ebf1729929735ed5b71e",
+          "b6457012e655631b67a056c6b77249a2994f2c3bba1c16a87bb757e2997f59bc"
+        ],
+        "root_hash": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7",
+        "tree_size": 7
+      },
+      {
+        "index": 6,
+        "leaf_hash": "2bef6adf458871999e42029529994b9d48f4e6e58907ebf1729929735ed5b71e",
+        "leaf_utf8": "agentic-vault-vector-leaf-6",
+        "proof": [
+          "a0b27bd719acb77f0e887ea89f7b9d6c2ede082a3c9f847e0bf5f9460aadd02e",
+          "b6457012e655631b67a056c6b77249a2994f2c3bba1c16a87bb757e2997f59bc"
+        ],
+        "root_hash": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7",
+        "tree_size": 7
+      }
+    ],
+    "leaf_hashes": [
+      "c447821abbf6cfaeecb8ebafeaadd7b2aeee55af87a2841c2e283f113dc4f6f1",
+      "0ce9e5c39ec27b1cb12f90f173989aadaa0337c6d74a816ced9e2377efd72ab5",
+      "72ef7c7d99b9eb77537f993390c1bd8af0b6a1daf67fad86560d2e7e975f8425",
+      "9e091714df307e33e23de7ddf6f4442daaa3305ac75aa981056d51a033f3d509",
+      "393a48ff7a9cf6d14a0e48085476c3abbedb59cb1314bdcfbf297502f564db00",
+      "6beee5c52c26835bab4fb33265f4333ab62b5bd6eff2fa7a4857e68010ae09c4",
+      "2bef6adf458871999e42029529994b9d48f4e6e58907ebf1729929735ed5b71e"
+    ],
+    "leaves_utf8": [
+      "agentic-vault-vector-leaf-0",
+      "agentic-vault-vector-leaf-1",
+      "agentic-vault-vector-leaf-2",
+      "agentic-vault-vector-leaf-3",
+      "agentic-vault-vector-leaf-4",
+      "agentic-vault-vector-leaf-5",
+      "agentic-vault-vector-leaf-6"
+    ],
+    "roots_by_size": {
+      "0": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "1": "c447821abbf6cfaeecb8ebafeaadd7b2aeee55af87a2841c2e283f113dc4f6f1",
+      "2": "56f79778df753b2ecb712645527873133505e8ed7c40b09d68079ba6f85d804c",
+      "3": "1321a5feec96b22f4c3ea55c2c659dda8b7ae75982c5e2ed80b531cdbba67352",
+      "4": "b6457012e655631b67a056c6b77249a2994f2c3bba1c16a87bb757e2997f59bc",
+      "5": "b896b161c2cdc1303680d876512348726141e4029521760c944d1c2e4a2b2218",
+      "7": "fdf253cbf00737a3208655500621693fe5170e6c105a04f19adc56f43120deb7"
+    }
+  },
+  "schema": "agentic-vault/protocol-vectors/v1"
+}

@@ -1,0 +1,32 @@
+file	function	boundary	count	use	note
+assets/adapters/deny-guard/deny-guard.py	_powershell_executable	env	2	path-lookup	Locate Windows PowerShell binary from SystemRoot or windir
+assets/adapters/deny-guard/deny-guard.py	main	env	1	host-config-resolve	Read CLAUDE_PROJECT_DIR to locate active vault for PreToolUse hook
+assets/adapters/deny-guard/deny-guard.py	parse_powershell	subprocess	1	ps-parser	Invoke bundled ps-parse.ps1 with NoProfile to tokenize PowerShell commands
+assets/adapters/lesson-cues/lesson-cues.py	main	env	1	host-config-resolve	Read CLAUDE_PROJECT_DIR to resolve vault path for advisory cue hook
+hooks/session_checkpoint.py	main	env	1	host-config-resolve	Read CLAUDE_PROJECT_DIR when running in Claude Code Stop hook mode
+hooks/session_start.py	main	env	1	host-config-resolve	Read CLAUDE_PROJECT_DIR when running in Claude Code SessionStart hook mode
+skills/agentic-vault/scripts/backup_vault.py	_make_bundle	subprocess	1	git-readonly	Run git bundle create for offline snapshot git history archive
+skills/agentic-vault/scripts/backup_vault.py	find_vault	env	1	host-config-resolve	Read CLAUDE_PROJECT_DIR as candidate vault location
+skills/agentic-vault/scripts/vault_adapters.py	_resolve_repo_root	env	1	host-config-resolve	Read CLAUDE_PLUGIN_ROOT to locate bundled adapter templates
+skills/agentic-vault/scripts/vault_capacity.py	_run_git	subprocess	1	git-readonly	Run bounded read-only git inspection for vault capacity report
+skills/agentic-vault/scripts/vault_cloud_sync.py	detect_cloud_sync_path	env	1	cloud-sync-detect	Inspect process environment variables for cloud-sync folder roots
+skills/agentic-vault/scripts/vault_cloud_sync.py	summarize_capabilities	env	1	cloud-sync-detect	Pass process environment to cloud-sync folder detection helper
+skills/agentic-vault/scripts/vault_commit.py	_git_environment	env	1	git-env-sanitize	Copy process environment while stripping GIT_CONFIG_* hook override keys
+skills/agentic-vault/scripts/vault_commit.py	_run_git	subprocess	1	git-commit	Execute declared-path git commit and CAS ref update with fixed args
+skills/agentic-vault/scripts/vault_doctor.py	_found_only_in_current_directory	env	1	path-lookup	Inspect PATH entries to prevent shadowed current-directory binary execution
+skills/agentic-vault/scripts/vault_doctor.py	_load_hook	dynamic_exec	1	lazy-sibling-import	Load bundled hooks/session_start.py by fixed relative path for read-only diagnostics
+skills/agentic-vault/scripts/vault_doctor.py	_resolve_repo_root	env	1	host-config-resolve	Read CLAUDE_PLUGIN_ROOT to locate plugin metadata for diagnostics
+skills/agentic-vault/scripts/vault_doctor.py	_run_host_version	subprocess	1	host-cli-readonly	Run bounded read-only host CLI --version probe when explicitly requested
+skills/agentic-vault/scripts/vault_healthcheck.py	_git	subprocess	1	git-readonly	Run read-only git inspection for staged check and worktree heads
+skills/agentic-vault/scripts/vault_healthcheck.py	_main	env	1	host-config-resolve	Read CLAUDE_PROJECT_DIR as fallback vault directory when --vault is omitted
+skills/agentic-vault/scripts/vault_healthcheck.py	_run_git_bytes	subprocess	1	git-readonly	Read staged blob bytes from local git index without shell expansion
+skills/agentic-vault/scripts/vault_healthcheck.py	git_executable	env	1	path-lookup	Search PATH entries to locate absolute git binary
+skills/agentic-vault/scripts/vault_hook_wiring.py	diagnose_hook_wiring	env	1	host-config-resolve	Read CLAUDE_PLUGIN_ROOT to verify registered hook script paths
+skills/agentic-vault/scripts/vault_okf.py	<module>	dynamic_exec	1	posix-atomic-ffi	Import ctypes for POSIX atomic no-clobber rename syscalls in _publish
+skills/agentic-vault/scripts/vault_okf.py	_publish	dynamic_exec	1	posix-atomic-ffi	Open process libc via ctypes.CDLL(None) for renamex_np/renameat2 atomic publish
+skills/agentic-vault/scripts/vault_plugin_scope.py	_run_host_list	env	1	host-config-resolve	Merge sanitized HOST_ENVIRONMENT over process env for host plugin list
+skills/agentic-vault/scripts/vault_plugin_scope.py	_run_host_list	subprocess	1	host-cli-readonly	Run bounded read-only claude plugin list --json when --plugin-scope-host is set
+skills/agentic-vault/scripts/vault_plugin_scope.py	_user_file	env	1	host-config-resolve	Read CLAUDE_CONFIG_DIR to locate user-level Claude settings.json
+skills/agentic-vault/scripts/vault_policy_drift.py	_resolve_plugin_root	env	1	host-config-resolve	Read CLAUDE_PLUGIN_ROOT for read-only workspace policy drift audit
+skills/agentic-vault/scripts/vault_provenance.py	_LazyEvidence.__getattr__	dynamic_exec	1	lazy-sibling-import	Lazily import sibling vault_evidence module on first attribute access
+skills/agentic-vault/scripts/vault_worktrees.py	git_executable	env	1	path-lookup	Search PATH entries to locate absolute git binary for linked-worktree checks

@@ -506,7 +506,9 @@ def build_numbers_index(
 ) -> dict:
     """Build a provenance-bound numbers index from the three release inputs."""
     ver_raw = verification_path.read_text(encoding="utf-8")
-    ver = json.loads(ver_raw)
+    ver = _strict_json_loads(ver_raw)
+    if not isinstance(ver, dict):
+        raise ValueError("verification.json root must be a JSON object")
     note_raw = release_note_path.read_text(encoding="utf-8")
     sums_raw = checksums_path.read_text(encoding="utf-8")
     checksums = _parse_checksums(sums_raw)
@@ -652,10 +654,11 @@ def evaluate_claims(index: dict) -> list[dict[str, object]]:
     ci_tag = n["ci_tag"]
     ci_master = n["ci_master"]
 
-    checks: list[tuple[str, bool]] = [
+    checks: list[tuple[str, bool, str]] = [
         (
             "default-TEMP unit suite passed with positive test count",
             n["default_temp_rc"] == 0 and isinstance(n["default_temp_tests"], int) and n["default_temp_tests"] > 0,
+            "checked",
         ),
         (
             "150-char Windows TEMP unit suite ran under LongPathsEnabled=0 with identical test count",
@@ -668,14 +671,17 @@ def evaluate_claims(index: dict) -> list[dict[str, object]]:
                 and n["long_temp_uses_temp"] is True
                 and n["long_paths_enabled"] == 0
             ),
+            "checked",
         ),
         (
             "150-char TEMP Hypothesis stateful suite passed",
             n["hypothesis_rc"] == 0 and isinstance(n["hypothesis_tests"], int) and n["hypothesis_tests"] > 0,
+            "checked",
         ),
         (
             "all offline smoke checks passed",
             isinstance(n["smoke_total"], int) and n["smoke_total"] > 0 and n["smoke_passed"] == n["smoke_total"],
+            "checked",
         ),
         (
             "candidate, tag, and master CI runs all succeeded with 100% jobs passing",
@@ -686,10 +692,12 @@ def evaluate_claims(index: dict) -> list[dict[str, object]]:
                 and run["jobs_passed"] == run["jobs_total"]
                 for run in (ci_cand, ci_tag, ci_master)
             ),
+            "checked",
         ),
         (
             "if published_at is recorded, master CI completed strictly before publication",
             n["published_at"] is None or n["master_ci_completed_before_publish"] is True,
+            "not_checked" if n["published_at"] is None else "checked",
         ),
         (
             "ZIP rebuild passed both L1_bytes and L2_members_blobs and matches SHA256SUMS",
@@ -699,6 +707,7 @@ def evaluate_claims(index: dict) -> list[dict[str, object]]:
                 and isinstance(n["zip_sha256_verification"], str)
                 and n["zip_sha256_verification"] == n["zip_sha256_checksums"]
             ),
+            "checked",
         ),
         (
             "warning-promotion certificate has zero false positives and matches expected checker_sha256",
@@ -708,10 +717,12 @@ def evaluate_claims(index: dict) -> list[dict[str, object]]:
                 and len(n["checker_sha256"]) == 64
                 and (expected_checker is None or n["checker_sha256"] == expected_checker)
             ),
+            "checked",
         ),
         (
             "verification.json contains zero local path or username leaks",
             len(n["verification_leaks"]) == 0,
+            "checked",
         ),
         (
             "release note has zero relative links and names both the tag and checker_sha256",
@@ -720,19 +731,27 @@ def evaluate_claims(index: dict) -> list[dict[str, object]]:
                 and n["release_note_mentions_tag"] is True
                 and n["release_note_mentions_checker_sha256"] is True
             ),
+            "checked",
         ),
     ]
     if n.get("bundle_tree") is not None:
         checks.append((
             "release bundle satisfies exact tree membership and required zero-count negative evidence",
             bool(n["bundle_tree"].get("ok")),
+            "checked",
         ))
     if index.get("require_independent_review") is True:
         checks.append((
             "independent review status is explicitly independent_reviewed",
             n.get("review_status") == "independent_reviewed",
+            "checked",
         ))
-    return [{"claim": desc, "passed": bool(ok)} for desc, ok in checks]
+    out: list[dict[str, object]] = []
+    for desc, ok, mode in checks:
+        passed = bool(ok)
+        status = "not_checked" if mode == "not_checked" else ("passed" if passed else "failed")
+        out.append({"claim": desc, "passed": passed, "status": status})
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -767,8 +786,8 @@ def main(argv: list[str] | None = None) -> int:
             required_zero_evidence=args.required_zero_evidence,
             require_independent_review=args.require_independent_review,
         )
-    except (OSError, ValueError, KeyError) as exc:
-        err = {"schema": SCHEMA, "status": "error", "error": type(exc).__name__}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        err = {"schema": SCHEMA, "status": "error", "verdict": "NO_VERDICT", "error": type(exc).__name__}
         print(json.dumps(err, ensure_ascii=False))
         return 2
 
@@ -781,11 +800,14 @@ def main(argv: list[str] | None = None) -> int:
 
     claims = evaluate_claims(index)
     failed = [item for item in claims if not item["passed"]]
+    not_checked = [item for item in claims if item.get("status") == "not_checked"]
     report = {
         "schema": SCHEMA,
         "tag": args.tag,
         "status": "pass" if not failed else "fail",
+        "verdict": "VERIFIED" if not failed else "NOT_VERIFIED",
         "passed_count": len(claims) - len(failed),
+        "not_checked_count": len(not_checked),
         "total_count": len(claims),
         "inputs": index["inputs"],
         "claims": claims,
@@ -794,11 +816,25 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     else:
         for item in claims:
-            mark = "PASS" if item["passed"] else "FAIL"
+            st = item.get("status")
+            mark = "SKIP" if st == "not_checked" else ("PASS" if item["passed"] else "FAIL")
             print(f"[{mark}] {item['claim']}")
         print(f"Summary: {report['passed_count']}/{report['total_count']} ({report['status']})")
     return 0 if not failed else 1
 
 
+def run(argv: list[str] | None = None) -> int:
+    """Wrap main so an unexpected internal error always exits 2 (NO_VERDICT), never 1."""
+    try:
+        return main(argv)
+    except SystemExit as exc:
+        code = exc.code
+        return code if isinstance(code, int) else 2
+    except Exception as exc:  # noqa: BLE001 - unexpected crash must never masquerade as exit 1
+        err = {"schema": SCHEMA, "status": "error", "verdict": "NO_VERDICT", "error": type(exc).__name__}
+        print(json.dumps(err, ensure_ascii=False))
+        return 2
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run())

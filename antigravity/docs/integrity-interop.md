@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger and memory guard (v0.80.0)
+# Transparency log, MCP server, claim ledger and memory guard (v0.81.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -45,7 +45,11 @@ fails closed and refuses further appends.
   only from that file and never printed.
 - `verify-envelope --envelope PATH [--subject-file PATH] [--hmac-key-file PATH]`
   decodes the payload, compares subject digests and verifies an HMAC when
-  present. External signatures are counted and reported as unverified.
+  present. External signatures are counted and reported as unverified. Since
+  v0.81.0 it also emits a per-condition `conditions` matrix (`passed`, `failed`,
+  `not_checked`) preserving the first failure reason, and unexpected internal
+  errors exit `2` (`NO_VERDICT`) instead of `1`. Golden wire vectors live in
+  `tests/fixtures/protocol_vectors.json` (`scripts/generate_protocol_vectors.py`).
 
 Every report names its claim level (`integrity_claim`): `none_unsigned`,
 `hmac_shared_secret`, `external_signature_attached_unverified`, or

@@ -1152,10 +1152,20 @@ def _cmd_verify_envelope(args) -> tuple:
         envelope, statement, payload = parse_envelope(data)
     except TransparencyError as exc:
         return {
-            "schema": ENVELOPE_VERIFY_SCHEMA, "ok": False, "reason": str(exc),
-            "checks": [], "integrity_claim": "none_unsigned",
+            "schema": ENVELOPE_VERIFY_SCHEMA, "ok": False, "verdict": "NOT_VERIFIED",
+            "reason": str(exc), "checks": [],
+            "conditions": [
+                {"condition": "envelope_structure", "status": "failed", "reason": str(exc)},
+                {"condition": "subject_digest", "status": "not_checked", "reason": "envelope_unparsed"},
+                {"condition": "hmac_signature", "status": "not_checked", "reason": "envelope_unparsed"},
+                {"condition": "external_signatures", "status": "not_checked", "reason": "envelope_unparsed"},
+            ],
+            "integrity_claim": "none_unsigned",
         }, 1
     checks = ["payload_statement_valid"]
+    conditions = [
+        {"condition": "envelope_structure", "status": "passed", "reason": "valid"},
+    ]
     ok = True
     reason = "verified"
     if args.subject_file:
@@ -1166,7 +1176,17 @@ def _cmd_verify_envelope(args) -> tuple:
         checks.append("subject_digest")
         if not matched or not hmac.compare_digest(
                 matched[0]["digest"]["sha256"], digest):
-            ok, reason = False, "subject_digest_mismatch"
+            ok = False
+            if reason == "verified":
+                reason = "subject_digest_mismatch"
+            conditions.append({"condition": "subject_digest", "status": "failed",
+                               "reason": "subject_digest_mismatch"})
+        else:
+            conditions.append({"condition": "subject_digest", "status": "passed",
+                               "reason": "matched"})
+    else:
+        conditions.append({"condition": "subject_digest", "status": "not_checked",
+                           "reason": "no_subject_file"})
     hmac_verified = False
     if args.hmac_key_file:
         key = _read_key(args.hmac_key_file)
@@ -1180,17 +1200,34 @@ def _cmd_verify_envelope(args) -> tuple:
                                MAX_SIGNATURE_BYTES), expected):
                 hmac_verified = True
         if not hmac_verified:
-            ok, reason = False, "hmac_verification_failed"
-    external = len(envelope["signatures"]) - (1 if hmac_verified else 0)
+            ok = False
+            if reason == "verified":
+                reason = "hmac_verification_failed"
+            conditions.append({"condition": "hmac_signature", "status": "failed",
+                               "reason": "hmac_verification_failed"})
+        else:
+            conditions.append({"condition": "hmac_signature", "status": "passed",
+                               "reason": "verified"})
+    else:
+        conditions.append({"condition": "hmac_signature", "status": "not_checked",
+                           "reason": "no_hmac_key_file"})
+    external = max(len(envelope["signatures"]) - (1 if hmac_verified else 0), 0)
+    conditions.append({
+        "condition": "external_signatures",
+        "status": "not_checked",
+        "reason": "external_signatures_not_verified_locally" if external > 0 else "no_external_signatures",
+    })
     claim = ("multiple_signatures" if hmac_verified and external > 0 else
              "hmac_shared_secret" if hmac_verified else
              "external_signature_attached_unverified" if envelope["signatures"]
              else "none_unsigned")
     return {
-        "schema": ENVELOPE_VERIFY_SCHEMA, "ok": ok, "reason": reason,
-        "checks": checks, "statement": statement,
+        "schema": ENVELOPE_VERIFY_SCHEMA, "ok": ok,
+        "verdict": "VERIFIED" if ok else "NOT_VERIFIED",
+        "reason": reason,
+        "checks": checks, "conditions": conditions, "statement": statement,
         "signatures": len(envelope["signatures"]),
-        "external_signatures_unverified": max(external, 0),
+        "external_signatures_unverified": external,
         "integrity_claim": claim,
         "note": ("external signatures are not verified here; an unsigned "
                  "envelope is not an integrity claim"),
@@ -1295,11 +1332,15 @@ def main(argv=None) -> int:
     try:
         report, code = handlers[args.command](args)
     except TransparencyError as exc:
-        report = {"schema": ERROR_SCHEMA, "ok": False, "error": str(exc)}
+        report = {"schema": ERROR_SCHEMA, "ok": False, "verdict": "NO_VERDICT", "error": str(exc)}
         code = 2
     except (OSError, ValueError, RecursionError, OverflowError):
-        report = {"schema": ERROR_SCHEMA, "ok": False,
+        report = {"schema": ERROR_SCHEMA, "ok": False, "verdict": "NO_VERDICT",
                   "error": "invalid_or_unreadable_input"}
+        code = 2
+    except Exception:  # noqa: BLE001 - unexpected crash must exit 2 (NO_VERDICT), never 1
+        report = {"schema": ERROR_SCHEMA, "ok": False, "verdict": "NO_VERDICT",
+                  "error": "unexpected_internal_error"}
         code = 2
     print(json.dumps(report, ensure_ascii=True, sort_keys=True))
     return code
