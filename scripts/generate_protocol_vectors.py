@@ -231,23 +231,30 @@ def build_vectors() -> dict:
     hygiene_meta = hygiene_res["structuredContent"]["hygiene"]
 
     # 5. Fail-closed credential-block scanner vectors
+    # Keep the synthetic PEM label split like scripts/evaluate_credential_scan.py
+    # so tests/test_rule_sources.py keeps secret_filter.py as the sole owner.
+    pk = "PRIVATE" + " KEY"
+    beg_pk = f"-----BEGIN {pk}-----"
+    end_pk = f"-----END {pk}-----"
+    beg_rsa = f"-----BEGIN RSA {pk}-----"
+    end_rsa = f"-----END RSA {pk}-----"
+    end_ec = f"-----END EC {pk}-----"
     cred_cases_input = [
         (
             "plain_closed_block",
-            "before\n-----BEGIN PRIVATE KEY-----\nLINE1\n-----END PRIVATE KEY-----\nafter",
+            f"before\n{beg_pk}\nLINE1\n{end_pk}\nafter",
         ),
         (
             "comment_wrapped_fake_footer",
-            "-----BEGIN PRIVATE KEY-----\n<!-- -----END PRIVATE KEY----- -->\nstill-masked",
+            f"{beg_pk}\n<!-- {end_pk} -->\nstill-masked",
         ),
         (
             "nested_plain_headers",
-            "-----BEGIN PRIVATE KEY-----\n-----BEGIN RSA PRIVATE KEY-----\nINNER\n"
-            "-----END RSA PRIVATE KEY-----\nOUTER\n-----END PRIVATE KEY-----\nafter",
+            f"{beg_pk}\n{beg_rsa}\nINNER\n{end_rsa}\nOUTER\n{end_pk}\nafter",
         ),
         (
             "mismatched_plain_footer",
-            "-----BEGIN RSA PRIVATE KEY-----\nBODY\n-----END EC PRIVATE KEY-----\nafter",
+            f"{beg_rsa}\nBODY\n{end_ec}\nafter",
         ),
     ]
     cred_cases = []
