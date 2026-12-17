@@ -1,0 +1,688 @@
+#!/usr/bin/env python3
+"""Fail-closed credential-block scanning shared by the MCP server and the
+transparency log.
+
+Opening a block is deliberately wide: a begin verb followed anywhere later
+by a credential word, however disguised, starts masking. Closing is the
+leak point, so it is deliberately narrow and structural instead of
+pattern-enumerating. A footer line closes a block only when every one of
+these holds:
+
+1. The footer line is plain: boundary characters, whitespace and the end
+   header words only, with no markup-significant character at all. A
+   footer that needs markup to be written cannot close a block, so no
+   hidden construct can be the thing that "contains" it.
+2. Every line from the header through the line before the footer is
+   plain in the same sense (base64 body characters, PEM header fields
+   and boundary runs). If any hidden-syntax opener or closer appears
+   inside the region, the region's parses disagree about what is
+   hidden, and no footer inside it is trusted.
+3. The text before the header leaves no hidden construct possibly open
+   at the header: a small precedence lexer tracks comments, CDATA,
+   processing instructions, Obsidian comments, math spans, code fences
+   and spans, non-rendering or attribute-hidden elements, unclosed
+   tags or attribute quotes, and unclosed link brackets. Anything left
+   open, or a closer with no opener, makes the context ambiguous and
+   the block then runs to the end of the text.
+4. The footer also survives the older dual footer scans (original and
+   sanitized text with hidden constructs blanked), kept as an
+   independent second opinion. Those scans only ever add masking.
+
+The union being masked is therefore: every line that is inside a
+credential block under any parse the rules above still admit. Ambiguity
+resolves toward masking, with a reason code per line, never toward
+release. Over-masking a prose mention or a markup-decorated block is
+the accepted cost; the scan is a second line of defence and does not
+replace keeping real credentials out of notes.
+
+The Markdown and HTML rules used here are restated in this project's
+own words from observed renderer behaviour; no specification text or
+examples are copied. Standard library only, no model or network calls.
+"""
+from __future__ import annotations
+
+import html as _html
+import re
+import unicodedata
+
+import secret_filter
+
+
+IGNORABLES = dict.fromkeys(
+    [0x180B, 0x180C, 0x180D, 0x180F, 0x17B4, 0x17B5, 0x2065]
+    + list(range(0xFFF0, 0xFFF9)) + list(range(0xE0000, 0xE1000)))
+
+
+def fold(text: str) -> str:
+    """Entity-decode, normalize and case-fold text for header matching."""
+    return secret_filter._normalized(
+        _html.unescape(text)).translate(IGNORABLES).casefold()
+
+
+_CREDENTIAL_WORDS = (
+    "private", "secret", "credential", "token", "password", "passwd",
+    "passphrase", "mnemonic", "bearer", "key",
+    "개인키", "비밀키", "인증키", "토큰", "비밀번호", "패스워드", "시크릿",
+    "비밀번호", "액세스키", "api키",
+)
+
+
+def _wildcard(word: str) -> "re.Pattern[str]":
+    """Pattern matching a word with any letter replaced by a lookalike.
+
+    Non-ASCII letters squash to "?", so one pattern covers every
+    script's confusables without enumerating them.
+    """
+    return re.compile("".join(f"[{char}?]" for char in word))
+
+
+_CREDENTIAL_PATTERNS = tuple(_wildcard(word) for word in _CREDENTIAL_WORDS)
+_VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
+_QUALIFIERS = ("", "rsa", "ec", "dsa", "openssh", "pgp", "ssh", "encrypted")
+
+NON_RENDERING_NAMES = (
+    "script", "style", "template", "noscript", "title", "dialog",
+    "datalist", "head", "svg", "math", "iframe", "object", "select",
+    "textarea", "option", "canvas", "video", "audio", "progress",
+    "meter", "noembed", "noframes", "rp", "map", "picture", "popover")
+_NON_RENDERING = re.compile(
+    r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
+    r"|math|iframe|object|select|textarea|option|canvas|video|audio"
+    r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
+    r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*?</\1[^>]*>",
+    re.S | re.IGNORECASE)
+# Both historical tag shapes are stripped: one tolerates a stray quote
+# inside a tag, the other does not. Stripping more only opens blocks
+# wider, which is the fail-closed side for opening.
+_TAG_WIDE = re.compile(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>")
+_TAG_STRICT = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+
+
+def _squash(text: str, wide: bool) -> str:
+    return "".join(
+        char if char.isascii() and char.isalnum()
+        or "\uac00" <= char <= "\ud7a3"
+        else "?" if char.isalpha() or wide
+        and unicodedata.category(char)[0] in "LMNS" else ""
+        for char in text)
+
+
+def key_block_header(folded: str, verb: str,
+                     keep_contents: bool = False) -> bool:
+    """A credential block header in folded text, however it is written.
+
+    Separators, boundary runs, padding, decoy words, inline tags,
+    non-rendering elements and lookalike letters, marks, numbers or
+    letter-shaped symbols from any script are not trusted: tags and
+    non-rendering contents are stripped, the line is squashed to
+    letters and digits (other characters become wildcards in a
+    second pass), and the verb followed anywhere later by a
+    credential word opens a block. Closing is narrower, because a
+    wide close would leak: the end verb must start the squashed line
+    with a credential word immediately after it. Prose that mentions
+    both is masked too; over-masking is the fail-closed side.
+    """
+    if keep_contents:
+        variants = (folded,)
+    else:
+        variants = (
+            _TAG_WIDE.sub("", _NON_RENDERING.sub("", folded)),
+            _TAG_STRICT.sub("", _NON_RENDERING.sub("", folded)),
+        )
+    for text in variants:
+        for wide in (False, True):
+            squashed = _squash(text, wide)
+            if verb == "end":
+                prefix = re.split(r"e[^a-z0-9]*n[^a-z0-9]*d", text,
+                                  maxsplit=1)[0]
+                if "[" in prefix:
+                    continue
+                match = _VERB_PATTERNS[verb].match(squashed)
+                if match is not None:
+                    rest = squashed[match.end():]
+                    for qualifier in _QUALIFIERS:
+                        if rest.startswith(qualifier) and any(
+                                pattern.match(rest, len(qualifier))
+                                for pattern in _CREDENTIAL_PATTERNS):
+                            return True
+                continue
+            match = _VERB_PATTERNS[verb].search(squashed)
+            if match is not None and any(
+                    pattern.search(squashed, match.end())
+                    for pattern in _CREDENTIAL_PATTERNS):
+                return True
+            # An unclosed non-rendering element merges its junk into the
+            # verb; a verb fragment plus a credential word still counts.
+            if any(fragment in squashed
+                   for fragment in ("begi", "egin", "beg", "gin")) and any(
+                    pattern.search(squashed)
+                    for pattern in _CREDENTIAL_PATTERNS):
+                return True
+    return False
+
+
+def contains_credential_block(text: str) -> bool:
+    """A credential block header anywhere in text, at any nesting."""
+    folded = fold(text)
+    return (key_block_header(folded, "begin")
+            or key_block_header(folded, "begin", keep_contents=True))
+
+
+# --- plainness -------------------------------------------------------------
+#
+# A plain line carries no character that any Markdown or HTML parse
+# could treat as syntax. Base64 bodies, PEM header fields and boundary
+# runs stay plain; one markup character anywhere in the region makes
+# the whole region ambiguous.
+
+_MARKUP_CHARS = frozenset("<>()[]!$%`&;{}|\\^~#*_\"'")
+_PLAIN_FOOTER_CHARS = frozenset("-=_ \t\r")
+
+
+def _is_plain_region_line(line: str) -> bool:
+    return not any(char in _MARKUP_CHARS for char in line)
+
+
+def _is_plain_footer(line: str) -> bool:
+    """A footer line that is only boundary runs and the end header.
+
+    The squashed letters must be exactly the end verb, an optional
+    qualifier and one credential word, with nothing before or after,
+    and the raw line may hold no markup-significant character.
+    """
+    if any(char in _MARKUP_CHARS for char in line):
+        return False
+    folded = fold(line)
+    for char in folded:
+        if char.isascii() and char.isalnum():
+            continue
+        if "\uac00" <= char <= "\ud7a3":
+            continue
+        if char in _PLAIN_FOOTER_CHARS:
+            continue
+        return False
+    squashed = _squash(folded, False)
+    match = _VERB_PATTERNS["end"].match(squashed)
+    if match is None:
+        return False
+    rest = squashed[match.end():]
+    for qualifier in _QUALIFIERS:
+        if rest.startswith(qualifier) and _credential_tail(
+                rest[len(qualifier):]):
+            return True
+    return False
+
+
+def _credential_tail(tail: str) -> bool:
+    """One or two credential words exactly covering the tail."""
+    if tail.endswith("block"):
+        tail = tail[:-len("block")]
+    if not tail:
+        return False
+    for pattern in _CREDENTIAL_PATTERNS:
+        head = pattern.match(tail)
+        if head is None:
+            continue
+        if head.end() == len(tail):
+            return True
+        if any(other.fullmatch(tail[head.end():])
+               for other in _CREDENTIAL_PATTERNS):
+            return True
+    return False
+
+
+def _canonical_tail(rest: str) -> str | None:
+    """Qualifier plus credential words exactly covering rest, or None."""
+    for qualifier in _QUALIFIERS:
+        if rest.startswith(qualifier) and _credential_tail(
+                rest[len(qualifier):]):
+            return rest
+    return None
+
+
+def _header_tail(line: str) -> str | None:
+    """Canonical tail of a plain begin header line, or None.
+
+    Only a line whose squashed form is exactly the begin verb plus a
+    qualifier and credential words has a tail; anything else (prose,
+    decoration, decoys) returns None and its block never closes.
+    """
+    if any(char in _MARKUP_CHARS for char in line):
+        return None
+    squashed = _squash(fold(line), False)
+    match = _VERB_PATTERNS["begin"].match(squashed)
+    if match is None:
+        return None
+    return _canonical_tail(squashed[match.end():])
+
+
+def _footer_tail(line: str) -> str | None:
+    """Canonical tail of a plain end footer line, or None."""
+    if not _is_plain_footer(line):
+        return None
+    squashed = _squash(fold(line), False)
+    match = _VERB_PATTERNS["end"].match(squashed)
+    if match is None:
+        return None
+    return _canonical_tail(squashed[match.end():])
+
+
+# --- prefix ambiguity lexer ------------------------------------------------
+#
+# A small precedence lexer over the text before a header. It answers one
+# question: could a hidden construct still be open where the header
+# starts? Inside a construct only its own closer is recognised, which
+# is how renderers nest these shapes. A closer with no opener, an
+# unclosed tag or quote, or an unclosed link bracket all count as
+# ambiguous, because some other parse consumed the matching opener.
+
+_PREFIX_HIDDEN_ELEMENTS = frozenset(NON_RENDERING_NAMES) | {
+    "details", "frameset"}
+_HIDDEN_ELEMENT = re.compile(
+    r"<(\w+)\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
+    r"(?:\bhidden\b|display\s*:\s*none|visibility\s*:\s*hidden"
+    r"|\bpopover\b)(?:\"[^\"]*\"|'[^']*'|[^>])*>",
+    re.IGNORECASE)
+_OPEN_TAG = re.compile(r"<([a-zA-Z][\w-]*)\b")
+_CLOSE_TAG = re.compile(r"</\s*([a-zA-Z][\w-]*)\s*>")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_LABEL_TITLE = re.compile(
+    r"^ {0,3}\[[^\]]*\]:\s*\S+\s+([\"'(])")
+_STYLE_HIDES = re.compile(
+    r"<style\b[^>]*>.*?(?:display\s*:\s*none|visibility\s*:\s*hidden)",
+    re.S | re.IGNORECASE)
+
+
+def _details_open(tag: str) -> bool:
+    """A details element with a real open attribute, not a lookalike.
+
+    Quoted attribute values are blanked first, so data-open or a title
+    mentioning open does not count.
+    """
+    bare = re.sub(r"\"[^\"]*\"|'[^']*'", '""', tag)
+    return bool(re.search(r"(?<![\w-])open(?![\w-])", bare,
+                          re.IGNORECASE))
+
+
+def _line_contexts(text: str, lines: list[str]) -> list[bool]:
+    """Per line: could a hidden construct be open at that line's start?
+
+    One precedence-lexer pass over the whole text, recording the state
+    at every line start, so a note with many blocks stays linear.
+    Inside a construct only its own closer is recognised. A closer
+    with no opener, an unclosed tag or quote, an unclosed link bracket
+    or title, frontmatter, a pending label or footnote definition, or
+    a hiding style rule combined with class use all count as
+    ambiguous, because some other parse consumed the matching opener.
+    """
+    offsets = []
+    position = 0
+    for line in lines:
+        offsets.append(position)
+        position += len(line) + 1
+    contexts: dict[int, bool] = {}
+    stack: list[str] = []
+    bracket_depth = 0
+    paren_dest = False
+    poisoned = False        # a closer appeared with no opener
+    index = 0
+    length = len(text)
+    line_start = True
+    next_line = 0
+
+    def record(upto: int) -> None:
+        nonlocal next_line
+        while next_line < len(offsets) and offsets[next_line] <= upto:
+            contexts[next_line] = bool(
+                poisoned or stack or bracket_depth > 0 or paren_dest)
+            next_line += 1
+
+    while index < length:
+        record(index)
+        char = text[index]
+        if stack and stack[-1].startswith("fence:"):
+            fence_char, fence_len = stack[-1][6], int(stack[-1][7:])
+            end = text.find("\n", index)
+            line = text[index:] if end == -1 else text[index:end]
+            match = _FENCE.match(line)
+            if match and match.group(1)[0] == fence_char \
+                    and len(match.group(1)) >= fence_len \
+                    and not line[match.end():].strip():
+                stack.pop()
+            index = length if end == -1 else end + 1
+            line_start = True
+            continue
+        if stack and stack[-1].startswith("code_span:"):
+            if char == "`":
+                run = len(text[index:]) - len(text[index:].lstrip("`"))
+                if run == int(stack[-1].split(":", 1)[1]):
+                    stack.pop()
+                index += run
+            else:
+                index += 1
+            line_start = char == "\n"
+            continue
+        if stack and stack[-1].startswith("title:"):
+            closer = {"\"": "\"", "'": "'", "(": ")"}[stack[-1][6]]
+            if char == closer:
+                stack.pop()
+            index += 1
+            line_start = char == "\n"
+            continue
+        if stack and stack[-1] in ("comment", "cdata", "pi", "obsidian",
+                                   "display_math", "inline_math",
+                                   "latex_display", "latex_inline"):
+            closer = {
+                "comment": "-->", "cdata": "]]>", "pi": "?>",
+                "obsidian": "%%", "display_math": "$$",
+                "inline_math": "$", "latex_display": "\\]",
+                "latex_inline": "\\)",
+            }[stack[-1]]
+            if text.startswith(closer, index):
+                stack.pop()
+                index += len(closer)
+                line_start = False
+                continue
+            line_start = char == "\n"
+            index += 1
+            continue
+        if stack and stack[-1].startswith("element:"):
+            name = stack[-1].split(":", 1)[1]
+            match = _CLOSE_TAG.match(text, index)
+            if match and match.group(1).casefold() == name:
+                stack.pop()
+                index = match.end()
+                line_start = False
+                continue
+            nested = _OPEN_TAG.match(text, index)
+            if nested and nested.group(1).casefold() == name:
+                end = _tag_end(text, index)
+                if end is None:
+                    poisoned = True
+                    break
+                if not text[index:end].rstrip().endswith("/>"):
+                    stack.append(stack[-1])
+                index = end
+                line_start = False
+                continue
+            line_start = char == "\n"
+            index += 1
+            continue
+        # Normal state.
+        if line_start:
+            end = text.find("\n", index)
+            line = text[index:] if end == -1 else text[index:end]
+            match = _FENCE.match(line)
+            if match and not (match.group(1)[0] == "`"
+                              and "`" in line[match.end():]):
+                stack.append(
+                    f"fence:{match.group(1)[0]}{len(match.group(1))}")
+                index = length if end == -1 else end + 1
+                line_start = True
+                continue
+            title = _LABEL_TITLE.match(line)
+            if title:
+                stack.append("title:" + title.group(1))
+                index += title.end()
+                line_start = False
+                continue
+        if char == "\\" and index + 1 < length:
+            following = text[index + 1]
+            if following == "[":
+                stack.append("latex_display")
+                index += 2
+            elif following == "(":
+                stack.append("latex_inline")
+                index += 2
+            else:
+                index += 2
+            line_start = False
+            continue
+        if text.startswith("<!--", index):
+            stack.append("comment")
+            index += 4
+        elif text.startswith("<![CDATA[", index):
+            stack.append("cdata")
+            index += 9
+        elif text.startswith("<?", index):
+            stack.append("pi")
+            index += 2
+        elif text.startswith("%%", index):
+            stack.append("obsidian")
+            index += 2
+        elif text.startswith("$$", index):
+            stack.append("display_math")
+            index += 2
+        elif char == "$":
+            stack.append("inline_math")
+            index += 1
+        elif char == "`":
+            run = len(text[index:]) - len(text[index:].lstrip("`"))
+            stack.append(f"code_span:{run}")
+            index += run
+        elif char == "[":
+            bracket_depth += 1
+            index += 1
+        elif char == "]":
+            if bracket_depth:
+                bracket_depth -= 1
+            if text.startswith("](", index):
+                paren_dest = True
+                index += 2
+            else:
+                index += 1
+        elif paren_dest and char in "\"'(":
+            stack.append("title:" + char)
+            index += 1
+        elif char == ")" and paren_dest:
+            paren_dest = False
+            index += 1
+        elif char == "<":
+            close = _CLOSE_TAG.match(text, index)
+            if close:
+                if close.group(1).casefold() in _PREFIX_HIDDEN_ELEMENTS:
+                    poisoned = True
+                index = close.end()
+                line_start = False
+                continue
+            end = _tag_end(text, index)
+            if end is None:
+                poisoned = True
+                break
+            tag = text[index:end]
+            hidden = _HIDDEN_ELEMENT.match(tag)
+            opened = _OPEN_TAG.match(tag)
+            name = opened.group(1).casefold() if opened else ""
+            void = name in ("area", "base", "br", "col", "embed", "hr",
+                            "img", "input", "link", "meta", "source",
+                            "track", "wbr")
+            opened_details = name == "details" and _details_open(tag)
+            if (name in _PREFIX_HIDDEN_ELEMENTS or hidden) \
+                    and not void and not opened_details \
+                    and not tag.rstrip().endswith("/>"):
+                stack.append("element:" + (name or "div"))
+            index = end
+        elif text.startswith(("-->", "]]>", "?>"), index):
+            poisoned = True
+            index += 3
+        else:
+            index += 1
+        line_start = char == "\n"
+    record(length)
+    result = [contexts.get(i, True) for i in range(len(lines))]
+    # Frontmatter: headers before its closing line are inside it.
+    if lines and lines[0].rstrip("\r") == "---":
+        for i in range(1, len(lines)):
+            if lines[i].rstrip("\r") in ("---", "..."):
+                for j in range(1, i + 1):
+                    result[j] = True
+                break
+        else:
+            result = [True] * len(lines)
+    # Pending label/footnote definitions swallow the next line, and a
+    # hiding style rule plus class use can hide any later region.
+    style_hides = bool(_STYLE_HIDES.search(text))
+    class_seen = False
+    previous_nonempty = ""
+    for i, line in enumerate(lines):
+        if style_hides and class_seen:
+            result[i] = True
+        if re.fullmatch(r" {0,3}\[[^\]]*\]:\s*", previous_nonempty) \
+                or re.match(r" {0,3}\[\^[^\]]+\]:", previous_nonempty):
+            result[i] = True
+        if "class=" in line or "class =" in line:
+            class_seen = True
+        if line.strip():
+            previous_nonempty = line
+    return result
+
+
+def _tag_end(text: str, start: int) -> int | None:
+    """Index just past a tag's closing bracket, honouring quotes."""
+    quote = ""
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == ">":
+            return index + 1
+        elif char == "<":
+            return None
+        index += 1
+    return None
+
+
+# --- dual footer scan (second opinion) -------------------------------------
+#
+# The pre-existing footer scan, kept as an independent requirement: a
+# footer must also survive blanking of hidden constructs in both the
+# original and the sanitized text. It only ever adds masking.
+
+def _blank(match: "re.Match[str]") -> str:
+    return "\n" * match.group(0).count("\n")
+
+
+def _footer_scan(scan: str) -> str:
+    for pattern in (r"<!--.*-->", r"<\?.*\?>",
+                    r"<!\[CDATA\[.*\]\]>", r"%%.*%%",
+                    r"\$\$.*\$\$", r"\$\$.*", r"\$[^$]*\$", r"<!.*?>",
+                    r"</\s+[^>]*>",
+                    r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
+                    r"%%.*", r"\$\$.*"):
+        scan = re.sub(pattern, _blank, scan, flags=re.S | re.IGNORECASE)
+    scan = re.sub(
+        r"<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b)(\w+)\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
+        r"(?:\bhidden\b|display\s*:\s*none"
+        r"|visibility\s*:\s*hidden|\bpopover\b)"
+        r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*</\1[^>]*>",
+        _blank, scan, flags=re.S | re.IGNORECASE)
+    scan = re.sub(
+        r"<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b)\w+\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
+        r"(?:\bhidden\b|display\s*:\s*none"
+        r"|visibility\s*:\s*hidden|\bpopover\b)"
+        r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
+        _blank, scan, flags=re.S | re.IGNORECASE)
+    for name in NON_RENDERING_NAMES + ("frameset",):
+        scan = re.sub(
+            r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>"
+            r".*</" + name + r"[^>]*>",
+            _blank, scan, flags=re.S | re.IGNORECASE)
+        scan = re.sub(
+            r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
+            _blank, scan, flags=re.S | re.IGNORECASE)
+    scan = re.sub(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>", _blank, scan,
+                  flags=re.S)
+    scan = re.sub(r"\[.*\]\s*:", _blank, scan, flags=re.S)
+    scan = re.sub(r"!\[.*\]\([^)]*\)", _blank, scan, flags=re.S)
+    return scan
+
+
+def masked_line_reasons(text: str,
+                        cleaned: str | None = None) -> dict[int, str]:
+    """Line index -> reason code for every credential-masked line.
+
+    ``text`` is the original; ``cleaned`` is the sanitized form with the
+    same line count when available, used only for the second-opinion
+    footer scan. Reason codes: ``credential_header``,
+    ``credential_body``, ``credential_footer`` and, for lines masked
+    because the block could not be closed trustworthily,
+    ``credential_unclosed``.
+
+    Closing requires all of: a plain footer whose canonical tail
+    exactly matches the innermost open header's tail (nested plain
+    headers push, matching footers pop, a mismatched footer closes
+    nothing), a plain region, an unambiguous prefix context, and
+    survival of the dual footer scans.
+    """
+    lines = text.split("\n")
+    end_lines = _footer_scan(text).split("\n")
+    cleaned_lines = _footer_scan(
+        cleaned if cleaned is not None else text).split("\n")
+    if len(end_lines) != len(lines):
+        end_lines = [""] * len(lines)
+    if len(cleaned_lines) != len(lines):
+        cleaned_lines = [""] * len(lines)
+    contexts = _line_contexts(text, lines)
+    masked: dict[int, str] = {}
+    tails: list[str | None] = []    # open blocks, innermost last
+    block_body: list[int] = []
+    region_pure = True
+    context_ambiguous = False
+    for index, line in enumerate(lines):
+        if tails:
+            footer_tail = _footer_tail(line)
+            survives = (
+                key_block_header(fold(end_lines[index]), "end")
+                and key_block_header(fold(cleaned_lines[index]), "end"))
+            if footer_tail is not None and tails[-1] is not None \
+                    and footer_tail == tails[-1] and region_pure \
+                    and not context_ambiguous and survives:
+                tails.pop()
+                masked[index] = ("credential_footer" if not tails
+                                 else "credential_body")
+                if tails:
+                    block_body.append(index)
+                continue
+            masked[index] = "credential_body"
+            block_body.append(index)
+            nested = _header_tail(line)
+            if nested is not None:
+                tails.append(nested)
+            if not _is_plain_region_line(line):
+                region_pure = False
+            continue
+        folded = fold(line)
+        split_header = False
+        if index + 1 < len(lines):
+            head = _squash(folded, False)
+            following = [_squash(fold(lines[index + 1]), False)]
+            if index + 2 < len(lines):
+                following.append(_squash(fold(lines[index + 2]), False))
+            split_header = bool(
+                _VERB_PATTERNS["begin"].search(head)
+                and any(pattern.search(tail[:128])
+                        for tail in following
+                        for pattern in _CREDENTIAL_PATTERNS))
+        if key_block_header(folded, "begin") or \
+                key_block_header(folded, "begin", keep_contents=True) or \
+                split_header:
+            masked[index] = "credential_header"
+            tails = [_header_tail(line)]
+            if tails[0] is None and split_header \
+                    and index + 1 < len(lines):
+                tails = [_header_tail(line + " " + lines[index + 1])]
+            block_body = []
+            region_pure = _is_plain_region_line(line)
+            context_ambiguous = contexts[index]
+            # An end header on the same line does not cancel the block:
+            # body lines may still follow.
+            continue
+    if tails:
+        # The block never closed trustworthily; say so on its body.
+        for index in block_body:
+            masked[index] = "credential_unclosed"
+    return masked
