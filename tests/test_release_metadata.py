@@ -7064,4 +7064,3 @@ class V0820ReleaseMetadataTests(unittest.TestCase):
                         CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
             with self.subTest(description=literal):
                 self.assertIn(literal, description)
-
