@@ -456,7 +456,7 @@ agentic-vault/
 │   │   ├── codex.md                   ← Codex 작업 연결 · 경로 · 권한 · 훅 규약
 │   │   ├── linking-rules.md           ← 위키링크 규율 (고아 링크 철학 포함)
 │   │   └── memory-tiers.md            ← 계층형 메모리 + SSOT 룩업 설계
-│   └── scripts/                       ← 엔진 스크립트 72개 (아래는 주요 스크립트)
+│   └── scripts/                       ← 엔진 스크립트 74개 (아래는 주요 스크립트)
 │       ├── vault_healthcheck.py       ← fail-closed 무결성 검사기 (섹션 11: 주입 토큰 예산)  🛡️
 │       ├── backup_vault.py            ← 세대별 스냅샷 + SHA-256 검증 + 새 경로 복구
 │       ├── vault_recall.py            ← 예산·출처가 있는 어휘 검색
@@ -515,7 +515,7 @@ agentic-vault/
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
 ├── scripts/                           ← 저장소 도구 (Antigravity 패키지 생성·문서↔코드 대조·릴리스 재빌드·3-way 오프라인 검증·AST 경계 인벤토리·프로토콜 벡터·태그 호환 게이트·병렬 시험)
-├── tests/                             ← 시험 모듈 212개 (CI: OS 3종 × Python 3종)
+├── tests/                             ← 시험 모듈 213개 (CI: OS 3종 × Python 3종)
 ├── ci/                                ← CI 의존성 감사 요구사항 목록 · 런타임 AST 경계 인벤토리 (`boundary-access.tsv`)
 ├── .github/workflows/tests.yml        ← CI 정의
 ├── docs/                              ← 사용자 안내·릴리스 노트·검증 기록 (색인: docs/README.md)
