@@ -98,7 +98,11 @@ class McpServerTestCase(unittest.TestCase):
 
 class NegotiationTests(McpServerTestCase):
     def test_supported_versions_are_echoed(self):
+        # The stateless 2026-07-28 revision has no initialize
+        # handshake; it is covered by the dual-era tests instead.
         for version in mcp.SUPPORTED_PROTOCOL_VERSIONS:
+            if version == mcp.MODERN_PROTOCOL_VERSION:
+                continue
             with self.subTest(version=version):
                 server = mcp.VaultMcpServer(self.vault)
                 response = _initialize(server, version)
