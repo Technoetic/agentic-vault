@@ -44,6 +44,8 @@ MAX_PAIRS = 2_000
 MAX_CANDIDATE_PAIRS = 200_000
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_SIGNATURE_SHINGLES = 2_000
+_MASK_CACHE: dict[str, str] = {}
+_ANTONYMS = (("활성", "비활성"), ("허용", "거부"), ("승인", "기각"))
 DEFAULT_THRESHOLD = 0.8
 DEFAULT_ERROR_BUDGET = 0.01
 SHINGLE_SIZE = 3
@@ -57,7 +59,7 @@ LSH_BANDS = 16
 _TOKEN = re.compile(r"[0-9a-z]+|[가-힣]+", re.IGNORECASE)
 _NEGATION = frozenset((
     "not", "no", "never", "none", "without", "false", "아니", "없",
-    "금지", "불가", "않",
+    "금지", "불가", "않", "안", "못", "cannot", "can't",
 ))
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 
@@ -125,6 +127,8 @@ def _lsh_candidate_pairs(signatures: list[tuple]) -> set:
         for members in buckets.values():
             for i, left in enumerate(members):
                 for right in members[i + 1:]:
+                    if len(pairs) >= MAX_CANDIDATE_PAIRS:
+                        break
                     pairs.add((left, right))
     return pairs
 
@@ -168,6 +172,14 @@ def _risk_flags(left_text: str, right_text: str) -> list[str]:
             stem in token for token in token_set for stem in stems)
     if negated(left_tokens) != negated(right_tokens):
         flags.append("negation_differs")
+    for positive, negative in _ANTONYMS:
+        def has(token_set, word):
+            return any(word in token for token in token_set)
+        if has(left_tokens, positive) != has(right_tokens, positive) \
+                or has(left_tokens, negative) != has(right_tokens,
+                                                      negative):
+            flags.append("antonym_differs")
+            break
     if sorted(_NUMBER.findall(left_text)) != sorted(
             _NUMBER.findall(right_text)):
         flags.append("numbers_differ")
@@ -178,8 +190,10 @@ def _diff_preview(left_text: str, right_text: str,
                   left_name: str, right_name: str) -> list[str]:
     # The preview leaves the process in proposal JSON, so it passes
     # the same secret masking as the MCP surface.
-    left_text = _clean_text(left_text, markdown=True)[0]
-    right_text = _clean_text(right_text, markdown=True)[0]
+    left_text = _MASK_CACHE.setdefault(
+        left_text, _clean_text(left_text, markdown=True)[0])
+    right_text = _MASK_CACHE.setdefault(
+        right_text, _clean_text(right_text, markdown=True)[0])
     diff = difflib.unified_diff(
         left_text.splitlines(), right_text.splitlines(),
         fromfile=left_name, tofile=right_name, lineterm="", n=1)
@@ -213,11 +227,21 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
             [_minhash(item) for item in shingle_sets])
     else:
         candidates = _blocking_pairs(shingle_sets)
+    # Exact-duplicate groups are always candidates, even when every
+    # shingle is too frequent for rare-shingle blocking.
+    by_text: dict = {}
+    for position, note in enumerate(notes):
+        by_text.setdefault(note["text"], []).append(position)
+    for group in by_text.values():
+        for i, left in enumerate(group):
+            for right in group[i + 1:]:
+                candidates.add((left, right))
     candidates_truncated = len(candidates) > MAX_CANDIDATE_PAIRS
     if candidates_truncated:
         candidates = set(sorted(candidates)[:MAX_CANDIDATE_PAIRS])
     proposals, blocked = [], []
     blocked_truncated = False
+    proposals_truncated = False
     for left, right in sorted(candidates):
         scores = pair_scores(shingle_sets[left], shingle_sets[right])
         if scores["jaccard"] < threshold:
@@ -246,7 +270,8 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
         other = right if representative == left else left
         entry.update({
             "source_sha256": {
-                notes[i]["path"]: hashlib.sha256(
+                notes[i]["path"]: notes[i].get("raw_sha256") or
+                hashlib.sha256(
                     notes[i]["text"].encode("utf-8")).hexdigest()
                 for i in (left, right)},
             "representative": notes[representative]["path"],
@@ -257,6 +282,7 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
         })
         proposals.append(entry)
         if len(proposals) >= MAX_PAIRS:
+            proposals_truncated = True
             break
     measured = evaluate_thresholds(
         tuple(sorted({0.5, 0.6, 0.7, 0.8, 0.9, threshold})))
@@ -273,6 +299,7 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
         "candidate_pairs": len(candidates),
         "candidates_truncated": candidates_truncated,
         "blocked_truncated": blocked_truncated,
+        "proposals_truncated": proposals_truncated,
         "proposals": proposals,
         "blocked_pairs": blocked,
         "merge_accountability": {
@@ -283,6 +310,10 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
             "error_budget": error_budget,
             "within_error_budget":
                 at_threshold["false_merge_rate"] <= error_budget,
+            "error_budget_warning": None
+            if at_threshold["false_merge_rate"] <= error_budget else
+            "measured false-merge rate exceeds the error budget; "
+            "proposals are reported for review, not endorsed",
             "lowest_threshold_within_budget":
                 min(within_budget) if within_budget else None,
             "threshold_derivation":
@@ -419,10 +450,11 @@ def propose_vault(vault: Path, *, threshold: float = DEFAULT_THRESHOLD,
             truncated = True
             continue
         notes.append({"path": rel_path,
-                      "text": sanitize_markdown_body(text)})
+                      "text": sanitize_markdown_body(text),
+                      "raw_sha256": hashlib.sha256(raw).hexdigest()})
     report = propose(notes, threshold=threshold,
                      error_budget=error_budget, blocking=blocking)
-    report["truncated"] = truncated
+    report["truncated"] = truncated or bool(diagnostics.get("omitted"))
     report["proposal_sha256"] = hashlib.sha256(_canonical(
         {key: value for key, value in report.items()
          if key != "proposal_sha256"})).hexdigest()

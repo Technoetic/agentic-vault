@@ -87,13 +87,28 @@ def _cells(line: str) -> list[str] | None:
     if stripped.endswith("|") and not stripped.endswith("\\|"):
         stripped = stripped[:-1]
     parts, current, escaped = [], [], False
-    for char in stripped[1:]:
+    depth, tick, index = 0, False, 1
+    while index < len(stripped):
+        char = stripped[index]
+        index += 1
+        if stripped.startswith("[[", index - 1):
+            depth += 1
+            current.append("[[")
+            index += 1
+            continue
+        if stripped.startswith("]]", index - 1) and depth:
+            depth -= 1
+            current.append("]]")
+            index += 1
+            continue
+        if char == "`":
+            tick = not tick
         if escaped:
             current.append(char)
             escaped = False
         elif char == "\\":
             escaped = True
-        elif char == "|":
+        elif char == "|" and not depth and not tick:
             parts.append("".join(current).strip())
             current = []
         else:
@@ -116,7 +131,9 @@ def parse_rows(text: str) -> list[dict]:
         raise BitemporalError("invalid_text")
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise BitemporalError("input_byte_limit")
-    lines = text.replace("\r\n", "\n").split("\n")
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    lines = ["" if line.startswith(("    ", "\t")) else line
+             for line in text.replace("\r\n", "\n").split("\n")]
     rows: list[dict] = []
     tables = 0
     index = 0
@@ -150,11 +167,11 @@ def parse_rows(text: str) -> list[dict]:
             continue
         columns = [_ALIAS.get(cell.strip().casefold()) for cell in header]
         known = [c for c in columns if c]
-        if len(known) != len(set(known)):
-            raise BitemporalError("duplicate_column")
         if not _IDENTITY.issubset(set(known)):
             index += 1
             continue
+        if len(known) != len(set(known)):
+            raise BitemporalError("duplicate_column")
         tables += 1
         if tables > MAX_TABLES:
             raise BitemporalError("table_limit")
@@ -185,14 +202,14 @@ def _row_view(row: dict) -> dict:
     fields = row["fields"]
     return {
         "line": row["line"],
-        "subject": fields.get("subject", ""),
-        "relation": fields.get("relation", ""),
+        "subject": _masked(fields.get("subject", "")),
+        "relation": _masked(fields.get("relation", "")),
         "value": _masked(fields.get("value", "")),
         "valid_from": fields.get("valid_from", "") or None,
         "valid_until": fields.get("valid_until", "") or None,
         "recorded": fields.get("recorded", "") or None,
         "retracted_at": fields.get("retracted_at", "") or None,
-        "superseded_by": fields.get("superseded_by", "") or None,
+        "superseded_by": _masked(fields.get("superseded_by", "")) or None,
     }
 
 
@@ -283,7 +300,7 @@ def invalidation_proposals(text: str) -> dict:
         if old_fields.get("retracted_at", "").strip() \
                 or old_fields.get("superseded_by", "").strip():
             continue
-        if old_fields.get("status", "").strip().casefold() in _REJECTED:
+        if old_fields.get("status", "").strip().casefold()                 not in _CONFIRMED:
             continue
         old_recorded = _date(old_fields.get("recorded", ""))
         if old_recorded is None:
@@ -304,19 +321,24 @@ def invalidation_proposals(text: str) -> dict:
                 continue
             if new_fields.get("retracted_at", "").strip():
                 continue
+            if new_fields.get("superseded_by", "").strip():
+                continue
             if any(new_fields.get(field, "") != old_fields.get(field, "")
                    for field in ("scope", "polarity")):
                 continue
             new_recorded = _date(new_fields.get("recorded", ""))
             if new_recorded is None or new_recorded <= old_recorded:
                 continue
+            new_valid_from = _date(new_fields.get("valid_from", ""))
+            if new_valid_from is not None                     and new_valid_from > new_recorded:
+                continue
             candidates.append((new_recorded, new))
         if not candidates:
             continue
         new_recorded, new = min(candidates, key=lambda item: item[0])
         proposals.append({
-            "subject": old_fields.get("subject", ""),
-            "relation": old_fields.get("relation", ""),
+            "subject": _masked(old_fields.get("subject", "")),
+            "relation": _masked(old_fields.get("relation", "")),
             "old_line": old["line"],
             "old_value": _masked(old_fields.get("value", "")),
             "new_line": new["line"],
