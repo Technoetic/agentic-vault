@@ -247,6 +247,8 @@ nothing is merged, moved, deleted or rewritten. `evaluate` publishes the
 fixture false-merge rate per threshold; on the current fixture it is 0 at
 every threshold from 0.5 to 0.9, which is a fixture result, not a vault
 guarantee.
+For a separate comparison of candidate selection and exhaustive policy
+scoring, see the [candidate-loss evaluation](consolidation-blocking-evaluation.md).
 
 ## Bi-temporal ledger queries (`vault_bitemporal.py`)
 
