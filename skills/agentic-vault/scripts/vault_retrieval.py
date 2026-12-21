@@ -26,7 +26,7 @@ from pathlib import Path
 import vault_recall as _legacy
 import vault_credential_scan as _cred_scan
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
-from vault_paths import relative_parts, resolve_note_path
+from vault_paths import fold_path_part, relative_parts, resolve_note_path
 from vault_worktrees import checked_note_path
 import vault_query_expansion as _query_expansion
 import vault_lineage as _lineage
@@ -468,6 +468,15 @@ def _ranked_paths(scores: dict, priority=(), *, order_evidence=(), corroborated=
         path.casefold(),
         path,
     ))
+
+
+def _fold_relpath(rel_path: str) -> str:
+    """Fold every path segment with Unicode canonical caseless matching."""
+    return "/".join(
+        fold_path_part(seg)
+        for seg in str(rel_path).replace("\\", "/").split("/")
+        if seg
+    )
 
 
 def _blank_non_rendering(text: str) -> str:
@@ -1284,11 +1293,11 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     else:
         paths = _legacy._markdown_paths(safe_vault, deny, exclude, diagnostics)
     if _withheld_paths:
-        withheld_cf = {
-            str(item).replace("\\", "/").casefold()
+        withheld_folded = {
+            _fold_relpath(item)
             for item in _withheld_paths if isinstance(item, str)
         }
-        paths = [(rel, p) for rel, p in paths if rel.casefold() not in withheld_cf]
+        paths = [(rel, p) for rel, p in paths if _fold_relpath(rel) not in withheld_folded]
     # Filename ambiguity is determined before file-count trimming. If the walk
     # itself was incomplete, graph expansion cannot prove global uniqueness.
     filenames = defaultdict(list)

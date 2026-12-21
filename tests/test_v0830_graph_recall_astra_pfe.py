@@ -911,6 +911,115 @@ class AuditRegressionTests(unittest.TestCase):
         prior_cases = rep["policies"]["prior_only_control"]["cases"]
         self.assertTrue(all(c["retrieved_target"] is False for c in prior_cases))
 
+    def test_r2_b1_unicode_nfd_quarantine_withheld_across_graph_recall(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            v = _make_vault(Path(tmp))
+            # NFD filename on disk paired with NFC quarantine entry.
+            _write_note(
+                v, "20-knowledge/cafe\u0301.md",
+                "---\ntitle: Cafe Secret\ntype: decision\nstatus: active\n---\n"
+                "cafe omega links [[innocent-nfd]]\n",
+            )
+            _write_note(
+                v, "20-knowledge/innocent-nfd.md",
+                "---\ntitle: Innocent\ntype: concept\nstatus: active\n---\n"
+                "Unrelated botanical note.\n",
+            )
+            server = vault_mcp_server.VaultMcpServer(
+                v, quarantine_paths=frozenset({"20-knowledge/caf\u00e9.md"})
+            )
+            server.handle_message({
+                "jsonrpc": "2.0", "id": 0, "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+            })
+            resp = server.handle_message({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "vault_recall",
+                    "arguments": {
+                        "query": "cafe omega",
+                        "expand_links": 1,
+                        "corroboration_boost": True,
+                    },
+                },
+            })
+            assert resp is not None
+            st = resp["result"]["structuredContent"]
+            self.assertEqual(st["matches"], [])
+            self.assertEqual(st["diagnostics"]["corroboration_boost"]["promoted_count"], 0)
+
+    def test_r2_b2_mcp_policy_withheld_sensitive_and_hidden_filenames_never_bridge_or_skeletonize(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            v = _make_vault(Path(tmp))
+            sens_stem = "ghp_" + ("A" * 36)
+            _write_note(
+                v, "20-knowledge/core-sens.md",
+                "---\ntitle: Core Sens\ntype: concept\nstatus: active\n---\n"
+                "Unique platypus anchor.\n",
+            )
+            _write_note(
+                v, f"20-knowledge/{sens_stem}.md",
+                "---\ntitle: Sensitive Name\ntype: decision\nstatus: active\n---\n"
+                "zeta secret links [[core-sens]] and [[innocent-sens]]\n",
+            )
+            _write_note(
+                v, "20-knowledge/hop2-sens.md",
+                "---\ntitle: Hop Two Sens\ntype: project\nstatus: active\n---\n"
+                f"Links [[{sens_stem}]].\n",
+            )
+            _write_note(
+                v, "20-knowledge/innocent-sens.md",
+                "---\ntitle: Innocent Sens\ntype: concept\nstatus: active\n---\n"
+                "Completely unrelated carpentry notes.\n",
+            )
+            # %%-filename top sibling must not push remaining 2 siblings over MIN_SIBLINGS_FOR_SKELETON.
+            _write_note(
+                v, "30-meetings/a%%hidden.md",
+                "---\ntitle: tungsten tungsten top\ntype: meeting\nstatus: active\n---\n"
+                "# Top\ntungsten tungsten telemetry narrative.\n",
+            )
+            for idx in (2, 3):
+                _write_note(
+                    v, f"30-meetings/m{idx}.md",
+                    f"---\ntitle: Meeting {idx}\ntype: meeting\nstatus: active\n---\n"
+                    f"# Meeting {idx}\n## Notes\nDetailed tungsten telemetry discussion with extensive "
+                    f"context describing owners, budgets, action items, and review timelines {idx}.\n",
+                )
+            # Non-UTF-8 note linking to innocent-sens must also be pre-withheld.
+            bad_utf8 = v / "20-knowledge" / "bad-encoding.md"
+            bad_utf8.write_bytes(b"# Bad\n\xff\xfe nonutf8seed [[innocent-sens]]\n")
+
+            server = vault_mcp_server.VaultMcpServer(v)
+            server.handle_message({
+                "jsonrpc": "2.0", "id": 0, "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+            })
+
+            def call_recall(args: dict) -> dict:
+                resp = server.handle_message({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "vault_recall", "arguments": args},
+                })
+                assert resp is not None
+                return resp["result"]["structuredContent"]
+
+            # Sensitive-filename and non-UTF-8 notes never expand links.
+            for q in ("zeta secret", "nonutf8seed"):
+                st = call_recall({"query": q, "expand_links": 1, "corroboration_boost": True})
+                self.assertEqual(st["matches"], [])
+
+            # Sensitive-filename note never bridges 2-hop blast_radius.
+            st_br = call_recall({"query": "platypus", "include_blast_radius": True})
+            core_m = next(m for m in st_br["matches"] if m["path"] == "20-knowledge/core-sens.md")
+            self.assertEqual(core_m["blast_radius"], [])
+            self.assertEqual(st_br["diagnostics"]["blast_radius"]["total_dependents"], 0)
+
+            # %%-filename excluded before sibling grouping leaves only 2 meetings (< 3), no skeleton.
+            st_sk = call_recall({"query": "tungsten telemetry", "limit": 5, "skeletonize_siblings": True})
+            self.assertEqual([m["path"] for m in st_sk["matches"]], ["30-meetings/m2.md", "30-meetings/m3.md"])
+            self.assertTrue(all(not m["skeleton"] for m in st_sk["matches"]))
+            self.assertEqual(st_sk["diagnostics"]["sibling_skeletonization"]["notes_skeletonized"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
