@@ -298,7 +298,7 @@ network, subprocess, or environment calls:
 - `T1_names`: coverage partition (`covered_in_scope` vs `uncovered_in_scope`, or
   recorded under `info` when `--allow-uncovered` is set), ghost/duplicate/ambiguous
   index entries, and manifest node declarations, with policy exclusions (`deny_zones`,
-  `exclude_dirs`, `00-meta`, `10-inbox`, `journal`, linked worktrees, symlinks)
+  `exclude_dirs`, `00-meta`, `10-inbox`, `journal`, nested `.git` directories (`nested_git_dir_skipped`), symlinks)
   explicitly counted under `exceptions` (`why`, `count`, bounded `--max-examples`).
 - `T2_links`: wikilink target validity, hard refusal of deny-zone or secret targets
   inside the reading aid (`denied_target_in_view`), and lower/upper-bound manifest

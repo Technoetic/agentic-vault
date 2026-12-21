@@ -964,12 +964,13 @@ def check_surface_consistency(
         ver = _extract_stamp_version(data, pattern)
         surfaces[rel] = {"engine_version": ver}
 
-    rules_dir = resolved_vault / RULE_GLOB_DIR
-    r_dir, r_state = _check_regular_dir_direct(rules_dir)
+    r_dir, r_state = _check_safe_vault_dir(resolved_vault, RULE_GLOB_DIR)
     if r_state == "dir" and r_dir is not None:
         try:
-            rule_entries = sorted(os.scandir(r_dir), key=lambda e: e.name)
+            with os.scandir(r_dir) as it:
+                rule_entries = sorted(it, key=lambda e: e.name)
         except OSError:
+            mismatches.append({"surface": RULE_GLOB_DIR, "code": "surface_unreadable", "expected": None, "actual": None})
             rule_entries = []
         for entry in rule_entries:
             if not RULE_NAME_RE.fullmatch(entry.name):
@@ -981,9 +982,18 @@ def check_surface_consistency(
                 continue
             ver = _extract_stamp_version(data, RULE_STAMP_RE)
             surfaces[rel] = {"engine_version": ver}
+    elif r_state != "missing":
+        mismatches.append({"surface": RULE_GLOB_DIR, "code": f"surface_{r_state}", "expected": None, "actual": None})
 
     hc_rel = "00-meta/scripts/vault_healthcheck.py"
     vault_hc_ver = surfaces.get(hc_rel, {}).get("engine_version")
+    if hc_rel in surfaces and vault_hc_ver is None:
+        mismatches.append({
+            "surface": hc_rel,
+            "code": "surface_stamp_missing",
+            "expected": recorded_engine_version,
+            "actual": None,
+        })
 
     if recorded_engine_version is not None and vault_hc_ver is not None and vault_hc_ver != recorded_engine_version:
         mismatches.append({
@@ -1013,9 +1023,13 @@ def check_surface_consistency(
                 mismatches.append({"surface": rel_m, "code": f"plugin_manifest_{m_state}", "expected": None, "actual": None})
                 continue
             try:
-                m_obj = json.loads(m_data.decode("utf-8-sig"))
+                m_obj = json.loads(
+                    m_data.decode("utf-8-sig"),
+                    object_pairs_hook=_reject_duplicate_json_keys,
+                    parse_constant=_reject_nonfinite_json,
+                )
                 ver_val = m_obj.get("version") if isinstance(m_obj, dict) else None
-            except (UnicodeError, ValueError):
+            except (UnicodeError, ValueError, RecursionError):
                 ver_val = None
             if not isinstance(ver_val, str) or not ver_val.strip():
                 mismatches.append({"surface": rel_m, "code": "plugin_manifest_version_invalid", "expected": None, "actual": None})
@@ -1023,18 +1037,36 @@ def check_surface_consistency(
                 plugin_versions[rel_m] = ver_val.strip()
 
         hc_src_parts = ("skills", "agentic-vault", "scripts", "vault_healthcheck.py")
+        hc_src_rel = "/".join(hc_src_parts)
         hc_src_data, hc_src_state = _read_safe_rel_under_dir(resolved_plugin, hc_src_parts, MAX_SURFACE_BYTES)
         if hc_src_state != "missing":
             if hc_src_data is None:
                 mismatches.append({
-                    "surface": "/".join(hc_src_parts),
+                    "surface": hc_src_rel,
                     "code": f"plugin_healthcheck_{hc_src_state}",
                     "expected": None,
                     "actual": None,
                 })
             else:
-                m_eng = _ENGINE_VERSION_CONST_RE.search(hc_src_data[:32768].decode("utf-8-sig", errors="replace"))
-                plugin_versions["/".join(hc_src_parts)] = m_eng.group(1).strip() if m_eng else None
+                hc_text = hc_src_data[:32768].decode("utf-8-sig", errors="replace")
+                m_eng = _ENGINE_VERSION_CONST_RE.search(hc_text)
+                eng_ver = m_eng.group(1).strip() if m_eng else None
+                stamp_ver = _extract_stamp_version(hc_src_data, _MANAGED_SURFACE_MAP[hc_rel])
+                plugin_versions[hc_src_rel] = eng_ver
+                if eng_ver is None:
+                    mismatches.append({
+                        "surface": hc_src_rel,
+                        "code": "plugin_healthcheck_version_missing",
+                        "expected": None,
+                        "actual": None,
+                    })
+                if stamp_ver is not None and eng_ver is not None and stamp_ver != eng_ver:
+                    mismatches.append({
+                        "surface": f"{hc_src_rel}#stamp",
+                        "code": "plugin_manifest_version_mismatch",
+                        "expected": eng_ver,
+                        "actual": stamp_ver,
+                    })
 
         distinct_plugin_vers = sorted({v for v in plugin_versions.values() if v})
         if not distinct_plugin_vers:
@@ -1047,7 +1079,7 @@ def check_surface_consistency(
         elif len(distinct_plugin_vers) > 1:
             plugin_version = plugin_versions.get(".claude-plugin/plugin.json") or distinct_plugin_vers[0]
             for surf_name, surf_ver in sorted(plugin_versions.items()):
-                if surf_ver != plugin_version:
+                if surf_ver is not None and surf_ver != plugin_version:
                     mismatches.append({
                         "surface": surf_name,
                         "code": "plugin_manifest_version_mismatch",
@@ -1072,23 +1104,39 @@ def check_surface_consistency(
                 "actual": recorded_engine_version,
             })
 
-    # Optional surfaces (adapters, hooks, rules) may retain older unchanged stamps
-    # (e.g. engine=0.67.0, engine=0.43.0) but must never be newer than the vault engine.
+    # Validate semver syntax on extracted versions and enforce monotonicity ceiling:
+    # optional surfaces may retain older unchanged stamps (e.g. 0.67.0, 0.43.0)
+    # but must never be non-semver or newer than the vault engine.
     ceiling_str = vault_hc_ver or recorded_engine_version or plugin_version
     ceiling_tuple = _parse_semver_tuple(ceiling_str)
-    if ceiling_tuple is not None:
-        for rel, info in sorted(surfaces.items()):
-            if rel == hc_rel:
-                continue
-            ver = info.get("engine_version")
-            ver_tuple = _parse_semver_tuple(ver)
-            if ver_tuple is not None and ver_tuple > ceiling_tuple:
+    if ceiling_str is not None and ceiling_tuple is None:
+        mismatches.append({
+            "surface": hc_rel if vault_hc_ver else STATE_REL,
+            "code": "surface_version_invalid",
+            "expected": "semver",
+            "actual": ceiling_str,
+        })
+    for rel, info in sorted(surfaces.items()):
+        ver = info.get("engine_version")
+        if ver is None:
+            continue
+        ver_tuple = _parse_semver_tuple(ver)
+        if ver_tuple is None:
+            if rel != hc_rel or ceiling_str != ver:
                 mismatches.append({
                     "surface": rel,
-                    "code": "surface_newer_than_engine",
-                    "expected": f"<={ceiling_str}",
+                    "code": "surface_version_invalid",
+                    "expected": "semver",
                     "actual": ver,
                 })
+            continue
+        if rel != hc_rel and ceiling_tuple is not None and ver_tuple > ceiling_tuple:
+            mismatches.append({
+                "surface": rel,
+                "code": "surface_newer_than_engine",
+                "expected": f"<={ceiling_str}",
+                "actual": ver,
+            })
 
     status = "consistent" if not mismatches else "inconsistent"
     reason_code = "all_surfaces_consistent" if not mismatches else mismatches[0]["code"]

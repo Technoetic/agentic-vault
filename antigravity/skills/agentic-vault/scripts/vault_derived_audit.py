@@ -42,7 +42,9 @@ import re
 import stat
 import sys
 from typing import Any
+import unicodedata
 
+from secret_filter import contains_sensitive
 from vault_healthcheck import HealthcheckError, validate_config
 from vault_paths import fold_path_part, relative_parts, zone_matches
 
@@ -65,13 +67,21 @@ MAX_MANIFEST_NODES = 2000
 MAX_MANIFEST_EDGES_PER_NODE = 512
 MAX_EXAMPLES_CAP = 50
 DEFAULT_MAX_EXAMPLES = 10
+MAX_EXAMPLE_CHARS = 120
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
-_WIKILINK_RE = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
-_FENCE_RE = re.compile(r"^\s*([`~]{3,})")
-_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_WIKILINK_RE = re.compile(r"(!?)\[\[([^\[\]\r\n]+)\]\]")
+_FENCE_LINE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 _REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_ESCAPE_CATEGORIES = frozenset(("Cc", "Cf", "Cs", "Zl", "Zp"))
+_ASSET_EMBED_SUFFIXES = frozenset((
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".tif", ".tiff", ".avif",
+    ".pdf", ".mp3", ".mp4", ".wav", ".ogg", ".m4a", ".webm", ".mov", ".avi", ".mkv",
+    ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+    ".csv", ".tsv", ".xls", ".xlsx", ".doc", ".docx", ".ppt", ".pptx",
+    ".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml", ".html", ".htm", ".css", ".js", ".py",
+    ".canvas",
+))
 
 _BASE_DENY = (
     ".git", ".obsidian", "90-assets", "_archive", "_processed", "_completed",
@@ -153,7 +163,9 @@ def _read_regular_bytes(path: Path, max_bytes: int, label: str) -> bytes:
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode):
             raise AuditError(f"{label}_not_regular_file")
-        if os.name != "nt" and (fst.st_dev != lst.st_dev or fst.st_ino != lst.st_ino):
+        if (os.name != "nt" or (lst.st_ino and fst.st_ino)) and (
+            fst.st_dev != lst.st_dev or fst.st_ino != lst.st_ino
+        ):
             raise AuditError(f"{label}_changed_during_read")
         chunks: list[bytes] = []
         total = 0
@@ -242,6 +254,31 @@ def _safe_rel_path(vault_root: Path, rel: str, label: str) -> tuple[tuple[str, .
     return parts, target
 
 
+def _sanitize_example(example: str) -> str:
+    """Redact sensitive tokens, escape control/format characters, and bound length."""
+    try:
+        if contains_sensitive(example):
+            return "[redacted]"
+    except ValueError:
+        return "[redacted]"
+    out: list[str] = []
+    for ch in example:
+        if unicodedata.category(ch) in _ESCAPE_CATEGORIES:
+            cp = ord(ch)
+            if cp < 0x100:
+                out.append(f"\\x{cp:02x}")
+            elif cp < 0x10000:
+                out.append(f"\\u{cp:04x}")
+            else:
+                out.append(f"\\U{cp:08x}")
+        else:
+            out.append(ch)
+    cleaned = "".join(out)
+    if len(cleaned) > MAX_EXAMPLE_CHARS:
+        return cleaned[: MAX_EXAMPLE_CHARS - 3] + "..."
+    return cleaned
+
+
 class _TestBucket:
     """Three-tier reporting bucket (failures / exceptions / info), modeled on explorer_tests.py."""
 
@@ -269,7 +306,7 @@ class _TestBucket:
         if why and not entry["why"]:
             entry["why"] = why
         if example is not None and len(entry["examples"]) < self.max_examples:
-            entry["examples"].append(example)
+            entry["examples"].append(_sanitize_example(example))
 
     def fail(self, category: str, example: str | None = None, why: str = "") -> None:
         self._add(self.failures, category, example, why)
@@ -322,30 +359,118 @@ def _strip_frontmatter_and_parse(text: str) -> tuple[dict[str, str], str, int]:
     return meta, "\n".join(lines[end_idx + 1:]), end_idx + 2
 
 
-def _extract_wikilinks(text: str) -> list[str]:
-    """Extract raw wikilink targets outside fenced code blocks, inline code, and HTML comments."""
-    cleaned = _HTML_COMMENT_RE.sub("", text)
-    targets: list[str] = []
-    in_fence: str | None = None
-    for line in cleaned.splitlines():
-        m = _FENCE_RE.match(line)
-        if m:
-            marker = m.group(1)[0]
-            if in_fence is None:
-                in_fence = marker
+def _strip_inline_code_and_comments(line: str) -> tuple[str, bool]:
+    """Linear-time strip of multi-backtick inline code spans and HTML comments on one line.
+
+    Returns ``(visible_text, entered_unclosed_html_comment)``.
+    """
+    n = len(line)
+    runs_by_len: dict[int, list[tuple[int, int]]] = {}
+    run_idx: dict[int, int] = {}
+    if "`" in line:
+        p = 0
+        while p < n:
+            if line[p] == "`":
+                q = p
+                while q < n and line[q] == "`":
+                    q += 1
+                runs_by_len.setdefault(q - p, []).append((p, q))
+                p = q
+            else:
+                p += 1
+
+    out: list[str] = []
+    i = 0
+    while i < n:
+        ch = line[i]
+        if ch == "`":
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            tick_len = j - i
+            runs = runs_by_len.get(tick_len, ())
+            idx = run_idx.get(tick_len, 0)
+            while idx < len(runs) and runs[idx][0] < j:
+                idx += 1
+            run_idx[tick_len] = idx
+            if idx < len(runs):
+                i = runs[idx][1]
+                run_idx[tick_len] = idx + 1
                 continue
-            if in_fence == marker:
-                in_fence = None
-                continue
-        if in_fence is not None:
+            out.append(line[i:j])
+            i = j
             continue
-        stripped = _INLINE_CODE_RE.sub("", line)
-        for raw_link in _WIKILINK_RE.findall(stripped):
-            # Strip alias |... and heading #...
-            core = raw_link.split("|", 1)[0].split("#", 1)[0].strip()
-            if core:
-                targets.append(core)
+        if line.startswith("<!--", i):
+            end = line.find("-->", i + 4)
+            if end < 0:
+                return "".join(out), True
+            i = end + 3
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), False
+
+
+def _extract_wikilinks(text: str) -> list[str]:
+    """Extract wikilink targets outside fenced code blocks, inline code, and HTML comments."""
+    targets: list[str] = []
+    in_fence_char: str | None = None
+    in_fence_len = 0
+    in_comment = False
+    for raw_line in text.splitlines():
+        if in_fence_char is not None:
+            m = _FENCE_LINE_RE.match(raw_line)
+            if m:
+                fence, rest = m.group(1), m.group(2)
+                if fence[0] == in_fence_char and len(fence) >= in_fence_len and not rest.strip():
+                    in_fence_char = None
+                    in_fence_len = 0
+            continue
+
+        line = raw_line
+        from_comment_close = False
+        if in_comment:
+            end_idx = line.find("-->")
+            if end_idx < 0:
+                continue
+            line = line[end_idx + 3:]
+            in_comment = False
+            from_comment_close = True
+
+        if not from_comment_close:
+            m = _FENCE_LINE_RE.match(line)
+            if m:
+                fence, rest = m.group(1), m.group(2)
+                # CommonMark: backtick fence info strings may not contain backticks.
+                if fence[0] == "~" or "`" not in rest:
+                    in_fence_char = fence[0]
+                    in_fence_len = len(fence)
+                    continue
+
+        visible, opened_comment = _strip_inline_code_and_comments(line)
+        if opened_comment:
+            in_comment = True
+        for embed_flag, raw_link in _WIKILINK_RE.findall(visible):
+            # Strip alias |... (including Obsidian table escaped pipe \|) and heading #...
+            if "|" in raw_link:
+                left = raw_link.split("|", 1)[0]
+                if left.endswith("\\"):
+                    left = left[:-1]
+            else:
+                left = raw_link
+            core = left.split("#", 1)[0].strip()
+            if not core:
+                continue
+            if embed_flag == "!":
+                suffix = Path(core.replace("\\", "/")).suffix.casefold()
+                if suffix in _ASSET_EMBED_SUFFIXES:
+                    continue
+            targets.append(core)
     return targets
+
+
+def _fold_rel_path(rel: str) -> str:
+    return "/".join(fold_path_part(p) for p in rel.split("/"))
 
 
 def _normalize_target_key(raw: str) -> str:
@@ -412,10 +537,10 @@ def _scan_vault_notes(
                     t1.exc("deny_zone_skipped", child_rel, "configured deny_zones skipped")
                     continue
                 if _is_secret_parts(child_parts):
-                    t1.exc("secret_dir_skipped", child_rel, "secret-named directories skipped")
+                    t1.exc("secret_dir_skipped", None, "secret-named directories skipped")
                     continue
                 if os.path.lexists(os.path.join(entry.path, ".git")):
-                    t1.exc("linked_worktree_skipped", child_rel, "nested git repo or worktree skipped")
+                    t1.exc("nested_git_dir_skipped", child_rel, "nested git repository or worktree skipped")
                     continue
                 stack.append((Path(entry.path), child_parts))
                 continue
@@ -427,7 +552,7 @@ def _scan_vault_notes(
                 t1.exc("deny_zone_skipped", child_rel, "configured deny_zones skipped")
                 continue
             if _is_secret_parts(child_parts):
-                t1.exc("secret_file_skipped", child_rel, "secret-named files skipped")
+                t1.exc("secret_file_skipped", None, "secret-named files skipped")
                 continue
             if len(notes) >= MAX_NOTES:
                 incomplete_reasons.append("max_notes_exceeded")
@@ -459,7 +584,6 @@ def _scan_vault_notes(
                 "lines": text.splitlines(),
                 "meta": meta,
                 "wikilinks": _extract_wikilinks(body),
-                "all_wikilinks": _extract_wikilinks(text),
             }
     return notes, (not incomplete_reasons), sorted(set(incomplete_reasons))
 
@@ -547,6 +671,7 @@ def _resolve_wikilink(
     raw_target: str,
     *,
     notes_by_path: dict[str, dict[str, Any]],
+    notes_by_folded_path: dict[str, list[str]],
     notes_by_stem: dict[str, list[str]],
 ) -> tuple[str | None, str]:
     """Resolve a wikilink target to a vault-relative path.
@@ -560,11 +685,12 @@ def _resolve_wikilink(
     candidate_rel = norm + ".md"
     if candidate_rel in notes_by_path:
         return candidate_rel, "exact"
-    # Case/Unicode-folded path match
-    folded_rel = "/".join(fold_path_part(p) for p in candidate_rel.split("/"))
-    for path in notes_by_path:
-        if "/".join(fold_path_part(p) for p in path.split("/")) == folded_rel:
-            return path, "exact"
+    # Precomputed case/Unicode-folded path match (O(1) and ambiguity-aware)
+    folded_matches = notes_by_folded_path.get(_fold_rel_path(candidate_rel), [])
+    if len(folded_matches) == 1:
+        return folded_matches[0], "exact"
+    if len(folded_matches) > 1:
+        return None, "ambiguous"
     # Filename stem match (Obsidian basename link)
     if "/" not in norm:
         matches = notes_by_stem.get(fold_path_part(norm), [])
@@ -584,22 +710,25 @@ def _is_in_index_scope(
     exclude_retired: bool,
 ) -> tuple[bool, str | None]:
     """Return (in_scope, exception_reason_if_excluded)."""
-    if rel == index_note:
+    if index_note and rel == index_note:
         return False, "index_self"
-    top = rel.split("/", 1)[0]
-    if top in ("00-meta", "10-inbox"):
-        return False, f"exempt_folder:{top}"
-    if "/" not in rel:
-        return False, "vault_root_note"
-    note_type = note["meta"].get("type", "").casefold()
-    if note_type == "journal":
-        return False, "journal_type_exempt"
     status = note["meta"].get("status", "").casefold()
     if exclude_retired and status in ("withdrawn", "superseded", "archive"):
         return False, f"retired_status:{status}"
-    if index_scopes:
-        if not any(rel == s or rel.startswith(s.rstrip("/") + "/") for s in index_scopes):
+    norm_scopes = tuple(s.strip("/") for s in index_scopes if isinstance(s, str) and s.strip("/"))
+    if norm_scopes:
+        if not any(rel == s or rel.startswith(s + "/") for s in norm_scopes):
             return False, "outside_index_scopes"
+        return True, None
+    meta_top = index_note.split("/", 1)[0] if "/" in index_note else "00-meta"
+    top = rel.split("/", 1)[0]
+    if "/" not in rel:
+        return False, "vault_root_note"
+    if top == meta_top or top == "10-inbox":
+        return False, f"exempt_folder:{top}"
+    note_type = note["meta"].get("type", "").casefold()
+    if note_type == "journal":
+        return False, "journal_type_exempt"
     return True, None
 
 
@@ -631,10 +760,14 @@ def audit_derived_view(
 
     deny_zones = tuple(config.get("deny_zones") or ())
     exclude_dirs = tuple(config.get("exclude_dirs") or ())
-    index_note_rel = config.get("index_note") or "00-meta/index.md"
+    raw_index_note = config.get("index_note", "00-meta/index.md")
+    index_note_rel = raw_index_note.strip() if isinstance(raw_index_note, str) else "00-meta/index.md"
+    if not index_note_rel and manifest is None:
+        raise AuditError("nothing_to_audit")
     if index_note_rel:
         try:
-            _, idx_target = _safe_rel_path(vault_root, index_note_rel, "index_note")
+            idx_parts, idx_target = _safe_rel_path(vault_root, index_note_rel, "index_note")
+            index_note_rel = "/".join(idx_parts)
             if os.path.lexists(idx_target) and _is_symlink_or_reparse(os.lstat(idx_target)):
                 raise AuditError("index_note_symlink_refused")
         except AuditError as exc:
@@ -660,34 +793,53 @@ def audit_derived_view(
             t1.fail("incomplete_vault_scan", reason, "vault scan hit a read limit or unreadable entry (fail-closed)")
 
     notes_by_stem: dict[str, list[str]] = {}
+    notes_by_folded_path: dict[str, list[str]] = {}
     for rel, info in sorted(notes.items()):
         notes_by_stem.setdefault(info["stem_folded"], []).append(rel)
+        notes_by_folded_path.setdefault(_fold_rel_path(rel), []).append(rel)
 
     # Read index.md as an untrusted reading aid
     index_links: list[str] = []
     index_resolved_counts: Counter[str] = Counter()
-    index_present = index_note_rel in notes
+    resolved_index_rel = index_note_rel
+    index_present = False
+    if index_note_rel:
+        if index_note_rel in notes:
+            index_present = True
+        else:
+            idx_folded = notes_by_folded_path.get(_fold_rel_path(index_note_rel), [])
+            if len(idx_folded) == 1:
+                resolved_index_rel = idx_folded[0]
+                index_present = True
+            elif len(idx_folded) > 1:
+                t1.fail("ambiguous_index_note", index_note_rel, "configured index_note matches multiple paths case-insensitively")
     if index_present:
-        index_links = list(notes[index_note_rel]["wikilinks"])
+        index_links = list(notes[resolved_index_rel]["wikilinks"])
         t1.count("index_wikilinks", len(index_links))
         for raw_target in index_links:
             if _looks_like_denied_or_secret_target(raw_target, deny_zones):
-                t2.fail("denied_target_in_view", raw_target, "reading aid references a denied or secret path")
+                example_target = None if _is_secret_parts(tuple(seg for seg in raw_target.replace("\\", "/").split("/") if seg)) else raw_target
+                t2.fail("denied_target_in_view", example_target, "reading aid references a denied or secret path")
                 continue
             resolved, status = _resolve_wikilink(
-                raw_target, notes_by_path=notes, notes_by_stem=notes_by_stem,
+                raw_target,
+                notes_by_path=notes,
+                notes_by_folded_path=notes_by_folded_path,
+                notes_by_stem=notes_by_stem,
             )
             if status == "missing":
                 t1.fail("ghost_index_entry", raw_target, "index entry does not resolve to an authoritative note")
             elif status == "ambiguous":
-                t1.fail("ambiguous_index_target", raw_target, "index basename matches multiple notes")
+                t1.fail("ambiguous_index_target", raw_target, "index target matches multiple notes")
             elif resolved is not None:
                 index_resolved_counts[resolved] += 1
         for resolved, cnt in sorted(index_resolved_counts.items()):
             if cnt > 1:
                 t1.fail("duplicate_index_entry", f"{resolved} ({cnt}x)", "note is indexed multiple times")
-    else:
-        t1.exc("index_note_absent", index_note_rel, "configured index_note is not present in vault")
+    elif not index_note_rel:
+        t1.exc("index_note_disabled", None, "index_note disabled in vault-config.json; auditing view manifest only")
+    elif "ambiguous_index_note" not in t1.failures:
+        t1.fail("index_note_missing", index_note_rel, "configured index_note is missing from authoritative vault")
 
     # T1 coverage partition
     covered_by_index = set(index_resolved_counts)
@@ -697,7 +849,7 @@ def audit_derived_view(
             rel,
             info,
             index_scopes=index_scopes,
-            index_note=index_note_rel,
+            index_note=resolved_index_rel,
             exclude_retired=exclude_retired,
         )
         if not in_scope:
@@ -721,7 +873,10 @@ def audit_derived_view(
         targets: set[str] = set()
         for raw_target in info["wikilinks"]:
             resolved, status = _resolve_wikilink(
-                raw_target, notes_by_path=notes, notes_by_stem=notes_by_stem,
+                raw_target,
+                notes_by_path=notes,
+                notes_by_folded_path=notes_by_folded_path,
+                notes_by_stem=notes_by_stem,
             )
             if resolved is not None and resolved != rel:
                 targets.add(resolved)
@@ -740,7 +895,8 @@ def audit_derived_view(
             rel = node["path"]
             parts = node["parts"]
             if _is_denied_parts(parts, deny_zones) or _is_secret_parts(parts):
-                t2.fail("denied_target_in_view", rel, "derived-view node points into a denied or secret path")
+                example_node = None if _is_secret_parts(parts) else rel
+                t2.fail("denied_target_in_view", example_node, "derived-view node points into a denied or secret path")
                 continue
             if rel not in notes:
                 t1.fail("ghost_manifest_node", rel, "derived-view node does not exist in authoritative vault")
@@ -761,10 +917,15 @@ def audit_derived_view(
                 declared_targets: set[str] = set()
                 for raw_edge in node["out_links"]:
                     if _looks_like_denied_or_secret_target(raw_edge, deny_zones):
-                        t2.fail("denied_target_in_view", f"{rel} -> {raw_edge}", "derived-view edge points into a denied or secret path")
+                        edge_parts = tuple(seg for seg in raw_edge.replace("\\", "/").split("/") if seg)
+                        example_edge = None if _is_secret_parts(edge_parts) else f"{rel} -> {raw_edge}"
+                        t2.fail("denied_target_in_view", example_edge, "derived-view edge points into a denied or secret path")
                         continue
                     resolved_edge, edge_status = _resolve_wikilink(
-                        raw_edge, notes_by_path=notes, notes_by_stem=notes_by_stem,
+                        raw_edge,
+                        notes_by_path=notes,
+                        notes_by_folded_path=notes_by_folded_path,
+                        notes_by_stem=notes_by_stem,
                     )
                     if resolved_edge is None:
                         t2.fail("invented_edge", f"{rel} -> {raw_edge}", f"derived-view edge target {edge_status}")
@@ -800,9 +961,16 @@ def audit_derived_view(
         roots_resolved: set[str] = set()
         for raw_root in manifest["roots"]:
             if _looks_like_denied_or_secret_target(raw_root, deny_zones):
-                t4.fail("invalid_root", raw_root, "root points into a denied or secret path")
+                root_parts = tuple(seg for seg in raw_root.replace("\\", "/").split("/") if seg)
+                example_root = None if _is_secret_parts(root_parts) else raw_root
+                t4.fail("invalid_root", example_root, "root points into a denied or secret path")
                 continue
-            r_path, _ = _resolve_wikilink(raw_root, notes_by_path=notes, notes_by_stem=notes_by_stem)
+            r_path, _ = _resolve_wikilink(
+                raw_root,
+                notes_by_path=notes,
+                notes_by_folded_path=notes_by_folded_path,
+                notes_by_stem=notes_by_stem,
+            )
             if r_path is None:
                 t4.fail("invalid_root", raw_root, "declared root does not exist in authoritative vault")
             else:
@@ -857,7 +1025,7 @@ def audit_derived_view(
             if rel in notes:
                 t3.count("indexed_notes_present")
         default_roots = [
-            p for p in (config.get("hot_note"), config.get("handoff_note"), index_note_rel)
+            p for p in (config.get("hot_note"), config.get("handoff_note"), resolved_index_rel)
             if p and p in notes
         ]
         reachable_idx: set[str] = set(default_roots)

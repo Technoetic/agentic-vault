@@ -88,8 +88,9 @@ SECTION_SPECS = (
 WARNING_STATES = {"missing", "empty", "truncated", "budget_too_small"}
 FATAL_STATES = {"unreadable", "unsafe_path"}
 
-# Nested config keys frequently misplaced at the top level of vault-config.json
-# (inspired by scoped section-exclusive config diagnostics in meta-models/muse-inference).
+# Nested config keys verified against engine validators (vault_healthcheck.py,
+# vault_recall.RECALL_SETTING_KEYS, vault_handoff_fold.py) frequently misplaced
+# at the top level of vault-config.json.
 _MISPLACED_CONFIG_KEYS: dict[str, str] = {
     "levels": "warning_policy",
     "certificate": "warning_policy",
@@ -99,19 +100,20 @@ _MISPLACED_CONFIG_KEYS: dict[str, str] = {
     "probation_days": "gates.<action>",
     "deny": "gates.<action>",
     "priority_paths": "recall",
-    "top_k": "recall",
-    "expand_links": "recall",
-    "max_tokens": "recall",
-    "max_untrusted_results": "recall",
+    "max_total_read_bytes": "recall",
     "type": "enums",
     "status": "enums",
     "ai_priority": "enums",
-    "max_entries": "handoff_fold",
-    "target_note": "handoff_fold",
+    "unresolved_prefixes": "handoff_fold",
+    "protect_titles": "handoff_fold",
 }
 
 # CLI-only runtime flags that must be passed on the command line rather than stored in vault-config.json.
 _CLI_ONLY_CONFIG_KEYS: dict[str, str] = {
+    "top_k": "--top-k",
+    "expand_links": "--expand-links",
+    "max_tokens": "--max-tokens",
+    "max_untrusted_results": "--max-untrusted-results",
     "dry_run": "--dry-run",
     "strict_exit": "--strict-exit",
     "require_vault": "--require-vault",
@@ -137,14 +139,14 @@ def _classify_unknown_config_key(name: str, suggestion: str | None) -> dict:
             "code": "misplaced_key",
             "key": display,
             "expected_section": _MISPLACED_CONFIG_KEYS[normalized],
-            "suggestion": suggestion,
+            "suggestion": None,
         }
     if normalized in _CLI_ONLY_CONFIG_KEYS:
         return {
             "code": "cli_only_key",
             "key": display,
             "cli_flag": _CLI_ONLY_CONFIG_KEYS[normalized],
-            "suggestion": suggestion,
+            "suggestion": None,
         }
     return {"code": "unknown_key", "key": display, "suggestion": suggestion}
 

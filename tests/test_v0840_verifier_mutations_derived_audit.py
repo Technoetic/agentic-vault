@@ -40,7 +40,9 @@ import evaluate_verifier_mutations  # noqa: E402
 import release_rebuild  # noqa: E402
 import vault_derived_audit  # noqa: E402
 import vault_doctor  # noqa: E402
+import vault_handoff_fold  # noqa: E402
 import vault_install_state  # noqa: E402
+import vault_recall  # noqa: E402
 import vault_warning_policy  # noqa: E402
 import verify_contract_compat  # noqa: E402
 import verify_release_offline  # noqa: E402
@@ -241,6 +243,112 @@ class DerivedViewAuditTests(unittest.TestCase):
         for forbidden in ("urllib", "http", "socket", "subprocess", "ssl", "ftplib"):
             self.assertNotIn(forbidden, imported)
 
+    def test_markdown_link_extraction_fences_comments_tables_and_asset_embeds(self) -> None:
+        text = "\n".join((
+            "Inline triple ticks ```[[ignored-inline-3]]``` then [[alpha]].",
+            "Double ticks ``[[ignored-inline-2]]`` and ``<!-- not-a-comment`` then [[beta]].",
+            "```markdown",
+            "<!-- comment inside fence must not swallow links after fence",
+            "[[ignored-in-fence]]",
+            "```not-a-closing-fence-with-info",
+            "```",
+            "After fence [[gamma]].",
+            "````",
+            "```",
+            "[[still-inside-4-tick-fence]]",
+            "````",
+            "<!-- multi-line",
+            "[[ignored-in-comment]]",
+            "--> [[delta]]",
+            "| Col | Link |",
+            "| --- | --- |",
+            r"| row | [[alpha\|Alpha Display]] |",
+            "Embeds: ![[diagram.png]] ![[photo.webp|300]] ![[beta]]",
+        ))
+        extracted = vault_derived_audit._extract_wikilinks(text)
+        self.assertEqual(extracted, ["alpha", "beta", "gamma", "delta", "alpha", "beta"])
+
+    def test_index_note_empty_or_missing_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="av-v0840-idx-fc-") as tmp:
+            v, mp = _build_clean_derived_vault(Path(tmp))
+            # Deleted configured index_note must FAIL (exit 1), never silent PASS
+            (v / "00-meta/index.md").unlink()
+            rep_miss, rc_miss = vault_derived_audit.audit_derived_view(v)
+            self.assertEqual(rc_miss, 1)
+            self.assertEqual(rep_miss["verdict"], "FAIL")
+            self.assertIn("index_note_missing", rep_miss["tests"]["T1_names"]["failures"])
+
+            # Explicitly disabled index_note ("") without manifest -> NO_VERDICT (exit 2)
+            cfg_p = v / "00-meta/vault-config.json"
+            cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+            cfg["index_note"] = ""
+            _write(cfg_p, json.dumps(cfg, indent=2) + "\n")
+            with self.assertRaises(vault_derived_audit.AuditError) as ctx:
+                vault_derived_audit.audit_derived_view(v)
+            self.assertEqual(str(ctx.exception), "nothing_to_audit")
+
+            # Disabled index_note ("") WITH manifest -> audits manifest only cleanly
+            man = json.loads(mp.read_text(encoding="utf-8"))
+            man["declared_counts"] = {"nodes": 3, "reachable": 2, "in_scope_notes": 3, "covered_in_scope": 0}
+            _write(mp, json.dumps(man, indent=2) + "\n")
+            rep_only, rc_only = vault_derived_audit.audit_derived_view(v, view_manifest_path=mp)
+            self.assertEqual(rc_only, 0)
+            self.assertIn("index_note_disabled", rep_only["tests"]["T1_names"]["exceptions"])
+
+    def test_secret_paths_count_only_and_examples_redacted_and_escaped(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="av-v0840-redact-") as tmp:
+            v, _ = _build_clean_derived_vault(Path(tmp))
+            _write(v / "secrets/prod-keys.md", "# Do not expose\n")
+            _write(v / "20-knowledge/api_key.md", "# Secret stem\n")
+            _write(v / "nested-repo/.git/HEAD", "ref: refs/heads/main\n")
+            _write(v / "nested-repo/sub.md", "# Inside nested git\n")
+            secret_tok = "ghp_1234567890abcdefghij1234567890"
+            idx_p = v / "00-meta/index.md"
+            _write(
+                idx_p,
+                idx_p.read_text(encoding="utf-8")
+                + f"- [[{secret_tok}]]\n- [[bad\u202ename\x07]]\n",
+            )
+            rep, rc = vault_derived_audit.audit_derived_view(v)
+            self.assertEqual(rc, 1)
+            raw_json = json.dumps(rep, ensure_ascii=False)
+            self.assertNotIn(secret_tok, raw_json)
+            self.assertNotIn("prod-keys.md", raw_json)
+            self.assertNotIn("api_key.md", raw_json)
+            self.assertNotIn("\u202e", raw_json)
+            self.assertNotIn("\x07", raw_json)
+            t1_exc = rep["tests"]["T1_names"]["exceptions"]
+            self.assertEqual(t1_exc["secret_dir_skipped"]["count"], 1)
+            self.assertEqual(t1_exc["secret_dir_skipped"]["examples"], [])
+            self.assertEqual(t1_exc["secret_file_skipped"]["count"], 1)
+            self.assertEqual(t1_exc["secret_file_skipped"]["examples"], [])
+            self.assertEqual(t1_exc["nested_git_dir_skipped"]["count"], 1)
+            ghost_examples = rep["tests"]["T1_names"]["failures"]["ghost_index_entry"]["examples"]
+            self.assertIn("[redacted]", ghost_examples)
+            self.assertTrue(any("\\u202e" in ex and "\\x07" in ex for ex in ghost_examples))
+
+    def test_index_scopes_precedes_default_exemptions_and_folded_path_ambiguity(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="av-v0840-scope-") as tmp:
+            v, _ = _build_clean_derived_vault(Path(tmp))
+            cfg_p = v / "00-meta/vault-config.json"
+            cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+            cfg["index_scopes"] = ["10-inbox"]
+            _write(cfg_p, json.dumps(cfg, indent=2) + "\n")
+            rep, rc = vault_derived_audit.audit_derived_view(v)
+            self.assertEqual(rc, 1)
+            self.assertIn("uncovered_in_scope_note", rep["tests"]["T1_names"]["failures"])
+            self.assertIn("10-inbox/raw.md", rep["tests"]["T1_names"]["failures"]["uncovered_in_scope_note"]["examples"])
+
+        # Ambiguous folded path must return (None, "ambiguous"), never pick first match
+        res, status = vault_derived_audit._resolve_wikilink(
+            "20-knowledge/note",
+            notes_by_path={"20-knowledge/Note.md": {}, "20-knowledge/NOTE.md": {}},
+            notes_by_folded_path={"20-knowledge/note.md": ["20-knowledge/NOTE.md", "20-knowledge/Note.md"]},
+            notes_by_stem={},
+        )
+        self.assertIsNone(res)
+        self.assertEqual(status, "ambiguous")
+
 
 @unittest.skipUnless(GIT, "git is not installed")
 class VerifierMutationHarnessTests(unittest.TestCase):
@@ -273,6 +381,11 @@ class VerifierMutationHarnessTests(unittest.TestCase):
         )
         self.assertEqual(bad_proc.returncode, 2)
 
+        # Empty selection in control mode must not vacuously report ok=True
+        empty_ctrl = evaluate_verifier_mutations.run_evaluation(only=set(), control="always_pass")
+        self.assertFalse(empty_ctrl["ok"])
+        self.assertEqual(empty_ctrl["total"], 0)
+
 
 class OfflineGitHardeningAndStagingTests(unittest.TestCase):
     def test_git_env_pins_no_lazy_fetch_and_strips_config_overrides(self) -> None:
@@ -289,6 +402,18 @@ class OfflineGitHardeningAndStagingTests(unittest.TestCase):
                 self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
                 for key in injected:
                     self.assertNotIn(key, env)
+            captured_env: dict[str, str] = {}
+
+            def _fake_run(cmd, **kwargs):
+                captured_env.update(kwargs.get("env") or {})
+                return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+            with mock.patch.object(build_antigravity_package.subprocess, "run", side_effect=_fake_run):
+                build_antigravity_package._git(REPO_ROOT, "status")
+            self.assertEqual(captured_env["GIT_NO_LAZY_FETCH"], "1")
+            self.assertEqual(captured_env["GIT_TERMINAL_PROMPT"], "0")
+            for key in injected:
+                self.assertNotIn(key, captured_env)
 
     def test_antigravity_write_package_aborts_before_swap_if_staging_readback_mismatches(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av-v0840-stage-") as tmp:
@@ -381,6 +506,59 @@ class OfflineReadbackTests(unittest.TestCase):
                 )
             self.assertEqual(str(ctx.exception), "readback_dir_same_as_local")
 
+            # Windows extended-length prefix (\\?\) pointing to local_dir -> NO_VERDICT (exit 2)
+            if os.name == "nt":
+                ext_local = Path("\\\\?\\" + str(paths["local_dir"].resolve()))
+                with self.assertRaises(verify_release_offline.NoVerdictError) as ctx_ext:
+                    verify_release_offline.verify_offline(
+                        tag=evaluate_verifier_mutations.TAG,
+                        repo=paths["repo"],
+                        checksums_path=paths["checksums"],
+                        zip_path=paths["zip"],
+                        readback_dir=ext_local,
+                    )
+                self.assertEqual(str(ctx_ext.exception), "readback_dir_same_as_local")
+
+            # Tampered checksums-listed asset in readback_dir (verification.json) must fail even when
+            # --verification is not passed on the CLI
+            tampered_rb = base / "readback-tampered-extra"
+            shutil.copytree(paths["readback_dir"], tampered_rb)
+            rb_ver = tampered_rb / "verification.json"
+            rb_ver.write_bytes(rb_ver.read_bytes() + b"\n")
+            rep_tamp, rc_tamp = verify_release_offline.verify_offline(
+                tag=evaluate_verifier_mutations.TAG,
+                repo=paths["repo"],
+                checksums_path=paths["checksums"],
+                zip_path=paths["zip"],
+                readback_dir=tampered_rb,
+            )
+            self.assertEqual(rc_tamp, 1)
+            rb_cond_tamp = next(c for c in rep_tamp["conditions"] if c["condition"] == "readback")
+            self.assertEqual(rb_cond_tamp["status"], "failed")
+            self.assertIn("readback_sha256_mismatch:verification.json", rb_cond_tamp["reason"])
+
+            # Hardlink pointing to the same local file must be refused as NO_VERDICT (exit 2)
+            hl_rb = base / "readback-hardlink"
+            hl_rb.mkdir()
+            for fn in ("SHA256SUMS", "verification.json"):
+                shutil.copy2(paths["local_dir"] / fn, hl_rb / fn)
+            zip_name = paths["zip"].name
+            try:
+                os.link(paths["zip"], hl_rb / zip_name)
+                hardlink_created = True
+            except OSError:
+                hardlink_created = False
+            if hardlink_created:
+                with self.assertRaises(verify_release_offline.NoVerdictError) as ctx_hl:
+                    verify_release_offline.verify_offline(
+                        tag=evaluate_verifier_mutations.TAG,
+                        repo=paths["repo"],
+                        checksums_path=paths["checksums"],
+                        zip_path=paths["zip"],
+                        readback_dir=hl_rb,
+                    )
+                self.assertEqual(str(ctx_hl.exception), "readback_same_file_as_local")
+
 
 class SurfaceConsistencyAndDoctorConfigTests(unittest.TestCase):
     def test_install_state_surface_consistency_pass_and_mismatches(self) -> None:
@@ -443,6 +621,57 @@ class SurfaceConsistencyAndDoctorConfigTests(unittest.TestCase):
             )
             self.assertEqual(bad_cli.returncode, 2)
 
+            # Missing healthcheck header stamp and non-semver adapter stamp must fail closed
+            _write(vault / "00-meta/scripts/vault_healthcheck.py", "#!/usr/bin/env python3\nprint('no stamp')\n")
+            _write(vault / "00-meta/scripts/deny-guard.py", "# agentic-vault:adapter deny-guard engine=not-semver\n")
+            vault_install_state.record_install_state(vault, engine_version="0.84.0")
+            bad_stamp_rep = vault_install_state.diagnose_install_state(
+                vault, check_surfaces=True, plugin_root=plugin,
+            )
+            self.assertEqual(bad_stamp_rep["status"], "drift_detected")
+            bad_codes = {m["code"] for m in bad_stamp_rep["surface_consistency"]["mismatches"]}
+            self.assertIn("surface_stamp_missing", bad_codes)
+            self.assertIn("surface_version_invalid", bad_codes)
+
+            # Duplicate JSON key in plugin.json and missing ENGINE_VERSION in plugin healthcheck must fail closed
+            _write(vault / "00-meta/scripts/vault_healthcheck.py", "#!/usr/bin/env python3\n# agentic-vault:healthcheck engine=0.84.0\n")
+            _write(vault / "00-meta/scripts/deny-guard.py", "# agentic-vault:adapter deny-guard engine=0.67.0\n")
+            _write(plugin / ".claude-plugin/plugin.json", '{"name": "agentic-vault", "version": "0.84.0", "version": "0.84.0"}')
+            _write(plugin / "skills/agentic-vault/scripts/vault_healthcheck.py", "# no version constant\n")
+            dup_plug_rep = vault_install_state.diagnose_install_state(
+                vault, check_surfaces=True, plugin_root=plugin,
+            )
+            self.assertEqual(dup_plug_rep["status"], "drift_detected")
+            dup_codes = {m["code"] for m in dup_plug_rep["surface_consistency"]["mismatches"]}
+            self.assertIn("plugin_manifest_version_invalid", dup_codes)
+            self.assertIn("plugin_healthcheck_version_missing", dup_codes)
+
+            # Symlinked/junctioned .claude/rules must produce surface_unsafe_path (never silent skip)
+            outside = base / "outside-rules"
+            _write(outside / "vault-workflow.md", "<!-- agentic-vault:rule engine=0.43.0 -->\n")
+            rules_dir = vault / ".claude/rules"
+            shutil.rmtree(rules_dir)
+            link_created = False
+            try:
+                if os.name == "nt":
+                    jproc = subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", str(rules_dir), str(outside)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    link_created = jproc.returncode == 0
+                else:
+                    os.symlink(outside, rules_dir)
+                    link_created = True
+            except OSError:
+                link_created = False
+            if link_created:
+                sym_rep = vault_install_state.diagnose_install_state(vault, check_surfaces=True)
+                self.assertEqual(sym_rep["status"], "drift_detected")
+                self.assertIn(
+                    "surface_unsafe_path",
+                    {m["code"] for m in sym_rep["surface_consistency"]["mismatches"]},
+                )
+
     def test_doctor_misplaced_and_cli_only_config_key_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av-v0840-doc-") as tmp:
             v = _make_vault(
@@ -461,13 +690,30 @@ class SurfaceConsistencyAndDoctorConfigTests(unittest.TestCase):
             warnings = {w["key"]: w for w in rep["config_warnings"]}
             self.assertEqual(warnings["levels"]["code"], "misplaced_key")
             self.assertEqual(warnings["levels"]["expected_section"], "warning_policy")
+            self.assertIsNone(warnings["levels"]["suggestion"])
             self.assertEqual(warnings["priority_paths"]["code"], "misplaced_key")
             self.assertEqual(warnings["priority_paths"]["expected_section"], "recall")
+            self.assertIsNone(warnings["priority_paths"]["suggestion"])
             self.assertEqual(warnings["dry_run"]["code"], "cli_only_key")
             self.assertEqual(warnings["dry_run"]["cli_flag"], "--dry-run")
+            self.assertIsNone(warnings["dry_run"]["suggestion"])
             self.assertEqual(warnings["readback_dir"]["code"], "cli_only_key")
             self.assertEqual(warnings["readback_dir"]["cli_flag"], "--readback-dir")
             self.assertEqual(warnings["totally_unknown_typo"]["code"], "unknown_key")
+
+            # Every suggested nested key in _MISPLACED_CONFIG_KEYS must be accepted by its live target module
+            for key, section in vault_doctor._MISPLACED_CONFIG_KEYS.items():
+                if section == "recall":
+                    self.assertIn(key, vault_recall.RECALL_SETTING_KEYS)
+                elif section == "handoff_fold":
+                    settings = vault_handoff_fold._settings(
+                        {"handoff_fold": {key: ["sample"]}},
+                        threshold_bytes=1024,
+                        protect_sections=1,
+                        newest="top",
+                        archive_max_bytes=4096,
+                    )
+                    self.assertTrue(hasattr(settings, key))
 
             txt = vault_doctor._format_text(rep)
             self.assertIn('misplaced_key "levels" expected_section="warning_policy"', txt)
