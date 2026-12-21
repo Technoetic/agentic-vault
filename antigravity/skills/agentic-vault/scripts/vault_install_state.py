@@ -40,6 +40,7 @@ except ImportError:  # pragma: no cover - standalone fallback
 
 SCHEMA = "agentic-vault/install-state/v1"
 PLUGIN_PIN_SCHEMA = "agentic-vault/plugin-sha-pins/v1"
+SURFACE_CONSISTENCY_SCHEMA = "agentic-vault/surface-consistency/v1"
 STATE_REL = "00-meta/.vault-install-state.json"
 MAX_STATE_BYTES = 1024 * 1024
 MAX_SURFACE_BYTES = 4 * 1024 * 1024
@@ -908,13 +909,223 @@ def _load_manifest(vault: Path) -> tuple[dict | None, str, str]:
     return doc, "ok", "unsealed_legacy"
 
 
-def diagnose_install_state(vault: Path, *, plugins_manifest: Path | None = None) -> dict:
+_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
+_ENGINE_VERSION_CONST_RE = re.compile(r'^ENGINE_VERSION\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
+
+
+def _parse_semver_tuple(version: str | None) -> tuple[int, int, int] | None:
+    if not isinstance(version, str):
+        return None
+    match = _SEMVER_RE.fullmatch(version.strip())
+    if match is None:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def _extract_stamp_version(data: bytes, pattern: re.Pattern[str]) -> str | None:
+    try:
+        head = data[:8192].decode("utf-8-sig", errors="replace")
+    except Exception:
+        return None
+    match = pattern.search(head)
+    if match is None or match.lastindex is None:
+        return None
+    return match.group(1).strip()
+
+
+def check_surface_consistency(
+    vault: Path,
+    *,
+    plugin_root: Path | None = None,
+    recorded_engine_version: str | None = None,
+) -> dict:
+    """Read-only cross-surface version & provenance consistency check (zero subprocess/network).
+
+    Inspired by cross-artifact recorded-source provenance binding in meta-models/muse-inference:
+    verifies that installed vault surfaces (healthcheck, hooks, adapters, rules), the recorded
+    install-state engine version, and an optional plugin root checkout agree without split-version drift.
+    """
+    resolved_vault, v_state = _check_regular_dir_direct(vault)
+    if v_state != "dir" or resolved_vault is None:
+        raise InstallStateError("vault_path_invalid")
+
+    surfaces: dict[str, dict[str, str | None]] = {}
+    mismatches: list[dict[str, str | None]] = []
+
+    for rel, pattern in MANAGED_SURFACES:
+        if pattern.groups == 0:
+            continue
+        data, state = _read_safe_rel_under_dir(resolved_vault, tuple(rel.split("/")), MAX_SURFACE_BYTES)
+        if state == "missing":
+            continue
+        if data is None:
+            mismatches.append({"surface": rel, "code": f"surface_{state}", "expected": None, "actual": None})
+            continue
+        ver = _extract_stamp_version(data, pattern)
+        surfaces[rel] = {"engine_version": ver}
+
+    rules_dir = resolved_vault / RULE_GLOB_DIR
+    r_dir, r_state = _check_regular_dir_direct(rules_dir)
+    if r_state == "dir" and r_dir is not None:
+        try:
+            rule_entries = sorted(os.scandir(r_dir), key=lambda e: e.name)
+        except OSError:
+            rule_entries = []
+        for entry in rule_entries:
+            if not RULE_NAME_RE.fullmatch(entry.name):
+                continue
+            rel = f"{RULE_GLOB_DIR}/{entry.name}"
+            data, state = _read_safe_rel_under_dir(resolved_vault, (".claude", "rules", entry.name), MAX_SURFACE_BYTES)
+            if data is None:
+                mismatches.append({"surface": rel, "code": f"surface_{state}", "expected": None, "actual": None})
+                continue
+            ver = _extract_stamp_version(data, RULE_STAMP_RE)
+            surfaces[rel] = {"engine_version": ver}
+
+    hc_rel = "00-meta/scripts/vault_healthcheck.py"
+    vault_hc_ver = surfaces.get(hc_rel, {}).get("engine_version")
+
+    if recorded_engine_version is not None and vault_hc_ver is not None and vault_hc_ver != recorded_engine_version:
+        mismatches.append({
+            "surface": hc_rel,
+            "code": "healthcheck_state_version_mismatch",
+            "expected": recorded_engine_version,
+            "actual": vault_hc_ver,
+        })
+
+    plugin_versions: dict[str, str | None] = {}
+    plugin_version: str | None = None
+    if plugin_root is not None:
+        resolved_plugin, p_state = _check_regular_dir_direct(plugin_root)
+        if p_state != "dir" or resolved_plugin is None:
+            raise InstallStateError("plugin_root_invalid")
+        manifest_paths = (
+            (".claude-plugin", "plugin.json"),
+            (".codex-plugin", "plugin.json"),
+            ("antigravity", "plugin.json"),
+        )
+        for parts in manifest_paths:
+            rel_m = "/".join(parts)
+            m_data, m_state = _read_safe_rel_under_dir(resolved_plugin, parts, MAX_STATE_BYTES)
+            if m_state == "missing":
+                continue
+            if m_data is None:
+                mismatches.append({"surface": rel_m, "code": f"plugin_manifest_{m_state}", "expected": None, "actual": None})
+                continue
+            try:
+                m_obj = json.loads(m_data.decode("utf-8-sig"))
+                ver_val = m_obj.get("version") if isinstance(m_obj, dict) else None
+            except (UnicodeError, ValueError):
+                ver_val = None
+            if not isinstance(ver_val, str) or not ver_val.strip():
+                mismatches.append({"surface": rel_m, "code": "plugin_manifest_version_invalid", "expected": None, "actual": None})
+            else:
+                plugin_versions[rel_m] = ver_val.strip()
+
+        hc_src_parts = ("skills", "agentic-vault", "scripts", "vault_healthcheck.py")
+        hc_src_data, hc_src_state = _read_safe_rel_under_dir(resolved_plugin, hc_src_parts, MAX_SURFACE_BYTES)
+        if hc_src_state != "missing":
+            if hc_src_data is None:
+                mismatches.append({
+                    "surface": "/".join(hc_src_parts),
+                    "code": f"plugin_healthcheck_{hc_src_state}",
+                    "expected": None,
+                    "actual": None,
+                })
+            else:
+                m_eng = _ENGINE_VERSION_CONST_RE.search(hc_src_data[:32768].decode("utf-8-sig", errors="replace"))
+                plugin_versions["/".join(hc_src_parts)] = m_eng.group(1).strip() if m_eng else None
+
+        distinct_plugin_vers = sorted({v for v in plugin_versions.values() if v})
+        if not distinct_plugin_vers:
+            mismatches.append({
+                "surface": "plugin_root",
+                "code": "plugin_version_not_found",
+                "expected": None,
+                "actual": None,
+            })
+        elif len(distinct_plugin_vers) > 1:
+            plugin_version = plugin_versions.get(".claude-plugin/plugin.json") or distinct_plugin_vers[0]
+            for surf_name, surf_ver in sorted(plugin_versions.items()):
+                if surf_ver != plugin_version:
+                    mismatches.append({
+                        "surface": surf_name,
+                        "code": "plugin_manifest_version_mismatch",
+                        "expected": plugin_version,
+                        "actual": surf_ver,
+                    })
+        else:
+            plugin_version = distinct_plugin_vers[0]
+
+        if plugin_version is not None and vault_hc_ver is not None and vault_hc_ver != plugin_version:
+            mismatches.append({
+                "surface": hc_rel,
+                "code": "vault_plugin_version_mismatch",
+                "expected": plugin_version,
+                "actual": vault_hc_ver,
+            })
+        if plugin_version is not None and recorded_engine_version is not None and recorded_engine_version != plugin_version:
+            mismatches.append({
+                "surface": STATE_REL,
+                "code": "state_plugin_version_mismatch",
+                "expected": plugin_version,
+                "actual": recorded_engine_version,
+            })
+
+    # Optional surfaces (adapters, hooks, rules) may retain older unchanged stamps
+    # (e.g. engine=0.67.0, engine=0.43.0) but must never be newer than the vault engine.
+    ceiling_str = vault_hc_ver or recorded_engine_version or plugin_version
+    ceiling_tuple = _parse_semver_tuple(ceiling_str)
+    if ceiling_tuple is not None:
+        for rel, info in sorted(surfaces.items()):
+            if rel == hc_rel:
+                continue
+            ver = info.get("engine_version")
+            ver_tuple = _parse_semver_tuple(ver)
+            if ver_tuple is not None and ver_tuple > ceiling_tuple:
+                mismatches.append({
+                    "surface": rel,
+                    "code": "surface_newer_than_engine",
+                    "expected": f"<={ceiling_str}",
+                    "actual": ver,
+                })
+
+    status = "consistent" if not mismatches else "inconsistent"
+    reason_code = "all_surfaces_consistent" if not mismatches else mismatches[0]["code"]
+    result: dict = {
+        "schema": SURFACE_CONSISTENCY_SCHEMA,
+        "status": status,
+        "reason_code": reason_code,
+        "vault_healthcheck_version": vault_hc_ver,
+        "recorded_engine_version": recorded_engine_version,
+        "plugin_version": plugin_version,
+        "surfaces": dict(sorted(surfaces.items())),
+        "mismatches": mismatches,
+    }
+    if plugin_root is not None:
+        result["plugin_surfaces"] = dict(sorted(plugin_versions.items()))
+    return result
+
+
+def diagnose_install_state(
+    vault: Path,
+    *,
+    plugins_manifest: Path | None = None,
+    check_surfaces: bool = False,
+    plugin_root: Path | None = None,
+) -> dict:
     """Read-only comparison between recorded install-state and current vault files."""
     resolved = Path(vault).resolve()
     manifest, state, integrity = _load_manifest(resolved)
     discovered = _discover_surfaces(resolved)
     discovered_by_path = {item["path"]: item for item in discovered}
     pin_audit = verify_plugin_sha_pins(plugins_manifest) if plugins_manifest is not None else None
+    recorded_ver = manifest.get("engine_version") if isinstance(manifest, dict) else None
+    surface_audit = (
+        check_surface_consistency(vault, plugin_root=plugin_root, recorded_engine_version=recorded_ver)
+        if check_surfaces
+        else None
+    )
 
     if manifest is None:
         untracked_managed = [
@@ -945,6 +1156,11 @@ def diagnose_install_state(vault: Path, *, plugins_manifest: Path | None = None)
             if pin_audit["status"] != "verified":
                 result["status"] = "drift_detected"
                 result["reason_code"] = "plugin_sha_pin_drift"
+        if surface_audit is not None:
+            result["surface_consistency"] = surface_audit
+            if surface_audit["status"] != "consistent" and result["status"] in ("not_recorded", "clean"):
+                result["status"] = "drift_detected"
+                result["reason_code"] = "surface_version_inconsistent"
         return result
 
     recorded_paths: set[str] = set()
@@ -1017,6 +1233,9 @@ def diagnose_install_state(vault: Path, *, plugins_manifest: Path | None = None)
     elif pin_audit is not None and pin_audit["status"] != "verified":
         overall = "drift_detected"
         reason = "plugin_sha_pin_drift"
+    elif surface_audit is not None and surface_audit["status"] != "consistent":
+        overall = "drift_detected"
+        reason = "surface_version_inconsistent"
     else:
         overall = "clean"
         reason = "all_recorded_managed_intact"
@@ -1038,6 +1257,8 @@ def diagnose_install_state(vault: Path, *, plugins_manifest: Path | None = None)
     }
     if pin_audit is not None:
         out["plugin_pin_audit"] = pin_audit
+    if surface_audit is not None:
+        out["surface_consistency"] = surface_audit
     return out
 
 
@@ -1172,6 +1393,12 @@ def text_lines(report: dict) -> list[str]:
         f"install_state_user_owned: {report.get('user_owned_count', 0)}",
         f"install_state_untracked_managed: {len(report.get('untracked_managed', ()))}"
     ]
+    if "surface_consistency" in report:
+        sc = report["surface_consistency"]
+        lines.append(
+            f"install_state_surface_consistency: {sc.get('status')} ({sc.get('reason_code')}, "
+            f"mismatches={len(sc.get('mismatches', ()))})"
+        )
     return lines
 
 
@@ -1187,12 +1414,20 @@ def main(argv: list[str] | None = None) -> int:
     p_rec = sub.add_parser("record", help="Record current managed and user-owned vault surfaces.")
     p_rec.add_argument("--vault", required=True, type=Path)
     p_rec.add_argument("--host", choices=("claude", "codex", "antigravity", "all"), default="all")
-    p_rec.add_argument("--engine-version", default="0.83.0")
+    p_rec.add_argument("--engine-version", default="0.84.0")
     p_rec.add_argument("--format", choices=("text", "json"), default="json")
 
     p_stat = sub.add_parser("status", help="Inspect drift between recorded install-state and disk.")
     p_stat.add_argument("--vault", required=True, type=Path)
     p_stat.add_argument("--plugins-manifest", type=Path, default=None)
+    p_stat.add_argument(
+        "--check-surface-consistency", action="store_true",
+        help="Also cross-check engine version stamps across vault surfaces and optional --plugin-root.",
+    )
+    p_stat.add_argument(
+        "--plugin-root", type=Path, default=None,
+        help="With --check-surface-consistency, compare vault surfaces against this plugin checkout root.",
+    )
     p_stat.add_argument("--format", choices=("text", "json"), default="json")
 
     p_pins = sub.add_parser("verify-pins", help="Verify installed git plugin HEADs match 40-char gitCommitSha pins.")
@@ -1212,7 +1447,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             rc = 0
         elif args.command == "status":
-            result = diagnose_install_state(args.vault, plugins_manifest=args.plugins_manifest)
+            if args.plugin_root is not None and not args.check_surface_consistency:
+                raise InstallStateError("plugin_root_requires_check_surface_consistency")
+            result = diagnose_install_state(
+                args.vault,
+                plugins_manifest=args.plugins_manifest,
+                check_surfaces=args.check_surface_consistency,
+                plugin_root=args.plugin_root,
+            )
             rc = 0 if result["status"] in ("clean", "not_recorded") else 1
         elif args.command == "verify-pins":
             result = verify_plugin_sha_pins(args.plugins_manifest)

@@ -88,6 +88,66 @@ SECTION_SPECS = (
 WARNING_STATES = {"missing", "empty", "truncated", "budget_too_small"}
 FATAL_STATES = {"unreadable", "unsafe_path"}
 
+# Nested config keys frequently misplaced at the top level of vault-config.json
+# (inspired by scoped section-exclusive config diagnostics in meta-models/muse-inference).
+_MISPLACED_CONFIG_KEYS: dict[str, str] = {
+    "levels": "warning_policy",
+    "certificate": "warning_policy",
+    "confirm": "gates.<action>",
+    "log": "gates.<action>",
+    "repeat": "gates.<action>",
+    "probation_days": "gates.<action>",
+    "deny": "gates.<action>",
+    "priority_paths": "recall",
+    "top_k": "recall",
+    "expand_links": "recall",
+    "max_tokens": "recall",
+    "max_untrusted_results": "recall",
+    "type": "enums",
+    "status": "enums",
+    "ai_priority": "enums",
+    "max_entries": "handoff_fold",
+    "target_note": "handoff_fold",
+}
+
+# CLI-only runtime flags that must be passed on the command line rather than stored in vault-config.json.
+_CLI_ONLY_CONFIG_KEYS: dict[str, str] = {
+    "dry_run": "--dry-run",
+    "strict_exit": "--strict-exit",
+    "require_vault": "--require-vault",
+    "include_blast_radius": "--include-blast-radius",
+    "corroboration_boost": "--corroboration-boost",
+    "skeletonize_siblings": "--skeletonize-siblings",
+    "require_distilled_sources": "--require-distilled-sources",
+    "check_surface_consistency": "--check-surface-consistency",
+    "readback_dir": "--readback-dir",
+    "no_verify": "--no-verify",
+    "apply": "--apply",
+    "overwrite": "--overwrite",
+    "staged": "--staged",
+}
+
+
+def _classify_unknown_config_key(name: str, suggestion: str | None) -> dict:
+    """Classify an unknown top-level config key without echoing any value."""
+    display = config_key_display(name)[1:-1]
+    normalized = name.strip().casefold().replace("-", "_")
+    if normalized in _MISPLACED_CONFIG_KEYS:
+        return {
+            "code": "misplaced_key",
+            "key": display,
+            "expected_section": _MISPLACED_CONFIG_KEYS[normalized],
+            "suggestion": suggestion,
+        }
+    if normalized in _CLI_ONLY_CONFIG_KEYS:
+        return {
+            "code": "cli_only_key",
+            "key": display,
+            "cli_flag": _CLI_ONLY_CONFIG_KEYS[normalized],
+            "suggestion": suggestion,
+        }
+    return {"code": "unknown_key", "key": display, "suggestion": suggestion}
+
 
 def _utf8_streams() -> None:
     for stream in (sys.stdout, sys.stderr):
@@ -471,8 +531,7 @@ def diagnose(vault: Path, *, instructions: bool = False) -> tuple[dict, int]:
     }
     if unknown_keys:
         config_warnings: list[dict] = [
-            {"code": "unknown_key", "key": config_key_display(name)[1:-1],
-             "suggestion": suggestion}
+            _classify_unknown_config_key(name, suggestion)
             for name, suggestion in unknown_keys[:20]
         ]
         if len(unknown_keys) > 20:
@@ -734,6 +793,16 @@ def _format_text(report: dict) -> str:
             if warning["suggestion"] is not None:
                 line += f" suggestion=\"{warning['suggestion']}\""
             lines.append(line)
+        elif warning["code"] == "misplaced_key":
+            lines.append(
+                f"config_warning: misplaced_key \"{warning['key']}\" "
+                f"expected_section=\"{warning['expected_section']}\""
+            )
+        elif warning["code"] == "cli_only_key":
+            lines.append(
+                f"config_warning: cli_only_key \"{warning['key']}\" "
+                f"cli_flag=\"{warning['cli_flag']}\""
+            )
         else:
             lines.append(f"config_warning: more_unknown_keys {warning['count']}")
     if "instructions" in report:

@@ -400,6 +400,87 @@ def _verify_envelope_bytes(
     }, EXIT_VERIFIED if ok else EXIT_NOT_VERIFIED
 
 
+def _check_readback_dir(
+    readback_dir: Path,
+    local_artifacts: list[tuple[str, Path, str]],
+    checksums_map: dict[str, str] | None,
+) -> tuple[dict[str, object], list[str], list[dict[str, object]]]:
+    """Compare local release artifacts against an independent public readback directory (zero network)."""
+    try:
+        dir_st = os.lstat(readback_dir)
+    except FileNotFoundError as exc:
+        raise NoVerdictError("readback_dir_missing") from exc
+    except OSError as exc:
+        raise NoVerdictError("readback_dir_unreadable") from exc
+    if _is_symlink_or_reparse(dir_st):
+        raise NoVerdictError("readback_dir_symlink_refused")
+    if not stat.S_ISDIR(dir_st.st_mode):
+        raise NoVerdictError("readback_dir_not_directory")
+    if not local_artifacts:
+        raise NoVerdictError("readback_no_local_artifacts")
+
+    resolved_rb = readback_dir.resolve()
+    for _name, local_path, _local_sha in local_artifacts:
+        if local_path.parent.resolve() == resolved_rb:
+            raise NoVerdictError("readback_dir_same_as_local")
+
+    # Inspect entries in readback_dir directly; refuse any symlink or reparse point.
+    try:
+        entries = sorted(os.scandir(readback_dir), key=lambda e: e.name)
+    except OSError as exc:
+        raise NoVerdictError("readback_dir_unreadable") from exc
+
+    present_files: dict[str, Path] = {}
+    for entry in entries:
+        try:
+            est = entry.stat(follow_symlinks=False)
+        except OSError as exc:
+            raise NoVerdictError("readback_entry_unreadable") from exc
+        if _is_symlink_or_reparse(est):
+            raise NoVerdictError(f"readback_symlink_refused:{entry.name}")
+        if stat.S_ISREG(est.st_mode):
+            present_files[entry.name] = Path(entry.path)
+        else:
+            raise NoVerdictError(f"readback_non_regular_entry:{entry.name}")
+
+    failures: list[str] = []
+    diffs: list[dict[str, object]] = []
+    checked_names: list[str] = []
+
+    for name, local_path, local_sha in local_artifacts:
+        checked_names.append(name)
+        rb_path = present_files.get(name)
+        if rb_path is None:
+            failures.append(f"readback_missing:{name}")
+            diffs.append({"field": f"readback.{name}", "expected": local_sha, "actual": None})
+            continue
+        local_size = os.lstat(local_path).st_size
+        rb_size = os.lstat(rb_path).st_size
+        if rb_size != local_size:
+            failures.append(f"readback_size_mismatch:{name}")
+            diffs.append({"field": f"readback.{name}.size", "expected": local_size, "actual": rb_size})
+        rb_sha = _sha256_regular_streaming(rb_path, release_rebuild.MAX_ZIP_BYTES, f"readback_{name}")
+        if not hmac.compare_digest(rb_sha, local_sha):
+            failures.append(f"readback_sha256_mismatch:{name}")
+            diffs.append({"field": f"readback.{name}.sha256", "expected": local_sha, "actual": rb_sha})
+
+    allowed_names = {name for name, _, _ in local_artifacts}
+    if checksums_map is not None:
+        allowed_names.update(checksums_map.keys())
+    unexpected = sorted(set(present_files) - allowed_names)
+    for extra_name in unexpected:
+        failures.append(f"readback_unexpected_file:{extra_name}")
+        diffs.append({"field": f"readback.{extra_name}", "expected": None, "actual": "unexpected_file"})
+
+    detail = {
+        "checked_files": sorted(checked_names),
+        "present_files": sorted(present_files),
+        "unexpected_files": unexpected,
+        "failure_count": len(failures),
+    }
+    return detail, failures, diffs
+
+
 def verify_offline(
     *,
     tag: str,
@@ -417,6 +498,7 @@ def verify_offline(
     expected_checker_sha256: str | None = None,
     require_independent_review: bool = False,
     require_lf: bool = False,
+    readback_dir: Path | None = None,
 ) -> tuple[dict, int]:
     """Evaluate every release verification condition independently and return (report, exit_code)."""
     try:
@@ -681,8 +763,10 @@ def verify_offline(
         })
 
     # 5. Optional in-toto/DSSE envelope verification (direct over already-read bytes)
+    env_sha256: str | None = None
     if envelope_path is not None:
         env_raw = _read_regular_bytes(envelope_path, vault_transparency.MAX_ENVELOPE_BYTES, "envelope")
+        env_sha256 = hashlib.sha256(env_raw).hexdigest()
         env_report, env_rc = _verify_envelope_bytes(
             env_raw=env_raw,
             subject_path=envelope_subject_path,
@@ -715,6 +799,26 @@ def verify_offline(
             "condition": "dsse_envelope",
             "status": "not_checked",
             "reason": "no_envelope_file",
+        })
+
+    # 6. Optional two-way public readback comparison (appended only when --readback-dir is supplied)
+    if readback_dir is not None:
+        local_artifacts: list[tuple[str, Path, str]] = []
+        if checksums_path is not None and raw_sums is not None:
+            local_artifacts.append((checksums_path.name, checksums_path, hashlib.sha256(raw_sums).hexdigest()))
+        if zip_path is not None and zip_sha256 is not None:
+            local_artifacts.append((zip_path.name, zip_path, zip_sha256))
+        if verification_path is not None and ver_sha256 is not None:
+            local_artifacts.append((verification_path.name, verification_path, ver_sha256))
+        if envelope_path is not None and env_sha256 is not None:
+            local_artifacts.append((envelope_path.name, envelope_path, env_sha256))
+        rb_detail, rb_failures, rb_diffs = _check_readback_dir(readback_dir, local_artifacts, checksums_map)
+        details["readback"] = rb_detail
+        diffs.extend(rb_diffs)
+        conditions.append({
+            "condition": "readback",
+            "status": "failed" if rb_failures else "passed",
+            "reason": ",".join(rb_failures) if rb_failures else "matched",
         })
 
     passed_count = sum(1 for item in conditions if item["status"] == "passed")
@@ -777,6 +881,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Require verification.json review_status='independent_reviewed'.")
     parser.add_argument("--require-lf", action="store_true",
                         help="Fail checksums_format if SHA256SUMS contains CRLF line endings.")
+    parser.add_argument("--readback-dir", type=Path, default=None,
+                        help="Optional separate directory of re-downloaded public release assets for two-way byte/SHA-256 readback comparison.")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
     args = parser.parse_args(argv)
 
@@ -796,6 +902,7 @@ def main(argv: list[str] | None = None) -> int:
         expected_checker_sha256=args.expected_checker_sha256,
         require_independent_review=args.require_independent_review,
         require_lf=args.require_lf,
+        readback_dir=args.readback_dir,
     )
     if args.as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))

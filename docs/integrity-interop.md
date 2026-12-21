@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger, memory guard, consolidation and bi-temporal queries (v0.83.0)
+# Transparency log, MCP server, claim ledger, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.84.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -285,6 +285,46 @@ fixture); no external dataset is vendored. The pattern follows the
 bi-temporal fact model of Graphiti (Apache-2.0) and the knowledge-update
 evaluation shape of LongMemEval (MIT code; data not vendored), reimplemented
 without their extraction or judging machinery.
+
+## Untrusted reading-aid cross-auditor (`vault_derived_audit.py`) and verifier mutation-kill harness (`scripts/evaluate_verifier_mutations.py`)
+
+`skills/agentic-vault/scripts/vault_derived_audit.py` (`agentic-vault/derived-view-audit/v1`)
+treats `00-meta/index.md` and an optional caller-supplied derived-view manifest
+(`--view-manifest PATH`, schema `agentic-vault/derived-view/v1`) strictly as
+**untrusted reading aids** (`authority: "untrusted_reading_aid_audit_not_semantic_truth"`),
+cross-checking them read-only against authoritative vault Markdown files with zero
+network, subprocess, or environment calls:
+
+- `T1_names`: coverage partition (`covered_in_scope` vs `uncovered_in_scope`, or
+  recorded under `info` when `--allow-uncovered` is set), ghost/duplicate/ambiguous
+  index entries, and manifest node declarations, with policy exclusions (`deny_zones`,
+  `exclude_dirs`, `00-meta`, `10-inbox`, `journal`, linked worktrees, symlinks)
+  explicitly counted under `exceptions` (`why`, `count`, bounded `--max-examples`).
+- `T2_links`: wikilink target validity, hard refusal of deny-zone or secret targets
+  inside the reading aid (`denied_target_in_view`), and lower/upper-bound manifest
+  edge parity (`missing_edge` / `invented_edge`).
+- `T3_source`: manifest SHA-256 identity (`source_hash_mismatch`) and 1-based
+  `line_range` anchor verification (`range_missing_anchor` / `range_out_of_bounds`).
+- `T4_closure`: BFS reachability closure from declared roots, `used` mark parity
+  (`wrong_used_mark`), and declared-vs-measured aggregate count checks (`count_mismatch`).
+- Strict 3-way exit codes: `0` = `PASS`, `1` = `FAIL` (including fail-closed incomplete
+  scans), `2` = `NO_VERDICT` (invalid options, symlink/reparse vault/index/manifest,
+  or duplicate-key/non-finite JSON).
+
+`scripts/evaluate_verifier_mutations.py` (`agentic-vault/verifier-mutation-eval/v1`)
+verifies that core verifiers (`verify_release_offline.py`, `vault_derived_audit.py`,
+`vault_claim_ledger.py`, `vault_impact.py`) actually fail on 16 planted single-defect
+mutations with the exact expected exit code (`1` or `2`) and a positive delta in the
+exact expected failure category relative to an unmodified passing baseline, paired with
+`--control always_pass` (scoring `0/16`). Both patterns are adapted from Andrew
+Sutherland's independent MIT verification protocol (`explorer_tests.py` and
+`mutation_check.py`) in Python 3.10+ standard library only, with no external code copied.
+
+In addition, `vault_doctor.py` classifies misplaced nested config keys
+(`misplaced_key` with `expected_section`) and CLI-only flags mistakenly placed in
+`vault-config.json` (`cli_only_key` with `cli_flag`) without echoing values or
+changing exit codes, inspired by scoped configuration diagnostics in
+`meta-models/muse-inference`.
 
 ## Boundaries
 

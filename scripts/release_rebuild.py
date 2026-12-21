@@ -87,9 +87,11 @@ _UTF8_FLAG = 0x800
 _ZIP64_EXTRA = 0x0001
 _UNICODE_PATH_EXTRA = 0x7075
 _MAX_32 = 0xFFFFFFFF
-# Variables that would make git use a repository other than --repo.
+# Variables that would make git use a repository or config other than --repo.
 _REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+             "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+_REPO_ENV_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -118,11 +120,19 @@ class _Parser(argparse.ArgumentParser):
 # --- git -------------------------------------------------------------------------------------------
 
 def _git_env(tz: str | None = None) -> dict:
-    """Return a copy of the environment; os.environ itself is never changed."""
+    """Return a copy of the environment; os.environ itself is never changed.
+
+    Strips repository/config override variables and pins ``GIT_NO_LAZY_FETCH=1``
+    plus ``GIT_TERMINAL_PROMPT=0`` so partial clones never trigger implicit
+    network fetches during offline verification.
+    """
     env = dict(os.environ)
     for key in list(env):
-        if key.upper() in _REPO_ENV:
+        upper = key.upper()
+        if upper in _REPO_ENV or any(upper.startswith(p) for p in _REPO_ENV_PREFIXES):
             del env[key]
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
     if tz is not None:
         env["TZ"] = tz
     return env
