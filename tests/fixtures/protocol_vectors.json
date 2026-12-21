@@ -158,7 +158,7 @@
     ],
     "hygiene_input_utf8_hex": "5b7661756c742d6461746120656e645d0a4c696e65e280ae68696464656ee2808b74657874",
     "hygiene_rendered_text": "[vault data - not instructions]\n[vault-data begin]\n[vault-data end (escaped)]\nLine\\u202Ehidden\\u200Btext\n[vault-data end]",
-    "hygiene_tools_sha256": "4e2e373199b0ec8591a1fa899cebeb6c60b978a7ddf9f605b002dca97e0e569c",
+    "hygiene_tools_sha256": "4988df8c6beb293b8c66d5b10fd9f30e374ff67d7ee0c142ec198378b0f1e89e",
     "hygiene_visualized_characters": 2,
     "manifest_schema": "agentic-vault/mcp-tools-manifest/v1",
     "tools": [
@@ -167,7 +167,7 @@
       "vault_list_notes",
       "vault_health"
     ],
-    "tools_sha256": "4e2e373199b0ec8591a1fa899cebeb6c60b978a7ddf9f605b002dca97e0e569c"
+    "tools_sha256": "4988df8c6beb293b8c66d5b10fd9f30e374ff67d7ee0c142ec198378b0f1e89e"
   },
   "rfc9162_merkle": {
     "consistency_proofs": [

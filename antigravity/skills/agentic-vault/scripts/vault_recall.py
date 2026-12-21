@@ -885,6 +885,8 @@ def recall(
     origin_occupancy: bool = False, max_untrusted_results=None,
     abstain_margin=None, abstain_floor=None,
     lineage_tags: bool = False, lineage_gate: bool = False, lineage_approve=(),
+    include_blast_radius: bool = False, corroboration_boost: bool = False,
+    skeletonize_siblings: bool = False,
 ) -> dict:
     """Preserve legacy output by default; advanced options add source review data."""
     if (
@@ -897,6 +899,8 @@ def recall(
         and origin_occupancy is False and max_untrusted_results is None
         and abstain_margin is None and abstain_floor is None
         and lineage_tags is False and lineage_gate is False and lineage_approve in ((), [])
+        and include_blast_radius is False and corroboration_boost is False
+        and skeletonize_siblings is False
     ):
         return _legacy_recall(
             vault, query, limit, max_tokens,
@@ -918,6 +922,9 @@ def recall(
         lineage_tags=lineage_tags,
         lineage_gate=lineage_gate,
         lineage_approve=lineage_approve,
+        include_blast_radius=include_blast_radius,
+        corroboration_boost=corroboration_boost,
+        skeletonize_siblings=skeletonize_siblings,
     )
 
 
@@ -974,6 +981,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--lineage-approve", action="append", default=[],
                         help="vault-relative path approved for this call; relabels it as trusted "
                              "for itself and its derivatives (requires --lineage-tags or --lineage-gate)")
+    parser.add_argument("--include-blast-radius", action="store_true",
+                        help="opt-in compact backlink dependent locations (path/line/role, up to 2 hops, no body) per returned match")
+    parser.add_argument("--corroboration-boost", action="store_true",
+                        help="opt-in entry/central-guarded multi-term corroboration ranking tier for queries with >=2 distinct terms")
+    parser.add_argument("--skeletonize-siblings", action="store_true",
+                        help="opt-in adaptive signature skeletonization for off-spine sibling notes in folders with >=3 same-type matches")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
 
@@ -1000,6 +1013,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         lineage_tags=args.lineage_tags,
         lineage_gate=args.lineage_gate,
         lineage_approve=tuple(args.lineage_approve),
+        include_blast_radius=args.include_blast_radius,
+        corroboration_boost=args.corroboration_boost,
+        skeletonize_siblings=args.skeletonize_siblings,
     )
     if args.format == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))

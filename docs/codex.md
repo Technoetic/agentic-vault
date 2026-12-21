@@ -3,7 +3,7 @@
 **처음 설치할 때**는 터미널에서 아래 두 명령을 실행한다. 이미 등록한 적이 있다면 [기존 설치 갱신](#설치)을 먼저 확인한다.
 
 ```text
-codex plugin marketplace add Technoetic/agentic-vault --ref v0.82.2
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.83.0
 codex plugin add agentic-vault@agentic-vault-local
 ```
 
@@ -17,6 +17,12 @@ codex plugin add agentic-vault@agentic-vault-local
 
 <details>
 <summary>버전별 변경 사항과 호환성 기록</summary>
+
+## v0.83.0 — Graph recall & sibling skeletonization, ASTRA structural guards and altered-constants benchmark
+
+Opt-in graph-aware recall, ASTRA-style staleness/decision/distilled-source guards and offline synthetic evaluation; see [recall scope](recall-scope.md), [knowledge impact](knowledge-impact.md), [integrity and interoperation](integrity-interop.md) and [memory stage evaluation](memory-stage-evaluation.md). `vault_recall.py` adds `--include-blast-radius` (bounded 2-hop location-only reverse wikilink dependents, max 12 per match, TOCTOU-verified, fail-closed `blast_radius_filename_index_incomplete` / `blast_radius_scan_incomplete` on incomplete directory walk or note scan), `--corroboration-boost` (entry/central-guarded multi-term rescue for buried core notes without promoting incidental distractors), and `--skeletonize-siblings` (adaptive heading-only compaction for off-spine sibling groups of 3+ matches strictly when shorter), with matching read-only opt-in arguments (`expand_links`, `include_blast_radius`, `corroboration_boost`, `skeletonize_siblings`) on MCP `vault_recall` that filter withheld/credential referrers and recompute `diagnostics.blast_radius`. `vault_impact.py` adds `check --transitive` (multi-hop `transitively_stale` propagation with `stale_via` and elementary cycle detection) and `check-decisions --input PATH` (`agentic-vault/decision-guard/v1` detecting direct and inherited `EXCLUDED_OPTION_SELECTED`, `UNKNOWN_OPTION`, `UNRESOLVED_DECISION`, `UNKNOWN_DERIVED_FROM`, `DERIVED_FROM_CYCLE`, `MISSING_DECISION`). `vault_claim_ledger.py` adds optional citation `source_role` (`raw_input`, `distilled_note`, `verified_artifact`) and `--require-distilled-sources` (`raw_input_citation`, `distilled_citation_rate`). Two offline stdlib benchmarks (`scripts/evaluate_graph_recall.py` and `scripts/evaluate_altered_constants.py`) measure graph-recall isolation/savings and altered-constant counterfactual grounding without any model, database, GPU or network call. All additions are opt-in, Python 3.10+ standard-library-only, copy zero external code, and leave default runtime results unchanged.
+
+The recall command keeps `--backend auto`, `--origin-occupancy`, `--max-untrusted-results` and `--miss-diagnostics`; doctor keeps `--summary`, and backup keeps `--preview`. Run `/vault-upgrade` for the Git vault's `engine=0.83.0`. Both optional guards retain `engine=0.67.0`. The warning certificate retains `checker_sha256` `5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f`. See the [release notes](releases/v0.83.0.md) and [verification record](verification/v0.83.0.md).
 
 ## v0.82.2 — Offline prospective-memory notification-decision benchmark
 
@@ -652,7 +658,7 @@ v0.26.0은 Jarvis가 인라인 봇을 거친 메시지를 신뢰하지 않는 `v
 
 `v0.78.0`은 같은 Markdown 볼트, Python 엔진, 명령 문서를 두 클라이언트에서
 사용하고, Antigravity CLI는 같은 엔진으로 만든 생성 패키지(`antigravity/`)로 쓴다([Antigravity CLI 안내](antigravity.md)).
-이번 릴리스의 기능 검증과 게시 전 대기 항목은 [v0.82.2 검증 기록](verification/v0.82.2.md)에 있다.
+이번 릴리스의 기능 검증과 게시 전 대기 항목은 [v0.83.0 검증 기록](verification/v0.83.0.md)에 있다.
 최종 CI·자산·설치 확인 결과는 릴리스의 게시 전 영수증(`verification.json`)에 남는다.
 이전 [v0.78.0 검증 기록](verification/v0.78.0.md), [v0.77.1 검증 기록](verification/v0.77.1.md), 미공개 후보의 [v0.77.0 검증 기록](verification/v0.77.0.md)과 [v0.76.0 검증 기록](verification/v0.76.0.md), [v0.75.0 검증 기록](verification/v0.75.0.md), [v0.74.0 검증 기록](verification/v0.74.0.md), [v0.73.0 검증 기록](verification/v0.73.0.md), [v0.72.1 검증 기록](verification/v0.72.1.md), [v0.72.0 검증 기록](verification/v0.72.0.md), [v0.70.0 검증 기록](verification/v0.70.0.md), [v0.69.0 검증 기록](verification/v0.69.0.md), [v0.68.1 검증 기록](verification/v0.68.1.md), [v0.68.0 검증 기록](verification/v0.68.0.md), [v0.67.0 검증 기록](verification/v0.67.0.md), [v0.66.0 검증 기록](verification/v0.66.0.md), [v0.65.0 검증 기록](verification/v0.65.0.md), [v0.64.0 검증 기록](verification/v0.64.0.md), [v0.63.0 검증 기록](verification/v0.63.0.md), [v0.62.0 검증 기록](verification/v0.62.0.md), [v0.61.0 검증 기록](verification/v0.61.0.md), [v0.60.0 검증 기록](verification/v0.60.0.md), [v0.59.0 검증 기록](verification/v0.59.0.md), [v0.58.0 검증 기록](verification/v0.58.0.md), [v0.57.0 검증 기록](verification/v0.57.0.md), [v0.56.0 검증 기록](verification/v0.56.0.md), [v0.55.0 검증 기록](verification/v0.55.0.md), [v0.54.1 검증 기록](verification/v0.54.1.md), [v0.54.0 검증 기록](verification/v0.54.0.md), [v0.53.2 검증 기록](verification/v0.53.2.md), [v0.53.0 검증 기록](verification/v0.53.0.md), [v0.52.1 검증 기록](verification/v0.52.1.md), [v0.51.0 검증 기록](verification/v0.51.0.md), [v0.50.0 검증 기록](verification/v0.50.0.md), [v0.49.0 검증 기록](verification/v0.49.0.md), [v0.48.0 검증 기록](verification/v0.48.0.md), [v0.47.0 검증 기록](verification/v0.47.0.md), [v0.46.0 검증 기록](verification/v0.46.0.md), [v0.45.1 검증 기록](verification/v0.45.1.md), [v0.44.0 검증 기록](verification/v0.44.0.md), [v0.43.0 검증 기록](verification/v0.43.0.md), [v0.42.0 검증 기록](verification/v0.42.0.md), [v0.41.0 검증 기록](verification/v0.41.0.md), [v0.34.0 검증 기록](verification/v0.34.0.md), [v0.33.1 검증 기록](verification/v0.33.1.md), [v0.32.0 검증 기록](verification/v0.32.0.md), [v0.31.0 검증 기록](verification/v0.31.0.md), [v0.30.0 검증 기록](verification/v0.30.0.md), [v0.29.0 검증 기록](verification/v0.29.0.md), [v0.28.0 검증 기록](verification/v0.28.0.md), [v0.27.0 검증 기록](verification/v0.27.0.md), [v0.26.0 검증 기록](verification/v0.26.0.md), [v0.25.0 검증 기록](verification/v0.25.0.md), [v0.24.0 검증 기록](verification/v0.24.0.md), [v0.23.0 검증 기록](verification/v0.23.0.md), [v0.22.1 검증 기록](verification/v0.22.1.md), [v0.21.0 검증 기록](verification/v0.21.0.md)과 [v0.20.0 검증 기록](verification/v0.20.0.md)을 보존한다. 그 이전 공개판의 검증은 [v0.19.0 검증 기록](verification/v0.19.0.md)과 [v0.18.0 검증 기록](verification/v0.18.0.md)에 보존한다.
 이전 Codex 설치·발견·실행 실측은 [v0.15.0 검증 기록](verification/v0.15.0.md)에 보존한다.
@@ -684,7 +690,7 @@ v0.21.0의 지침량·정리 미리보기·요구별 검증 진단, v0.22.1의 �
 터미널에서 GitHub의 해당 릴리스 태그를 등록한다:
 
 ```text
-codex plugin marketplace add Technoetic/agentic-vault --ref v0.82.2
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.83.0
 codex plugin add agentic-vault@agentic-vault-local
 ```
 
@@ -692,23 +698,23 @@ codex plugin add agentic-vault@agentic-vault-local
 Windows PowerShell에서 `codex.ps1` 실행 정책 오류가 나면 `codex` 대신 `codex.cmd`를
 사용한다. 실행 정책을 변경할 필요는 없다.
 
-이전 Git 태그나 로컬 폴더를 사용하는 `agentic-vault-local` 설치를 v0.82.2 태그로
+이전 Git 태그나 로컬 폴더를 사용하는 `agentic-vault-local` 설치를 v0.83.0 태그로
 전환할 때는 같은 이름의 등록 소스를 먼저 교체한다. `marketplace upgrade`는 고정된
 옛 태그를 새 태그로 바꾸는 명령이 아니다. 아래 순서로 등록 소스와 설치본을 갱신한다.
 
 ```text
 codex plugin marketplace remove agentic-vault-local
-codex plugin marketplace add Technoetic/agentic-vault --ref v0.82.2
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.83.0
 codex plugin add agentic-vault@agentic-vault-local
 ```
 
 등록 제거 시 기존 플러그인 캐시나 활성화 상태가 보존된다고 가정하지 않는다.
 현재 세션이 참조 중인 구버전 캐시는 갱신 전에 보존하고 설치 후 실제 경로가 남아 있는지
-확인한다. 갱신 후 `codex plugin list`로 v0.82.2과 활성화 상태를 확인하고 새 대화를 연다.
+확인한다. 갱신 후 `codex plugin list`로 v0.83.0과 활성화 상태를 확인하고 새 대화를 연다.
 소스 갱신을 훅 신뢰 승인으로 해석하지 않는다. 볼트 파일은 플러그인과 별도 데이터다.
 로컬 소스를 계속 쓰려면 위 전환 대신 해당 소스를 갱신하고 로컬 설치 절차를 따른다.
 
-v0.82.2은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.82.2 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.82.1은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.82.1 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.81.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.81.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.80.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.80.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.79.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.79.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.78.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.78.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.77.1은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.77.1 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.77.0 후보도 인증서가 묶는 일곱 파일을 바꾸지 않았다. v0.76.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.76.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.75.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.75.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.72.1은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0과 v0.72.1 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.72.0은 인증서가 묶는 파일 중 `jev_client.py`를 `secret_filter.py`로 바꾸고 그 문서 주석도 달라졌다(`checker_sha256`가 `5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f`로 전환). 그래서 경고를 `fatal`로 승격한 볼트가 v0.72.0과 v0.71.0 이하 사이를 오갈 때는 경고 승격을 해제하고, 모든 엔진 사본을 같은 버전으로 맞추고, harmless replay와 함께 인증서를 다시 만든 뒤 다시 승격한다. v0.71.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.55.0부터 v0.71.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.55.0은 검증일 노화·별칭 충돌 린트와 URL 쿼리 비밀키·서명 검사를 위해 인증서가 묶는 `vault_lint_extensions.py`·`vault_egress.py`를 바꿨다(`checker_sha256`가 `3754f606efe8d48c55d5a835bf78552dc9deb6379673d883c5cb9eb56010e79d`로 전환, harmless corpus 불변). 그래서 경고를 `fatal`로 승격한 볼트가 v0.55.0과 v0.54.1 이하 사이를 오갈 때는 경고 승격을 해제하고, 모든 엔진 사본을 같은 버전으로 맞추고, harmless replay와 함께 인증서를 다시 만든 뒤 다시 승격한다([v0.55.0 업그레이드 안내](releases/v0.55.0.md#하위호환업그레이드)). 그 이전 판의 이력은 다음과 같다. v0.47.0부터 v0.54.1까지는 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.46.0부터 v0.54.1 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.45.1 이하와 오갈 때는 아래 v0.46.0 안내를 따른다. v0.46.0은 금지 구역 비교를 바꾸면서 인증서가 묶는 `vault_paths.py`·`vault_lint_extensions.py`를 바꿨다. 그래서 v0.46.0과 v0.45.1 이하 사이를 오갈 때는 경고 승격을 해제하고, 모든 엔진 사본을 같은 버전으로 맞추고, harmless replay와 함께 인증서를 다시 만든 뒤 다시 승격한다([v0.46.0 업그레이드 안내](releases/v0.46.0.md#하위호환업그레이드)). 다음은 그 이전 버전 사이의 이력이다. v0.34.0에서 v0.35.1으로만 갱신하거나 되돌릴 때는 인증서가 묶는 일곱 파일과 harmless corpus가 같아 인증서 재생성이 필요하지 않다(실제 설치 바이트가 같을 때). 더 이전 버전과 오갈 때는 아래 이력과 [v0.35.1 업그레이드 안내](releases/v0.35.1.md#하위호환업그레이드)를 따른다. v0.34.0은 선택형 주어 경계 때문에 `vault_ssot.py`를 다시 바꿔 v0.33.1과 인증서가 다르다. [v0.34.0 업그레이드 안내](releases/v0.34.0.md#하위호환업그레이드)에 따라 이전 버전으로 되돌릴 때도 승격 해제·모든 엔진 사본 정렬·harmless replay와 인증서 재생성·재승격 순서를 따른다. 그 앞 버전의 이력은 다음과 같다.
+v0.83.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.83.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.82.2은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.82.2 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.82.1은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.82.1 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.81.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.81.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.80.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.80.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.79.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.79.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.78.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.78.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.77.1은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.77.1 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.77.0 후보도 인증서가 묶는 일곱 파일을 바꾸지 않았다. v0.76.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.76.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.75.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0부터 v0.75.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.72.1은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.72.0과 v0.72.1 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.72.0은 인증서가 묶는 파일 중 `jev_client.py`를 `secret_filter.py`로 바꾸고 그 문서 주석도 달라졌다(`checker_sha256`가 `5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f`로 전환). 그래서 경고를 `fatal`로 승격한 볼트가 v0.72.0과 v0.71.0 이하 사이를 오갈 때는 경고 승격을 해제하고, 모든 엔진 사본을 같은 버전으로 맞추고, harmless replay와 함께 인증서를 다시 만든 뒤 다시 승격한다. v0.71.0은 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.55.0부터 v0.71.0 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.55.0은 검증일 노화·별칭 충돌 린트와 URL 쿼리 비밀키·서명 검사를 위해 인증서가 묶는 `vault_lint_extensions.py`·`vault_egress.py`를 바꿨다(`checker_sha256`가 `3754f606efe8d48c55d5a835bf78552dc9deb6379673d883c5cb9eb56010e79d`로 전환, harmless corpus 불변). 그래서 경고를 `fatal`로 승격한 볼트가 v0.55.0과 v0.54.1 이하 사이를 오갈 때는 경고 승격을 해제하고, 모든 엔진 사본을 같은 버전으로 맞추고, harmless replay와 함께 인증서를 다시 만든 뒤 다시 승격한다([v0.55.0 업그레이드 안내](releases/v0.55.0.md#하위호환업그레이드)). 그 이전 판의 이력은 다음과 같다. v0.47.0부터 v0.54.1까지는 인증서가 묶는 일곱 파일을 바꾸지 않으므로 v0.46.0부터 v0.54.1 사이에서는 인증서를 다시 만들 필요가 없다(실제 설치 바이트가 같을 때). v0.45.1 이하와 오갈 때는 아래 v0.46.0 안내를 따른다. v0.46.0은 금지 구역 비교를 바꾸면서 인증서가 묶는 `vault_paths.py`·`vault_lint_extensions.py`를 바꿨다. 그래서 v0.46.0과 v0.45.1 이하 사이를 오갈 때는 경고 승격을 해제하고, 모든 엔진 사본을 같은 버전으로 맞추고, harmless replay와 함께 인증서를 다시 만든 뒤 다시 승격한다([v0.46.0 업그레이드 안내](releases/v0.46.0.md#하위호환업그레이드)). 다음은 그 이전 버전 사이의 이력이다. v0.34.0에서 v0.35.1으로만 갱신하거나 되돌릴 때는 인증서가 묶는 일곱 파일과 harmless corpus가 같아 인증서 재생성이 필요하지 않다(실제 설치 바이트가 같을 때). 더 이전 버전과 오갈 때는 아래 이력과 [v0.35.1 업그레이드 안내](releases/v0.35.1.md#하위호환업그레이드)를 따른다. v0.34.0은 선택형 주어 경계 때문에 `vault_ssot.py`를 다시 바꿔 v0.33.1과 인증서가 다르다. [v0.34.0 업그레이드 안내](releases/v0.34.0.md#하위호환업그레이드)에 따라 이전 버전으로 되돌릴 때도 승격 해제·모든 엔진 사본 정렬·harmless replay와 인증서 재생성·재승격 순서를 따른다. 그 앞 버전의 이력은 다음과 같다.
 v0.33.1은 v0.33.0 후보의 `vault_ssot.py` 보강을 포함하므로 v0.32.0과 인증서가 다르다. [v0.33.1 업그레이드 안내](releases/v0.33.1.md#하위호환업그레이드)에 따라 이전 버전으로 되돌릴 때도 승격 해제·모든 엔진 사본 정렬·harmless replay와 인증서 재생성·재승격 순서를 따른다. 다음 문단은 v0.32.0의 변경 이력이다.
 v0.32.0은 `checker_sha256`가 묶는 파일 가운데
 `vault_ssot.py`·`vault_lint_extensions.py`·`vault_provenance.py`·`jev_client.py`·`vault_paths.py`를 바꿨다(`d8f9559a…`에서

@@ -24,8 +24,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import vault_recall as _legacy
+import vault_credential_scan as _cred_scan
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
-from vault_paths import relative_parts, resolve_note_path
+from vault_paths import fold_path_part, relative_parts, resolve_note_path
 from vault_worktrees import checked_note_path
 import vault_query_expansion as _query_expansion
 import vault_lineage as _lineage
@@ -36,6 +37,28 @@ MAX_EXTERNAL_CANDIDATES = 50
 MAX_METADATA_LINES = 128
 MAX_LINKS_PER_NOTE = 128
 MAX_GRAPH_PROOFS = 8
+MAX_BLAST_RADIUS_ITEMS = 12
+MAX_BLAST_RADIUS_HOPS = 2
+MIN_SIBLINGS_FOR_SKELETON = 3
+MAX_SKELETON_HEADINGS = 6
+MAX_SKELETON_CHARS = 200
+_SAFE_ROLES = frozenset((
+    "decision", "project", "reference", "guide", "concept",
+    "journal", "meeting", "pattern", "tool", "person", "organization",
+))
+_ROLE_PRIORITY = {
+    "decision": 0,
+    "project": 1,
+    "reference": 2,
+    "guide": 2,
+    "concept": 2,
+}
+_NON_RENDERING = _cred_scan._NON_RENDERING
+_NON_RENDERING_OPEN = re.compile(
+    r"<(?:" + "|".join(_cred_scan.NON_RENDERING_NAMES) + r")\b",
+    re.IGNORECASE,
+)
+_SEMANTIC_HEADER_KEYS = frozenset(("title", "aliases", "tags", "summary"))
 RRF_K = 60
 LEXICAL_NGRAM_MODES = ("hangul2",)
 MAX_NGRAM_QUERY_TERMS = 128
@@ -435,10 +458,198 @@ def _bm25_passage(doc: dict, match: dict, phrase: str, query_terms, tokenize=Non
             match["snippet"] = _legacy._snippet(line, phrase, query_terms)
 
 
-def _ranked_paths(scores: dict, priority=(), *, order_evidence=()) -> list[str]:
+def _ranked_paths(scores: dict, priority=(), *, order_evidence=(), corroborated=()) -> list[str]:
     """Break score ties by explicit step order, then by configured priority (final results only)."""
-    return sorted(scores, key=lambda path: (-scores[path], path not in order_evidence,
-                                            _legacy._priority_rank(path, priority), path.casefold(), path))
+    return sorted(scores, key=lambda path: (
+        path not in corroborated,
+        -scores[path],
+        path not in order_evidence,
+        _legacy._priority_rank(path, priority),
+        path.casefold(),
+        path,
+    ))
+
+
+def _fold_relpath(rel_path: str) -> str:
+    """Fold every path segment with Unicode canonical caseless matching."""
+    return "/".join(
+        fold_path_part(seg)
+        for seg in str(rel_path).replace("\\", "/").split("/")
+        if seg
+    )
+
+
+def _blank_non_rendering(text: str) -> str:
+    """Remove non-rendering HTML elements while preserving newlines; truncate unclosed openers fail-closed."""
+    def _blank(match: re.Match) -> str:
+        return "\n" * match.group(0).count("\n")
+
+    cleaned = text
+    while True:
+        stripped = _NON_RENDERING.sub(_blank, cleaned)
+        if stripped == cleaned:
+            break
+        cleaned = stripped
+    opener = _NON_RENDERING_OPEN.search(cleaned)
+    if opener is not None:
+        cleaned = cleaned[:opener.start()]
+    return cleaned
+
+
+def _note_header_and_headings(text: str) -> tuple[str, str, str, str, list[str]]:
+    """Extract sanitized frontmatter type/status, semantic header values, and visible headings."""
+    lines = text.splitlines()
+    note_type = "untyped"
+    note_status = ""
+    header_parts: list[str] = []
+    body_start = 0
+    if lines and lines[0].strip() == "---":
+        closing_idx: int | None = None
+        for idx, line in enumerate(lines[1:MAX_METADATA_LINES + 1], 1):
+            if line.strip() == "---":
+                closing_idx = idx
+                break
+        if closing_idx is not None:
+            body_start = closing_idx + 1
+            for line in lines[1:closing_idx]:
+                match = _FIELD.match(line)
+                if not match:
+                    continue
+                key, raw_val = match.groups()
+                key_cf = key.casefold()
+                if key_cf == "type":
+                    val = raw_val.strip().strip("\"'").casefold()
+                    if val in _SAFE_ROLES:
+                        note_type = val
+                elif key_cf == "status":
+                    val = raw_val.strip().strip("\"'").casefold()
+                    if val in ("active", "draft", "archive", "withdrawn", "superseded"):
+                        note_status = val
+                elif key_cf in _SEMANTIC_HEADER_KEYS:
+                    cleaned_val = raw_val.strip().strip("\"'")
+                    if cleaned_val:
+                        header_parts.append(cleaned_val)
+    role = note_type if note_type in _SAFE_ROLES else "note"
+    body_text = _blank_non_rendering("\n".join(lines[body_start:]))
+    headings: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for line in body_text.splitlines()[:512]:
+        if line.startswith("\t"):
+            continue
+        lead = len(line) - len(line.lstrip(" "))
+        if lead >= 4:
+            continue
+        stripped = line[lead:]
+        if fence_char:
+            if stripped.startswith(fence_char * fence_len):
+                rest_fence = stripped.lstrip(fence_char)
+                if not rest_fence.strip():
+                    fence_char = ""
+                    fence_len = 0
+            continue
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            ch = stripped[0]
+            run_len = len(stripped) - len(stripped.lstrip(ch))
+            info = stripped[run_len:]
+            if run_len >= 3 and (ch == "~" or "`" not in info):
+                fence_char = ch
+                fence_len = run_len
+                continue
+        if stripped.startswith("#"):
+            hashes = len(stripped) - len(stripped.lstrip("#"))
+            rest = stripped[hashes:]
+            if 1 <= hashes <= 3 and rest and rest[0] in (" ", "\t"):
+                label = rest.strip().rstrip("#").strip()
+                if label:
+                    headings.append(label[:80])
+                    if len(headings) >= MAX_SKELETON_HEADINGS:
+                        break
+    return note_type, role, note_status, " ".join(header_parts), headings
+
+
+def _build_link_graph(
+    eligible: dict,
+    filenames: dict,
+    excluded_paths: set,
+) -> tuple[dict[str, list[tuple[str, int]]], dict[str, int]]:
+    """Build bounded incoming-wikilink map and undirected neighbor degree over eligible notes."""
+    incoming: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    neighbors: dict[str, set[str]] = defaultdict(set)
+    for origin in sorted(eligible):
+        if origin in excluded_paths:
+            continue
+        doc = eligible[origin]
+        links = 0
+        seen_targets_for_origin: set[str] = set()
+        for line_number, line in enumerate(doc["text"].splitlines(), 1):
+            for found in _LINK.finditer(line):
+                if links >= MAX_LINKS_PER_NOTE:
+                    break
+                links += 1
+                filename = _filename(found.group(1))
+                destinations = filenames.get(filename, []) if filename else []
+                if len(destinations) != 1:
+                    continue
+                target = destinations[0]
+                if target == origin or target not in eligible or target in excluded_paths:
+                    continue
+                if target not in seen_targets_for_origin:
+                    seen_targets_for_origin.add(target)
+                    incoming[target].append((origin, line_number))
+                neighbors[origin].add(target)
+                neighbors[target].add(origin)
+            if links >= MAX_LINKS_PER_NOTE:
+                break
+    degree = {rel: len(adj) for rel, adj in neighbors.items()}
+    return incoming, degree
+
+
+def _blast_radius_for(
+    target_path: str,
+    incoming: dict[str, list[tuple[str, int]]],
+    roles: dict[str, str],
+) -> list[dict]:
+    """Return bounded, location-only incoming dependent list up to 2 hops (no body text)."""
+    visited: set[str] = {target_path}
+    found: list[dict] = []
+    frontier: list[tuple[str, int]] = [(target_path, 0)]
+    while frontier and len(found) < MAX_BLAST_RADIUS_ITEMS * 4:
+        node, hop = frontier.pop(0)
+        if hop >= MAX_BLAST_RADIUS_HOPS:
+            continue
+        for ref_path, line_no in incoming.get(node, ()):
+            if ref_path in visited:
+                continue
+            visited.add(ref_path)
+            found.append({
+                "path": ref_path,
+                "line": line_no,
+                "hop": hop + 1,
+                "role": roles.get(ref_path, "note"),
+            })
+            if hop + 1 < MAX_BLAST_RADIUS_HOPS:
+                frontier.append((ref_path, hop + 1))
+    found.sort(key=lambda item: (
+        item["hop"],
+        _ROLE_PRIORITY.get(item["role"], 3),
+        item["path"].casefold(),
+        item["path"],
+        item["line"],
+    ))
+    return found[:MAX_BLAST_RADIUS_ITEMS]
+
+
+def _skeleton_snippet(note_type: str, note_status: str, title: str, headings: list[str]) -> str:
+    """Render compact signature-only skeleton (frontmatter tags + headings, body elided)."""
+    meta = [f"type={note_type}"]
+    if note_status:
+        meta.append(f"status={note_status}")
+    head_part = "; ".join(headings) if headings else title[:80]
+    text = f"[skeleton | {', '.join(meta)}] {head_part}"
+    if len(text) > MAX_SKELETON_CHARS:
+        text = text[:MAX_SKELETON_CHARS - 3].rstrip() + "..."
+    return text
 
 
 def _invalid(diagnostics, status="invalid_options"):
@@ -862,7 +1073,7 @@ def _abstention_gate(ranked: list[dict], withheld_out: set, dropped: set,
         "note": "the gate reads the two strongest channel signals, never the fused rank; thresholds are the caller's calibration",
     }
 
-def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None, abstain_margin=None, abstain_floor=None, lineage_tags=False, lineage_gate=False, lineage_approve=()) -> dict:
+def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None, abstain_margin=None, abstain_floor=None, lineage_tags=False, lineage_gate=False, lineage_approve=(), include_blast_radius=False, corroboration_boost=False, skeletonize_siblings=False, _withheld_paths=()) -> dict:
     """Retrieve source-bound review context; explicit temporal bounds are half-open.
 
     as_of: ISO date (UTC midnight) or zoned ISO datetime. checked_at is an
@@ -930,6 +1141,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         and origin_occupancy is False and max_untrusted_results is None
         and abstain_margin is None and abstain_floor is None
         and lineage_tags is False and lineage_gate is False and lineage_approve in ((), [])
+        and include_blast_radius is False and corroboration_boost is False
+        and skeletonize_siblings is False and not _withheld_paths
     ):
         return _legacy._legacy_recall(
             vault, query, limit, max_tokens,
@@ -971,6 +1184,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             raise ValueError("invalid abstention floor")
         if type(lineage_tags) is not bool or type(lineage_gate) is not bool:
             raise ValueError("lineage flags must be booleans")
+        if (type(include_blast_radius) is not bool
+                or type(corroboration_boost) is not bool
+                or type(skeletonize_siblings) is not bool):
+            raise ValueError("graph-recall option flags must be booleans")
         if not isinstance(lineage_approve, (tuple, list)) or len(lineage_approve) > _legacy.MAX_RESULTS:
             raise ValueError("invalid lineage approval list")
         for value in lineage_approve:
@@ -1075,6 +1292,12 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                                         directory_sink=bind_mark, listing_sink=bind_listing)
     else:
         paths = _legacy._markdown_paths(safe_vault, deny, exclude, diagnostics)
+    if _withheld_paths:
+        withheld_folded = {
+            _fold_relpath(item)
+            for item in _withheld_paths if isinstance(item, str)
+        }
+        paths = [(rel, p) for rel, p in paths if _fold_relpath(rel) not in withheld_folded]
     # Filename ambiguity is determined before file-count trimming. If the walk
     # itself was incomplete, graph expansion cannot prove global uniqueness.
     filenames = defaultdict(list)
@@ -1331,13 +1554,96 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                     break
     elif expand_links:
         _legacy._omit(diagnostics, "graph_filename_index_incomplete")
+    # Build opt-in backlink/degree/header metadata over eligible non-withheld notes.
+    need_graph_meta = include_blast_radius or corroboration_boost or skeletonize_siblings
+    revoked_paths_graph = (
+        {p.casefold() for p in revocations.affected_paths}
+        if revocations.enabled else set()
+    )
+    non_matching_untrusted = (
+        {
+            rel for rel in eligible
+            if rel not in matches and documents[rel]["origin"] in ORIGIN_UNTRUSTED_LABELS
+        }
+        if max_untrusted_results is not None else set()
+    )
+    graph_excluded = capped_out | non_matching_untrusted | lineage_gated | {
+        rel for rel in eligible if rel.casefold() in revoked_paths_graph
+    }
+    note_types: dict[str, str] = {}
+    note_roles: dict[str, str] = {}
+    note_statuses: dict[str, str] = {}
+    note_headers: dict[str, str] = {}
+    note_headings: dict[str, list[str]] = {}
+    incoming_links: dict[str, list[tuple[str, int]]] = {}
+    link_degree: dict[str, int] = {}
+    complete_graph = bool(complete_names and diagnostics["search_complete"])
+    if need_graph_meta:
+        for rel, doc in eligible.items():
+            ntype, nrole, nstatus, nheader, nheads = _note_header_and_headings(doc["text"])
+            note_types[rel] = ntype
+            note_roles[rel] = nrole
+            note_statuses[rel] = nstatus
+            note_headers[rel] = nheader
+            note_headings[rel] = nheads
+        if complete_graph and (include_blast_radius or corroboration_boost):
+            incoming_links, link_degree = _build_link_graph(
+                eligible, filenames, graph_excluded)
+        elif include_blast_radius and not complete_graph:
+            _legacy._omit(
+                diagnostics,
+                "blast_radius_filename_index_incomplete"
+                if not complete_names else "blast_radius_scan_incomplete",
+            )
+    corroborated_paths: set[str] = set()
+    if corroboration_boost:
+        distinct_query_terms = tuple(dict.fromkeys(query_terms))
+        for rel, match in matches.items():
+            if rel in graph_excluded:
+                match["corroborated"] = False
+                match["distinct_terms_matched"] = 0
+                match["corroboration_guard"] = "none"
+                continue
+            norm_body = _legacy._normalize(eligible[rel]["text"])
+            distinct_matched = sum(1 for term in distinct_query_terms if term in norm_body)
+            norm_title = _legacy._normalize(str(match.get("title", "")))
+            norm_header = _legacy._normalize(note_headers.get(rel, ""))
+            entry_hit = (
+                any(term in norm_title or term in norm_header for term in distinct_query_terms)
+                or _legacy._priority_rank(rel, priority) < len(priority)
+            )
+            central_hit = complete_graph and link_degree.get(rel, 0) >= 2
+            is_corrob = len(distinct_query_terms) >= 2 and distinct_matched >= 2 and (entry_hit or central_hit)
+            if entry_hit and central_hit:
+                guard = "entry_and_central"
+            elif entry_hit:
+                guard = "entry"
+            elif central_hit:
+                guard = "central"
+            else:
+                guard = "none"
+            match["corroborated"] = is_corrob
+            match["distinct_terms_matched"] = distinct_matched
+            match["corroboration_guard"] = guard
+            if is_corrob:
+                corroborated_paths.add(rel)
+        diagnostics["corroboration_boost"] = {
+            "enabled": True,
+            "query_terms": len(distinct_query_terms),
+            "promoted_count": len(corroborated_paths),
+        }
+        diagnostics["ranking"] += "; corroboration_boost promotes entry/central notes matching >=2 distinct query terms"
     # Recheck the policy and every returned source/graph origin. A changed
     # policy never yields previously read content. No old index/cache is used.
     final_config = _legacy._read_config(safe_vault, _legacy._diagnostics())
     if final_config != config:
         return _policy_changed(diagnostics)
-    ranked = [matches[rel] for rel in _ranked_paths({rel: match["score"] for rel, match in matches.items()},
-                                                   priority, order_evidence=order_evidence)]
+    ranked = [matches[rel] for rel in _ranked_paths(
+        {rel: match["score"] for rel, match in matches.items()},
+        priority,
+        order_evidence=order_evidence,
+        corroborated=corroborated_paths,
+    )]
     selected = []
     dropped = []
     verified_hashes = {}
@@ -1409,7 +1715,97 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             "gate_abstained" if abstention_gate["decision"] == "abstain" else "gate_answered")
         if abstention_gate["decision"] == "abstain":
             returned = []
-    context = _legacy._render_context(returned, max_tokens, diagnostics)
+    blast_bound_paths: set[str] = set()
+    if include_blast_radius:
+        matches_with_deps = 0
+        total_deps = 0
+        for match in returned:
+            deps = (
+                _blast_radius_for(match["path"], incoming_links, note_roles)
+                if complete_graph else []
+            )
+            match["blast_radius"] = deps
+            if deps:
+                matches_with_deps += 1
+                total_deps += len(deps)
+                for dep in deps:
+                    blast_bound_paths.add(dep["path"])
+        diagnostics["blast_radius"] = {
+            "enabled": True,
+            "complete": complete_graph,
+            "matches_with_dependents": matches_with_deps,
+            "total_dependents": total_deps,
+        }
+    if skeletonize_siblings:
+        spine_paths: set[str] = set()
+        for match in returned:
+            if match.get("graph"):
+                spine_paths.add(match["path"])
+                for proof in match["graph"]:
+                    spine_paths.add(proof["seed_path"])
+                    spine_paths.add(proof["origin_path"])
+        families: dict[tuple[str, str], list[dict]] = defaultdict(list)
+        for match in returned:
+            parent_dir = Path(match["path"]).parent.as_posix()
+            if parent_dir == ".":
+                parent_dir = ""
+            families[(parent_dir, note_types.get(match["path"], "untyped"))].append(match)
+        families_skeletonized = 0
+        notes_skeletonized = 0
+        chars_saved = 0
+        for members in families.values():
+            if len(members) < MIN_SIBLINGS_FOR_SKELETON:
+                for match in members:
+                    match["skeleton"] = False
+                continue
+            family_did_skeleton = False
+            for idx, match in enumerate(members):
+                rel = match["path"]
+                if idx == 0 or rel in spine_paths:
+                    match["skeleton"] = False
+                    continue
+                skel = _skeleton_snippet(
+                    note_types.get(rel, "untyped"),
+                    note_statuses.get(rel, ""),
+                    str(match.get("title", Path(rel).stem)),
+                    note_headings.get(rel, []),
+                )
+                orig = str(match.get("snippet", ""))
+                if len(skel) < len(orig):
+                    chars_saved += len(orig) - len(skel)
+                    match["snippet"] = skel
+                    match["skeleton"] = True
+                    match["skeleton_headings"] = list(note_headings.get(rel, []))
+                    notes_skeletonized += 1
+                    family_did_skeleton = True
+                else:
+                    match["skeleton"] = False
+            if family_did_skeleton:
+                families_skeletonized += 1
+        diagnostics["sibling_skeletonization"] = {
+            "enabled": True,
+            "min_siblings": MIN_SIBLINGS_FOR_SKELETON,
+            "families_skeletonized": families_skeletonized,
+            "notes_skeletonized": notes_skeletonized,
+            "chars_saved": chars_saved,
+        }
+    render_matches = returned
+    if include_blast_radius and returned:
+        render_matches = []
+        for match in returned:
+            deps = match.get("blast_radius") or []
+            if deps:
+                dep_summary = ", ".join(
+                    f"{dep['path']}:{dep['line']} ({dep['role']})" for dep in deps[:6]
+                )
+                if len(deps) > 6:
+                    dep_summary += f", +{len(deps) - 6} more"
+                render_item = dict(match)
+                render_item["snippet"] = f"{match['snippet']}\nBlast radius: {dep_summary}"
+                render_matches.append(render_item)
+            else:
+                render_matches.append(match)
+    context = _legacy._render_context(render_matches, max_tokens, diagnostics)
     # A later hash/config read or rendering callback must not leave an earlier
     # source silently stale. Sweep every selected provenance dependency after
     # the last data read and render, and check policy on both sides of the sweep.
@@ -1427,6 +1823,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             return _policy_changed(diagnostics)
     final_bound = {match["path"] for match in selected}
     final_bound |= expansion_sources
+    final_bound |= blast_bound_paths
     final_bound |= {proof[key] for match in selected for proof in match["graph"] for key in ("origin_path", "seed_path")}
     final_bound |= {documents[rel]["temporal"]["supersession_source"]["path"] for rel in tuple(final_bound) if "supersession_source" in documents[rel]["temporal"]}
     try:

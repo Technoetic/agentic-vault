@@ -240,10 +240,14 @@ def validate_ledger(ledger) -> None:
             _reject("too_many_citations")
         for citation in citations:
             if type(citation) is not dict or "source" not in citation \
-                    or not set(citation) <= {"source", "span", "span_sha256"}:
+                    or not set(citation) <= {"source", "span", "span_sha256", "source_role"}:
                 _reject("invalid_citation")
             if not _clean_text(citation["source"], MAX_SOURCE_CHARS):
                 _reject("invalid_citation_source")
+            if "source_role" in citation:
+                role = citation["source_role"]
+                if type(role) is not str or role not in ("raw_input", "distilled_note", "verified_artifact"):
+                    _reject("invalid_source_role")
             _validate_span(citation.get("span"))
             digest = citation.get("span_sha256")
             if digest is not None and type(digest) is not str:
@@ -487,7 +491,19 @@ def _metric(numerator: int, denominator: int) -> dict:
     }
 
 
-def _check_citation(citation, cache: _SourceCache):
+def _is_raw_input_citation(citation: dict, canonical: str | None) -> bool:
+    if citation.get("source_role") == "raw_input":
+        return True
+    target = canonical if canonical is not None else str(citation.get("source", ""))
+    parts = [
+        unicodedata.normalize("NFC", p).casefold()
+        for p in target.replace("\\", "/").split("/")
+        if p and p != "."
+    ]
+    return bool(parts and parts[0] == "10-inbox")
+
+
+def _check_citation(citation, cache: _SourceCache, *, require_distilled_sources: bool = False):
     """Return (valid, [error codes], canonical source or None)."""
     errors = []
     source = citation["source"]
@@ -531,16 +547,20 @@ def _check_citation(citation, cache: _SourceCache):
     elif span_text is not None and digest != span_sha256(span_text):
         errors.append("span_sha256_mismatch")
     canonical = loaded[2] if loaded is not None else None
+    if require_distilled_sources and _is_raw_input_citation(citation, canonical):
+        errors.append("raw_input_citation")
     return not errors, errors, canonical
 
 
-def check_claim_ledger(ledger, vault) -> dict:
+def check_claim_ledger(ledger, vault, *, require_distilled_sources: bool = False) -> dict:
     """Check every declared citation link against the vault, deterministically.
 
     Raises :class:`ClaimLedgerError` for a structurally invalid ledger or an
     unreadable vault; broken links are findings in the returned report.
     Neither input is mutated, and claim/span text is never echoed back.
     """
+    if type(require_distilled_sources) is not bool:
+        _reject("invalid_options")
     validate_ledger(ledger)
     if isinstance(vault, (str, os.PathLike)):
         vault = Path(vault)
@@ -589,7 +609,10 @@ def check_claim_ledger(ledger, vault) -> dict:
         valid_for_claim = 0
         for citation_index, citation in enumerate(citations):
             total_citations += 1
-            valid, errors, canonical = _check_citation(citation, cache)
+            valid, errors, canonical = _check_citation(
+                citation, cache,
+                require_distilled_sources=require_distilled_sources,
+            )
             if valid:
                 valid_citations += 1
                 valid_for_claim += 1
@@ -629,6 +652,14 @@ def check_claim_ledger(ledger, vault) -> dict:
         "supported_claim_rate": _metric(supported_claims, len(claims)),
         "source_coverage": _metric(len(valid_sources), eligible_sources),
     }
+    if require_distilled_sources:
+        valid_distilled = sum(
+            1 for row in citation_rows
+            if row["valid"] and "raw_input_citation" not in row["errors"]
+        )
+        metrics["distilled_citation_rate"] = _metric(
+            valid_distilled, total_citations
+        )
     return {
         "schema": CHECK_SCHEMA,
         "ledger_schema": LEDGER_SCHEMA,
@@ -646,9 +677,11 @@ def check_claim_ledger(ledger, vault) -> dict:
     }
 
 
-def measure_claim_ledger(ledger, vault) -> dict:
+def measure_claim_ledger(ledger, vault, *, require_distilled_sources: bool = False) -> dict:
     """Return only the metrics summary of :func:`check_claim_ledger`."""
-    report = check_claim_ledger(ledger, vault)
+    report = check_claim_ledger(
+        ledger, vault, require_distilled_sources=require_distilled_sources
+    )
     error_counts = {}
     for finding in report["errors"]:
         error_counts[finding["code"]] = error_counts.get(finding["code"], 0) + 1
@@ -705,6 +738,8 @@ def main(argv=None) -> int:
         sub.add_argument("--vault", required=True)
         sub.add_argument("--ledger", required=True,
                          help="ledger JSON path, or - to read stdin")
+        sub.add_argument("--require-distilled-sources", action="store_true",
+                         help="opt-in check rejecting citations to unrefined 10-inbox/ or raw_input sources")
     commands.add_parser("template", help="print an empty claim-ledger frame")
     args = parser.parse_args(argv)
     try:
@@ -714,9 +749,15 @@ def main(argv=None) -> int:
             return 0
         ledger = _read_ledger_argument(args.ledger)
         if args.command == "check":
-            result = check_claim_ledger(ledger, Path(args.vault))
+            result = check_claim_ledger(
+                ledger, Path(args.vault),
+                require_distilled_sources=args.require_distilled_sources,
+            )
         else:
-            result = measure_claim_ledger(ledger, Path(args.vault))
+            result = measure_claim_ledger(
+                ledger, Path(args.vault),
+                require_distilled_sources=args.require_distilled_sources,
+            )
     except ClaimLedgerError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, sort_keys=True))
         return 2

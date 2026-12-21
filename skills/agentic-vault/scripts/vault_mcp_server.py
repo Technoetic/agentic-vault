@@ -49,8 +49,9 @@ from urllib.parse import quote, unquote
 import secret_filter
 import vault_credential_scan as _scan
 import vault_recall as _legacy
+import vault_retrieval as _retrieval
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
-from vault_paths import relative_parts, resolve_note_path
+from vault_paths import fold_path_part, relative_parts, resolve_note_path
 from vault_worktrees import WorktreeScope, checked_note_path
 
 
@@ -63,7 +64,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 SERVER_NAME = "agentic-vault"
 # Keep in step with the plugin manifests at release time.
-SERVER_VERSION = "0.82.2"
+SERVER_VERSION = "0.83.0"
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 LATEST_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -484,7 +485,7 @@ def _validate_arguments(arguments: dict, spec: dict) -> dict:
     """Validate tool arguments against a small fixed schema.
 
     spec maps a name to (kind, required, default, minimum, maximum); kind is
-    "string" (length bounds) or "integer" (value bounds). Shape violations
+    "string" (length bounds), "integer" (value bounds), or "boolean". Shape violations
     are protocol errors (INVALID_PARAMS); semantic refusals are tool errors.
     """
     for name in arguments:
@@ -500,6 +501,9 @@ def _validate_arguments(arguments: dict, spec: dict) -> dict:
         value = arguments[name]
         if kind == "string":
             if not isinstance(value, str) or not minimum <= len(value) <= maximum:
+                raise _RpcError(INVALID_PARAMS, f"invalid argument: {name}")
+        elif kind == "boolean":
+            if type(value) is not bool:
                 raise _RpcError(INVALID_PARAMS, f"invalid argument: {name}")
         else:
             if (not isinstance(value, int) or isinstance(value, bool)
@@ -549,6 +553,14 @@ def _tool_definitions() -> list[dict]:
                     "limit": {"type": "integer", "minimum": 1,
                               "maximum": MAX_RECALL_LIMIT,
                               "default": DEFAULT_RECALL_LIMIT},
+                    "expand_links": {"type": "integer", "minimum": 0,
+                                     "maximum": 2, "default": 0},
+                    "include_blast_radius": {"type": "boolean",
+                                             "default": False},
+                    "corroboration_boost": {"type": "boolean",
+                                            "default": False},
+                    "skeletonize_siblings": {"type": "boolean",
+                                             "default": False},
                 },
                 "required": ["query"],
                 "additionalProperties": False,
@@ -636,6 +648,15 @@ def _tool_definitions() -> list[dict]:
     ]
 
 
+def _fold_relpath(rel_path: str) -> str:
+    """Fold every path segment with Unicode canonical caseless matching."""
+    return "/".join(
+        fold_path_part(seg)
+        for seg in str(rel_path).replace("\\", "/").split("/")
+        if seg
+    )
+
+
 class VaultMcpServer:
     """One read-only MCP server bound to one vault directory."""
 
@@ -651,7 +672,7 @@ class VaultMcpServer:
             raise ValueError("vault is not a directory")
         self._hygiene = hygiene
         self._quarantine_paths = frozenset(
-            unicodedata.normalize("NFC", item).casefold()
+            _fold_relpath(item)
             for item in quarantine_paths)
         self._initialized = False
         self._protocol_version: str | None = None
@@ -669,31 +690,44 @@ class VaultMcpServer:
         exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
         return deny_zones, exclude_dirs
 
-    def _visible_notes(self, config: dict) -> tuple[list[str], dict]:
+    def _visible_notes(
+        self, config: dict, *, withheld_sink: set[str] | None = None
+    ) -> tuple[list[str], dict]:
         deny_zones, exclude_dirs = self._zones(config)
         diagnostics = _legacy._diagnostics()
         paths = _legacy._markdown_paths(self._vault, deny_zones, exclude_dirs, diagnostics)
         scope = WorktreeScope(self._vault)
         readable = []
         total_read = 0
-        for rel_path, _path in paths:
-            if unicodedata.normalize("NFC", rel_path).casefold() \
-                    in self._quarantine_paths:
+        for idx, (rel_path, _path) in enumerate(paths):
+            if _fold_relpath(rel_path) in self._quarantine_paths:
+                if withheld_sink is not None:
+                    withheld_sink.add(rel_path)
                 continue
             if _is_sensitive(rel_path) or "\\" in rel_path:
+                if withheld_sink is not None:
+                    withheld_sink.add(rel_path)
                 continue
             if any(unicodedata.category(char) in ("Cc", "Cf", "Cs")
                    or char in "\u2028\u2029" for char in rel_path):
+                if withheld_sink is not None:
+                    withheld_sink.add(rel_path)
                 continue
             if "%%" in rel_path or any(
                     ord(char) in (0x115F, 0x1160, 0x3164, 0xFFA0)
                     or ord(char) in _IGNORABLES
                     or 0xFE00 <= ord(char) <= 0xFE0F
                     or 0xE0100 <= ord(char) <= 0xE01EF for char in rel_path):
+                if withheld_sink is not None:
+                    withheld_sink.add(rel_path)
                 continue
             if len(rel_path) > MAX_PATH_CHARS:
+                if withheld_sink is not None:
+                    withheld_sink.add(rel_path)
                 continue
             if scope.inside(tuple(rel_path.split("/"))):
+                if withheld_sink is not None:
+                    withheld_sink.add(rel_path)
                 continue
             try:
                 metadata = (self._vault / rel_path).lstat()
@@ -705,6 +739,9 @@ class VaultMcpServer:
                 continue
             if total_read + metadata.st_size > MAX_VISIBLE_TOTAL_BYTES:
                 diagnostics["search_complete"] = False
+                if withheld_sink is not None:
+                    for rem_rel, _ in paths[idx:]:
+                        withheld_sink.add(rem_rel)
                 break
             total_read += metadata.st_size
             try:
@@ -713,7 +750,11 @@ class VaultMcpServer:
                 if len(raw) > _legacy.MAX_FILE_BYTES:
                     continue
                 raw.decode("utf-8")
-            except (OSError, UnicodeDecodeError):
+            except UnicodeDecodeError:
+                if withheld_sink is not None:
+                    withheld_sink.add(rel_path)
+                continue
+            except OSError:
                 continue
             readable.append(rel_path)
         return readable, diagnostics
@@ -745,8 +786,7 @@ class VaultMcpServer:
         deny_zones, exclude_dirs = self._zones(config)
         if _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None:
             raise unavailable
-        if unicodedata.normalize("NFC", "/".join(parts)).casefold() \
-                in self._quarantine_paths:
+        if _fold_relpath("/".join(parts)) in self._quarantine_paths:
             raise unavailable
         if WorktreeScope(self._vault).inside(parts):
             # A linked copy is not the vault's own note; listing and recall
@@ -805,38 +845,104 @@ class VaultMcpServer:
         values = _validate_arguments(arguments, {
             "query": ("string", True, None, 1, MAX_QUERY_CHARS),
             "limit": ("integer", False, DEFAULT_RECALL_LIMIT, 1, MAX_RECALL_LIMIT),
+            "expand_links": ("integer", False, 0, 0, 2),
+            "include_blast_radius": ("boolean", False, False, 0, 1),
+            "corroboration_boost": ("boolean", False, False, 0, 1),
+            "skeletonize_siblings": ("boolean", False, False, 0, 1),
         })
-        result = _legacy.recall(
-            self._vault, values["query"], values["limit"], RECALL_MAX_TOKENS)
+        config, _status = self._load_config()
+        deny = tuple(config.get("deny_zones") or ()) if config else ()
+        policy_withheld: set[str] = set()
+        if config is not None:
+            visible_list, vis_diag = self._visible_notes(
+                config, withheld_sink=policy_withheld)
+        else:
+            visible_list, vis_diag = [], {}
+        visible = set(visible_list)
+        vis_complete = bool(vis_diag.get("search_complete", True))
+        cred_cache: dict[str, bool] = {}
+
+        def _has_cred_block(rel_p: str, *, fail_on_overflow: bool = True) -> bool:
+            cache_key = f"{int(fail_on_overflow)}:{rel_p}"
+            if cache_key not in cred_cache:
+                try:
+                    note_path = checked_note_path(self._vault, rel_p, deny)
+                    raw_note, stable = _legacy._read_regular_bytes(
+                        note_path, _legacy.MAX_FILE_BYTES)
+                except OverflowError:
+                    cred_cache[cache_key] = fail_on_overflow
+                    return cred_cache[cache_key]
+                except (OSError, ValueError):
+                    # Fail closed: unreadable or unsafe notes are withheld.
+                    cred_cache[cache_key] = True
+                    return True
+                if not stable:
+                    cred_cache[cache_key] = True
+                    return True
+                note_text = raw_note.decode("utf-8", "ignore")
+                cred_cache[cache_key] = _scan.contains_credential_block(note_text)
+            return cred_cache[cache_key]
+
+        use_graph_opts = bool(
+            values["expand_links"]
+            or values["include_blast_radius"]
+            or values["corroboration_boost"]
+            or values["skeletonize_siblings"]
+        )
+        mcp_withheld: set[str] = set(self._quarantine_paths) | policy_withheld
+        if config is not None and use_graph_opts:
+            # Pre-exclude credential-block (and unreadable) notes before graph
+            # expansion, blast-radius traversal, corroboration centrality, and
+            # sibling skeletonization so hidden notes cannot act as bridges,
+            # exemplars, or diagnostic counters.
+            for rel_p in visible_list:
+                if _has_cred_block(rel_p, fail_on_overflow=False):
+                    mcp_withheld.add(rel_p)
+
+        if config is not None and (use_graph_opts or mcp_withheld):
+            result = _retrieval.retrieve(
+                self._vault,
+                values["query"],
+                values["limit"],
+                RECALL_MAX_TOKENS,
+                expand_links=values["expand_links"],
+                include_blast_radius=values["include_blast_radius"],
+                corroboration_boost=values["corroboration_boost"],
+                skeletonize_siblings=values["skeletonize_siblings"],
+                _withheld_paths=tuple(sorted(mcp_withheld)),
+            )
+        else:
+            result = _legacy.recall(
+                self._vault,
+                values["query"],
+                values["limit"],
+                RECALL_MAX_TOKENS,
+            )
         diagnostics = result["diagnostics"]
         status = diagnostics.get("status", "unavailable")
         if status != "ok":
             raise _ToolError(f"recall unavailable: {status}", status=status)
-        config, _status = self._load_config()
-        visible = set(self._visible_notes(config)[0]) if config else set()
+
         redactions = 0
         matches = []
         dropped = False
+        dropped_skeleton = False
         for match in result["matches"]:
-            if str(match.get("path", "")) not in visible:
+            raw_path = str(match.get("path", ""))
+            if raw_path not in visible:
                 dropped = True
+                if match.get("skeleton"):
+                    dropped_skeleton = True
                 continue
-            try:
-                raw_note = (self._vault / str(match["path"])).read_bytes()
-                note_text = raw_note.decode("utf-8", "ignore")
-            except OSError:
-                note_text = ""
-            if _scan.contains_credential_block(note_text):
+            if _has_cred_block(raw_path, fail_on_overflow=True):
                 # A snippet has no block context; withhold the match
                 # rather than risk surfacing key-block body lines.
                 dropped = True
-                continue
-                # Recall walks registered copies only; the MCP surface
-                # refuses linked copies and unreadable notes everywhere.
-                dropped = True
+                if match.get("skeleton"):
+                    dropped_skeleton = True
                 continue
             path, count, _ = _clean_capped(
-                str(match.get("path", "")), markdown=False,
+                raw_path, markdown=False,
                 max_chars=MAX_PATH_CHARS, max_bytes=4_096)
             redactions += count
             title, count, _ = _clean_capped(
@@ -847,33 +953,106 @@ class VaultMcpServer:
                 str(match.get("snippet", "")), markdown=False,
                 max_chars=1_000, max_bytes=4_096)
             redactions += count
-            matches.append({
+            entry: dict = {
                 "path": path,
                 "line": match.get("line"),
                 "title": title,
                 "score": match.get("score"),
                 "snippet": snippet,
-            })
+            }
+            if values["include_blast_radius"]:
+                if not vis_complete:
+                    if match.get("blast_radius"):
+                        dropped = True
+                    entry["blast_radius"] = []
+                else:
+                    safe_deps = []
+                    for dep in match.get("blast_radius", []):
+                        dep_raw = str(dep.get("path", ""))
+                        if dep_raw not in visible or _has_cred_block(dep_raw, fail_on_overflow=True):
+                            dropped = True
+                            continue
+                        dep_path, dep_red, _ = _clean_capped(
+                            dep_raw, markdown=False,
+                            max_chars=MAX_PATH_CHARS, max_bytes=4_096)
+                        redactions += dep_red
+                        safe_deps.append({
+                            "path": dep_path,
+                            "line": dep.get("line"),
+                            "hop": dep.get("hop"),
+                            "role": str(dep.get("role", "note")),
+                        })
+                    entry["blast_radius"] = safe_deps
+            if values["corroboration_boost"]:
+                entry["corroborated"] = bool(match.get("corroborated", False))
+                entry["distinct_terms_matched"] = int(match.get("distinct_terms_matched", 0))
+            if values["skeletonize_siblings"]:
+                entry["skeleton"] = bool(match.get("skeleton", False))
+            matches.append(entry)
         raw_context = result["context"]
         if dropped:
-            raw_context = "\n\n".join(
-                f"{match['path']}: {match['snippet']}" for match in matches)
+            parts_ctx = []
+            for m in matches:
+                line_ctx = f"{m['path']}: {m['snippet']}"
+                deps = m.get("blast_radius") or []
+                if deps:
+                    dep_str = ", ".join(
+                        f"{d['path']}:{d['line']} ({d['role']})" for d in deps[:6]
+                    )
+                    if len(deps) > 6:
+                        dep_str += f", +{len(deps) - 6} more"
+                    line_ctx += f"\nBlast radius: {dep_str}"
+                parts_ctx.append(line_ctx)
+            raw_context = "\n\n".join(parts_ctx)
         context, count, context_truncated = _clean_capped(
             raw_context, markdown=True,
             max_chars=MAX_CONTEXT_CHARS, max_bytes=MAX_TEXT_BYTES)
         redactions += count
+        diag_out: dict = {
+            "status": status,
+            "search_complete": bool(diagnostics.get("search_complete")) and vis_complete,
+            "scope_state": diagnostics.get("scope_state"),
+            "answer_state": diagnostics.get("answer_state"),
+            "files_read": diagnostics.get("files_read"),
+            "match_count": len(matches),
+        }
+        if values["include_blast_radius"] and "blast_radius" in diagnostics:
+            br = dict(diagnostics["blast_radius"])
+            br["complete"] = bool(br.get("complete")) and vis_complete
+            br["matches_with_dependents"] = sum(
+                1 for m in matches if m.get("blast_radius"))
+            br["total_dependents"] = sum(
+                len(m.get("blast_radius") or ()) for m in matches)
+            diag_out["blast_radius"] = br
+        if values["corroboration_boost"] and "corroboration_boost" in diagnostics:
+            cb = dict(diagnostics["corroboration_boost"])
+            cb["promoted_count"] = sum(
+                1 for m in matches if m.get("corroborated"))
+            diag_out["corroboration_boost"] = cb
+        if values["skeletonize_siblings"] and "sibling_skeletonization" in diagnostics:
+            sk = dict(diagnostics["sibling_skeletonization"])
+            if dropped:
+                skel_matches = [m for m in matches if m.get("skeleton")]
+                skel_families = set()
+                for m in skel_matches:
+                    pdir = Path(m["path"]).parent.as_posix()
+                    snip = str(m.get("snippet", ""))
+                    ntype = "untyped"
+                    if "| type=" in snip:
+                        ntype = snip.split("| type=", 1)[1].split(",", 1)[0].split("]", 1)[0].strip()
+                    skel_families.add((pdir, ntype))
+                sk["notes_skeletonized"] = len(skel_matches)
+                sk["families_skeletonized"] = len(skel_families)
+                if not skel_matches:
+                    sk["chars_saved"] = 0
+                elif dropped_skeleton:
+                    sk["chars_saved"] = None
+            diag_out["sibling_skeletonization"] = sk
         structured = {
             "matches": matches,
             "context": context,
             "context_truncated": context_truncated,
-            "diagnostics": {
-                "status": status,
-                "search_complete": bool(diagnostics.get("search_complete")),
-                "scope_state": diagnostics.get("scope_state"),
-                "answer_state": diagnostics.get("answer_state"),
-                "files_read": diagnostics.get("files_read"),
-                "match_count": len(matches),
-            },
+            "diagnostics": diag_out,
             "redactions": redactions,
         }
         text = context if context else "No matching notes in scope."

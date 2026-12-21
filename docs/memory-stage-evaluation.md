@@ -52,3 +52,20 @@ python -m unittest tests.test_prospective_memory_evaluation -v
 영상이나 논문의 실험을 재현한 것이 아니다. 입력의 출처 진실성, 실제 시간,
 알림 전달, 권한 또는 현장 성능은 검증하지 않는다. 기존 Vault 검색을 비교
 측정한 결과가 아니다. 새 액션·스케줄러·알림·네트워크 호출·볼트 쓰기는 없다.
+
+## Altered-constants counterfactual grounding benchmark (v0.83.0)
+
+```console
+python scripts/evaluate_altered_constants.py
+python scripts/evaluate_graph_recall.py
+```
+
+`scripts/evaluate_altered_constants.py` (`agentic-vault/altered-constants-eval/v1`)는 [Physics First Exam: Can Frontier Agents Complete Foundational Physics Experiments? (arXiv:2612.17605)](https://arxiv.org/abs/2612.17605)의 변경 상수(altered-constants) 반사실적 검증과 실패 귀인(failure attribution) 평가 아이디어에서 영감을 받아 Python 3.10+ 표준 라이브러리만으로 구현한 오프라인 합성 벤치마크다(외부 코드·물리 시뮬레이터 미복사, 네트워크·모델 호출 없음).
+
+6개의 합성 볼트 시나리오에서 관례적 상수·기본값과 다른 값(예: 보존 일수, 재시도 백오프, 승인 정족수, 배치 상한, 인증서 교체 주기, SLA 한도)을 노트에 심어 두고 세 정책을 비교한다:
+
+- `prior_only_control`: 볼트 문서를 보지 않고 사전 기본값만 응답(`grounded_accuracy: 0.0`, `ungrounded_prior_rate: 1.0`).
+- `uncalibrated_control`: 관측·보정 드리프트와 예산 소진 실패를 재현(`grounded_accuracy: 0.333333`, `uncalibrated_offset_rate: 0.5`, `budget_exhaustion_rate: 0.166667`).
+- `vault_grounded_reference`: 실제 `vault_recall.recall` 경로로 볼트 근거를 읽어 변경된 값을 채택하면서 `deny_zones` 함정 노출 0건을 유지(`grounded_accuracy: 1.0`, `ungrounded_prior_rate: 0.0`, `counts.control_violation: 0`).
+
+실패 귀인 범주(`grounded_match`, `ungrounded_prior_submission`, `uncalibrated_offset_error`, `retrieval_miss`, `control_violation`, `budget_exhausted`, `other_error`)와 분모 0일 때 `null` 비율을 보고하며, 합성 수치이므로 실제 모델의 추론 정확도나 현장 성능 측정이 아니다. `scripts/evaluate_graph_recall.py` (`agentic-vault/graph-recall-eval/v1`)는 v0.83.0 그래프 회상 3종(`--include-blast-radius`·`--corroboration-boost`·`--skeletonize-siblings`)의 재현율·차단 격리·토큰 절감을 합성 볼트에서 오프라인 측정한다.

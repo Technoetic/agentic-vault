@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger, memory guard, consolidation and bi-temporal queries (v0.82.0)
+# Transparency log, MCP server, claim ledger, memory guard, consolidation and bi-temporal queries (v0.83.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -95,7 +95,15 @@ Tools are read-only (`readOnlyHint` true); there is no write, delete or
 execute tool:
 
 - `vault_recall` — bounded lexical recall through the existing engine
-  (query at most 1,000 characters, limit 1 to 20).
+  (query at most 1,000 characters, limit 1 to 20), with opt-in read-only
+  graph/compression arguments `expand_links` (integer 0 to 2),
+  `include_blast_radius`, `corroboration_boost` and `skeletonize_siblings`
+  (strict booleans; non-boolean values such as `1` or `"true"` are rejected
+  with `-32602`). Quarantined (`--quarantine-file`) and credential-block notes
+  (with fail-closed bounded regular-file reads) are withheld before link
+  expansion, blast-radius traversal, corroboration centrality and sibling
+  skeletonization, and post-filtered with recomputed diagnostics so withheld
+  notes cannot leak via 2-hop bridges, exemplars or counters.
 - `vault_read_note` — one vault-relative `.md` note. Path escapes, absolute
   paths, deny zones, excluded directories, symlinks, hardlinks and
   non-regular files are refused with one uniform "note is not available"
@@ -173,11 +181,18 @@ span text is actually present, and the declared
 hash matches the normalized span (Unicode NFC, whitespace runs collapsed to
 one ASCII space, ends stripped; case and punctuation preserved).
 
-- `check --vault V --ledger PATH` (or `--ledger -` for stdin) prints the
-  inspection report; exit 0 when clean, 1 on findings, 2 on structural or
-  input errors.
-- `measure --vault V --ledger PATH` prints only the metrics and finding-code
-  counts, with the same exit-code rule.
+- `check --vault V --ledger PATH [--require-distilled-sources]` (or `--ledger -`
+  for stdin) prints the inspection report; exit 0 when clean, 1 on findings, 2
+  on structural or input errors. Each citation may carry an optional
+  `source_role` (`"raw_input"`, `"distilled_note"`, or `"verified_artifact"`).
+  With opt-in `--require-distilled-sources` (adapted from the ASTRA separation
+  of raw inputs vs distilled notes,
+  [astra-project/astra-spec](https://github.com/astra-project/astra-spec)),
+  citations targeting `10-inbox/...` or declaring `source_role: "raw_input"`
+  are flagged with `raw_input_citation`, and `metrics.distilled_citation_rate`
+  is reported; without the flag, output is unchanged.
+- `measure --vault V --ledger PATH [--require-distilled-sources]` prints only the
+  metrics and finding-code counts, with the same exit-code rule.
 - `template` prints an empty ledger skeleton. An empty ledger itself fails
   `check` (`empty_ledger`), so a ledger that claims nothing cannot pass a
   gate.
