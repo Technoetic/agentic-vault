@@ -71,7 +71,7 @@ MAX_EXAMPLE_CHARS = 120
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _WIKILINK_RE = re.compile(r"(!?)\[\[([^\[\]\r\n]+)\]\]")
-_FENCE_LINE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_FENCE_LINE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _ESCAPE_CATEGORIES = frozenset(("Cc", "Cf", "Cs", "Zl", "Zp"))
 _ASSET_EMBED_SUFFIXES = frozenset((
@@ -79,7 +79,6 @@ _ASSET_EMBED_SUFFIXES = frozenset((
     ".pdf", ".mp3", ".mp4", ".wav", ".ogg", ".m4a", ".webm", ".mov", ".avi", ".mkv",
     ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
     ".csv", ".tsv", ".xls", ".xlsx", ".doc", ".docx", ".ppt", ".pptx",
-    ".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml", ".html", ".htm", ".css", ".js", ".py",
     ".canvas",
 ))
 
@@ -401,7 +400,8 @@ def _strip_inline_code_and_comments(line: str) -> tuple[str, bool]:
             i = j
             continue
         if line.startswith("<!--", i):
-            end = line.find("-->", i + 4)
+            # HTML5 §13.2.5.42 / CommonMark §4.6: <!--> and <!---> self-close on the same line.
+            end = line.find("-->", i + 2)
             if end < 0:
                 return "".join(out), True
             i = end + 3
@@ -411,9 +411,9 @@ def _strip_inline_code_and_comments(line: str) -> tuple[str, bool]:
     return "".join(out), False
 
 
-def _extract_wikilinks(text: str) -> list[str]:
-    """Extract wikilink targets outside fenced code blocks, inline code, and HTML comments."""
-    targets: list[str] = []
+def _extract_wikilink_records(text: str) -> list[tuple[str, bool]]:
+    """Extract ``(target, is_asset_embed)`` pairs outside fenced code blocks, inline code, and HTML comments."""
+    records: list[tuple[str, bool]] = []
     in_fence_char: str | None = None
     in_fence_len = 0
     in_comment = False
@@ -441,7 +441,7 @@ def _extract_wikilinks(text: str) -> list[str]:
             m = _FENCE_LINE_RE.match(line)
             if m:
                 fence, rest = m.group(1), m.group(2)
-                # CommonMark: backtick fence info strings may not contain backticks.
+                # CommonMark §4.5: backtick fence info strings may not contain backticks.
                 if fence[0] == "~" or "`" not in rest:
                     in_fence_char = fence[0]
                     in_fence_len = len(fence)
@@ -461,12 +461,18 @@ def _extract_wikilinks(text: str) -> list[str]:
             core = left.split("#", 1)[0].strip()
             if not core:
                 continue
+            is_asset_embed = False
             if embed_flag == "!":
                 suffix = Path(core.replace("\\", "/")).suffix.casefold()
                 if suffix in _ASSET_EMBED_SUFFIXES:
-                    continue
-            targets.append(core)
-    return targets
+                    is_asset_embed = True
+            records.append((core, is_asset_embed))
+    return records
+
+
+def _extract_wikilinks(text: str) -> list[str]:
+    """Extract non-asset wikilink targets outside fenced code blocks, inline code, and HTML comments."""
+    return [core for core, is_asset in _extract_wikilink_records(text) if not is_asset]
 
 
 def _fold_rel_path(rel: str) -> str:
@@ -575,6 +581,7 @@ def _scan_vault_notes(
                 incomplete_reasons.append(f"note_non_utf8:{child_rel}")
                 continue
             meta, body, _ = _strip_frontmatter_and_parse(text)
+            link_records = _extract_wikilink_records(body)
             notes[child_rel] = {
                 "path": child_rel,
                 "parts": child_parts,
@@ -583,7 +590,8 @@ def _scan_vault_notes(
                 "sha256": hashlib.sha256(raw_bytes).hexdigest(),
                 "lines": text.splitlines(),
                 "meta": meta,
-                "wikilinks": _extract_wikilinks(body),
+                "wikilinks": [target for target, is_asset in link_records if not is_asset],
+                "wikilink_records": link_records,
             }
     return notes, (not incomplete_reasons), sorted(set(incomplete_reasons))
 
@@ -814,12 +822,14 @@ def audit_derived_view(
             elif len(idx_folded) > 1:
                 t1.fail("ambiguous_index_note", index_note_rel, "configured index_note matches multiple paths case-insensitively")
     if index_present:
-        index_links = list(notes[resolved_index_rel]["wikilinks"])
-        t1.count("index_wikilinks", len(index_links))
-        for raw_target in index_links:
+        index_records = list(notes[resolved_index_rel]["wikilink_records"])
+        t1.count("index_wikilinks", sum(1 for _target, is_asset in index_records if not is_asset))
+        for raw_target, is_asset_embed in index_records:
             if _looks_like_denied_or_secret_target(raw_target, deny_zones):
                 example_target = None if _is_secret_parts(tuple(seg for seg in raw_target.replace("\\", "/").split("/") if seg)) else raw_target
                 t2.fail("denied_target_in_view", example_target, "reading aid references a denied or secret path")
+                continue
+            if is_asset_embed:
                 continue
             resolved, status = _resolve_wikilink(
                 raw_target,

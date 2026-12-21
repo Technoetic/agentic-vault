@@ -264,9 +264,48 @@ class DerivedViewAuditTests(unittest.TestCase):
             "| --- | --- |",
             r"| row | [[alpha\|Alpha Display]] |",
             "Embeds: ![[diagram.png]] ![[photo.webp|300]] ![[beta]]",
+            "    ```",
+            "After 4-space indented ticks [[after-4space]].",
+            "\t```",
+            "After tab-indented ticks [[after-tab]].",
+            "<!--> After short self-closing comment [[after-short-comment-1]].",
+            "<!---> After 3-dash self-closing comment [[after-short-comment-2]].",
         ))
         extracted = vault_derived_audit._extract_wikilinks(text)
-        self.assertEqual(extracted, ["alpha", "beta", "gamma", "delta", "alpha", "beta"])
+        self.assertEqual(
+            extracted,
+            [
+                "alpha", "beta", "gamma", "delta", "alpha", "beta",
+                "after-4space", "after-tab", "after-short-comment-1", "after-short-comment-2",
+            ],
+        )
+
+    def test_indented_fence_short_comments_and_denied_asset_embeds_cannot_bypass_t2(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="av-v0840-r2-bypass-") as tmp:
+            v, _ = _build_clean_derived_vault(Path(tmp))
+            idx_p = v / "00-meta/index.md"
+            base_idx = (
+                "---\ntitle: Index\ntype: reference\nstatus: active\n---\n"
+                "# Index\n- [[alpha]]\n- [[beta]]\n- [[gamma]]\n"
+            )
+            # Benign non-denied asset embed still passes cleanly
+            _write(idx_p, base_idx + "- ![[diagram.png]]\n")
+            rep_benign, rc_benign = vault_derived_audit.audit_derived_view(v)
+            self.assertEqual(rc_benign, 0, rep_benign)
+
+            # Denied asset embed & secret config embed must ALWAYS trigger T2 denied_target_in_view
+            for payload in (
+                "    ```\n- [[90-assets/secret]]\n- [[ghost-xyz]]\n",
+                "\t```\n- [[90-assets/secret]]\n- [[ghost-xyz]]\n",
+                "<!-->\n- [[90-assets/secret]]\n- [[ghost-xyz]]\n",
+                "<!--->\n- [[90-assets/secret]]\n- [[ghost-xyz]]\n",
+                "- ![[90-assets/secret.png]]\n",
+                "- ![[secrets.json]]\n",
+            ):
+                _write(idx_p, base_idx + payload)
+                rep, rc = vault_derived_audit.audit_derived_view(v)
+                self.assertEqual(rc, 1, payload)
+                self.assertIn("denied_target_in_view", rep["tests"]["T2_links"]["failures"], payload)
 
     def test_index_note_empty_or_missing_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av-v0840-idx-fc-") as tmp:
@@ -671,6 +710,17 @@ class SurfaceConsistencyAndDoctorConfigTests(unittest.TestCase):
                     "surface_unsafe_path",
                     {m["code"] for m in sym_rep["surface_consistency"]["mismatches"]},
                 )
+
+            # Non-semver plugin_version when vault healthcheck & recorded state are absent blames plugin_root
+            bare_vault = _make_vault(base / "bare-vault")
+            bad_plugin = base / "bad-plugin"
+            _write(bad_plugin / ".claude-plugin/plugin.json", json.dumps({"name": "agentic-vault", "version": "not-semver"}))
+            bare_rep = vault_install_state.check_surface_consistency(bare_vault, plugin_root=bad_plugin)
+            self.assertEqual(bare_rep["status"], "inconsistent")
+            self.assertIn(
+                {"surface": "plugin_root", "code": "surface_version_invalid", "expected": "semver", "actual": "not-semver"},
+                bare_rep["mismatches"],
+            )
 
     def test_doctor_misplaced_and_cli_only_config_key_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av-v0840-doc-") as tmp:

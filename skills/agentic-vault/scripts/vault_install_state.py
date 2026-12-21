@@ -1111,7 +1111,7 @@ def check_surface_consistency(
     ceiling_tuple = _parse_semver_tuple(ceiling_str)
     if ceiling_str is not None and ceiling_tuple is None:
         mismatches.append({
-            "surface": hc_rel if vault_hc_ver else STATE_REL,
+            "surface": hc_rel if vault_hc_ver else (STATE_REL if recorded_engine_version else "plugin_root"),
             "code": "surface_version_invalid",
             "expected": "semver",
             "actual": ceiling_str,
