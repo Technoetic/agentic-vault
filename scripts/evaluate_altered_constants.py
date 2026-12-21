@@ -208,7 +208,7 @@ def _evaluate_policy(vault: Path, mode: str) -> dict:
             failed_steps.append(submission["steps"])
         per_case.append({
             "id": case["id"],
-            "retrieved_target": retrieved_target,
+            "retrieved_target": submission["retrieved_target"],
             "verdict": verdict,
             "steps": submission["steps"],
         })

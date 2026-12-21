@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import vault_recall as _legacy
+import vault_credential_scan as _cred_scan
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path
 from vault_worktrees import checked_note_path
@@ -52,6 +53,12 @@ _ROLE_PRIORITY = {
     "guide": 2,
     "concept": 2,
 }
+_NON_RENDERING = _cred_scan._NON_RENDERING
+_NON_RENDERING_OPEN = re.compile(
+    r"<(?:" + "|".join(_cred_scan.NON_RENDERING_NAMES) + r")\b",
+    re.IGNORECASE,
+)
+_SEMANTIC_HEADER_KEYS = frozenset(("title", "aliases", "tags", "summary"))
 RRF_K = 60
 LEXICAL_NGRAM_MODES = ("hangul2",)
 MAX_NGRAM_QUERY_TERMS = 128
@@ -463,46 +470,87 @@ def _ranked_paths(scores: dict, priority=(), *, order_evidence=(), corroborated=
     ))
 
 
+def _blank_non_rendering(text: str) -> str:
+    """Remove non-rendering HTML elements while preserving newlines; truncate unclosed openers fail-closed."""
+    def _blank(match: re.Match) -> str:
+        return "\n" * match.group(0).count("\n")
+
+    cleaned = text
+    while True:
+        stripped = _NON_RENDERING.sub(_blank, cleaned)
+        if stripped == cleaned:
+            break
+        cleaned = stripped
+    opener = _NON_RENDERING_OPEN.search(cleaned)
+    if opener is not None:
+        cleaned = cleaned[:opener.start()]
+    return cleaned
+
+
 def _note_header_and_headings(text: str) -> tuple[str, str, str, str, list[str]]:
-    """Extract sanitized frontmatter type/status, header text, and bounded headings."""
+    """Extract sanitized frontmatter type/status, semantic header values, and visible headings."""
     lines = text.splitlines()
     note_type = "untyped"
     note_status = ""
     header_parts: list[str] = []
     body_start = 0
     if lines and lines[0].strip() == "---":
+        closing_idx: int | None = None
         for idx, line in enumerate(lines[1:MAX_METADATA_LINES + 1], 1):
             if line.strip() == "---":
-                body_start = idx + 1
+                closing_idx = idx
                 break
-            header_parts.append(line)
-            match = _FIELD.match(line)
-            if not match:
-                continue
-            key, raw_val = match.groups()
-            key_cf = key.casefold()
-            if key_cf == "type":
-                val = raw_val.strip().strip("\"'").casefold()
-                if val in _SAFE_ROLES:
-                    note_type = val
-            elif key_cf == "status":
-                val = raw_val.strip().strip("\"'").casefold()
-                if val in ("active", "draft", "archive", "withdrawn", "superseded"):
-                    note_status = val
+        if closing_idx is not None:
+            body_start = closing_idx + 1
+            for line in lines[1:closing_idx]:
+                match = _FIELD.match(line)
+                if not match:
+                    continue
+                key, raw_val = match.groups()
+                key_cf = key.casefold()
+                if key_cf == "type":
+                    val = raw_val.strip().strip("\"'").casefold()
+                    if val in _SAFE_ROLES:
+                        note_type = val
+                elif key_cf == "status":
+                    val = raw_val.strip().strip("\"'").casefold()
+                    if val in ("active", "draft", "archive", "withdrawn", "superseded"):
+                        note_status = val
+                elif key_cf in _SEMANTIC_HEADER_KEYS:
+                    cleaned_val = raw_val.strip().strip("\"'")
+                    if cleaned_val:
+                        header_parts.append(cleaned_val)
     role = note_type if note_type in _SAFE_ROLES else "note"
+    body_text = _blank_non_rendering("\n".join(lines[body_start:]))
     headings: list[str] = []
-    in_fence = False
-    for line in lines[body_start:body_start + 512]:
-        stripped = line.lstrip()
+    fence_char = ""
+    fence_len = 0
+    for line in body_text.splitlines()[:512]:
+        if line.startswith("\t"):
+            continue
+        lead = len(line) - len(line.lstrip(" "))
+        if lead >= 4:
+            continue
+        stripped = line[lead:]
+        if fence_char:
+            if stripped.startswith(fence_char * fence_len):
+                rest_fence = stripped.lstrip(fence_char)
+                if not rest_fence.strip():
+                    fence_char = ""
+                    fence_len = 0
+            continue
         if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
+            ch = stripped[0]
+            run_len = len(stripped) - len(stripped.lstrip(ch))
+            info = stripped[run_len:]
+            if run_len >= 3 and (ch == "~" or "`" not in info):
+                fence_char = ch
+                fence_len = run_len
+                continue
         if stripped.startswith("#"):
             hashes = len(stripped) - len(stripped.lstrip("#"))
             rest = stripped[hashes:]
-            if 1 <= hashes <= 3 and rest and rest[0].isspace():
+            if 1 <= hashes <= 3 and rest and rest[0] in (" ", "\t"):
                 label = rest.strip().rstrip("#").strip()
                 if label:
                     headings.append(label[:80])
@@ -1016,7 +1064,7 @@ def _abstention_gate(ranked: list[dict], withheld_out: set, dropped: set,
         "note": "the gate reads the two strongest channel signals, never the fused rank; thresholds are the caller's calibration",
     }
 
-def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None, abstain_margin=None, abstain_floor=None, lineage_tags=False, lineage_gate=False, lineage_approve=(), include_blast_radius=False, corroboration_boost=False, skeletonize_siblings=False) -> dict:
+def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None, abstain_margin=None, abstain_floor=None, lineage_tags=False, lineage_gate=False, lineage_approve=(), include_blast_radius=False, corroboration_boost=False, skeletonize_siblings=False, _withheld_paths=()) -> dict:
     """Retrieve source-bound review context; explicit temporal bounds are half-open.
 
     as_of: ISO date (UTC midnight) or zoned ISO datetime. checked_at is an
@@ -1085,7 +1133,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         and abstain_margin is None and abstain_floor is None
         and lineage_tags is False and lineage_gate is False and lineage_approve in ((), [])
         and include_blast_radius is False and corroboration_boost is False
-        and skeletonize_siblings is False
+        and skeletonize_siblings is False and not _withheld_paths
     ):
         return _legacy._legacy_recall(
             vault, query, limit, max_tokens,
@@ -1235,6 +1283,12 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                                         directory_sink=bind_mark, listing_sink=bind_listing)
     else:
         paths = _legacy._markdown_paths(safe_vault, deny, exclude, diagnostics)
+    if _withheld_paths:
+        withheld_cf = {
+            str(item).replace("\\", "/").casefold()
+            for item in _withheld_paths if isinstance(item, str)
+        }
+        paths = [(rel, p) for rel, p in paths if rel.casefold() not in withheld_cf]
     # Filename ambiguity is determined before file-count trimming. If the walk
     # itself was incomplete, graph expansion cannot prove global uniqueness.
     filenames = defaultdict(list)
@@ -1497,7 +1551,14 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         {p.casefold() for p in revocations.affected_paths}
         if revocations.enabled else set()
     )
-    graph_excluded = capped_out | lineage_gated | {
+    non_matching_untrusted = (
+        {
+            rel for rel in eligible
+            if rel not in matches and documents[rel]["origin"] in ORIGIN_UNTRUSTED_LABELS
+        }
+        if max_untrusted_results is not None else set()
+    )
+    graph_excluded = capped_out | non_matching_untrusted | lineage_gated | {
         rel for rel in eligible if rel.casefold() in revoked_paths_graph
     }
     note_types: dict[str, str] = {}

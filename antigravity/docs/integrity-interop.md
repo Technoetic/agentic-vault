@@ -99,10 +99,11 @@ execute tool:
   graph/compression arguments `expand_links` (integer 0 to 2),
   `include_blast_radius`, `corroboration_boost` and `skeletonize_siblings`
   (strict booleans; non-boolean values such as `1` or `"true"` are rejected
-  with `-32602`). When `include_blast_radius` is enabled, blast-radius
-  referrers are filtered against the server's visible set (respecting
-  `--quarantine-file`) and credential-block scan, and `diagnostics.blast_radius`
-  counts are recomputed from the filtered matches so withheld paths never leak.
+  with `-32602`). Quarantined (`--quarantine-file`) and credential-block notes
+  (with fail-closed bounded regular-file reads) are withheld before link
+  expansion, blast-radius traversal, corroboration centrality and sibling
+  skeletonization, and post-filtered with recomputed diagnostics so withheld
+  notes cannot leak via 2-hop bridges, exemplars or counters.
 - `vault_read_note` — one vault-relative `.md` note. Path escapes, absolute
   paths, deny zones, excluded directories, symlinks, hardlinks and
   non-regular files are refused with one uniform "note is not available"

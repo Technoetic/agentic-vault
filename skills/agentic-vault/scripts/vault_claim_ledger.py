@@ -495,7 +495,11 @@ def _is_raw_input_citation(citation: dict, canonical: str | None) -> bool:
     if citation.get("source_role") == "raw_input":
         return True
     target = canonical if canonical is not None else str(citation.get("source", ""))
-    parts = [p.casefold() for p in target.replace("\\", "/").split("/") if p]
+    parts = [
+        unicodedata.normalize("NFC", p).casefold()
+        for p in target.replace("\\", "/").split("/")
+        if p and p != "."
+    ]
     return bool(parts and parts[0] == "10-inbox")
 
 
@@ -649,11 +653,12 @@ def check_claim_ledger(ledger, vault, *, require_distilled_sources: bool = False
         "source_coverage": _metric(len(valid_sources), eligible_sources),
     }
     if require_distilled_sources:
-        raw_input_hits = sum(
-            1 for row in citation_rows if "raw_input_citation" in row["errors"]
+        valid_distilled = sum(
+            1 for row in citation_rows
+            if row["valid"] and "raw_input_citation" not in row["errors"]
         )
         metrics["distilled_citation_rate"] = _metric(
-            total_citations - raw_input_hits, total_citations
+            valid_distilled, total_citations
         )
     return {
         "schema": CHECK_SCHEMA,

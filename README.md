@@ -413,7 +413,7 @@ graph TB
 <summary><b>📊 숫자로 보는 구성</b> — 태그 v0.83.0의 파일에서 센 값</summary>
 <br/>
 
-<img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장. 슬래시 명령 12개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 74개, 시험 모듈 213개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
+<img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장. 슬래시 명령 12개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 74개, 시험 모듈 216개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
 
 <img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,127개 중 시험(tests) 371개, 문서(docs) 347개, Antigravity 생성 패키지(antigravity) 196개, 스킬·엔진 스크립트(skills) 80개, 저장소 도구(scripts) 64개, 템플릿·어댑터·훅(assets) 34개, 그 외 35개"/>
 
@@ -515,7 +515,7 @@ agentic-vault/
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
 ├── scripts/                           ← 저장소 도구 (Antigravity 패키지 생성·문서↔코드 대조·릴리스 재빌드·3-way 오프라인 검증·AST 경계 인벤토리·프로토콜 벡터·태그 호환 게이트·병렬 시험)
-├── tests/                             ← 시험 모듈 213개 (CI: OS 3종 × Python 3종)
+├── tests/                             ← 시험 모듈 216개 (CI: OS 3종 × Python 3종)
 ├── ci/                                ← CI 의존성 감사 요구사항 목록 · 런타임 AST 경계 인벤토리 (`boundary-access.tsv`)
 ├── .github/workflows/tests.yml        ← CI 정의
 ├── docs/                              ← 사용자 안내·릴리스 노트·검증 기록 (색인: docs/README.md)

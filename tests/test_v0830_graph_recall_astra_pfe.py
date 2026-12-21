@@ -670,5 +670,247 @@ class OfflineBenchmarksAndCertificateTests(unittest.TestCase):
         self.assertEqual(vault_warning_policy.checker_sha256(), EXPECTED_CHECKER_SHA256)
 
 
+class AuditRegressionTests(unittest.TestCase):
+    """Regressions pinned from the independent v0.83.0 adversarial release audit."""
+
+    def test_b1_origin_cap_blocks_non_matching_untrusted_blast_radius_and_centrality(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            v = _make_vault(Path(tmp))
+            for i in range(1, 5):
+                _write_note(
+                    v, f"30-journal/own-{i}.md",
+                    f"---\ntitle: alpha alpha log {i}\ntype: journal\ncontent_origin: own\n---\n"
+                    f"alpha alpha alpha note {i}.\n",
+                )
+            _write_note(
+                v, "20-knowledge/core.md",
+                "---\ntitle: Core\ntype: concept\ncontent_origin: own\n---\n"
+                "Describes alpha policy.\nAlso mentions beta later.\n",
+            )
+            _write_note(
+                v, "10-inbox/u1.md",
+                "---\ntitle: External 1\ntype: decision\ncontent_origin: forwarded\n---\n"
+                "Links [[core]].\n",
+            )
+            _write_note(
+                v, "10-inbox/u2.md",
+                "---\ntitle: External 2\ntype: project\ncontent_origin: url\n---\n"
+                "Links [[core]].\n",
+            )
+            res = vault_recall.recall(
+                v, "alpha beta", limit=5, max_untrusted_results=0,
+                include_blast_radius=True, corroboration_boost=True,
+            )
+            core = next(m for m in res["matches"] if m["path"] == "20-knowledge/core.md")
+            self.assertEqual(core["blast_radius"], [])
+            self.assertNotIn("10-inbox/u1.md", res["context"])
+            self.assertNotIn("10-inbox/u2.md", res["context"])
+            self.assertFalse(core["corroborated"])
+            self.assertEqual(core["corroboration_guard"], "none")
+
+    def test_b2_mcp_withholds_quarantine_and_cred_notes_from_expand_bridges_and_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            v = _make_vault(Path(tmp))
+            _write_note(
+                v, "20-knowledge/core-target.md",
+                "---\ntitle: Core Target\ntype: concept\nstatus: active\n---\n"
+                "# Core Target\nUnique quartz anchor.\n",
+            )
+            _write_note(
+                v, "20-knowledge/q-hop1.md",
+                "---\ntitle: Quarantined Bridge\ntype: decision\nstatus: active\n---\n"
+                "Links [[core-target]] and [[innocent-bridge]] with omega launch.\n",
+            )
+            _write_note(
+                v, "20-knowledge/pem-hop1.md",
+                "---\ntitle: PEM Bridge\ntype: decision\nstatus: active\n---\n"
+                "Links [[core-target]] and [[innocent-bridge]] with pulsar launch.\n"
+                "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY-----\n",
+            )
+            _write_note(
+                v, "20-knowledge/visible-hop2.md",
+                "---\ntitle: Hop Two\ntype: project\nstatus: active\n---\n"
+                "Links [[q-hop1]] and [[pem-hop1]].\n",
+            )
+            _write_note(
+                v, "20-knowledge/innocent-bridge.md",
+                "---\ntitle: Innocent\ntype: concept\nstatus: active\n---\n"
+                "Contains completely unrelated gardening notes.\n",
+            )
+            # Siblings where the top exemplar has a PEM key block; remaining 2 must NOT skeletonize.
+            _write_note(
+                v, "30-meetings/s1.md",
+                "---\ntitle: zebra zebra top\ntype: meeting\nstatus: active\n---\n"
+                "# Top\nzebra zebra zebra meeting details.\n"
+                "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY-----\n",
+            )
+            for idx in (2, 3):
+                _write_note(
+                    v, f"30-meetings/s{idx}.md",
+                    f"---\ntitle: Meeting {idx}\ntype: meeting\nstatus: active\n---\n"
+                    f"# Meeting {idx}\n## Notes\nDetailed zebra discussion with long meeting prose "
+                    f"describing action items, timelines, owners, and follow-up review steps {idx}.\n",
+                )
+
+            server = vault_mcp_server.VaultMcpServer(v, quarantine_paths={"20-knowledge/q-hop1.md"})
+            server.handle_message({
+                "jsonrpc": "2.0", "id": 0, "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+            })
+
+            def call_recall(args: dict) -> dict:
+                resp = server.handle_message({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "vault_recall", "arguments": args},
+                })
+                assert resp is not None
+                return resp["result"]["structuredContent"]
+
+            # 1. expand_links must not expand through quarantined or PEM notes.
+            for q in ("omega launch", "pulsar launch"):
+                st = call_recall({"query": q, "expand_links": 1, "corroboration_boost": True})
+                self.assertEqual(st["matches"], [])
+                self.assertEqual(st["diagnostics"]["corroboration_boost"]["promoted_count"], 0)
+
+            # 2. 2-hop blast_radius must not traverse through quarantined or PEM hop-1 bridges.
+            st_br = call_recall({"query": "quartz anchor", "include_blast_radius": True})
+            core_m = next(m for m in st_br["matches"] if m["path"] == "20-knowledge/core-target.md")
+            self.assertEqual(core_m["blast_radius"], [])
+            self.assertEqual(st_br["diagnostics"]["blast_radius"]["total_dependents"], 0)
+
+            # 3. Dropped PEM exemplar leaves only 2 visible siblings (< 3), so neither skeletonizes.
+            st_sk = call_recall({"query": "zebra", "limit": 5, "skeletonize_siblings": True})
+            self.assertEqual([m["path"] for m in st_sk["matches"]], ["30-meetings/s2.md", "30-meetings/s3.md"])
+            self.assertTrue(all(not m["skeleton"] for m in st_sk["matches"]))
+            self.assertEqual(st_sk["diagnostics"]["sibling_skeletonization"]["notes_skeletonized"], 0)
+
+    def test_b3_and_m4_skeleton_headings_strip_non_rendering_html_and_respect_fences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            v = _make_vault(Path(tmp))
+            for i in range(1, 4):
+                extra = ""
+                if i == 2:
+                    extra = (
+                        "<iframe>\n# HIDDEN IFRAME PAYLOAD\n</iframe>\n"
+                        "<textarea>\n# HIDDEN TEXTAREA PAYLOAD\n</textarea>\n"
+                        "<noembed>\n# HIDDEN NOEMBED\n</noembed>\n"
+                        "    # INDENTED CODE HEADING\n"
+                        "```inline```\n"
+                        "```python\n# CODE FENCE COMMENT\n~~~\n# STILL IN BACKTICK FENCE\n```\n"
+                        "<title>\n# UNCLOSED NON RENDERING TAIL\n"
+                    )
+                _write_note(
+                    v, f"30-meetings/m{i}.md",
+                    f"---\ntitle: Sprint {i}\ntype: meeting\nstatus: active\n---\n"
+                    f"# Visible Heading {i}\n"
+                    f"{extra}"
+                    f"Detailed sprint cobalt telemetry discussion with extensive notes and metrics "
+                    f"that exceed the compact skeleton threshold easily for meeting {i}.\n",
+                )
+            # Unclosed frontmatter must not turn body lines into semantic header hits.
+            _write_note(
+                v, "30-meetings/unclosed.md",
+                "---\ntitle: Unclosed\nstatus: active\nBody mentions cobalt and telemetry without closing fence.\n",
+            )
+            res = vault_recall.recall(
+                v, "sprint cobalt telemetry", limit=6, skeletonize_siblings=True
+            )
+            m2 = next(m for m in res["matches"] if m["path"] == "30-meetings/m2.md")
+            self.assertTrue(m2["skeleton"])
+            for forbidden in (
+                "HIDDEN IFRAME PAYLOAD",
+                "HIDDEN TEXTAREA PAYLOAD",
+                "HIDDEN NOEMBED",
+                "INDENTED CODE HEADING",
+                "CODE FENCE COMMENT",
+                "STILL IN BACKTICK FENCE",
+                "UNCLOSED NON RENDERING TAIL",
+            ):
+                self.assertNotIn(forbidden, m2["snippet"])
+                self.assertNotIn(forbidden, res["context"])
+            self.assertIn("Visible Heading 2", m2["snippet"])
+
+    def test_m1_chordal_cycle_and_downstream_propagation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            v = _make_vault(Path(tmp))
+            for name in ("a", "b", "c", "d", "e"):
+                _write_note(v, f"20-knowledge/{name}.md", f"# {name.upper()}\nBody {name}.\n")
+            decl = {
+                "schema_version": 1,
+                "claims": [
+                    {"claim_id": "c1", "note": "20-knowledge/a.md", "sources": ["20-knowledge/b.md", "20-knowledge/d.md"]},
+                    {"claim_id": "c2", "note": "20-knowledge/b.md", "sources": ["20-knowledge/c.md"]},
+                    {"claim_id": "c3", "note": "20-knowledge/c.md", "sources": ["20-knowledge/a.md"]},
+                    {"claim_id": "c4", "note": "20-knowledge/d.md", "sources": ["20-knowledge/b.md"]},
+                    {"claim_id": "c5", "note": "20-knowledge/e.md", "sources": ["20-knowledge/d.md"]},
+                ],
+            }
+            inv = vault_impact.capture_inventory(v, decl)
+            res = vault_impact.check_inventory(v, inv, transitive=True)
+            self.assertEqual(res["status"], "review_required")
+            by_id = {c["claim_id"]: c for c in res["claims"]}
+            for cid in ("c1", "c2", "c3", "c4"):
+                self.assertEqual(by_id[cid]["propagation_status"], "cycle_detected", cid)
+                self.assertEqual(by_id[cid]["status"], "review_required", cid)
+            self.assertEqual(by_id["c5"]["propagation_status"], "transitively_stale")
+            self.assertEqual(by_id["c5"]["stale_via"], ["20-knowledge/d.md"])
+
+    def test_m1_claim_ledger_dot_inbox_and_invalid_distilled_rate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            v = _make_vault(Path(tmp))
+            _write_note(v, "10-inbox/raw.md", "# Raw\nraw line\n")
+            ledger = {
+                "schema": vault_claim_ledger.LEDGER_SCHEMA,
+                "claims": [
+                    {
+                        "id": "c1",
+                        "text": "Dot-prefixed inbox path.",
+                        "citations": [{
+                            "source": "./10-inbox/raw.md",
+                            "span": "raw line",
+                            "span_sha256": vault_claim_ledger.span_sha256("raw line"),
+                        }],
+                    },
+                    {
+                        "id": "c2",
+                        "text": "Missing distilled path.",
+                        "citations": [{
+                            "source": "20-knowledge/nonexistent.md",
+                            "span": "missing",
+                            "span_sha256": vault_claim_ledger.span_sha256("missing"),
+                        }],
+                    },
+                ],
+            }
+            strict = vault_claim_ledger.check_claim_ledger(
+                ledger, v, require_distilled_sources=True
+            )
+            self.assertFalse(strict["ok"])
+            self.assertIn("raw_input_citation", {e["code"] for e in strict["errors"]})
+            self.assertEqual(strict["metrics"]["distilled_citation_rate"]["numerator"], 0)
+            self.assertEqual(strict["metrics"]["distilled_citation_rate"]["denominator"], 2)
+
+    def test_m3_cli_check_decisions_missing_input_uses_decision_guard_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            v = _make_vault(Path(tmp))
+            proc = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "vault_impact.py"),
+                    "--vault", str(v), "check-decisions",
+                    "--input", "00-meta/does-not-exist.json",
+                ],
+                capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+            self.assertEqual(proc.returncode, 2)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["schema"], vault_impact.DECISION_GUARD_REPORT_SCHEMA)
+            self.assertEqual(payload["status"], "unavailable")
+
+    def test_m5_prior_only_control_reports_retrieved_target_false(self) -> None:
+        rep = evaluate_altered_constants.run_benchmark()
+        prior_cases = rep["policies"]["prior_only_control"]["cases"]
+        self.assertTrue(all(c["retrieved_target"] is False for c in prior_cases))
+
+
 if __name__ == "__main__":
     unittest.main()

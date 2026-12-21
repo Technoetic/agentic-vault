@@ -111,8 +111,21 @@ def inventory_schema(inv):
     declarations({'schema_version':1,'claims':simple})
 
 
-def _detect_dependency_cycles(claims: list[dict]) -> list[list[str]]:
-    """Find deterministic elementary dependency cycles across claim note -> source paths."""
+def _decision_unavailable(reason: str) -> dict:
+    return {
+        'schema': DECISION_GUARD_REPORT_SCHEMA,
+        'authority': 'data_only',
+        'status': 'unavailable',
+        'decision_count': 0,
+        'selection_count': 0,
+        'violation_count': 0,
+        'violations': [],
+        'reason': reason,
+    }
+
+
+def _detect_dependency_cycles(claims: list[dict]) -> tuple[list[list[str]], set[str]]:
+    """Find all cycle-member nodes via iterative O(V+E) Tarjan SCC plus one deterministic witness ring per cyclic SCC."""
     adj: dict[str, list[str]] = {}
     display: dict[str, str] = {}
     for claim in claims:
@@ -128,32 +141,83 @@ def _detect_dependency_cycles(claims: list[dict]) -> list[list[str]]:
                 targets.append(src_key)
     for key in adj:
         adj[key].sort()
+    all_nodes = sorted(set(adj) | {t for ts in adj.values() for t in ts})
+
+    # Iterative Tarjan's strongly connected components algorithm.
+    index_counter = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    tarjan_stack: list[str] = []
+    on_stack: set[str] = set()
+    sccs: list[list[str]] = []
+
+    for root in all_nodes:
+        if root in indices:
+            continue
+        call_stack: list[tuple[str, int]] = [(root, 0)]
+        indices[root] = lowlink[root] = index_counter
+        index_counter += 1
+        tarjan_stack.append(root)
+        on_stack.add(root)
+        while call_stack:
+            node, nxt_idx = call_stack[-1]
+            neighbors = adj.get(node, ())
+            if nxt_idx < len(neighbors):
+                call_stack[-1] = (node, nxt_idx + 1)
+                nxt = neighbors[nxt_idx]
+                if nxt not in indices:
+                    indices[nxt] = lowlink[nxt] = index_counter
+                    index_counter += 1
+                    tarjan_stack.append(nxt)
+                    on_stack.add(nxt)
+                    call_stack.append((nxt, 0))
+                elif nxt in on_stack:
+                    if indices[nxt] < lowlink[node]:
+                        lowlink[node] = indices[nxt]
+            else:
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    if lowlink[node] < lowlink[parent]:
+                        lowlink[parent] = lowlink[node]
+                if lowlink[node] == indices[node]:
+                    comp: list[str] = []
+                    while True:
+                        member = tarjan_stack.pop()
+                        on_stack.remove(member)
+                        comp.append(member)
+                        if member == node:
+                            break
+                    sccs.append(sorted(comp))
+
+    cyclic_sccs = sorted(
+        (comp for comp in sccs if len(comp) >= 2 or (len(comp) == 1 and comp[0] in adj.get(comp[0], ()))),
+        key=lambda comp: comp[0],
+    )
+    cycle_nodes: set[str] = set()
     cycles: list[list[str]] = []
-    seen_canonical: set[tuple[str, ...]] = set()
-    state: dict[str, int] = {}
-    stack: list[str] = []
-
-    def dfs(node: str) -> None:
-        state[node] = 1
-        stack.append(node)
-        for nxt in adj.get(node, ()):
-            if state.get(nxt, 0) == 1:
-                idx = stack.index(nxt)
-                ring = stack[idx:]
-                min_pos = min(range(len(ring)), key=lambda i: ring[i])
-                canon = tuple(ring[min_pos:] + ring[:min_pos])
-                if canon not in seen_canonical:
-                    seen_canonical.add(canon)
-                    cycles.append([display[k] for k in canon] + [display[canon[0]]])
-            elif state.get(nxt, 0) == 0:
-                dfs(nxt)
-        stack.pop()
-        state[node] = 2
-
-    for node in sorted(adj):
-        if state.get(node, 0) == 0:
-            dfs(node)
-    return cycles
+    for comp in cyclic_sccs:
+        comp_set = set(comp)
+        cycle_nodes.update(comp_set)
+        start = comp[0]
+        # Deterministic shortest witness elementary cycle inside the SCC starting at min node.
+        queue: list[tuple[str, list[str]]] = [(start, [start])]
+        seen_bfs: set[str] = set()
+        witness: list[str] | None = None
+        while queue and witness is None:
+            cur, path = queue.pop(0)
+            for nxt in adj.get(cur, ()):
+                if nxt not in comp_set:
+                    continue
+                if nxt == start:
+                    witness = path + [start]
+                    break
+                if nxt not in seen_bfs:
+                    seen_bfs.add(nxt)
+                    queue.append((nxt, path + [nxt]))
+        if witness:
+            cycles.append([display[k] for k in witness])
+    return cycles, cycle_nodes
 
 
 def _guard_id(value: object, code: str) -> str:
@@ -367,10 +431,9 @@ def check_inventory(vault: Path, inventory: dict, *, transitive: bool = False) -
             return {'type':'knowledge_impact_review','authority':'data_only','schema_version':1,
                     'status':'review_required' if affected else 'current','affected_notes':affected,'claims':results}
 
-        cycles = _detect_dependency_cycles(inventory['claims'])
-        cycle_nodes = {node.casefold() for ring in cycles for node in ring}
+        cycles, cycle_nodes = _detect_dependency_cycles(inventory['claims'])
         direct_notes = {c['note'].casefold() for c in results if c['status'] != 'current'}
-        stale_notes = set(direct_notes)
+        stale_notes = set(direct_notes) | set(cycle_nodes)
         changed_iter = True
         while changed_iter:
             changed_iter = False
@@ -444,9 +507,9 @@ def main(argv=None):
         new_info, new_mark, _ = stable_read(lambda:p.path(args.input, '.json'), MAX_JSON_BYTES)
         p.fresh()
         if info != new_info or mark != new_mark:
-            result = unavailable('input_changed')
+            result = _decision_unavailable('input_changed') if args.command == 'check-decisions' else unavailable('input_changed')
     except (EvidenceError, HealthcheckError, OSError, ValueError, TypeError, RecursionError, OverflowError):
-        result = unavailable('invalid_input')
+        result = _decision_unavailable('invalid_input') if args.command == 'check-decisions' else unavailable('invalid_input')
     print(encode(result).decode('ascii'))
     if result.get('status') == 'unavailable':
         return 2

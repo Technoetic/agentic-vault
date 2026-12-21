@@ -49,6 +49,7 @@ from urllib.parse import quote, unquote
 import secret_filter
 import vault_credential_scan as _scan
 import vault_recall as _legacy
+import vault_retrieval as _retrieval
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
 from vault_paths import relative_parts, resolve_note_path
 from vault_worktrees import WorktreeScope, checked_note_path
@@ -484,7 +485,7 @@ def _validate_arguments(arguments: dict, spec: dict) -> dict:
     """Validate tool arguments against a small fixed schema.
 
     spec maps a name to (kind, required, default, minimum, maximum); kind is
-    "string" (length bounds) or "integer" (value bounds). Shape violations
+    "string" (length bounds), "integer" (value bounds), or "boolean". Shape violations
     are protocol errors (INVALID_PARAMS); semantic refusals are tool errors.
     """
     for name in arguments:
@@ -821,33 +822,72 @@ class VaultMcpServer:
             "corroboration_boost": ("boolean", False, False, 0, 1),
             "skeletonize_siblings": ("boolean", False, False, 0, 1),
         })
-        result = _legacy.recall(
-            self._vault,
-            values["query"],
-            values["limit"],
-            RECALL_MAX_TOKENS,
-            expand_links=values["expand_links"],
-            include_blast_radius=values["include_blast_radius"],
-            corroboration_boost=values["corroboration_boost"],
-            skeletonize_siblings=values["skeletonize_siblings"],
+        config, _status = self._load_config()
+        deny = tuple(config.get("deny_zones") or ()) if config else ()
+        visible_list = self._visible_notes(config)[0] if config else []
+        visible = set(visible_list)
+        cred_cache: dict[str, bool] = {}
+
+        def _has_cred_block(rel_p: str, *, fail_on_overflow: bool = True) -> bool:
+            cache_key = f"{int(fail_on_overflow)}:{rel_p}"
+            if cache_key not in cred_cache:
+                try:
+                    note_path = resolve_note_path(self._vault, rel_p, deny)
+                    raw_note, stable = _legacy._read_regular_bytes(
+                        note_path, _legacy.MAX_FILE_BYTES)
+                except OverflowError:
+                    cred_cache[cache_key] = fail_on_overflow
+                    return cred_cache[cache_key]
+                except (OSError, ValueError):
+                    # Fail closed: unreadable or unsafe notes are withheld.
+                    cred_cache[cache_key] = True
+                    return True
+                if not stable:
+                    cred_cache[cache_key] = True
+                    return True
+                note_text = raw_note.decode("utf-8", "ignore")
+                cred_cache[cache_key] = _scan.contains_credential_block(note_text)
+            return cred_cache[cache_key]
+
+        use_graph_opts = bool(
+            values["expand_links"]
+            or values["include_blast_radius"]
+            or values["corroboration_boost"]
+            or values["skeletonize_siblings"]
         )
+        mcp_withheld: set[str] = set(self._quarantine_paths)
+        if config is not None and use_graph_opts:
+            # Pre-exclude credential-block (and unreadable) notes before graph
+            # expansion, blast-radius traversal, corroboration centrality, and
+            # sibling skeletonization so hidden notes cannot act as bridges,
+            # exemplars, or diagnostic counters.
+            for rel_p in visible_list:
+                if _has_cred_block(rel_p, fail_on_overflow=False):
+                    mcp_withheld.add(rel_p)
+
+        if config is not None and (use_graph_opts or mcp_withheld):
+            result = _retrieval.retrieve(
+                self._vault,
+                values["query"],
+                values["limit"],
+                RECALL_MAX_TOKENS,
+                expand_links=values["expand_links"],
+                include_blast_radius=values["include_blast_radius"],
+                corroboration_boost=values["corroboration_boost"],
+                skeletonize_siblings=values["skeletonize_siblings"],
+                _withheld_paths=tuple(sorted(mcp_withheld)),
+            )
+        else:
+            result = _legacy.recall(
+                self._vault,
+                values["query"],
+                values["limit"],
+                RECALL_MAX_TOKENS,
+            )
         diagnostics = result["diagnostics"]
         status = diagnostics.get("status", "unavailable")
         if status != "ok":
             raise _ToolError(f"recall unavailable: {status}", status=status)
-        config, _status = self._load_config()
-        visible = set(self._visible_notes(config)[0]) if config else set()
-        cred_cache: dict[str, bool] = {}
-
-        def _has_cred_block(rel_p: str) -> bool:
-            if rel_p not in cred_cache:
-                try:
-                    raw_note = (self._vault / rel_p).read_bytes()
-                    note_text = raw_note.decode("utf-8", "ignore")
-                except OSError:
-                    note_text = ""
-                cred_cache[rel_p] = _scan.contains_credential_block(note_text)
-            return cred_cache[rel_p]
 
         redactions = 0
         matches = []
@@ -857,7 +897,7 @@ class VaultMcpServer:
             if raw_path not in visible:
                 dropped = True
                 continue
-            if _has_cred_block(raw_path):
+            if _has_cred_block(raw_path, fail_on_overflow=True):
                 # A snippet has no block context; withhold the match
                 # rather than risk surfacing key-block body lines.
                 dropped = True
@@ -885,7 +925,7 @@ class VaultMcpServer:
                 safe_deps = []
                 for dep in match.get("blast_radius", []):
                     dep_raw = str(dep.get("path", ""))
-                    if dep_raw not in visible or _has_cred_block(dep_raw):
+                    if dep_raw not in visible or _has_cred_block(dep_raw, fail_on_overflow=True):
                         dropped = True
                         continue
                     dep_path, dep_red, _ = _clean_capped(
@@ -915,6 +955,8 @@ class VaultMcpServer:
                     dep_str = ", ".join(
                         f"{d['path']}:{d['line']} ({d['role']})" for d in deps[:6]
                     )
+                    if len(deps) > 6:
+                        dep_str += f", +{len(deps) - 6} more"
                     line_ctx += f"\nBlast radius: {dep_str}"
                 parts_ctx.append(line_ctx)
             raw_context = "\n\n".join(parts_ctx)
@@ -938,9 +980,21 @@ class VaultMcpServer:
                 len(m.get("blast_radius") or ()) for m in matches)
             diag_out["blast_radius"] = br
         if values["corroboration_boost"] and "corroboration_boost" in diagnostics:
-            diag_out["corroboration_boost"] = diagnostics["corroboration_boost"]
+            cb = dict(diagnostics["corroboration_boost"])
+            cb["promoted_count"] = sum(
+                1 for m in matches if m.get("corroborated"))
+            diag_out["corroboration_boost"] = cb
         if values["skeletonize_siblings"] and "sibling_skeletonization" in diagnostics:
-            diag_out["sibling_skeletonization"] = diagnostics["sibling_skeletonization"]
+            sk = dict(diagnostics["sibling_skeletonization"])
+            if dropped:
+                skel_matches = [m for m in matches if m.get("skeleton")]
+                sk["notes_skeletonized"] = len(skel_matches)
+                sk["families_skeletonized"] = len({
+                    Path(m["path"]).parent.as_posix() for m in skel_matches
+                })
+                if not skel_matches:
+                    sk["chars_saved"] = 0
+            diag_out["sibling_skeletonization"] = sk
         structured = {
             "matches": matches,
             "context": context,
