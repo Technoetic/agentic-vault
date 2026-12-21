@@ -866,7 +866,7 @@ class VaultMcpServer:
             cache_key = f"{int(fail_on_overflow)}:{rel_p}"
             if cache_key not in cred_cache:
                 try:
-                    note_path = resolve_note_path(self._vault, rel_p, deny)
+                    note_path = checked_note_path(self._vault, rel_p, deny)
                     raw_note, stable = _legacy._read_regular_bytes(
                         note_path, _legacy.MAX_FILE_BYTES)
                 except OverflowError:
