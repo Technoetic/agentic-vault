@@ -28,6 +28,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+try:
+    import _winfs
+except ImportError:
+    from tests import _winfs
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "skills" / "agentic-vault" / "scripts"
 TOOLS_DIR = REPO_ROOT / "scripts"
@@ -693,23 +698,26 @@ class SurfaceConsistencyAndDoctorConfigTests(unittest.TestCase):
             link_created = False
             try:
                 if os.name == "nt":
-                    jproc = subprocess.run(
-                        ["cmd", "/c", "mklink", "/J", str(rules_dir), str(outside)],
-                        capture_output=True, text=True, check=False,
-                    )
-                    link_created = jproc.returncode == 0
+                    _winfs.make_junction(rules_dir, outside)
                 else:
                     os.symlink(outside, rules_dir)
-                    link_created = True
+                link_created = True
             except OSError:
                 link_created = False
             if link_created:
-                sym_rep = vault_install_state.diagnose_install_state(vault, check_surfaces=True)
-                self.assertEqual(sym_rep["status"], "drift_detected")
-                self.assertIn(
-                    "surface_unsafe_path",
-                    {m["code"] for m in sym_rep["surface_consistency"]["mismatches"]},
-                )
+                try:
+                    sym_rep = vault_install_state.diagnose_install_state(vault, check_surfaces=True)
+                    self.assertEqual(sym_rep["status"], "drift_detected")
+                    self.assertIn(
+                        "surface_unsafe_path",
+                        {m["code"] for m in sym_rep["surface_consistency"]["mismatches"]},
+                    )
+                finally:
+                    if os.path.lexists(rules_dir):
+                        if os.name == "nt":
+                            os.rmdir(rules_dir)
+                        else:
+                            os.unlink(rules_dir)
 
             # Non-semver plugin_version when vault healthcheck & recorded state are absent blames plugin_root
             bare_vault = _make_vault(base / "bare-vault")

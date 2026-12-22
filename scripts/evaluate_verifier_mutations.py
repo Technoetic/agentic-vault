@@ -407,8 +407,11 @@ def _eval_impact_decisions(paths: dict[str, Path]) -> tuple[int, dict[str, int]]
     return rc, counts
 
 
-def _copy_workspace(src: Path, dst: Path) -> None:
-    shutil.copytree(src, dst)
+def _copy_workspace(src: Path, dst: Path, *, skip_repo: bool = False) -> None:
+    if skip_repo:
+        shutil.copytree(src, dst, ignore=lambda _d, names: {"repo"} if "repo" in names else set())
+    else:
+        shutil.copytree(src, dst)
 
 
 # --- Mutation definitions: (name, suite, expected_exit, expected_category, mutator_fn) ---
@@ -556,16 +559,17 @@ MUTATIONS: tuple[tuple[str, str, int, str, Callable[[Path], str]], ...] = (
 )
 
 
-def _suite_paths(base_dir: Path, suite: str) -> dict[str, Path]:
+def _suite_paths(base_dir: Path, suite: str, *, shared_repo: Path | None = None) -> dict[str, Path]:
     if suite in ("offline", "offline_readback"):
+        repo_dir = shared_repo if shared_repo is not None else (base_dir / "repo")
         return {
-            "repo": base_dir / "repo",
+            "repo": repo_dir,
             "local_dir": base_dir / "local",
             "readback_dir": base_dir / "readback",
             "checksums": base_dir / "local/SHA256SUMS",
             "zip": base_dir / "local/agentic-vault-0.0.1.zip",
             "verification": base_dir / "local/verification.json",
-            "release_note": base_dir / "repo/docs/releases/v0.0.1.md",
+            "release_note": repo_dir / "docs/releases/v0.0.1.md",
             "envelope": base_dir / "local/release.dsse.json",
             "hmac_key": base_dir / "hmac.key",
         }
@@ -578,10 +582,16 @@ def _suite_paths(base_dir: Path, suite: str) -> dict[str, Path]:
     }
 
 
-def _run_suite(base_dir: Path, suite: str, *, control: str | None = None) -> tuple[int, dict[str, int]]:
+def _run_suite(
+    base_dir: Path,
+    suite: str,
+    *,
+    control: str | None = None,
+    shared_repo: Path | None = None,
+) -> tuple[int, dict[str, int]]:
     if control == "always_pass":
         return 0, {}
-    paths = _suite_paths(base_dir, suite)
+    paths = _suite_paths(base_dir, suite, shared_repo=shared_repo)
     if suite == "offline":
         return _eval_offline(paths, include_readback=False)
     if suite == "offline_readback":
@@ -607,10 +617,10 @@ def run_evaluation(*, only: set[str] | None = None, control: str | None = None) 
         if unknown:
             raise ValueError(f"unknown_mutations:{','.join(unknown)}")
 
-    with tempfile.TemporaryDirectory(prefix="av-mut-eval-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="avm-") as tmp:
         work = Path(tmp)
-        rel_base = work / "baseline_release"
-        vault_base = work / "baseline_vault"
+        rel_base = work / "br"
+        vault_base = work / "bv"
         _build_release_baseline(rel_base)
         _build_vault_baseline(vault_base)
 
@@ -626,12 +636,18 @@ def run_evaluation(*, only: set[str] | None = None, control: str | None = None) 
 
         results: list[dict[str, Any]] = []
         detected = 0
-        for name, suite, expected_exit, expected_category, mutator in selected:
-            src_dir = rel_base if suite in ("offline", "offline_readback") else vault_base
-            mut_dir = work / f"mut_{name}"
-            _copy_workspace(src_dir, mut_dir)
+        for idx, (name, suite, expected_exit, expected_category, mutator) in enumerate(selected):
+            is_offline = suite in ("offline", "offline_readback")
+            src_dir = rel_base if is_offline else vault_base
+            mut_dir = work / f"m{idx:02d}"
+            _copy_workspace(src_dir, mut_dir, skip_repo=is_offline)
             description = mutator(mut_dir)
-            rc, counts = _run_suite(mut_dir, suite, control=control)
+            rc, counts = _run_suite(
+                mut_dir,
+                suite,
+                control=control,
+                shared_repo=(rel_base / "repo") if is_offline else None,
+            )
             base_counts = baselines[suite]["failure_counts"]
             delta = counts.get(expected_category, 0) - base_counts.get(expected_category, 0)
             ok = (rc == expected_exit) and (delta > 0)
