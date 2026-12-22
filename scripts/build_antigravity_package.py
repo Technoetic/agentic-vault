@@ -84,10 +84,11 @@ SKIPPED_SUFFIXES = (".pyc", ".pyo", ".tmp", "~")
 # marketplace listing, for one, may have no NUL byte and a CRLF in its signature.
 BINARY_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".pdf", ".zip")
 GIT_TIMEOUT = 120
-# Variables that would make git read a repository or index other than the one holding --repo.
+# Variables that would make git read a repository, index or config other than the one holding --repo.
 GIT_REPOSITORY_VARIABLES = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
                                       "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
-                                      "GIT_PREFIX"})
+                                      "GIT_PREFIX", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"})
+GIT_CONFIG_VARIABLE_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 # git update-index --chmod option that gives a copy the mode of its source.
 CHMOD_FLAGS = {"100755": "+x", "100644": "-x"}
 BYTE_ORDER_MARK = chr(0xFEFF)
@@ -1038,6 +1039,8 @@ def write_package(files: dict[str, bytes], out: Path) -> None:
     staging = _workspace(tempfile.mkdtemp(prefix=f".{out.name}-build-", dir=out.parent), new)
     try:
         _write_tree(files, staging)
+        if not _is_generated_package(staging) or _read_tree(staging) != files:
+            raise BuildError("staged package failed pre-swap integrity verification")
         if out.exists():
             previous = _workspace(tempfile.mkdtemp(prefix=f".{out.name}-previous-", dir=out.parent), old)
             previous.rmdir()
@@ -1090,8 +1093,13 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess | None:
     git changes into cwd, and a process cannot work in a folder that is reached only through the
     extended-length form, so git always gets the plain form of cwd.
     """
-    environment = {key: value for key, value in os.environ.items()
-                   if key.upper() not in GIT_REPOSITORY_VARIABLES}
+    environment = {
+        key: value for key, value in os.environ.items()
+        if key.upper() not in GIT_REPOSITORY_VARIABLES
+        and not any(key.upper().startswith(prefix) for prefix in GIT_CONFIG_VARIABLE_PREFIXES)
+    }
+    environment["GIT_NO_LAZY_FETCH"] = "1"
+    environment["GIT_TERMINAL_PROMPT"] = "0"
     try:
         return subprocess.run(["git", "-C", str(_plain(cwd)), *args], capture_output=True, env=environment,
                               stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT)

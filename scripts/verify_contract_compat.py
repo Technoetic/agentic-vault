@@ -66,8 +66,9 @@ _OID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 _REPO_ENV = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE", "GIT_PREFIX",
+    "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
 )
+_REPO_ENV_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 
 EXTRA_CONTRACT_CLI_SCRIPTS: tuple[str, ...] = (
     "skills/agentic-vault/scripts/vault_transparency.py",
@@ -148,8 +149,11 @@ def _read_regular_bytes_nofollow(path: Path, label: str) -> bytes:
 def _git_env() -> dict[str, str]:
     env = dict(os.environ)
     for key in list(env):
-        if key.upper() in _REPO_ENV:
+        upper = key.upper()
+        if upper in _REPO_ENV or any(upper.startswith(p) for p in _REPO_ENV_PREFIXES):
             del env[key]
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 
 
