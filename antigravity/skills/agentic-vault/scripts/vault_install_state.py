@@ -1462,7 +1462,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rec = sub.add_parser("record", help="Record current managed and user-owned vault surfaces.")
     p_rec.add_argument("--vault", required=True, type=Path)
     p_rec.add_argument("--host", choices=("claude", "codex", "antigravity", "all"), default="all")
-    p_rec.add_argument("--engine-version", default="0.84.0")
+    p_rec.add_argument("--engine-version", default="0.84.1")
     p_rec.add_argument("--format", choices=("text", "json"), default="json")
 
     p_stat = sub.add_parser("status", help="Inspect drift between recorded install-state and disk.")

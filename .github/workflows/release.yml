@@ -1,0 +1,91 @@
+name: Release
+
+# Merging a new version into master publishes that version, unless its independent review
+# is not on record. See docs/releasing.md. The jobs use the Node.js and Python of the runner
+# image, so that the job with write access runs no action but the checkout.
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+# One release run at a time, in order. A running one is never cancelled.
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  queue: max
+
+jobs:
+  trial:
+    name: Trial Build (no release)
+    if: github.repository == 'Technoetic/agentic-vault' && github.event_name == 'pull_request'
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test the release script
+        run: node --test .github/release/release.test.cjs
+
+      - name: Build the files and compare a rebuild with the last published release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TZ: Asia/Seoul # the build must fix the time zone by itself
+        run: node .github/release/release.cjs trial
+
+  check:
+    name: Check Whether to Release
+    if: >-
+      github.repository == 'Technoetic/agentic-vault' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/master'
+    timeout-minutes: 205
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read # reads the result of the checks for this commit
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Look for the release and wait for the checks of this commit
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/release/release.cjs check
+
+  publish:
+    name: Publish the Release
+    needs: check
+    if: >-
+      github.repository == 'Technoetic/agentic-vault' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+      needs.check.outputs.publish == 'true'
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    # No approval step by default. Adding required reviewers to this environment
+    # in the repository settings turns one on without changing this file.
+    environment: release
+    permissions:
+      contents: write # the only job that can write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the release files
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # only to read the results of the checks
+        run: node .github/release/release.cjs build "$RUNNER_TEMP/release"
+
+      - name: Upload to a draft, compare, tag and publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/release/release.cjs publish "$RUNNER_TEMP/release"

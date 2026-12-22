@@ -124,6 +124,14 @@ any of them changes what agents do in every vault after the update.
   them when those counts change. Korean documents stay Korean and English documents stay English.
 - Release notes (`docs/releases/`) and verification records (`docs/verification/`) of a published version keep
   their published text. A correction is a dated errata section appended at the end of the file.
+- Merging a new version into `master` publishes it: `.github/workflows/release.yml` builds the ZIP,
+  `SHA256SUMS` and `verification.json` from the merged commit, makes the tag and publishes the release.
+  Show the maintainer the version and the full release note first and merge only on their answer. While a
+  version on `master` is unpublished, ask before any other merge as well. `docs/releasing.md` has the steps.
+- A release needs `docs/verification/vX.Y.Z-review.json`, the record of an independent review by a reviewer
+  who did not write the change. It has to say PASS for exactly the files that are released, and it keeps
+  every FAIL round and what was not run. Any later change needs a new review. Never write or edit a record
+  to get past the check. `scripts/release_receipt.py review` tells whether the workflow will accept it.
 - Public files contain no personal names, company or customer names, machine paths, e-mail addresses
   (except reserved example domains), tokens or internal system names. Use neutral example paths.
 - The runtime is the Python 3.10+ standard library. Default paths make no model or network calls.
