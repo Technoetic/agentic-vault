@@ -129,7 +129,7 @@ async function neverStarted(call, job) {
 // Every workflow in recipe.checks has to have passed on a push of exactly this commit to the default branch.
 // Its jobs may only be skipped when the recipe names them. Returns what was seen.
 // With restarts, a run is started again, that many times at most, when every job that did not pass never got a machine.
-// A job that ran and failed stops the release at once. The jobs that passed are not run again.
+// A job that ran and failed stops the release as soon as its run has ended. The jobs that passed are not run again.
 async function requireChecks(call, recipe, commit, { wait = recipe.wait * 60000, pause = 30000, restarts = 0, log = console.log } = {}) {
   const end = Date.now() + wait;
   const states = recipe.checks.map(check => ({ mayBeSkipped: [], ...check, restarted: 0, attempt: 0 }));
@@ -146,10 +146,17 @@ async function requireChecks(call, recipe, commit, { wait = recipe.wait * 60000,
       return;
     }
     const jobs = [];
-    for (let page = 1, total = 1; jobs.length < total; page++) {
+    let total;
+    for (let page = 1; ; page++) {
       const list = await call('GET', `/actions/runs/${found.id}/jobs?filter=latest&per_page=100&page=${page}`);
-      total = list.jobs.length ? list.total_count : 0;
+      total = list.total_count;
       jobs.push(...list.jobs);
+      if (!list.jobs.length || jobs.length >= total) break;
+    }
+    // A job that is missing from the answer may be one that failed.
+    if (jobs.length !== total) {
+      log(`Waiting for ${workflow} on ${commit}: GitHub listed ${jobs.length} of ${total} jobs`);
+      return;
     }
     const passed = jobs.filter(job => job.conclusion === 'success');
     const skipped = jobs.filter(job => job.conclusion === 'skipped' && mayBeSkipped.includes(job.name));
@@ -163,7 +170,7 @@ async function requireChecks(call, recipe, commit, { wait = recipe.wait * 60000,
     const others = jobs.filter(job => !passed.includes(job) && !skipped.includes(job));
     let idle = restarts > 0 && found.conclusion === 'failure' && others.length > 0;
     for (const job of others) idle = idle && await neverStarted(call, job);
-    if (!idle) throw new Error(ended + 'Re-run it until it passes, then re-run this workflow.');
+    if (!idle) throw new Error(ended + 'Find out why. Re-run it only if this version is not the cause, and then re-run this workflow.');
     const names = others.map(job => job.name).sort().join(', ');
     if (state.restarted === restarts) {
       throw new Error(`${ended}GitHub had no machine for ${names}, also after ${restarts} restarts. Nothing was released. Re-run this workflow later.`);

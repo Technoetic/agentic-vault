@@ -512,12 +512,24 @@ test('a check that ran and failed, or that a person stopped, is never started ag
     'no job at all': { jobs: [] },
   })) {
     const hub = fake({ said, conclusion: 'failure', ...options });
-    await assert.rejects(requireChecks(hub.call, recipe, COMMIT, wait), /ended as (failure|cancelled)\. Re-run it until it passes/, reason);
+    await assert.rejects(requireChecks(hub.call, recipe, COMMIT, wait), /ended as (failure|cancelled)\. Find out why/, reason);
     assert.deepEqual(hub.writes, [], reason);
   }
   const later = fake({ said, conclusion: 'failure', jobs: ['success', idle(71)], later: [{ jobs: ['success', ran] }] });
-  await assert.rejects(requireChecks(later.call, recipe, COMMIT, wait), /Re-run it until it passes/);
+  await assert.rejects(requireChecks(later.call, recipe, COMMIT, wait), /Find out why/);
   assert.deepEqual(later.writes, [RESTART]);
+});
+
+test('a list of jobs with one missing is read again, and leads neither to a restart nor to a release', async () => {
+  for (const [conclusion, jobs] of [['failure', ['success', idle(71)]], ['success', ['success']]]) {
+    const hub = fake({ said, conclusion, jobs });
+    const call = async (method, url, options) => {
+      const answer = await hub.call(method, url, options);
+      return url.includes('/jobs?') ? { ...answer, total_count: jobs.length + 1 } : answer;
+    };
+    await assert.rejects(requireChecks(call, recipe, COMMIT, { ...wait, wait: 0 }), /has not finished/);
+    assert.deepEqual(hub.writes, []);
+  }
 });
 
 test('restarts end at their limit and at the end of the wait, and nothing is released', async () => {
@@ -579,7 +591,7 @@ test('only the check command starts checks again', async () => {
   fs.writeFileSync(path.join(out, 'thing.zip'), 'x');
   for (const [args, own] of [[['check'], {}], [['build', path.join(scratch(), 'made')], { restarts: 2, recordsChecks: true }], [['publish', out], { restarts: 2 }]]) {
     const other = at();
-    await assert.rejects(command(other, args, own), /Re-run it until it passes/, args[0]);
+    await assert.rejects(command(other, args, own), /Find out why/, args[0]);
     assert.deepEqual(other.writes, [], args[0]);
   }
 });
