@@ -512,7 +512,7 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
 
 v0.81.0부터 아래 오프라인 검증·경계 감사·계약 호환성 CLI 네 종이 더해지며, 모두 네트워크 호출 없이 엄격 3-way 종료 코드(`0=VERIFIED`, `1=NOT_VERIFIED`, `2=NO_VERDICT`)를 따른다.
 
-v0.84.1부터 릴리스 파일은 `scripts/release_receipt.py`가 만든다. `review`는 커밋에 든 독립 검토 기록이 통과이고 기록을 뺀 나머지 파일이 검토한 파일과 모두 같은지 확인하며(`0` 통과, `1` 중단, `2` 사용법·Git 오류), `build`는 세 파일을 만들어 위 오프라인 검증기로 확인한다. `--checks` 없이 만든 파일은 `status`가 `trial`이며 게시용이 아니다. 자동으로 만든 영수증에는 150자 Windows TEMP 시험, 로컬 전체 시험, Codex 설치 확인, 태그 CI의 결과가 없다. 그래서 `verify_release_offline.py`에 `--release-note`까지 주면 v0.82.0~v0.83.0처럼 `release_claims`가 실패한다. 어떤 주장에 근거가 없는지는 영수증의 `release_claims.not_evidenced`에 적는다.
+v0.84.1부터 릴리스 파일은 `scripts/release_receipt.py`가 만든다. `review`는 커밋에 든 독립 검토 기록이 통과이고 기록을 뺀 나머지 파일이 검토한 파일과 모두 같은지 확인하며(`0` 통과, `1` 중단, `2` 사용법·Git 오류), `build`는 세 파일을 만들어 위 오프라인 검증기로 확인한다. `--checks` 없이 만든 파일은 `status`가 `trial`이며 게시용이 아니다. 자동으로 만든 영수증에는 150자 Windows TEMP 시험, 로컬 전체 시험, Codex 설치 확인, 태그 CI의 결과가 없다. 그래서 `verify_release_offline.py`에 `--release-note`까지 주면 v0.82.0~v0.83.0처럼 `release_claims`가 실패한다. 근거가 없는 주장은 영수증의 `release_claims.not_evidenced`에, Codex 설치 확인이 없다는 것은 `limitations`에 적는다.
 
 | 상태 구분 | 이 저장소가 오프라인으로 보장·검증하는 범위 | 대응 명령 |
 |---|---|---|

@@ -245,6 +245,7 @@ class ReleaseFilesTests(_Repository):
         self.assertFalse(set(claims["passed"]) & set(claims["not_evidenced"]))
         self.assertIn("independent review status is explicitly independent_reviewed", claims["passed"])
         self.assertIn("no CI run of its own", receipt["limitations"][0])
+        self.assertIn("No installation of the plugin with the Codex command line was checked.", receipt["limitations"][1])
 
     def test_a_note_or_certificate_that_fails_a_claim_stops_the_build(self) -> None:
         note = (self.repo / NOTE).read_text(encoding="utf-8")

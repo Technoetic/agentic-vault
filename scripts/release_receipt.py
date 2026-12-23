@@ -55,7 +55,8 @@ LIMITATIONS = (
     "Built by the release workflow before it made the tag, so this receipt names the commit and not the tag object. "
     "A tag made by a workflow starts no CI run of its own: the CI evidence is the push run of the same commit on master.",
     "The CI jobs ran the unit suite on Linux, Windows and macOS. No separate local suite run is recorded here, and none "
-    "with a 150-character Windows TEMP path and LongPathsEnabled=0; release_claims lists every claim without evidence.",
+    "with a 150-character Windows TEMP path and LongPathsEnabled=0; release_claims lists every claim without evidence. "
+    "No installation of the plugin with the Codex command line was checked.",
     "The review record is a file in the repository. It shows what was reviewed and the verdicts, not the identity of the reviewer.",
 )
 
