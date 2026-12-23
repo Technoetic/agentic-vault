@@ -3,8 +3,8 @@
   "version": "0.84.1",
   "reviewer": "Separate read-only AI review agents, a new one for each round, that did not write the change and saw only the repository and the earlier review reports. They were started by the AI session that wrote the change; no person took part in the review.",
   "reviewer_wrote_the_change": false,
-  "reviewed_commit": "0ade9c0bcc4b29ad9272fb887854143dafc74bd8",
-  "reviewed_tree": "1452ac5c56ecd52b35c416901c47a4b432ef682c",
+  "reviewed_commit": "c93d05520ac499574213043dc45f7873a02bafdb",
+  "reviewed_tree": "5b35c07a81c6c18785e62e0c5837f1f2f13e39e7",
   "verdict": "PASS",
   "rounds": [
     {
@@ -36,17 +36,30 @@
       "commit": "0ade9c0bcc4b29ad9272fb887854143dafc74bd8",
       "verdict": "PASS",
       "summary": "The finding of round 4 is fixed, only one paragraph changed since round 4, the two test fixes were judged again, and there are no open findings."
+    },
+    {
+      "round": 6,
+      "commit": "1222f21da68d93009ffb239ed6643cdd7c51a407",
+      "verdict": "PASS",
+      "summary": "The release workflow can start checks again that never got a machine. Four minor findings: an incomplete list of jobs could hide a failed one, two statements about time were wrong, and a failed check was told to be re-run without asking for its reason. All were fixed in c93d05520ac499574213043dc45f7873a02bafdb."
+    },
+    {
+      "round": 7,
+      "commit": "c93d05520ac499574213043dc45f7873a02bafdb",
+      "verdict": "PASS",
+      "summary": "The four findings of round 6 are fixed, the restarts were judged again as a whole, and there are no open findings."
     }
   ],
   "not_run": [
     "the whole test suite and the evaluation steps of tests.yml (they run separately; not verified here)",
-    "the statement that two older tests failed in CI, and by chance: the CI logs were not looked at",
-    "in round 5: release.test.cjs, verify_doc_code_parity.py, test_vault_query_expansion and the other checks named as carried over",
-    "Windows and macOS, and Python versions other than 3.13 for the tests",
-    "anything against the real GitHub: whether it accepts the workflow file, write access of the workflow token, the tag rule, immutable releases, the release environment, and whether it returns the release text unchanged",
-    "the comparison of a rebuild with the published v0.84.0 files in the trial job (rounds 3 to 5 made no network calls)",
-    "the measurements in the table of the release note (15, 60, 676 and 680 questions): their scripts are outside the repository, so they are not confirmed",
-    "the statement that verify_release_claims.py fails in the same way for v0.82.0 through v0.83.0 (it needs their published receipts)",
+    "a restart on the real GitHub, and whether GitHub accepts the workflow file and the permission; no request but GET was made",
+    "verify_doc_code_parity.py apart from the check of this report, test_vault_query_expansion and the other checks of rounds 1 to 5",
+    "the measurement of the waiting times on 121 runs, and the simulated courses with the real recipe: carried over from round 6",
+    "Windows and macOS, and Python versions other than 3.13",
+    "the trial job with its comparison of a rebuild with the published v0.84.0 files",
+    "write access of the workflow token, the tag rule, immutable releases, the release environment, and whether GitHub returns the release text unchanged",
+    "the measurements in the verification record (15, 60, 676 and 680 questions): their scripts are outside the repository",
+    "which ten real runs the verification record means; a larger set was checked instead",
     "links to other sites named in the documents",
     "the review record that will replace docs/verification/v0.84.1-review.json: it is added after this verdict"
   ],
@@ -54,9 +67,9 @@
     "schema": "agentic-vault/security-audit-report/v1",
     "verdict": "PASS",
     "version": "0.84.1",
-    "reviewed_commit": "0ade9c0bcc4b29ad9272fb887854143dafc74bd8",
+    "reviewed_commit": "c93d05520ac499574213043dc45f7873a02bafdb",
     "base_commit": "cdea6f9c360784c89c5965b76d9485d911fa37fe",
-    "round": 5,
+    "round": 7,
     "claims_checked": {
       "forward_checked": true,
       "reverse_checked": true
@@ -116,16 +129,18 @@
       ]
     },
     "coverage_notes": [
-      "read_clean joins what the five rounds read. Round 5 read the whole change since the round 4 commit (one paragraph of docs/verification/v0.84.1.md) and the change since the round 3 commit: the two tests, the bullet of the release note and that paragraph line by line. It also read docs/verification/v0.84.1.md in full. The review record was compared with the round 3 report by program (equal key for key) and its head was read. All other files in read_clean, among them the workflow, its scripts, scripts/release_receipt.py and vault_query_expansion.py, are carried over from rounds 1 to 4 without being read again in full; git shows no change in them since the round 3 commit.",
-      "docs/verification/v0.84.1.md carried the open finding of round 4 and was in no set then. The finding is fixed, so it is in read_clean now.",
-      "Of the two tests, the changed lines and the helpers and set-up they use were read, not every other test in the files.",
-      "For files that existed before v0.84.1, read_clean covers the changes since v0.84.0 and the code they call directly, not every older line.",
-      "antigravity was checked with the generator only (198 files identical). The scripts and workflows in not_read were run or read in part, by this round or an earlier one.",
-      "docs/verification/v0.84.1-review.json as it stands in the reviewed commit records round 3 and is out of date on purpose. It will be replaced after this verdict.",
-      "Observed and not counted as a finding: 'The contracts of earlier releases allowed at most three rounds' holds for v0.80.0 through v0.84.0. The contracts before v0.80.0 state no limit. The sentence does not say 'all', and none of them states another limit.",
-      "Observed and not counted as a finding: the sentence on further rounds gives the test fixes as their reason. Round 4 reviewed those fixes; round 5 judged them again but was made necessary by the correction of the sentence itself.",
-      "Observed and not counted as a finding: test_release_metadata.py still requires the words 'at most three rounds' in docs/verification/v0.84.1.md. They now stand there as a statement about earlier releases, so the assertion passes but no longer pins a rule of this release.",
-      "Observed and unchanged from round 4: a real quadratic regression makes the timing test measure up to five times before it fails, and work below the 4 ms floor is accepted as in v0.84.0. When half or more of the calls are delayed by much more than the short input takes, the test can accept quadratic growth; it did so before the change about as often (see checks_run)."
+      "read_clean joins what the seven rounds read. Round 7 read the whole change since round 6 (five files) and the whole change since a592c8e (eight files) line by line, and in full: .github/workflows/release.yml, .github/release/release.cjs, recipe.cjs, docs/releasing.md, docs/releases/v0.84.1.md and docs/verification/v0.84.1.md. In release.test.cjs it read the simulated GitHub and the tests of the checks; in scripts/release_receipt.py only the check of the review record. All other files in read_clean are carried over from rounds 1 to 6; since the round 5 commit no file outside those eight has changed except the review record.",
+      ".github/workflows/tests.yml and antigravity-verify.yml were read only for triggers, concurrency, matrix, time limits, continue-on-error, needs and permissions, so they stay in not_read. Neither has a job that needs another one, and fail-fast is off, so a job without a machine does not make other jobs skipped or cancelled.",
+      "For files that existed before v0.84.1, read_clean covers the changes since v0.84.0 and the code they call directly, not every older line. antigravity was checked with the generator only (198 files identical).",
+      "docs/verification/v0.84.1-review.json in the reviewed commit records round 5 and is out of date on purpose. It will be replaced after this verdict.",
+      "The list of jobs: an empty list with total_count 0 stops the release; a total_count that is missing, null, too high or too low, an empty list with a count above 0, and a lost page make the script wait and look again, and stop it at the end of the wait. None of them leads to a restart or a release. The rule also holds for the build and publish commands, which use the same function without restarts.",
+      "The sentence in docs/verification/v0.84.1.md on the number of rounds stays true with seven: round 3 passed, rounds 4 and 5 dealt with the two older tests, rounds 6 and 7 with the restarts. On a592c8e GitHub had no machine for 7 of 8 macOS jobs (push and pull request together), so 'most' is right.",
+      "From knowledge of GitHub and not tested here: a token of GitHub Actions lives as long as its job on GitHub's machines, a job may take 6 hours, a run can be started again up to 50 times and for 30 days, and actions: write has no narrower form for restarts.",
+      "Observed and not counted: in the publishing job an incomplete list of jobs would be waited for until GitHub ends the job after its 60 minutes, because the wait of 330 minutes is longer. That comes before the draft, so nothing is public, and the check job has read the same list completely before.",
+      "Observed and not counted: with an incomplete list the last message is 'has not finished', although the run has ended. The line before it in the log names the real reason, and the advice (re-run later) fits.",
+      "Observed and not counted: release.test.cjs does not notice when the completeness of the list is checked only with restarts, when '<' stands in place of '!==', when only the first page is read, or when workflows that have passed are looked at again. In the first case a missing job could be left out of a success, but the run itself still has to have ended as success; the other three cannot let anything through. The code is right in all of them.",
+      "Observed and not counted: a person may still re-run a failed check after finding that this version is not the cause. The script never does that, and the message and docs/releasing.md now put the search for the reason first.",
+      "Observed and not counted, carried over from round 6: actions: write also allows switching workflows off and deleting artifacts, logs and caches; no other workflow of the repository has write access, so starting one gives no way to code, tags or releases. A lost answer to a restart or a restart by hand at the same moment can stop the release with HTTP 403. A restart may be requested just before the release stops for another reason. Removing 'checks: read' or reading filter=all is not noticed by the tests and can only stop a release. A revert of the version does not end the wait, but the old commit is stopped before anything is written."
     ],
     "findings": [
       {
@@ -317,30 +332,109 @@
         "suggested_fix": "Remove 'in at most three rounds' (that edit needs one more, small review), or publish as it is, say in the summary of round 4 that the limit was exceeded and why, and correct the sentence with a dated errata section in the next version.",
         "verified_fixed_in_round": 5,
         "verified_fixed": "The limit is gone from the requirement for v0.84.1. The paragraph now says that the contracts of earlier releases allowed at most three rounds (true for v0.80.0 through v0.84.0), that this release passed in its third round (round 3 is a PASS of efcd173) and that the fixes of two older tests were reviewed in further rounds (505b665 changes exactly those two tests and round 4 reviewed it). It names no number of rounds that another round could make untrue. That the two tests failed in CI, and by chance, was not checked against CI; one of the two failures was reproduced locally with a temporary folder whose name holds '14d'. No other statement in the repository limits or counts the rounds of v0.84.1, apart from the review record that is going to be replaced."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "No attacker: GitHub answers the list of jobs incompletely (fewer jobs than total_count and then an empty page) while a job that ran and failed is among the missing ones.",
+        "guard": "look() in .github/release/release.cjs, lines 148 to 166: an empty page ends the reading, and the number of jobs read is not compared with total_count before a restart is allowed.",
+        "trust_boundary": "Release gate: which failures may be started again.",
+        "broken_goal": "A test that ran and failed must stop the release and must never be started again. rerun-failed-jobs would start the missing failed job as well, and its later pass would hide the failure.",
+        "observed_result": "Simulated: total_count 3, answered are one passed job and one job without a machine, page 2 is empty, the failed job is missing. One restart is sent, the second attempt passes, and requireChecks returns PASS.",
+        "refutation_attempted": true,
+        "refutation_summary": "The runs of this repository have 12 jobs or fewer and all real answers read here were complete, so it needs a wrong answer of GitHub. A success cannot be misread this way, because the conclusion of the run has to be 'success' too. The end on an empty page is older than this change; new is that a restart depends on it.",
+        "variant_hunt_paths": [
+          ".github/release/release.cjs",
+          ".github/release/recipe.cjs",
+          ".github/release/release.test.cjs"
+        ],
+        "suggested_fix": "Allow a restart only when the number of jobs read equals the total_count of the first page, and otherwise look again or stop. Add a test.",
+        "found_in_round": 6,
+        "verified_fixed_in_round": 7,
+        "verified_fixed": "look() now compares the number of jobs read with total_count before it judges anything, and waits when they differ. The course of round 6 (a failed job hidden behind total_count 3 and an empty page) ends as 'has not finished' with no restart; when the list becomes complete later, the failed job stops the release, a complete success passes and a job without a machine is started again. Removing the check, applying it only to failed runs, not returning, or taking the count of an empty page as 0 is noticed by the new test."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A reader of docs/releasing.md, docs/verification/v0.84.1.md or the comment above requireChecks.",
+        "guard": "look() reads the jobs only of a run whose status is 'completed'.",
+        "trust_boundary": "Claims to code (section 4 of the protocol).",
+        "broken_goal": "The texts say that a job that ran and failed stops the release 'at once' ('바로').",
+        "observed_result": "Simulated: with a failed job in a run that is still going, the script keeps waiting and stops only when the run has ended. On the real repository macOS jobs were in the queue for up to 89 minutes, so the stop can come that much later. In that time the other workflow may still be started again.",
+        "refutation_attempted": true,
+        "refutation_summary": "The result is the same: nothing is released and the failed job is not started again. Only the time is stated wrongly.",
+        "variant_hunt_paths": [
+          ".github/release/release.cjs",
+          "docs/releasing.md",
+          "docs/verification/v0.84.1.md",
+          "docs/releases/v0.84.1.md"
+        ],
+        "suggested_fix": "Say 'as soon as its run has ended' in docs/releasing.md line 68, docs/verification/v0.84.1.md line 8 and release.cjs line 132.",
+        "found_in_round": 6,
+        "verified_fixed_in_round": 7,
+        "verified_fixed": "docs/releasing.md line 68, docs/verification/v0.84.1.md line 8 and release.cjs line 132 now say that the release stops as soon as the run has ended. This matches look(), apart from the pause of 30 seconds between two looks. docs/releases/v0.84.1.md never named a time."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A reader of .github/release/recipe.cjs.",
+        "guard": "The comment on restarts, line 44.",
+        "trust_boundary": "Claims to measured data (section 4 of the protocol).",
+        "broken_goal": "The comment says that GitHub gave up on the macOS jobs after 15 to 80 minutes.",
+        "observed_result": "Read-only measurement on 121 failed runs: 47 jobs without a machine, given up 15.0 to 89.4 minutes after they were created, seven of them after more than 80 minutes.",
+        "refutation_attempted": true,
+        "refutation_summary": "The limits stay sensible with 90 minutes (three restarts fit into 330 minutes in the worst case). Only the number is wrong.",
+        "variant_hunt_paths": [
+          ".github/release/recipe.cjs",
+          "docs/releasing.md"
+        ],
+        "suggested_fix": "Write '15 to 90 minutes'.",
+        "found_in_round": 6,
+        "verified_fixed_in_round": 7,
+        "verified_fixed": "The comment in recipe.cjs line 44 now says 15 to 90 minutes, which covers the 15.0 to 89.4 minutes measured in round 6."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A maintainer or an agent that reads the error after a test has failed.",
+        "guard": "The message in .github/release/release.cjs, line 166, and the entry on failed checks in docs/releasing.md.",
+        "trust_boundary": "Release process: the requirement that a failed test is never retried until it passes.",
+        "broken_goal": "The script itself never restarts a failed test, but its message says 'Re-run it until it passes, then re-run this workflow'.",
+        "observed_result": "The message is printed for each failed check, and docs/releasing.md gives the same advice ('다시 돌려 통과시키세요').",
+        "refutation_attempted": true,
+        "refutation_summary": "The advice is older than this change and leaves the decision to a person with write access; the script does not act on it. It contradicts the rule the maintainer has now set.",
+        "variant_hunt_paths": [
+          ".github/release/release.cjs",
+          "docs/releasing.md",
+          ".github/release/release.test.cjs"
+        ],
+        "suggested_fix": "Say that the reason has to be found first, for example 'Find out why. After a fix, or once it is known to be no fault of this version, re-run it and then this workflow.'",
+        "found_in_round": 6,
+        "verified_fixed_in_round": 7,
+        "verified_fixed": "The message now says 'Find out why. Re-run it only if this version is not the cause, and then re-run this workflow.', and docs/releasing.md asks for the reason first and for a new review after a fix. No text of the release process advises any more to re-run a check until it passes."
       }
     ],
     "checks_run": [
-      "Change since the round 4 commit: one file, one paragraph, read in full. Change since the round 3 commit: five files (the record, two tests, one bullet of the release note, that paragraph), nothing else",
+      "Diff 1222f21..HEAD (five files, one commit) and a592c8e..HEAD (eight files): read in full; git diff --check since v0.84.0 clean; added lines searched for personal data, machine paths, addresses and tokens: none",
       "release_receipt.py review --version 0.84.1 on the reviewed commit: refused, exit 1, 'something changed after the review', as intended",
-      "Every verification contract in docs/verification searched for review rounds: v0.80.0 through v0.84.0 say 'at most three rounds', the older ones state no limit. docs/releasing.md, docs/release-integrity.md, docs/security-audit-protocol.md, AGENTS.md, README.md, the release note, the workflow files and scripts/release_receipt.py searched as well: no limit and no count for v0.84.1",
-      "The verdicts and commits of rounds 1 to 4 compared with the paragraph and with the record; the report in the record equals the round 3 report",
-      "test_healthcheck_duplicate_entry_ids with a temporary folder whose path holds '14d': 30 tests passed; with the round 3 version of the file one test fails there",
-      "Timing helper with controls of known cost, short input 5 ms, 12 runs each: linear work accepted in 12 of 12 with and without random delays; square growth rejected in 12 of 12 without delays and in 9 of 12 with delays of up to 80 ms in half of the calls",
-      "Simulation of the helper before and after the change for that case, 60000 runs each: linear work accepted in 1.000 instead of 0.973 (half of the calls delayed) and 1.000 instead of 0.946 (nine of ten); square growth accepted in 0.0007 instead of 0.0009 (a tenth delayed), 0.107 instead of 0.113 (half) and 0.630 instead of 0.616 (nine of ten), so the change does not noticeably weaken the test",
-      "Unit tests with Python 3.13, one process at a time: test_release_metadata 314, test_repo_hygiene 4, test_readme_truth 13, test_v0841_release_automation 14, test_healthcheck_duplicate_entry_ids 30, test_v0771_review_fixes 43: all passed",
-      "build_antigravity_package.py check --repo . --against antigravity: 198 files identical, exit 0; git diff --check since v0.84.0: clean",
-      "Simulated next step in a scratch clone: a record with five rounds and this report (before this line was added) on top of the reviewed commit is accepted by review, exit 0, with no open findings; test_repo_hygiene passes with it",
-      "Carried over from rounds 2 to 4, not repeated: release.test.cjs, verify_doc_code_parity.py, the mutations of vault_healthcheck.py and vault_hidden_text.py, test_vault_query_expansion, the README counts, the rebuild of the v0.83.0 and v0.84.0 ZIP files, the comparison of the recall backends and of rank_expanded with a model, the workflow script with the real recipe on a simulated GitHub, verify_contract_compat.py, the kinds of merge"
+      "node --test .github/release/release.test.cjs with Node.js 22: 35 of 35 passed",
+      "Python 3.13, one process: test_v0841_release_automation, test_release_metadata, test_repo_hygiene, test_readme_truth: 345 tests passed",
+      "build_antigravity_package.py check --repo . --against antigravity: 198 files identical, exit 0",
+      "17 simulated answers for the list of jobs, each with and without restarts: empty, total_count 0, missing, null, too high and too low, 200 and 250 jobs, a lost page, a failed job on page 3, incomplete until the end, and incomplete at first and then complete. No failed or missing job led to a restart or a release",
+      "39 mutations of release.cjs, recipe.cjs and release.yml in a copy: 32 noticed (four of them because the tests no longer end), seven not. Four of those are named as new in coverage_notes, two are carried over from round 6 (filter=all, checks: read), and the last (total_count of the first page only) changes nothing for a list that does not change",
+      "Read-only on GitHub: total_count equals the number of jobs in the seven runs read, stays 12 on a page after the last one, and is 12 for a second attempt too. neverStarted() on the 25 failed or cancelled jobs of eight real runs: the nine without a machine recognised, and no failed job and no job cancelled by a newer commit taken for one",
+      "Workflows: only release.yml has write permissions, actions: write only in the check job and contents: write only in the publish job"
     ],
     "not_run": [
       "the whole test suite and the evaluation steps of tests.yml (they run separately; not verified here)",
-      "the statement that two older tests failed in CI, and by chance: the CI logs were not looked at",
-      "in round 5: release.test.cjs, verify_doc_code_parity.py, test_vault_query_expansion and the other checks named as carried over",
-      "Windows and macOS, and Python versions other than 3.13 for the tests",
-      "anything against the real GitHub: whether it accepts the workflow file, write access of the workflow token, the tag rule, immutable releases, the release environment, and whether it returns the release text unchanged",
-      "the comparison of a rebuild with the published v0.84.0 files in the trial job (rounds 3 to 5 made no network calls)",
-      "the measurements in the table of the release note (15, 60, 676 and 680 questions): their scripts are outside the repository, so they are not confirmed",
-      "the statement that verify_release_claims.py fails in the same way for v0.82.0 through v0.83.0 (it needs their published receipts)",
+      "a restart on the real GitHub, and whether GitHub accepts the workflow file and the permission; no request but GET was made",
+      "verify_doc_code_parity.py apart from the check of this report, test_vault_query_expansion and the other checks of rounds 1 to 5",
+      "the measurement of the waiting times on 121 runs, and the simulated courses with the real recipe: carried over from round 6",
+      "Windows and macOS, and Python versions other than 3.13",
+      "the trial job with its comparison of a rebuild with the published v0.84.0 files",
+      "write access of the workflow token, the tag rule, immutable releases, the release environment, and whether GitHub returns the release text unchanged",
+      "the measurements in the verification record (15, 60, 676 and 680 questions): their scripts are outside the repository",
+      "which ten real runs the verification record means; a larger set was checked instead",
       "links to other sites named in the documents",
       "the review record that will replace docs/verification/v0.84.1-review.json: it is added after this verdict"
     ]
