@@ -275,10 +275,13 @@ class ReleaseFilesTests(_Repository):
 class ReleaseWorkflowTests(unittest.TestCase):
     """The parts of the workflow that keep an unreviewed version from being published."""
 
-    def test_only_one_job_can_write_and_every_command_goes_through_the_gate(self) -> None:
+    def test_only_one_job_can_write_to_the_repository_and_every_command_goes_through_the_gate(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
-        self.assertEqual(workflow.count(": write"), 1)
-        self.assertLess(workflow.index("\n  publish:\n"), workflow.index("contents: write"))
+        # The job that waits for the checks may restart them, and the job that publishes may not.
+        waiting, publishing = workflow.split("\n  publish:\n")
+        self.assertEqual(re.findall(r"\w+: write", waiting), ["actions: write"])
+        self.assertLess(waiting.index("\n  check:\n"), waiting.index("actions: write"))
+        self.assertEqual(re.findall(r"\w+: write", publishing), ["contents: write"])
         self.assertEqual(set(re.findall(r"uses: (\S+)", workflow)), {"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"})
         self.assertNotIn("continue-on-error", workflow)
         script = (ROOT / ".github/release/release.cjs").read_text(encoding="utf-8")

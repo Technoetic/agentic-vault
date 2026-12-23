@@ -40,7 +40,8 @@ module.exports = {
     'SECURITY.md': all('SECURITY.md', /^\| (\S+) \(latest\) \|/gm),
   }),
   checks: [{ workflow: 'tests.yml' }, { workflow: 'antigravity-verify.yml', mayBeSkipped: ['Antigravity live API-key E2E / ${{ matrix.os }}'] }],
-  wait: 200, // macOS runners were waited for up to an hour
+  wait: 330, // minutes, restarts included; a job may take 6 hours at most
+  restarts: 15, // of a run whose macOS jobs got no machine: GitHub gave up on them after 15 to 80 minutes
   recordsChecks: true,
   keepsTags: true, // the rule release-tags-immutable forbids moving and deleting v* tags
   titleInBody: true,

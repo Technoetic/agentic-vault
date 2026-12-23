@@ -21,9 +21,11 @@ const quiet = { log() {}, wait: 0, pause: 0 };
 // An in-memory GitHub with the calls release.cjs makes. fault(method, url) returns 'before' (nothing happens),
 // 'after' (the change is made, the answer is lost) or nothing. compare is how COMMIT stands to the last change
 // of the version file on the branch, and onMain is the version there. keepTags is a rule against deleting tags.
-function fake({ fault = () => {}, conclusion = 'success', jobs = ['success', 'success'], status = 'completed', compare = 'ahead', onMain = release.version, keepTags = false } = {}) {
+function fake({ fault = () => {}, conclusion = 'success', jobs = ['success', 'success'], status = 'completed', later = [], said = {}, compare = 'ahead', onMain = release.version, keepTags = false } = {}) {
   const hub = { fault, releases: [], refs: {}, tags: {}, files: {}, writes: [], next: 1,
-    runs: [{ id: 5, run_number: 5, head_sha: COMMIT, event: 'push', head_branch: 'trunk', status, conclusion }] };
+    runs: [{ id: 5, run_number: 5, head_sha: COMMIT, event: 'push', head_branch: 'trunk', run_attempt: 1, status, conclusion }] };
+  // later[n] is what restart n + 1 does to the run and its jobs. Without an entry the run ends as it did before.
+  hub.jobs = jobs;
   const reply = (code, body) => ({ code, body });
   const byId = id => hub.releases.find(r => r.id === Number(id));
   const routes = [
@@ -66,7 +68,14 @@ function fake({ fault = () => {}, conclusion = 'success', jobs = ['success', 'su
     ['POST', /^\/git\/refs$/, (_, { ref, sha }) => { hub.refs[ref.replace('refs/tags/', '')] = { type: 'tag', sha }; return reply(201, {}); }],
     ['DELETE', /^\/git\/refs\/tags\/(.+)$/, ([tag]) => { if (keepTags) return reply(422, { message: 'Repository rule violations found' }); delete hub.refs[tag]; return reply(204); }],
     ['GET', /^\/actions\/workflows\/verify\.yml\/runs\?/, () => reply(200, { workflow_runs: hub.runs })],
-    ['GET', /^\/actions\/runs\/5\/jobs\?/, (_, __, url) => reply(200, { total_count: jobs.length, jobs: jobs.slice(100 * url.match(/&page=(\d+)$/)[1] - 100).slice(0, 100)
+    ['POST', /^\/actions\/runs\/5\/rerun-failed-jobs$/, () => {
+      const { jobs: next, ...change } = later.shift() || {};
+      hub.jobs = next || hub.jobs;
+      Object.assign(hub.runs[0], change, { run_attempt: hub.runs[0].run_attempt + 1 });
+      return reply(201, {});
+    }],
+    ['GET', /^\/check-runs\/(\d+)\/annotations\?/, ([id]) => reply(200, (said[id] || []).map(message => ({ message })))],
+    ['GET', /^\/actions\/runs\/5\/jobs\?/, (_, __, url) => reply(200, { total_count: hub.jobs.length, jobs: hub.jobs.slice(100 * url.match(/&page=(\d+)$/)[1] - 100).slice(0, 100)
       .map(j => ({ name: 'Test', ...(typeof j === 'string' ? { conclusion: j } : j) })) })],
   ];
   const fetch = async (address, { method, body }) => {
@@ -470,6 +479,111 @@ test('nothing is written unless every check passed for exactly this commit', asy
   await assert.rejects(requireChecks(rerun.call, recipe, COMMIT, quiet), /ended as failure/);
 });
 
+// What GitHub answered for a macOS job of v0.84.1 that never got a machine.
+const NO_MACHINE = 'The job was not acquired by Runner of type hosted even after multiple attempts';
+const BUSY = 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.';
+const idle = (id = 71, change = {}) => ({ id, name: `Mac ${id}`, conclusion: 'cancelled', runner_id: 0, runner_name: '', steps: [], ...change });
+const said = { 71: [NO_MACHINE, BUSY], 72: [NO_MACHINE] };
+const wait = { ...quiet, wait: 60000, restarts: 3 };
+const RESTART = 'POST /actions/runs/5/rerun-failed-jobs';
+
+test('checks that never got a machine are started again until they pass', async () => {
+  const log = [];
+  const hub = fake({ said, conclusion: 'failure', jobs: ['success', idle(71), idle(72)],
+    later: [{ jobs: ['success', 'success', idle(72)] }, { conclusion: 'success', jobs: ['success', 'success', 'success'] }] });
+  const [seen] = await requireChecks(hub.call, recipe, COMMIT, { ...wait, log: text => log.push(text) });
+  assert.deepEqual([seen.attempt, seen.jobs.length], [3, 3]);
+  assert.deepEqual(hub.writes, [RESTART, RESTART]);
+  assert.match(log.join('\n'), /Restart 1 of at most 3 .*Mac 71, Mac 72\n[^]*Restart 2 of at most 3 .*for Mac 72\n/);
+});
+
+test('a check that ran and failed, or that a person stopped, is never started again', async () => {
+  const ran = { id: 80, name: 'Test', conclusion: 'failure', runner_id: 9, runner_name: 'x', steps: [{}] };
+  for (const [reason, options] of Object.entries({
+    'a failed test': { jobs: ['success', ran] },
+    'a failed test beside a job without a machine': { jobs: [idle(71), ran] },
+    'a job that lost its machine': { jobs: ['success', idle(71, { runner_id: 9, runner_name: 'x' })] },
+    'a job that was stopped halfway': { jobs: ['success', idle(71, { steps: [{}] })] },
+    'a job without the word of GitHub': { jobs: ['success', idle(73)] },
+    'a job that is only said to wait longer': { said: { 71: [BUSY] }, jobs: ['success', idle(71)] },
+    'a job that quotes the words in a failure of its own': { said: { 71: [`Error: ${NO_MACHINE}`] }, jobs: ['success', idle(71)] },
+    'a run that a person cancelled': { conclusion: 'cancelled', jobs: ['success', idle(71)] },
+    'a skipped job': { jobs: [idle(71), 'skipped'] },
+    'no job at all': { jobs: [] },
+  })) {
+    const hub = fake({ said, conclusion: 'failure', ...options });
+    await assert.rejects(requireChecks(hub.call, recipe, COMMIT, wait), /ended as (failure|cancelled)\. Re-run it until it passes/, reason);
+    assert.deepEqual(hub.writes, [], reason);
+  }
+  const later = fake({ said, conclusion: 'failure', jobs: ['success', idle(71)], later: [{ jobs: ['success', ran] }] });
+  await assert.rejects(requireChecks(later.call, recipe, COMMIT, wait), /Re-run it until it passes/);
+  assert.deepEqual(later.writes, [RESTART]);
+});
+
+test('restarts end at their limit and at the end of the wait, and nothing is released', async () => {
+  const none = fake({ said, conclusion: 'failure', jobs: ['success', idle(71)] });
+  await assert.rejects(requireChecks(none.call, recipe, COMMIT, wait), /no machine for Mac 71, also after 3 restarts\. Nothing was released/);
+  assert.deepEqual(none.writes, [RESTART, RESTART, RESTART]);
+  const late = fake({ said, conclusion: 'failure', jobs: ['success', idle(71)], later: [{ status: 'queued', conclusion: null }] });
+  await assert.rejects(requireChecks(late.call, recipe, COMMIT, { ...wait, wait: 0 }), /verify\.yml has not finished .*Nothing was released/);
+  assert.deepEqual(late.writes, [RESTART]);
+});
+
+test('an old answer after a restart is not taken for its result, and a lost answer is looked up', async () => {
+  const slow = fake({ said, conclusion: 'failure', jobs: ['success', idle(71)] });
+  let looks = 0;
+  const call = async (method, url, options) => {
+    const answer = await slow.call(method, url, options);
+    if (!url.startsWith('/actions/workflows/') || !slow.writes.length) return answer;
+    // GitHub shows the first attempt twice more, then the second one.
+    const done = ++looks > 2;
+    if (done) slow.jobs = ['success', 'success'];
+    return { workflow_runs: [{ ...slow.runs[0], run_attempt: done ? 2 : 1, conclusion: done ? 'success' : 'failure' }] };
+  };
+  assert.equal((await requireChecks(call, recipe, COMMIT, wait))[0].attempt, 2);
+  assert.deepEqual([slow.writes, looks], [[RESTART], 3]);
+  for (const when of ['before', 'after']) {
+    let lost = 0;
+    const hub = fake({ said, conclusion: 'failure', jobs: ['success', idle(71)], later: [{ conclusion: 'success', jobs: ['success'] }],
+      fault: method => method === 'POST' && lost++ === 0 ? when : undefined });
+    assert.equal((await requireChecks(hub.call, recipe, COMMIT, wait))[0].attempt, 2, when);
+    assert.deepEqual(hub.writes, [RESTART], when);
+  }
+  const refused = fake({ said, conclusion: 'failure', jobs: ['success', idle(71)] });
+  const forbid = (method, url, options) => method === 'POST' ? Promise.reject(Object.assign(new Error('HTTP 403'), { final: true })) : refused.call(method, url, options);
+  await assert.rejects(requireChecks(forbid, recipe, COMMIT, wait), /HTTP 403/);
+});
+
+test('every workflow is watched at once, so that one can start again while another still runs', async () => {
+  const two = { ...recipe, checks: [{ workflow: 'slow.yml' }, ...recipe.checks] };
+  const hub = fake({ said, conclusion: 'failure', jobs: ['success', idle(71)], later: [{ conclusion: 'success', jobs: ['success'] }] });
+  const call = async (method, url, options) => {
+    if (url.includes('/actions/runs/6/')) return { total_count: 1, jobs: [{ name: 'Slow', conclusion: 'success' }] };
+    if (!url.includes('/slow.yml/')) return hub.call(method, url, options);
+    return { workflow_runs: [{ ...hub.runs[0], id: 6, run_attempt: 1, ...(hub.writes.length ? { status: 'completed', conclusion: 'success' } : { status: 'in_progress', conclusion: null }) }] };
+  };
+  assert.deepEqual((await requireChecks(call, two, COMMIT, wait)).map(c => [c.workflow, c.attempt]), [['slow.yml', 1], ['verify.yml', 2]]);
+});
+
+test('only the check command starts checks again', async () => {
+  const { root, head, mine } = project();
+  const env = { GITHUB_SHA: head, GITHUB_REPOSITORY: 'o/r' };
+  const at = () => { const hub = fake({ said, conclusion: 'failure', jobs: ['success', idle(71)], later: [{ conclusion: 'success', jobs: ['success'] }] });
+    hub.runs[0].head_sha = head; return hub; };
+  const command = (hub, args, own) => main(args, env, { fetch: hub.fetch, recipe: { ...mine, ...own }, root, wait: 60000, pause: 0 });
+  const hub = at();
+  await command(hub, ['check'], { restarts: 2 });
+  assert.deepEqual(hub.writes, [RESTART]);
+  const out = path.join(scratch(), 'out');
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(out, 'thing.zip'), 'x');
+  for (const [args, own] of [[['check'], {}], [['build', path.join(scratch(), 'made')], { restarts: 2, recordsChecks: true }], [['publish', out], { restarts: 2 }]]) {
+    const other = at();
+    await assert.rejects(command(other, args, own), /Re-run it until it passes/, args[0]);
+    assert.deepEqual(other.writes, [], args[0]);
+  }
+});
+
 test('a draft that differs from what was sent is not published', async () => {
   const changes = [r => { r.body += 'x'; }, r => { r.name = 'x'; }, r => { r.tag_name = 'v0.0.1'; }, r => { r.target_commitish = OTHER; }, r => { r.assets.pop(); },
     r => { r.assets.push({ id: 1, name: 'extra' }); }, (r, hub) => { hub.files[r.assets[0].id] = Buffer.from('x'); }];
@@ -513,14 +627,18 @@ test('the recipe fits this repository', () => {
   assert.match(fs.readFileSync(path.join(ROOT, 'docs/releasing.md'), 'utf8'), /Required reviewers/);
 });
 
-test('the workflow keeps write access and publishing in one job on the default branch', () => {
+test('the workflow keeps publishing in one job on the default branch, and restarting checks in another', () => {
   const text = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8').replace(/\r\n/g, '\n');
   const [head, trial, check, last] = text.split(/\n  (?=(?:trial|check|publish):\n)/);
   assert.match(head, new RegExp(`\\n  push:\\n    branches: \\[${real.branch}\\]\\n`));
   assert.match(head, /\npermissions:\n  contents: read\n/);
   assert.match(trial, /if: .*github\.event_name == 'pull_request'\n/);
-  for (const part of [head, trial, check]) assert.doesNotMatch(part, /: write/);
-  assert.equal(last.match(/: write/g).length, 1);
+  // Only a repository whose recipe restarts checks gives the permission for it, and only to the job that waits for them.
+  const granted = part => part.match(/\w+: write/g) || [];
+  assert.deepEqual([head, trial, check, last].map(granted), [[], [], real.restarts ? ['actions: write'] : [], ['contents: write']]);
+  // The job has to outlast the wait, and GitHub ends a job after 6 hours.
+  const minutes = Number(check.match(/timeout-minutes: (\d+)/)[1]);
+  assert.ok(real.wait < minutes && minutes <= 360, `${real.wait} and ${minutes}`);
   assert.match(last, /\n    environment: release\n/);
   for (const job of [check, last]) assert.ok(job.includes(`github.event_name == 'push' && github.ref == 'refs/heads/${real.branch}'`));
   assert.match(last, /needs\.check\.outputs\.publish == 'true'/);

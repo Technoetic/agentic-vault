@@ -119,40 +119,73 @@ async function inspect(call, release, commit) {
     'See docs/releasing.md before touching the tag.');
 }
 
+// GitHub cancels a job that waited in vain for a machine. Such a job has no runner and no steps, and GitHub says so in
+// an annotation. A job that ran, or that a person cancelled, is not one of these.
+async function neverStarted(call, job) {
+  if (job.conclusion !== 'cancelled' || job.runner_id || job.runner_name || job.steps?.length) return false;
+  return (await call('GET', `/check-runs/${job.id}/annotations?per_page=100`)).some(({ message }) => /^The job was not acquired by Runner\b/.test(message));
+}
+
 // Every workflow in recipe.checks has to have passed on a push of exactly this commit to the default branch.
 // Its jobs may only be skipped when the recipe names them. Returns what was seen.
-async function requireChecks(call, recipe, commit, { wait = recipe.wait * 60000, pause = 15000, log = console.log } = {}) {
+// With restarts, a run is started again, that many times at most, when every job that did not pass never got a machine.
+// A job that ran and failed stops the release at once. The jobs that passed are not run again.
+async function requireChecks(call, recipe, commit, { wait = recipe.wait * 60000, pause = 30000, restarts = 0, log = console.log } = {}) {
   const end = Date.now() + wait;
-  const seen = [];
-  for (const { workflow, mayBeSkipped = [] } of recipe.checks) {
-    for (; ; await sleep(pause)) {
-      const { workflow_runs: runs } = await call('GET',
-        `/actions/workflows/${workflow}/runs?head_sha=${commit}&event=push&branch=${recipe.branch}&per_page=100`);
-      const found = runs.filter(r => r.head_sha === commit && r.event === 'push' && r.head_branch === recipe.branch)
-        .sort((a, b) => b.run_number - a.run_number)[0];
-      if (found?.status === 'completed') {
-        const jobs = [];
-        for (let page = 1, total = 1; jobs.length < total; page++) {
-          const list = await call('GET', `/actions/runs/${found.id}/jobs?filter=latest&per_page=100&page=${page}`);
-          total = list.jobs.length ? list.total_count : 0;
-          jobs.push(...list.jobs);
-        }
-        const passed = jobs.filter(job => job.conclusion === 'success');
-        const skipped = jobs.filter(job => job.conclusion === 'skipped' && mayBeSkipped.includes(job.name));
-        if (found.conclusion !== 'success' || !passed.length || passed.length + skipped.length !== jobs.length) {
-          throw new Error(`${workflow} run ${found.id} for ${commit} ended as ${found.conclusion}. ` +
-            'Re-run it until it passes, then re-run this workflow.');
-        }
-        log(`Checks passed for ${commit}: ${workflow} run ${found.id}, ${passed.length} jobs`);
-        seen.push({ workflow, name: found.name, id: found.id, attempt: found.run_attempt, url: found.html_url, created_at: found.created_at,
-          updated_at: found.updated_at, jobs: passed.map(job => job.name).sort(), skipped: skipped.map(job => job.name).sort() });
-        break;
-      }
-      if (Date.now() >= end) throw new Error(`${workflow} has not finished for ${commit}`);
-      log(`Waiting for ${workflow} on ${commit}: ${found?.status || 'not started'}`);
+  const states = recipe.checks.map(check => ({ mayBeSkipped: [], ...check, restarted: 0, attempt: 0 }));
+
+  async function look(state) {
+    const { workflow, mayBeSkipped } = state;
+    const { workflow_runs: runs } = await call('GET',
+      `/actions/workflows/${workflow}/runs?head_sha=${commit}&event=push&branch=${recipe.branch}&per_page=100`);
+    const found = runs.filter(r => r.head_sha === commit && r.event === 'push' && r.head_branch === recipe.branch)
+      .sort((a, b) => b.run_number - a.run_number)[0];
+    // Right after a restart GitHub may still show the attempt before it.
+    if (found?.status !== 'completed' || found.run_attempt <= state.attempt) {
+      log(`Waiting for ${workflow} on ${commit}: ${found?.status === 'completed' ? 'starting again' : found?.status || 'not started'}`);
+      return;
     }
+    const jobs = [];
+    for (let page = 1, total = 1; jobs.length < total; page++) {
+      const list = await call('GET', `/actions/runs/${found.id}/jobs?filter=latest&per_page=100&page=${page}`);
+      total = list.jobs.length ? list.total_count : 0;
+      jobs.push(...list.jobs);
+    }
+    const passed = jobs.filter(job => job.conclusion === 'success');
+    const skipped = jobs.filter(job => job.conclusion === 'skipped' && mayBeSkipped.includes(job.name));
+    if (found.conclusion === 'success' && passed.length && passed.length + skipped.length === jobs.length) {
+      log(`Checks passed for ${commit}: ${workflow} run ${found.id}, ${passed.length} jobs`);
+      state.seen = { workflow, name: found.name, id: found.id, attempt: found.run_attempt, url: found.html_url, created_at: found.created_at,
+        updated_at: found.updated_at, jobs: passed.map(job => job.name).sort(), skipped: skipped.map(job => job.name).sort() };
+      return;
+    }
+    const ended = `${workflow} run ${found.id} for ${commit} ended as ${found.conclusion}. `;
+    const others = jobs.filter(job => !passed.includes(job) && !skipped.includes(job));
+    let idle = restarts > 0 && found.conclusion === 'failure' && others.length > 0;
+    for (const job of others) idle = idle && await neverStarted(call, job);
+    if (!idle) throw new Error(ended + 'Re-run it until it passes, then re-run this workflow.');
+    const names = others.map(job => job.name).sort().join(', ');
+    if (state.restarted === restarts) {
+      throw new Error(`${ended}GitHub had no machine for ${names}, also after ${restarts} restarts. Nothing was released. Re-run this workflow later.`);
+    }
+    state.restarted++;
+    try {
+      await call('POST', `/actions/runs/${found.id}/rerun-failed-jobs`);
+      state.attempt = found.run_attempt;
+    } catch (error) {
+      if (error.final) throw error;
+      // The answer is lost, but the restart may have been made. The next look shows which.
+      log(error.message);
+    }
+    log(`Restart ${state.restarted} of at most ${restarts} for ${workflow} run ${found.id}: GitHub had no machine for ${names}`);
   }
-  return seen;
+
+  for (; ; await sleep(pause)) {
+    for (const state of states) if (!state.seen) await look(state);
+    const open = states.filter(state => !state.seen).map(state => state.workflow);
+    if (!open.length) return states.map(state => state.seen);
+    if (Date.now() >= end) throw new Error(`${open.join(' and ')} has not finished for ${commit}. Nothing was released. Re-run this workflow later.`);
+  }
 }
 
 // Re-runs keep their old commit. Once the version file changed on the default branch after it (a revert, a later
@@ -316,7 +349,8 @@ async function main([command, value], env = process.env, { fetch = globalThis.fe
       const release = readRelease(recipe, root);
       requireGate(recipe, root, release.version);
       await inspect(call, release, commit);
-      await requireChecks(call, recipe, commit, checks);
+      // Only this command restarts checks. The job that publishes has no permission for it.
+      await requireChecks(call, recipe, commit, { restarts: recipe.restarts, ...checks });
       await requireCurrent(call, recipe, release, commit);
     }
     report(published ? `${tag} is already published. Nothing to do.` : `${tag}: publishing from ${commit}`);
@@ -371,5 +405,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { describe, currentVersion, requireSameVersion, readRelease, build, github, inspect, requireChecks, requireCurrent, publish,
+module.exports = { describe, currentVersion, requireSameVersion, readRelease, build, github, inspect, neverStarted, requireChecks, requireCurrent, publish,
   compareBaseline, forecast, main, run, escape, sha256, BOT, ROOT };

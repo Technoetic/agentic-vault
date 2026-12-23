@@ -2,7 +2,7 @@ name: Release
 
 # Merging a new version into master publishes that version, unless its independent review
 # is not on record. See docs/releasing.md. The jobs use the Node.js and Python of the runner
-# image, so that the job with write access runs no action but the checkout.
+# image, so that the jobs with write access run no action but the checkout.
 on:
   push:
     branches: [master]
@@ -42,11 +42,15 @@ jobs:
     if: >-
       github.repository == 'Technoetic/agentic-vault' &&
       github.event_name == 'push' && github.ref == 'refs/heads/master'
-    timeout-minutes: 205
+    timeout-minutes: 345
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: read # reads the result of the checks for this commit
+      # Restarts checks of this commit that never got a machine. GitHub has no narrower
+      # permission for that: it could also cancel, delete and start workflow runs.
+      # It cannot change code, tags or releases.
+      actions: write
+      checks: read # reads why a job did not start
     outputs:
       publish: ${{ steps.check.outputs.publish }}
     steps:
@@ -73,7 +77,7 @@ jobs:
     # in the repository settings turns one on without changing this file.
     environment: release
     permissions:
-      contents: write # the only job that can write
+      contents: write # the only job that can write to the repository
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
