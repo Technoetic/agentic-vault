@@ -1325,7 +1325,7 @@ class V0390ReleaseMetadataTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(workflow.count("run: " + command + "\n"), 1)
                 self.assertIn("run: " + command + "\n", unittest_job)
-        self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]", unittest_job)
+        self.assertIn("os: [ubuntu-latest, windows-latest, macos-26-intel]", unittest_job)
         self.assertIn("python: ['3.10', '3.12', '3.14']", unittest_job)
         self.assertNotIn("--allow-network", workflow)
 
