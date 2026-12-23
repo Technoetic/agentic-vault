@@ -148,6 +148,10 @@ class _EntryCase(unittest.TestCase):
         self.assertTrue(self.report.is_file(), stderr)
         return code, self.report.read_bytes().decode("utf-8"), stdout
 
+    def without_folder(self, output: str) -> str:
+        """The output without the temporary folder's path: its random name can hold any letters."""
+        return output.replace(str(self.root), "")
+
     @staticmethod
     def summary(stdout: str) -> dict:
         """The --json-summary object on the last stdout line."""
@@ -164,7 +168,7 @@ class DuplicateEntryIdTests(_EntryCase):
         code, report, stdout = self.check("--json-summary")
         self.assertEqual(code, 0, stdout)
         self.assertNotIn("14d", report)
-        self.assertNotIn("14d", stdout)
+        self.assertNotIn("14d", self.without_folder(stdout))
         self.assertEqual(set(self.summary(stdout)), FIELDS)
         self.assertEqual(totals(report), (0, 0, 0))
 
@@ -577,7 +581,7 @@ class DuplicateEntryCommitStateTests(_EntryCase):
         twice = run_healthcheck("--vault", str(self.vault), "--staged")
         self.assertEqual(twice, distinct)
         self.assertEqual(twice[0], 0, twice)
-        self.assertNotIn("14d", twice[1] + twice[2])
+        self.assertNotIn("14d", self.without_folder(twice[1] + twice[2]))
         _code, report, _stdout = self.check()
         self.assertEqual(len(section(report)), 2, report)
 
