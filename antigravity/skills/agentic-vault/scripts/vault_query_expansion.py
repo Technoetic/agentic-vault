@@ -499,7 +499,9 @@ def rank_expanded(rel_path, text, phrase, terms, *, match=None):
             continue
         heading = recall._heading_label(line)
         if heading is not None:
-            marks = line.lstrip()
+            marks = line.lstrip(' ')
+            if len(line) - len(marks) > 3 or marks[:1] != '#':
+                continue  # indented code, such as a shell comment, opens no section
             level = len(marks) - len(marks.lstrip('#'))
             while sections and sections[-1][0] >= level:
                 sections.pop()

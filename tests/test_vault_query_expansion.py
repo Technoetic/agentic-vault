@@ -547,6 +547,25 @@ class SectionHeadingPassageTests(unittest.TestCase):
                 '## Staging\nThe port is 83.\n')
         self.assertIn('83', self.cited(text, 'staging port'))
 
+    def test_an_indented_code_comment_does_not_open_a_section(self):
+        for indent in ('    ', '\t', ' \t'):
+            with self.subTest(indent=indent):
+                text = (f'## Production\n\n{indent}# install\n\nThe port is 81.\n'
+                        '## Staging and production differences\nThe port is 82.\n')
+                self.assertIn('81', self.cited(text, 'production port'))
+        self.assertIn('82', self.cited('## Production\nThe port is 81.\n   ## Staging\nThe port is 82.\n', 'staging port'))
+
+    def test_score_title_and_order_of_the_notes_do_not_depend_on_headings(self):
+        expansion = importlib.import_module('vault_query_expansion')
+        section = '## Production\nThe port is 81.\n## Staging\nThe port is 82.\n'
+        for query in ('staging port', 'production port', 'port'):
+            phrase, terms = recall._normalize(query), list(recall._terms(query))
+            with self.subTest(query=query):
+                plain = recall._rank_document('n.md', section, phrase, terms)
+                chosen = expansion.rank_expanded('n.md', section, phrase, terms)
+                self.assertEqual({key: value for key, value in plain.items() if key not in ('line', 'snippet')},
+                                 {key: value for key, value in chosen.items() if key not in ('line', 'snippet')})
+
     def test_each_heading_is_searched_once_however_many_lines_it_covers(self):
         text = '## Staging long heading\n' + 'The port is 81.\n' * 50
         with patch.object(recall, '_normalize', wraps=recall._normalize) as normalize:

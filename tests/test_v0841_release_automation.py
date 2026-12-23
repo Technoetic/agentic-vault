@@ -161,6 +161,21 @@ class ReviewGateTests(_Repository):
                 self.stopped(re.escape(reason))
                 self.git("reset", "-q", "--hard", self.reviewed)
 
+    def test_the_named_commit_has_to_be_the_reviewed_one_where_the_history_is_there(self) -> None:
+        for commit, reason in (("e" * 40, "reviewed_commit is not in this repository"), (None, "not the tree of reviewed_commit")):
+            self.write("engine.py", "value = 7\n")
+            other = commit or self.commit("another commit")
+            self.git("reset", "-q", "--hard", self.reviewed)
+            with self.subTest(reason=reason):
+                self.add_record(reviewed_commit=other, rounds=[{"round": 1, "commit": other, "verdict": "PASS", "summary": "x"}])
+                self.stopped(reason)
+                self.git("reset", "-q", "--hard", self.reviewed)
+        # The release jobs check out only the released commit. The tree still binds every file there.
+        self.add_record()
+        shallow = self.root / "shallow"
+        self.git("clone", "-q", "--depth", "1", self.repo.as_uri(), str(shallow))
+        self.assertEqual(release_receipt.check_review(shallow, VERSION)["reviewed_commit"], self.reviewed)
+
     def test_broken_json_and_repeated_keys_are_refused(self) -> None:
         text = json.dumps(self.record())
         for broken in (text[:-1], '{"verdict": "FAIL", ' + text[1:], "[" * 5000):

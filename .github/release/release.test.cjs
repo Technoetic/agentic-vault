@@ -381,6 +381,36 @@ test('nothing is read, built or written for a version that its gate stops, and a
   assert.deepEqual([done.writes, asked.length], [[], 3]);
 });
 
+test('the trial of a change that leaves a published version alone builds no files for it and still compares the baseline', async () => {
+  const { root, g, mine } = project();
+  g('tag', 'v9.8.7');
+  fs.writeFileSync(path.join(root, 'other.txt'), 'later');
+  g('add', '.');
+  g('commit', '-qm', 'later');
+  const from = [];
+  const strict = { ...mine, baseline: { tag: 'v9.8.7' }, gate: () => assert.fail('a published version needs no gate'),
+    build: args => { from.push(args.root); assert.equal(g('-C', args.root, 'rev-parse', 'HEAD'), g('rev-parse', 'v9.8.7')); mine.build(args); } };
+  const hub = fake();
+  hub.releases.push({ id: 9, draft: false, tag_name: 'v9.8.7', body: '# Thing 9.8.7\n\nNotes\n', assets: [{ id: 7, name: 'thing.zip' }] });
+  hub.files[7] = Buffer.from('{"version":"9.8.7"}');
+  await main(['trial'], { GITHUB_REPOSITORY: 'o/r', GITHUB_BASE_REF: 'trunk' }, { fetch: hub.fetch, recipe: strict, root });
+  assert.equal(from.length, 1);
+  assert.notEqual(from[0], root);
+});
+
+test('a run with a kept tag does not depend on what GitHub answers as the target of the draft', async () => {
+  const hub = fake({ keepTags: true, fault: m => (m === 'PATCH' ? 'before' : undefined) });
+  const mine = { ...recipe, keepsTags: true };
+  await assert.rejects(publish(hub.call, mine, release, COMMIT, files, quiet));
+  hub.fault = (m, u) => { if (m === 'GET' && /^\/releases\/\d+$/.test(u)) for (const r of hub.releases) r.target_commitish = 'trunk'; };
+  await publish(hub.call, mine, release, COMMIT, files, quiet);
+  assertPublished(hub);
+  // Without a tag the target decides what is released, so there it has to be right.
+  const fresh = fake();
+  fresh.fault = hub.fault = (m, u) => { if (m === 'GET' && /^\/releases\/\d+$/.test(u)) for (const r of fresh.releases) r.target_commitish = 'trunk'; };
+  await assert.rejects(fresh.publish(), /target_commitish/);
+});
+
 test('the trial fails when the last published release cannot be made again', async () => {
   const { root, g, mine } = project();
   g('tag', 'v9.8.7');

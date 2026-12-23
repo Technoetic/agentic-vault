@@ -98,6 +98,12 @@ def tree_without_record(repo: Path, commit: str, version: str) -> str:
         return _git(repo, "write-tree", index=index).strip()
 
 
+def _known(repo: Path, commit: str) -> bool:
+    done = subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=repo, env=release_rebuild._git_env(),
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
+    return done.returncode == 0
+
+
 def _text(value) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
@@ -155,6 +161,15 @@ def check_review(repo: Path, version: str, commit: str = "HEAD") -> dict:
         raise GateError(f"{path} is not valid JSON: {error}") from error
     tree = tree_without_record(repo, commit, version)
     problems = _problems(record, version, tree)
+    # The release jobs have only the released commit. The trial job of the pull request has the whole
+    # history, so a wrong commit id is found there, before the merge.
+    reviewed = record.get("reviewed_commit") if isinstance(record, dict) else None
+    if isinstance(reviewed, str) and _OID.match(reviewed):
+        if _known(repo, reviewed):
+            if tree_without_record(repo, reviewed, version) != record.get("reviewed_tree"):
+                problems.append("reviewed_tree is not the tree of reviewed_commit")
+        elif _git(repo, "rev-parse", "--is-shallow-repository").strip() != "true":
+            problems.append("reviewed_commit is not in this repository")
     if verify_release_claims._find_leaks(raw):
         problems.append("the record names a local path")
     if problems:

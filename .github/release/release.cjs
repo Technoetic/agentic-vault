@@ -168,10 +168,12 @@ async function requireCurrent(call, recipe, release, commit) {
   }
 }
 
-async function compareDraft(call, id, release, commit, assets) {
+// GitHub does not use target_commitish once the tag exists, so with a kept tag only the tag itself, which inspect() has
+// checked, says which commit is released.
+async function compareDraft(call, id, release, commit, assets, tagged) {
   const draft = await call('GET', `/releases/${id}`);
   const wrong = Object.entries({ draft: true, prerelease: false, tag_name: release.tag, name: release.title,
-    body: release.body, target_commitish: commit }).filter(([key, value]) => draft[key] !== value).map(([key]) => key);
+    body: release.body, ...(tagged ? {} : { target_commitish: commit }) }).filter(([key, value]) => draft[key] !== value).map(([key]) => key);
   if (draft.assets.map(a => a.name).sort().join() !== assets.map(a => a.name).sort().join()) wrong.push('asset names');
   for (const { name, bytes } of assets) {
     const found = draft.assets.find(a => a.name === name);
@@ -181,7 +183,8 @@ async function compareDraft(call, id, release, commit, assets) {
 }
 
 async function publish(call, recipe, release, commit, assets, { log = console.log, ...checks } = {}) {
-  if ((await inspect(call, release, commit)).state === 'published') return log(`${release.tag} is already published. Nothing changed.`);
+  const first = await inspect(call, release, commit);
+  if (first.state === 'published') return log(`${release.tag} is already published. Nothing changed.`);
   await requireChecks(call, recipe, commit, { log, ...checks });
   await requireCurrent(call, recipe, release, commit);
 
@@ -207,7 +210,7 @@ async function publish(call, recipe, release, commit, assets, { log = console.lo
     await call('POST', `${upload}?name=${encodeURIComponent(name)}`,
       { bytes, type: TYPES[path.extname(name)] || 'application/octet-stream' });
   }
-  await compareDraft(call, draft.id, release, commit, assets);
+  await compareDraft(call, draft.id, release, commit, assets, first.state === 'leftover');
   log(`Draft ${draft.id} matches the notes and all ${assets.length} files`);
 
   // Looked up again here, because the steps above can take a while.
@@ -341,9 +344,12 @@ async function main([command, value], env = process.env, { fetch = globalThis.fe
       const { title, body } = readRelease(recipe, root);
       report(`\nTitle: ${title}\n\nThe release text has ${body.length} characters.`);
     }
-    const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'release-trial-')), 'out');
-    build(recipe, root, version, out);
-    report('\nTrial build of this change:\n\n```\n' + listing(readAssets(recipe, out, version)) + '\n```\n');
+    // The files of a version that is out come from its tag and not from this change.
+    if (!outcome.includes('already published')) {
+      const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'release-trial-')), 'out');
+      build(recipe, root, version, out);
+      report('\nTrial build of this change:\n\n```\n' + listing(readAssets(recipe, out, version)) + '\n```\n');
+    }
     const { rows, ok } = await compareBaseline(call, recipe, root);
     report(`Rebuilt from tag ${recipe.baseline.tag} and compared with the published release:\n\n| File | Built here | Published | Same |\n|---|---|---|---|`);
     report(rows.map(r => `| ${r.name} | \`${r.built || 'none'}\` | \`${r.published || 'none'}\` | ${r.same ? 'yes' : r.explained ? `no: ${r.explained}` : '**no**'} |`).join('\n'));
