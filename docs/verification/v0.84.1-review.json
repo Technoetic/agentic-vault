@@ -1,0 +1,295 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.84.1",
+  "reviewer": "Separate read-only AI review agents, a new one for each round, that did not write the change and saw only the repository and the earlier review reports. They were started by the AI session that wrote the change; no person took part in the review.",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "efcd173cd11bede2025685eef0cd29e86014f467",
+  "reviewed_tree": "9877b5f1df1306a01f17f8c14d9a7c9ee5e2d083",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "297c03c44a303c59b81cbfa7f0b3d53d38a7af6f",
+      "verdict": "FAIL",
+      "summary": "One major finding: once the version is published, the trial job would fail on every pull request that leaves the version unchanged. Five minor findings: a wrong reviewed_commit was accepted, an indented code comment opened a section, a statement about the tests was wrong, two documents named an installation check that the receipt does not hold, and the release note left out two dependent changes. All were fixed in 2a49f068f8f136d6111c9c95a91deb5770133937, together with a risk in resuming with an existing tag."
+    },
+    {
+      "round": 2,
+      "commit": "2a49f068f8f136d6111c9c95a91deb5770133937",
+      "verdict": "PASS",
+      "summary": "The six findings of round 1 are fixed. Two new minor findings: the record said that the receipt lists the missing Codex installation check, and the documents did not say that a squash merge drops the reviewed commit from the history. Both were fixed in efcd173cd11bede2025685eef0cd29e86014f467."
+    },
+    {
+      "round": 3,
+      "commit": "efcd173cd11bede2025685eef0cd29e86014f467",
+      "verdict": "PASS",
+      "summary": "Both findings of round 2 are fixed, nothing else changed since round 2, and there are no open findings."
+    }
+  ],
+  "not_run": [
+    "the whole test suite and the evaluation steps of tests.yml (they run separately; not verified here)",
+    "Windows and macOS, and Python versions other than 3.13 for the tests",
+    "anything against the real GitHub: whether it accepts the workflow file, write access of the workflow token, the tag rule, immutable releases, the release environment, and whether it returns the release text unchanged",
+    "the comparison of a rebuild with the published v0.84.0 files in the trial job (round 3 made no network calls)",
+    "the measurements in the table of the release note (15, 60, 676 and 680 questions): their scripts are outside the repository, so they are not confirmed",
+    "the statement that verify_release_claims.py fails in the same way for v0.82.0 through v0.83.0 (it needs their published receipts)",
+    "links to other sites named in the documents",
+    "docs/verification/v0.84.1-review.json: it is added after this verdict"
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "version": "0.84.1",
+    "reviewed_commit": "efcd173cd11bede2025685eef0cd29e86014f467",
+    "base_commit": "cdea6f9c360784c89c5965b76d9485d911fa37fe",
+    "round": 3,
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".github/release/recipe.cjs",
+        ".github/release/release.cjs",
+        ".github/release/release.test.cjs",
+        ".github/workflows/release.yml",
+        "AGENTS.md",
+        "README.md",
+        "SECURITY.md",
+        "docs/README.md",
+        "docs/antigravity.md",
+        "docs/codex.md",
+        "docs/memory-patterns.md",
+        "docs/release-integrity.md",
+        "docs/releases/v0.84.1.md",
+        "docs/releasing.md",
+        "docs/screenshots/readme/antigravity-package.svg",
+        "docs/screenshots/readme/kpi.svg",
+        "docs/screenshots/readme/repo-donut.svg",
+        "docs/verification/v0.84.1.md",
+        "scripts/release_receipt.py",
+        "skills/agentic-vault/scripts/vault_healthcheck.py",
+        "skills/agentic-vault/scripts/vault_install_state.py",
+        "skills/agentic-vault/scripts/vault_mcp_server.py",
+        "skills/agentic-vault/scripts/vault_query_expansion.py",
+        "tests/test_release_metadata.py",
+        "tests/test_task_workflow_release.py",
+        "tests/test_v0841_release_automation.py",
+        "tests/test_vault_query_expansion.py"
+      ],
+      "not_read": [
+        "antigravity",
+        "scripts/release_rebuild.py",
+        "scripts/verify_release_claims.py",
+        "scripts/verify_release_offline.py",
+        "scripts/build_antigravity_package.py",
+        "scripts/verify_doc_code_parity.py",
+        ".github/workflows/tests.yml",
+        ".github/workflows/antigravity-verify.yml"
+      ],
+      "out_of_scope": [
+        "GitHub service behaviour and repository settings",
+        "GitHub runner images and the checkout action",
+        "measurement scripts outside the repository",
+        "code unchanged since v0.84.0 that the change does not call"
+      ]
+    },
+    "coverage_notes": [
+      "read_clean joins what the three rounds read. Round 3 read the whole change since the round 2 commit, and again in full: .github/workflows/release.yml, .github/release/release.cjs, .github/release/recipe.cjs, scripts/release_receipt.py, rank_expanded() in skills/agentic-vault/scripts/vault_query_expansion.py, docs/releases/v0.84.1.md, docs/verification/v0.84.1.md and docs/releasing.md. The other files in read_clean are carried over from rounds 1 and 2; they are byte-identical to the round 2 commit, except tests/test_v0841_release_automation.py, whose one added line was read.",
+      "For files that existed before v0.84.1, read_clean covers the changes since v0.84.0 and the code they call directly, not every older line.",
+      "antigravity was checked with the generator only (198 files identical). The scripts and workflows in not_read were run or read in part."
+    ],
+    "findings": [
+      {
+        "severity": "major",
+        "status": "fixed",
+        "adversary_and_input": "No attacker is needed: any pull request that leaves the version unchanged, opened after v0.84.1 has been published. The trial job checks out with fetch-depth 0, so the v0.84.1 tag is present and points at the release commit, not at the pull-request merge commit.",
+        "guard": "build() in scripts/release_receipt.py (tag exists here on another commit) reached from the trial command of .github/release/release.cjs, which builds the current version even when that version is already published.",
+        "trust_boundary": "Release gate and CI integrity: the pull-request check that tells the maintainer what a merge publishes and that compares a rebuild with the published release.",
+        "broken_goal": "docs/releasing.md says that a pull request which does not change a published version releases nothing, that the trial job fails when something does not agree or the review record is missing, and that each trial rebuilds v0.84.0 and compares it. After the release the job fails on every ordinary pull request and never reaches the comparison.",
+        "observed_result": "Reproduced with a full clone, a tag v0.84.1 on the release commit, one later commit that changes only docs/README.md, and a simulated GitHub on which v0.84.1 is published: 'release stopped: v0.84.1 exists here on another commit', exit 1, no baseline table printed. The release tree itself passes the same trial while the tag does not exist yet.",
+        "refutation_attempted": true,
+        "refutation_summary": "Checked whether the tag could be absent (compareBaseline needs the fetched tags in the same job, so they are there), whether the published state skips the build (it skips only the note and the gate), and whether a test covers it (release.test.cjs only runs trial with the tag on HEAD). Nothing wrong can be published through it, and pull requests that raise the version still work; the failure of ordinary pull requests remains certain.",
+        "variant_hunt_paths": [
+          ".github/release/release.cjs",
+          ".github/release/recipe.cjs",
+          ".github/release/release.test.cjs",
+          ".github/workflows/release.yml",
+          "scripts/release_receipt.py",
+          "docs/releasing.md"
+        ],
+        "suggested_fix": "In the trial command, build the current version only when it is not published yet and always run compareBaseline, or let a build without --checks use a private scratch repository for its temporary tag. Add a test with the tag on an earlier commit than HEAD.",
+        "found_in_round": 1,
+        "verified_fixed": "Reproduced the failure with the 297c03c script (v0.84.1 published, tag on the release commit, a later documentation commit): 'v0.84.1 exists here on another commit'. With 2a49f06 the same trial passes, builds nothing for the published version and still rebuilds and compares v0.84.0. The new test in release.test.cjs covers it."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "An author who types a wrong reviewed_commit in the review record (and the same value in the last round).",
+        "guard": "_problems() and check_review() in scripts/release_receipt.py check the form of reviewed_commit and compare reviewed_tree with the released tree, but never compare reviewed_commit with reviewed_tree.",
+        "trust_boundary": "Release receipt truth: verification.json becomes an immutable public file.",
+        "broken_goal": "The receipt has to state only facts; independent_release_review.reviewed_commit can name a commit that was not reviewed or does not exist.",
+        "observed_result": "A record with reviewed_commit set to forty times 'f' is accepted with exit 0, and the answer that goes into the receipt repeats that id next to released_tree_matches_reviewed_tree=true.",
+        "refutation_attempted": true,
+        "refutation_summary": "The released files are still bound by the tree id, so no unreviewed file can pass. The check and publish jobs use a shallow clone and cannot look the commit up, but the trial job has the full history and can.",
+        "variant_hunt_paths": [
+          "scripts/release_receipt.py",
+          ".github/release/recipe.cjs",
+          ".github/workflows/release.yml"
+        ],
+        "suggested_fix": "When the reviewed commit is present, require that its tree without the record equals reviewed_tree; the trial job then stops a wrong id before the merge.",
+        "found_in_round": 1,
+        "verified_fixed": "A record that names the round-1 commit with the tree of the candidate is accepted by the 297c03c script and stopped by 2a49f06 in a full clone ('reviewed_tree is not the tree of reviewed_commit'); an unknown commit is stopped as well. In a shallow clone, as in the release jobs, only the tree is compared, which is documented. See the open finding about squash merges for a side effect."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A note with an indented code block whose comment line starts with '# ' (for example a shell comment four spaces in).",
+        "guard": "rank_expanded() in skills/agentic-vault/scripts/vault_query_expansion.py skips fenced code, but takes every line that _heading_label() accepts at any indentation as a section heading.",
+        "trust_boundary": "Correctness of the cited line in automatic recall; no security boundary.",
+        "broken_goal": "The cited line should follow the section that encloses it; the comment closes the real section.",
+        "observed_result": "A note with '## Production', an indented '    # install', 'The port is 81.', then '## Staging and production differences' and 'The port is 82.': the query 'production port' cites line 9 (81) in v0.84.0 and line 12 (82) in the candidate.",
+        "refutation_attempted": true,
+        "refutation_summary": "_heading_label() accepted indented headings before, but then only to skip the line; the new code also uses it to open a section. A second note in which such a comment precedes the queried section cited the same line in both versions, so the effect needs a particular shape of note. The note's scores and ranking stay the same and the returned line number shows the place.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_query_expansion.py",
+          "skills/agentic-vault/scripts/vault_recall.py",
+          "antigravity/skills/agentic-vault/scripts/vault_query_expansion.py"
+        ],
+        "suggested_fix": "Open a section only for a heading indented by at most three spaces and keep skipping the other lines as before, or state the limit in the release note.",
+        "found_in_round": 1,
+        "verified_fixed": "The example cites line 5 in v0.84.0, line 7 in 297c03c and line 5 in 2a49f06. On 40000 random notes (33279 with a match, with indented, tabbed and fenced heading marks) the cited line equals that of an independently written model in every case."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A reader of docs/verification/v0.84.1.md.",
+        "guard": "SectionHeadingPassageTests in tests/test_vault_query_expansion.py.",
+        "trust_boundary": "Claims to tests (section 4 of the protocol).",
+        "broken_goal": "The record says that the six tests cover 'unchanged ranking'; none of them compares a score or the order of notes.",
+        "observed_result": "A copy in which rank_expanded() adds seven points to the score for each open section still passes all six tests.",
+        "refutation_attempted": true,
+        "refutation_summary": "The behaviour itself is right: 60000 random notes and 60 queries on real documents showed the same scores and order in both versions. Only the statement about the tests is wrong.",
+        "variant_hunt_paths": [
+          "docs/verification/v0.84.1.md",
+          "tests/test_vault_query_expansion.py"
+        ],
+        "suggested_fix": "Add an assertion that the score and the order are unchanged, or remove 'and unchanged ranking'.",
+        "found_in_round": 1,
+        "verified_fixed": "The copy that adds seven points per open section now fails three subtests of the new score test; the sentence in the verification record now says 'unchanged scores'."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A reader of README.md or docs/codex.md.",
+        "guard": "receipt written by build() in scripts/release_receipt.py.",
+        "trust_boundary": "Claims to code (section 4 of the protocol).",
+        "broken_goal": "Both documents say that the results of the installation checks are in verification.json. The generated receipt has no Codex installation check any more, and the list of what it lacks in the release note does not name it.",
+        "observed_result": "v0.84.0's receipt has codex_plugin_check and antigravity_package_check; the receipt built from the candidate has only the CI jobs, of which the Antigravity package jobs install that package. No key or job records a Codex installation.",
+        "refutation_attempted": true,
+        "refutation_summary": "The Antigravity half is covered by the CI job names, so the sentence is partly true. The missing Codex half was confirmed by reading the generated file.",
+        "variant_hunt_paths": [
+          "README.md",
+          "docs/codex.md",
+          "docs/release-integrity.md",
+          "scripts/release_receipt.py",
+          "docs/releases/v0.84.1.md"
+        ],
+        "suggested_fix": "Say that the receipt has CI and file checks, or name the missing installation check among the known limits.",
+        "found_in_round": 1,
+        "verified_fixed": "README.md, docs/codex.md and the generated copies no longer promise installation results, and the release note names the missing Codex installation check. One sentence of the fix goes too far: see the open finding on not_evidenced."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "Existing users of --backend auto with a query that names a section heading.",
+        "guard": "The section on changed default results in docs/releases/v0.84.1.md.",
+        "trust_boundary": "Release rule in AGENTS.md: every result that changes without a new option is listed.",
+        "broken_goal": "The note names the cited line and its number. Two dependent fields that follow from it are not named: diagnostics.literal_query_coverage and, with a small token budget, how many notes are quoted.",
+        "observed_result": "On 60 queries with the default budget literal_query_coverage.in_context changed in 4 (three down, one up). With a budget of 300 tokens the number of quoted notes changed in 6 of 60. commands/vault-recall.md tells the agent to act on a low coverage value.",
+        "refutation_attempted": true,
+        "refutation_summary": "Both follow from quoting another line and the command already says that the count may differ, so the effect is small. The rule still asks for the statement.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.84.1.md",
+          "docs/verification/v0.84.1.md",
+          "docs/memory-patterns.md",
+          "commands/vault-recall.md",
+          "skills/agentic-vault/scripts/vault_retrieval.py"
+        ],
+        "suggested_fix": "Add one sentence: heading words are not in the quote, so the coverage count and the number of quotes that fit the budget can change as well.",
+        "found_in_round": 1,
+        "verified_fixed": "The release note and the verification record now name literal_query_coverage and the number of quoted notes."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "found_in_round": 2,
+        "adversary_and_input": "A reader of docs/verification/v0.84.1.md who looks for the missing Codex installation check in the published receipt.",
+        "guard": "NOT_EVIDENCED and LIMITATIONS in scripts/release_receipt.py, which decide what the receipt says about missing evidence.",
+        "trust_boundary": "Claims to code (section 4 of the protocol).",
+        "broken_goal": "docs/verification/v0.84.1.md (Required release gates) lists 'a Codex installation' among the things without evidence and goes on: verify_release_claims.py 'therefore reports those claims as failed' and 'the receipt lists them under release_claims.not_evidenced'. For the Codex installation both statements are untrue. The last line of docs/releases/v0.84.1.md and the matching sentence in docs/release-integrity.md suggest the same less directly.",
+        "observed_result": "verify_release_claims.py has no claim about a Codex installation. A receipt built from the candidate with a simulated record and simulated CI results has five entries in not_evidenced, none about an installation, and the words 'codex' and 'install' occur nowhere in the file.",
+        "refutation_attempted": true,
+        "refutation_summary": "Checked limitations, ci and postpublication of the generated receipt for another mention: there is none. The statement that the receipt lacks the check is itself true, and the release note says so openly, so no reader is told that the check was made. Only the pointer to where the receipt says it is wrong.",
+        "variant_hunt_paths": [
+          "docs/verification/v0.84.1.md",
+          "docs/releases/v0.84.1.md",
+          "docs/release-integrity.md",
+          "docs/releasing.md",
+          "scripts/release_receipt.py",
+          "scripts/verify_release_claims.py"
+        ],
+        "suggested_fix": "Add a sentence about the installation check to LIMITATIONS in scripts/release_receipt.py, or say in the verification record that the receipt does not mention it. Any such edit needs a new review, so it can wait for the next version.",
+        "verified_fixed_in_round": 3,
+        "verified_fixed": "LIMITATIONS in scripts/release_receipt.py now says that no installation of the plugin with the Codex command line was checked. A trial receipt and a receipt built with a simulated review record and simulated CI results both carry the sentence under limitations, and not_evidenced still lists the five claims without evidence. The release note, the verification record and both copies of docs/release-integrity.md now point to not_evidenced for the claims and to limitations for the installation, which matches the built files. A test pins the sentence."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "found_in_round": 2,
+        "adversary_and_input": "A maintainer who merges the version pull request with squash or rebase and deletes its branch, and anyone who later runs the documented review command in a full clone.",
+        "guard": "check_review() in scripts/release_receipt.py: a reviewed commit that is missing from a repository that is not shallow is treated as an error.",
+        "trust_boundary": "Release receipt truth and the reproducibility of the gate after publication; the publishing decision itself is not affected.",
+        "broken_goal": "docs/release-integrity.md gives 'release_receipt.py review --version 0.84.1 --repo . --commit HEAD' as the way to check the record. After a squash merge the workflow publishes, but the same command on the same commit in a full clone exits 1 with 'reviewed_commit is not in this repository'.",
+        "observed_result": "Reproduced with a squash commit that holds the reviewed files plus a valid record: a depth-1 clone exits 0, a full clone of that branch alone exits 1.",
+        "refutation_attempted": true,
+        "refutation_summary": "The reviewed commit stays reachable after a merge commit, and the pull requests merged most recently were all merged that way, so v0.84.1 is not affected when it is merged like them. No unreviewed file can pass and no release is stopped, because the release jobs use a shallow clone. docs/releasing.md does not say which kind of merge to use.",
+        "variant_hunt_paths": [
+          "scripts/release_receipt.py",
+          "docs/releasing.md",
+          "docs/release-integrity.md",
+          ".github/workflows/release.yml",
+          ".github/release/recipe.cjs"
+        ],
+        "suggested_fix": "Merge the version pull request with a merge commit and say so in docs/releasing.md, or report a missing commit as 'not checked' outside the trial job.",
+        "verified_fixed_in_round": 3,
+        "verified_fixed": "docs/releasing.md now tells the maintainer to use 'Create a merge commit' and says what a squash or rebase merge costs. Reproduced: with a merge commit the review command exits 0 in a depth-1 clone and in a full clone of the branch; with a squash commit it exits 0 in the depth-1 clone, so publishing works, and 1 in the full clone, as the text says. The behaviour of the script is unchanged by choice."
+      }
+    ],
+    "checks_run": [
+      "Change since the round 2 commit: seven files, all read; it holds the two fixes and nothing else",
+      "release_receipt.py build in a scratch clone without --checks: exit 0, status trial, offline verdict VERIFIED, limitations and not_evidenced read; review without a record: exit 1",
+      "Simulated merge commit, squash commit and a commit added after the review, each in a depth-1 and a full clone: the later change is refused by review and by build in every case",
+      "Release path with the real recipe and receipt builder on a simulated GitHub and the depth-1 clone of the merge commit: check, build and publish passed; the release text equals the note file; the ZIP holds the 1158 files of the merge commit; a second run wrote nothing; a corrupted download stopped before the tag; failed CI and a change after the review stopped it; an error at each of the 7 writes was finished by the next run with one release, and a tag that was already placed was kept and used again",
+      "rank_expanded: 15000 random notes (13720 with a match) against v0.84.0 and an independently written model: scores and titles equal in all, another cited line than v0.84.0 in 600, no difference from the model; the example of the release note cites the line under the section it names",
+      "Unit tests with Python 3.13: test_v0841_release_automation, test_vault_query_expansion, test_release_metadata (362 tests) and test_antigravity_package, test_readme_truth, test_task_workflow_release (68 tests): all passed",
+      "release.test.cjs: 28 tests passed",
+      "build_antigravity_package.py check, verify_doc_code_parity.py, verify_boundary_inventory.py and git diff --check: passed; the seven certificate-bound files equal v0.84.0 and checker_sha256 is unchanged",
+      "Search of the added lines for local paths, e-mail addresses and tokens: only reserved example domains and one made-up test path",
+      "Carried over from round 2, not repeated: rebuild of the v0.83.0 and v0.84.0 ZIP files, comparison of the recall backends and of MCP vault_recall, verify_contract_compat.py, the trial command in its different states"
+    ],
+    "not_run": [
+      "the whole test suite and the evaluation steps of tests.yml (they run separately; not verified here)",
+      "Windows and macOS, and Python versions other than 3.13 for the tests",
+      "anything against the real GitHub: whether it accepts the workflow file, write access of the workflow token, the tag rule, immutable releases, the release environment, and whether it returns the release text unchanged",
+      "the comparison of a rebuild with the published v0.84.0 files in the trial job (round 3 made no network calls)",
+      "the measurements in the table of the release note (15, 60, 676 and 680 questions): their scripts are outside the repository, so they are not confirmed",
+      "the statement that verify_release_claims.py fails in the same way for v0.82.0 through v0.83.0 (it needs their published receipts)",
+      "links to other sites named in the documents",
+      "docs/verification/v0.84.1-review.json: it is added after this verdict"
+    ]
+  }
+}
