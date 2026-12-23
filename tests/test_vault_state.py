@@ -71,6 +71,7 @@ class VaultStateTests(unittest.TestCase):
             yield asked
 
     def test_a_lock_name_that_windows_gives_as_deleted_is_looked_up_again(self):
+        self.assertEqual(state.DELETED_PATH_LOOKUPS, 8)
         policy, name = state._Policy(self.vault), 'lock-' + 'a' * 64 + '.json.guard'
         expected = policy.runtime(name)
         for deleted in ('C:\\$Extend\\$Deleted\\00100000000A1B2C3D4E5F60', '\\\\?\\D:\\$Extend\\$Deleted\\001000'):
