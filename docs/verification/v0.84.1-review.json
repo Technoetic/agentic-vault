@@ -3,8 +3,8 @@
   "version": "0.84.1",
   "reviewer": "Separate read-only AI review agents, a new one for each round, that did not write the change and saw only the repository and the earlier review reports. They were started by the AI session that wrote the change; no person took part in the review.",
   "reviewer_wrote_the_change": false,
-  "reviewed_commit": "efcd173cd11bede2025685eef0cd29e86014f467",
-  "reviewed_tree": "9877b5f1df1306a01f17f8c14d9a7c9ee5e2d083",
+  "reviewed_commit": "0ade9c0bcc4b29ad9272fb887854143dafc74bd8",
+  "reviewed_tree": "1452ac5c56ecd52b35c416901c47a4b432ef682c",
   "verdict": "PASS",
   "rounds": [
     {
@@ -24,25 +24,39 @@
       "commit": "efcd173cd11bede2025685eef0cd29e86014f467",
       "verdict": "PASS",
       "summary": "Both findings of round 2 are fixed, nothing else changed since round 2, and there are no open findings."
+    },
+    {
+      "round": 4,
+      "commit": "505b665688cdaf0ad17a4cb4c82bf2108b11e97b",
+      "verdict": "PASS",
+      "summary": "After round 3 passed, two older tests failed by chance in CI and were fixed. The fixes do not weaken the tests. One new minor finding: the verification contract limited the review to three rounds. It was fixed in 0ade9c0bcc4b29ad9272fb887854143dafc74bd8."
+    },
+    {
+      "round": 5,
+      "commit": "0ade9c0bcc4b29ad9272fb887854143dafc74bd8",
+      "verdict": "PASS",
+      "summary": "The finding of round 4 is fixed, only one paragraph changed since round 4, the two test fixes were judged again, and there are no open findings."
     }
   ],
   "not_run": [
     "the whole test suite and the evaluation steps of tests.yml (they run separately; not verified here)",
+    "the statement that two older tests failed in CI, and by chance: the CI logs were not looked at",
+    "in round 5: release.test.cjs, verify_doc_code_parity.py, test_vault_query_expansion and the other checks named as carried over",
     "Windows and macOS, and Python versions other than 3.13 for the tests",
     "anything against the real GitHub: whether it accepts the workflow file, write access of the workflow token, the tag rule, immutable releases, the release environment, and whether it returns the release text unchanged",
-    "the comparison of a rebuild with the published v0.84.0 files in the trial job (round 3 made no network calls)",
+    "the comparison of a rebuild with the published v0.84.0 files in the trial job (rounds 3 to 5 made no network calls)",
     "the measurements in the table of the release note (15, 60, 676 and 680 questions): their scripts are outside the repository, so they are not confirmed",
     "the statement that verify_release_claims.py fails in the same way for v0.82.0 through v0.83.0 (it needs their published receipts)",
     "links to other sites named in the documents",
-    "docs/verification/v0.84.1-review.json: it is added after this verdict"
+    "the review record that will replace docs/verification/v0.84.1-review.json: it is added after this verdict"
   ],
   "report": {
     "schema": "agentic-vault/security-audit-report/v1",
     "verdict": "PASS",
     "version": "0.84.1",
-    "reviewed_commit": "efcd173cd11bede2025685eef0cd29e86014f467",
+    "reviewed_commit": "0ade9c0bcc4b29ad9272fb887854143dafc74bd8",
     "base_commit": "cdea6f9c360784c89c5965b76d9485d911fa37fe",
-    "round": 3,
+    "round": 5,
     "claims_checked": {
       "forward_checked": true,
       "reverse_checked": true
@@ -69,14 +83,17 @@
         "docs/screenshots/readme/antigravity-package.svg",
         "docs/screenshots/readme/kpi.svg",
         "docs/screenshots/readme/repo-donut.svg",
+        "docs/verification/v0.84.1-review.json",
         "docs/verification/v0.84.1.md",
         "scripts/release_receipt.py",
         "skills/agentic-vault/scripts/vault_healthcheck.py",
         "skills/agentic-vault/scripts/vault_install_state.py",
         "skills/agentic-vault/scripts/vault_mcp_server.py",
         "skills/agentic-vault/scripts/vault_query_expansion.py",
+        "tests/test_healthcheck_duplicate_entry_ids.py",
         "tests/test_release_metadata.py",
         "tests/test_task_workflow_release.py",
+        "tests/test_v0771_review_fixes.py",
         "tests/test_v0841_release_automation.py",
         "tests/test_vault_query_expansion.py"
       ],
@@ -88,7 +105,8 @@
         "scripts/build_antigravity_package.py",
         "scripts/verify_doc_code_parity.py",
         ".github/workflows/tests.yml",
-        ".github/workflows/antigravity-verify.yml"
+        ".github/workflows/antigravity-verify.yml",
+        "skills/agentic-vault/scripts/vault_hidden_text.py"
       ],
       "out_of_scope": [
         "GitHub service behaviour and repository settings",
@@ -98,9 +116,16 @@
       ]
     },
     "coverage_notes": [
-      "read_clean joins what the three rounds read. Round 3 read the whole change since the round 2 commit, and again in full: .github/workflows/release.yml, .github/release/release.cjs, .github/release/recipe.cjs, scripts/release_receipt.py, rank_expanded() in skills/agentic-vault/scripts/vault_query_expansion.py, docs/releases/v0.84.1.md, docs/verification/v0.84.1.md and docs/releasing.md. The other files in read_clean are carried over from rounds 1 and 2; they are byte-identical to the round 2 commit, except tests/test_v0841_release_automation.py, whose one added line was read.",
+      "read_clean joins what the five rounds read. Round 5 read the whole change since the round 4 commit (one paragraph of docs/verification/v0.84.1.md) and the change since the round 3 commit: the two tests, the bullet of the release note and that paragraph line by line. It also read docs/verification/v0.84.1.md in full. The review record was compared with the round 3 report by program (equal key for key) and its head was read. All other files in read_clean, among them the workflow, its scripts, scripts/release_receipt.py and vault_query_expansion.py, are carried over from rounds 1 to 4 without being read again in full; git shows no change in them since the round 3 commit.",
+      "docs/verification/v0.84.1.md carried the open finding of round 4 and was in no set then. The finding is fixed, so it is in read_clean now.",
+      "Of the two tests, the changed lines and the helpers and set-up they use were read, not every other test in the files.",
       "For files that existed before v0.84.1, read_clean covers the changes since v0.84.0 and the code they call directly, not every older line.",
-      "antigravity was checked with the generator only (198 files identical). The scripts and workflows in not_read were run or read in part."
+      "antigravity was checked with the generator only (198 files identical). The scripts and workflows in not_read were run or read in part, by this round or an earlier one.",
+      "docs/verification/v0.84.1-review.json as it stands in the reviewed commit records round 3 and is out of date on purpose. It will be replaced after this verdict.",
+      "Observed and not counted as a finding: 'The contracts of earlier releases allowed at most three rounds' holds for v0.80.0 through v0.84.0. The contracts before v0.80.0 state no limit. The sentence does not say 'all', and none of them states another limit.",
+      "Observed and not counted as a finding: the sentence on further rounds gives the test fixes as their reason. Round 4 reviewed those fixes; round 5 judged them again but was made necessary by the correction of the sentence itself.",
+      "Observed and not counted as a finding: test_release_metadata.py still requires the words 'at most three rounds' in docs/verification/v0.84.1.md. They now stand there as a statement about earlier releases, so the assertion passes but no longer pins a rule of this release.",
+      "Observed and unchanged from round 4: a real quadratic regression makes the timing test measure up to five times before it fails, and work below the 4 ms floor is accepted as in v0.84.0. When half or more of the calls are delayed by much more than the short input takes, the test can accept quadratic growth; it did so before the change about as often (see checks_run)."
     ],
     "findings": [
       {
@@ -267,29 +292,57 @@
         "suggested_fix": "Merge the version pull request with a merge commit and say so in docs/releasing.md, or report a missing commit as 'not checked' outside the trial job.",
         "verified_fixed_in_round": 3,
         "verified_fixed": "docs/releasing.md now tells the maintainer to use 'Create a merge commit' and says what a squash or rebase merge costs. Reproduced: with a merge commit the review command exits 0 in a depth-1 clone and in a full clone of the branch; with a squash commit it exits 0 in the depth-1 clone, so publishing works, and 1 in the full clone, as the text says. The behaviour of the script is unchanged by choice."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "found_in_round": 4,
+        "adversary_and_input": "A reader of docs/verification/v0.84.1.md who compares it with the review record of the same release.",
+        "guard": "The paragraph 'Required release gates' in docs/verification/v0.84.1.md, line 26.",
+        "trust_boundary": "Claims to facts (section 4 of the protocol): public files of an immutable tag.",
+        "broken_goal": "The document says that the independent review returns its verdict 'in at most three rounds'. The change after round 3 made a fourth round necessary, so the release does not keep a limit that its own verification record states as a requirement.",
+        "observed_result": "The record that will accompany this commit has to list four rounds, because release_receipt.py review refuses the round 3 record for this tree. The limit occurs nowhere else that applies to v0.84.1: not in docs/releasing.md, docs/release-integrity.md, docs/security-audit-protocol.md or AGENTS.md, and no script checks it.",
+        "refutation_attempted": true,
+        "refutation_summary": "Checked whether 'at most three rounds' could mean something else: the same limit stands in the records of v0.80.0, v0.81.0, v0.82.0, v0.83.0 and v0.84.0 and bounds the number of review rounds. The number of rounds has no effect on what is released, nothing unreviewed can pass, and the record itself shows all four rounds openly, so no reader is misled about the review. The sentence is still untrue.",
+        "variant_hunt_paths": [
+          "docs/verification/v0.84.1.md",
+          "docs/releases/v0.84.1.md",
+          "docs/releasing.md",
+          "docs/release-integrity.md",
+          "docs/security-audit-protocol.md",
+          "AGENTS.md",
+          "scripts/release_receipt.py",
+          "scripts/verify_release_claims.py"
+        ],
+        "suggested_fix": "Remove 'in at most three rounds' (that edit needs one more, small review), or publish as it is, say in the summary of round 4 that the limit was exceeded and why, and correct the sentence with a dated errata section in the next version.",
+        "verified_fixed_in_round": 5,
+        "verified_fixed": "The limit is gone from the requirement for v0.84.1. The paragraph now says that the contracts of earlier releases allowed at most three rounds (true for v0.80.0 through v0.84.0), that this release passed in its third round (round 3 is a PASS of efcd173) and that the fixes of two older tests were reviewed in further rounds (505b665 changes exactly those two tests and round 4 reviewed it). It names no number of rounds that another round could make untrue. That the two tests failed in CI, and by chance, was not checked against CI; one of the two failures was reproduced locally with a temporary folder whose name holds '14d'. No other statement in the repository limits or counts the rounds of v0.84.1, apart from the review record that is going to be replaced."
       }
     ],
     "checks_run": [
-      "Change since the round 2 commit: seven files, all read; it holds the two fixes and nothing else",
-      "release_receipt.py build in a scratch clone without --checks: exit 0, status trial, offline verdict VERIFIED, limitations and not_evidenced read; review without a record: exit 1",
-      "Simulated merge commit, squash commit and a commit added after the review, each in a depth-1 and a full clone: the later change is refused by review and by build in every case",
-      "Release path with the real recipe and receipt builder on a simulated GitHub and the depth-1 clone of the merge commit: check, build and publish passed; the release text equals the note file; the ZIP holds the 1158 files of the merge commit; a second run wrote nothing; a corrupted download stopped before the tag; failed CI and a change after the review stopped it; an error at each of the 7 writes was finished by the next run with one release, and a tag that was already placed was kept and used again",
-      "rank_expanded: 15000 random notes (13720 with a match) against v0.84.0 and an independently written model: scores and titles equal in all, another cited line than v0.84.0 in 600, no difference from the model; the example of the release note cites the line under the section it names",
-      "Unit tests with Python 3.13: test_v0841_release_automation, test_vault_query_expansion, test_release_metadata (362 tests) and test_antigravity_package, test_readme_truth, test_task_workflow_release (68 tests): all passed",
-      "release.test.cjs: 28 tests passed",
-      "build_antigravity_package.py check, verify_doc_code_parity.py, verify_boundary_inventory.py and git diff --check: passed; the seven certificate-bound files equal v0.84.0 and checker_sha256 is unchanged",
-      "Search of the added lines for local paths, e-mail addresses and tokens: only reserved example domains and one made-up test path",
-      "Carried over from round 2, not repeated: rebuild of the v0.83.0 and v0.84.0 ZIP files, comparison of the recall backends and of MCP vault_recall, verify_contract_compat.py, the trial command in its different states"
+      "Change since the round 4 commit: one file, one paragraph, read in full. Change since the round 3 commit: five files (the record, two tests, one bullet of the release note, that paragraph), nothing else",
+      "release_receipt.py review --version 0.84.1 on the reviewed commit: refused, exit 1, 'something changed after the review', as intended",
+      "Every verification contract in docs/verification searched for review rounds: v0.80.0 through v0.84.0 say 'at most three rounds', the older ones state no limit. docs/releasing.md, docs/release-integrity.md, docs/security-audit-protocol.md, AGENTS.md, README.md, the release note, the workflow files and scripts/release_receipt.py searched as well: no limit and no count for v0.84.1",
+      "The verdicts and commits of rounds 1 to 4 compared with the paragraph and with the record; the report in the record equals the round 3 report",
+      "test_healthcheck_duplicate_entry_ids with a temporary folder whose path holds '14d': 30 tests passed; with the round 3 version of the file one test fails there",
+      "Timing helper with controls of known cost, short input 5 ms, 12 runs each: linear work accepted in 12 of 12 with and without random delays; square growth rejected in 12 of 12 without delays and in 9 of 12 with delays of up to 80 ms in half of the calls",
+      "Simulation of the helper before and after the change for that case, 60000 runs each: linear work accepted in 1.000 instead of 0.973 (half of the calls delayed) and 1.000 instead of 0.946 (nine of ten); square growth accepted in 0.0007 instead of 0.0009 (a tenth delayed), 0.107 instead of 0.113 (half) and 0.630 instead of 0.616 (nine of ten), so the change does not noticeably weaken the test",
+      "Unit tests with Python 3.13, one process at a time: test_release_metadata 314, test_repo_hygiene 4, test_readme_truth 13, test_v0841_release_automation 14, test_healthcheck_duplicate_entry_ids 30, test_v0771_review_fixes 43: all passed",
+      "build_antigravity_package.py check --repo . --against antigravity: 198 files identical, exit 0; git diff --check since v0.84.0: clean",
+      "Simulated next step in a scratch clone: a record with five rounds and this report (before this line was added) on top of the reviewed commit is accepted by review, exit 0, with no open findings; test_repo_hygiene passes with it",
+      "Carried over from rounds 2 to 4, not repeated: release.test.cjs, verify_doc_code_parity.py, the mutations of vault_healthcheck.py and vault_hidden_text.py, test_vault_query_expansion, the README counts, the rebuild of the v0.83.0 and v0.84.0 ZIP files, the comparison of the recall backends and of rank_expanded with a model, the workflow script with the real recipe on a simulated GitHub, verify_contract_compat.py, the kinds of merge"
     ],
     "not_run": [
       "the whole test suite and the evaluation steps of tests.yml (they run separately; not verified here)",
+      "the statement that two older tests failed in CI, and by chance: the CI logs were not looked at",
+      "in round 5: release.test.cjs, verify_doc_code_parity.py, test_vault_query_expansion and the other checks named as carried over",
       "Windows and macOS, and Python versions other than 3.13 for the tests",
       "anything against the real GitHub: whether it accepts the workflow file, write access of the workflow token, the tag rule, immutable releases, the release environment, and whether it returns the release text unchanged",
-      "the comparison of a rebuild with the published v0.84.0 files in the trial job (round 3 made no network calls)",
+      "the comparison of a rebuild with the published v0.84.0 files in the trial job (rounds 3 to 5 made no network calls)",
       "the measurements in the table of the release note (15, 60, 676 and 680 questions): their scripts are outside the repository, so they are not confirmed",
       "the statement that verify_release_claims.py fails in the same way for v0.82.0 through v0.83.0 (it needs their published receipts)",
       "links to other sites named in the documents",
-      "docs/verification/v0.84.1-review.json: it is added after this verdict"
+      "the review record that will replace docs/verification/v0.84.1-review.json: it is added after this verdict"
     ]
   }
 }
