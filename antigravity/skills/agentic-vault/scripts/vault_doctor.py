@@ -69,7 +69,15 @@ def _load_hook() -> ModuleType | None:
 session_hook = _load_hook()
 
 from vault_healthcheck import (
-    HealthcheckError, config_key_display, estimate_tokens, unknown_config_keys, validate_config,
+    DEFAULT_CONFIG,
+    DEFAULT_FRONTMATTER_EXEMPT_PATHS,
+    DEFAULT_FRONTMATTER_ROOTS,
+    HealthcheckError,
+    KNOWN_CONFIG_KEYS,
+    config_key_display,
+    estimate_tokens,
+    unknown_config_keys,
+    validate_config,
 )
 from vault_paths import resolve_note_path
 from vault_worktrees import checked_note_path
@@ -127,7 +135,325 @@ _CLI_ONLY_CONFIG_KEYS: dict[str, str] = {
     "apply": "--apply",
     "overwrite": "--overwrite",
     "staged": "--staged",
+    "explain_config": "--explain-config",
 }
+
+CONFIG_EXPLAIN_SCHEMA = "agentic-vault/config-explain/v1"
+CONFIG_EXPLAIN_TRUST_BOUNDARY = "config_provenance_and_counts_only_no_raw_values"
+CONFIG_EXPLAIN_UNAVAILABLE = {
+    "schema": CONFIG_EXPLAIN_SCHEMA,
+    "status": "unavailable",
+    "reason_code": "probe_failed",
+    "counts": {"written": 0, "default": 0, "implicit": 0},
+    "unknown_key_count": 0,
+    "entries": [],
+    "trust_boundary": CONFIG_EXPLAIN_TRUST_BOUNDARY,
+}
+_EXPLAIN_INT_DEFAULT_KEYS = frozenset({
+    "frontmatter_max_lines",
+    "stale_days",
+    "rules_max_lines",
+    "hot_max_tokens",
+    "handoff_max_tokens",
+    "anchor_drift_threshold",
+})
+_EXPLAIN_LIST_DEFAULT_KEYS = frozenset({
+    "deny_zones",
+    "exclude_dirs",
+    "required_keys",
+    "log_tags",
+    "ssot_facts",
+    "index_scopes",
+})
+_EXPLAIN_STRING_DEFAULT_KEYS = frozenset({
+    "vault_name",
+    "language",
+    "index_note",
+    "log_note",
+    "log_tag_epoch",
+    "hot_note",
+    "handoff_note",
+    "ssot_note",
+    "health_report",
+    "backup_target",
+    "rules_dir",
+})
+_EXPLAIN_OPTIONAL_BOOL_KEYS = frozenset({
+    "sync_conflict_check",
+    "checkpoint_drift_check",
+    "checked_at_annual_rollover",
+    "exclude_retired_from_active_checks",
+})
+_EXPLAIN_OPTIONAL_INT_KEYS = frozenset({
+    "staged_growth_max_tokens",
+    "lint_max_warnings",
+    "promotion_review_sessions",
+    "checked_at_stale_days",
+})
+_EXPLAIN_OPTIONAL_LIST_KEYS = frozenset({
+    "sync_conflict_patterns",
+    "privileged_notes",
+})
+_EXPLAIN_OPTIONAL_STR_KEYS = frozenset({
+    "memory_revocation_file",
+    "tasks_note",
+    "constraints_note",
+})
+_EXPLAIN_OPTIONAL_DICT_KEYS = frozenset({
+    "recall",
+    "handoff_fold",
+})
+_STAGED_GROWTH_MODES = frozenset({"off", "warn", "block"})
+
+
+def _summarize_default_key(key: str, value: object) -> str:
+    if key in _EXPLAIN_INT_DEFAULT_KEYS:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+        return "invalid"
+    if key in _EXPLAIN_LIST_DEFAULT_KEYS:
+        return f"count={len(value)}" if isinstance(value, list) else "invalid"
+    if key == "enums":
+        return f"groups={len(value)}" if isinstance(value, dict) else "invalid"
+    if key == "gates":
+        return f"actions={len(value)}" if isinstance(value, dict) else "invalid"
+    if key in _EXPLAIN_STRING_DEFAULT_KEYS:
+        if not isinstance(value, str):
+            return "invalid"
+        return "set" if value.strip() else "empty"
+    return "set" if value is not None else "unset"
+
+
+def _summarize_optional_key(key: str, raw: dict) -> tuple[str, str, str | None]:
+    """Return (source, value_summary, derived_from) for an optional known key."""
+    if key == "frontmatter_roots":
+        if key in raw:
+            val = raw[key]
+            return "written", f"count={len(val)}" if isinstance(val, list) else "invalid", None
+        return "default", f"count={len(DEFAULT_FRONTMATTER_ROOTS)}", None
+    if key == "frontmatter_exempt_paths":
+        if key in raw:
+            val = raw[key]
+            return "written", f"count={len(val)}" if isinstance(val, list) else "invalid", None
+        if "fm_exempt_zones" in raw:
+            val = raw["fm_exempt_zones"]
+            return (
+                "implicit",
+                f"count={len(val)}" if isinstance(val, list) else "invalid",
+                "fm_exempt_zones",
+            )
+        return "default", f"count={len(DEFAULT_FRONTMATTER_EXEMPT_PATHS)}", None
+    if key == "fm_exempt_zones":
+        if key in raw:
+            val = raw[key]
+            return "written", f"count={len(val)}" if isinstance(val, list) else "invalid", None
+        return "default", "unset", None
+    if key == "warning_policy":
+        if key in raw:
+            val = raw[key]
+            if isinstance(val, dict):
+                levels = val.get("levels")
+                count = len(levels) if isinstance(levels, dict) else 0
+                return "written", f"levels={count}", None
+            return "written", "invalid", None
+        return "default", "unset", None
+    if key == "staged_growth_check":
+        if key in raw:
+            val = raw[key]
+            if isinstance(val, str) and val in _STAGED_GROWTH_MODES:
+                return "written", val, None
+            return "written", "invalid", None
+        return "default", "off", None
+    if key in _EXPLAIN_OPTIONAL_BOOL_KEYS:
+        if key in raw:
+            val = raw[key]
+            if isinstance(val, bool):
+                return "written", "true" if val else "false", None
+            return "written", "invalid", None
+        return "default", "false", None
+    if key in _EXPLAIN_OPTIONAL_INT_KEYS:
+        if key in raw:
+            val = raw[key]
+            if isinstance(val, int) and not isinstance(val, bool):
+                return "written", str(val), None
+            return "written", "invalid", None
+        return "default", "unset", None
+    if key in _EXPLAIN_OPTIONAL_LIST_KEYS:
+        if key in raw:
+            val = raw[key]
+            return "written", f"count={len(val)}" if isinstance(val, list) else "invalid", None
+        return "default", "unset", None
+    if key in _EXPLAIN_OPTIONAL_STR_KEYS:
+        if key in raw:
+            val = raw[key]
+            if isinstance(val, str):
+                return "written", "set" if val.strip() else "empty", None
+            return "written", "invalid", None
+        return "default", "unset", None
+    if key in _EXPLAIN_OPTIONAL_DICT_KEYS:
+        if key in raw:
+            val = raw[key]
+            return "written", f"keys={len(val)}" if isinstance(val, dict) else "invalid", None
+        return "default", "unset", None
+    return ("written" if key in raw else "default"), ("set" if key in raw else "unset"), None
+
+
+def _explain_unavailable(reason_code: str) -> dict:
+    return {
+        "schema": CONFIG_EXPLAIN_SCHEMA,
+        "status": "unavailable",
+        "reason_code": reason_code,
+        "counts": {"written": 0, "default": 0, "implicit": 0},
+        "unknown_key_count": 0,
+        "entries": [],
+        "trust_boundary": CONFIG_EXPLAIN_TRUST_BOUNDARY,
+    }
+
+
+def explain_config(vault: Path) -> dict:
+    """Explain effective vault-config provenance as [written], [default], or [implicit].
+
+    Read-only and strictly content-free: never echoes raw string values, vault
+    paths, regex patterns, or unknown key values. Adapted from the explicit
+    default-provenance listing pattern (written/default/implicit) in
+    bsafdi/axionMultiPhysics (BSD-3-Clause), reimplemented independently.
+    """
+    if session_hook is None:
+        return _explain_unavailable("session_hook_not_bundled")
+    if not vault.is_dir():
+        return _explain_unavailable("vault_path_not_found")
+    config_candidate = vault / session_hook.CONFIG_REL
+    try:
+        if not config_candidate.is_file():
+            return _explain_unavailable("config_not_found")
+        config_path = resolve_note_path(vault, session_hook.CONFIG_REL)
+    except ValueError:
+        return _explain_unavailable("config_path_unsafe")
+    except (OSError, RuntimeError):
+        return _explain_unavailable("config_unreadable")
+    try:
+        raw_bytes, oversized = session_hook._read_bounded(
+            config_path, session_hook.MAX_CONFIG_BYTES
+        )
+    except OSError:
+        return _explain_unavailable("config_unreadable")
+    if oversized:
+        return _explain_unavailable("config_too_large")
+    try:
+        raw_text = raw_bytes.decode("utf-8-sig")
+    except UnicodeError:
+        return _explain_unavailable("config_encoding_invalid")
+    try:
+        raw = json.loads(raw_text)
+    except (ValueError, RecursionError):
+        return _explain_unavailable("config_json_invalid")
+    if not isinstance(raw, dict):
+        return _explain_unavailable("config_schema_invalid")
+    try:
+        effective = _validated(raw)
+    except (HealthcheckError, TypeError, ValueError):
+        return _explain_unavailable("config_schema_invalid")
+
+    entries: list[dict] = []
+    for key in sorted(DEFAULT_CONFIG):
+        source = "written" if key in raw else "default"
+        entries.append({
+            "key": key,
+            "source": source,
+            "value_summary": _summarize_default_key(key, effective.get(key)),
+        })
+
+    optional_keys = sorted(KNOWN_CONFIG_KEYS - set(DEFAULT_CONFIG))
+    for key in optional_keys:
+        source, summary, derived_from = _summarize_optional_key(key, raw)
+        item: dict[str, object] = {
+            "key": key,
+            "source": source,
+            "value_summary": summary,
+        }
+        if derived_from is not None:
+            item["derived_from"] = derived_from
+        entries.append(item)
+
+    # Implicit runtime constraints derived by the engine rather than directly written.
+    host_cap = session_hook.HOST_MAX_OUTPUT_CHARS
+    effective_budget = 0
+    for _, path_key, budget_key, _ in SECTION_SPECS:
+        rel_path = effective.get(path_key, "")
+        budget = effective.get(budget_key, 0)
+        if isinstance(rel_path, str) and rel_path.strip() and isinstance(budget, int) and budget > 0:
+            effective_budget += budget
+    wp = raw.get("warning_policy")
+    wp_levels = wp.get("levels") if isinstance(wp, dict) else None
+    has_fatal_promotion = isinstance(wp_levels, dict) and any(
+        sev == "fatal" for sev in wp_levels.values()
+    )
+    entries.extend([
+        {
+            "key": "hook.effective_token_budget",
+            "source": "implicit",
+            "value_summary": str(effective_budget),
+            "derived_from": "handoff_max_tokens+hot_max_tokens",
+        },
+        {
+            "key": "hook.host_char_cap",
+            "source": "implicit",
+            "value_summary": str(host_cap),
+            "derived_from": "engine_host_cap",
+        },
+        {
+            "key": "warning_policy.effective_mode",
+            "source": "implicit",
+            "value_summary": "promoted" if has_fatal_promotion else "warning_only",
+            "derived_from": "warning_policy",
+        },
+    ])
+    entries.sort(key=lambda row: str(row["key"]))
+    counts = {"written": 0, "default": 0, "implicit": 0}
+    for row in entries:
+        src = str(row["source"])
+        if src in counts:
+            counts[src] += 1
+    return {
+        "schema": CONFIG_EXPLAIN_SCHEMA,
+        "status": "ok",
+        "reason_code": "config_explained",
+        "counts": counts,
+        "unknown_key_count": len(unknown_config_keys(raw)),
+        "entries": entries,
+        "trust_boundary": CONFIG_EXPLAIN_TRUST_BOUNDARY,
+    }
+
+
+def _format_config_explain_lines(explained: dict) -> list[str]:
+    if explained.get("status") != "ok":
+        return [
+            f"config_explain: {explained.get('status', 'unavailable')} "
+            f"({explained.get('reason_code', 'probe_failed')})",
+        ]
+    counts = explained["counts"]
+    lines = [
+        f"config_explain: ok (written={counts['written']}, "
+        f"default={counts['default']}, implicit={counts['implicit']}, "
+        f"unknown={explained.get('unknown_key_count', 0)})",
+        f"config_explain_trust_boundary: {explained['trust_boundary']}",
+    ]
+    entries = explained.get("entries", ())
+    if entries:
+        key_w = max(len(str(row["key"])) for row in entries)
+        val_w = max(len(str(row["value_summary"])) for row in entries)
+        for row in entries:
+            suffix = (
+                f" (derived_from={row['derived_from']})"
+                if "derived_from" in row
+                else ""
+            )
+            lines.append(
+                f"  {str(row['key']).ljust(key_w)}  "
+                f"{str(row['value_summary']).ljust(val_w)}  "
+                f"[{row['source']}]{suffix}"
+            )
+    return lines
 
 
 def _classify_unknown_config_key(name: str, suggestion: str | None) -> dict:
@@ -886,6 +1212,11 @@ def _format_text(report: dict) -> str:
             lines.extend(coverage_lines(report["coverage_matrix"]))
         except Exception:  # fail-soft by contract: a fixed line, never exception text
             lines.append("coverage_matrix: unavailable (probe_failed)")
+    if "config_explain" in report:
+        try:
+            lines.extend(_format_config_explain_lines(report["config_explain"]))
+        except Exception:  # fail-soft by contract: a fixed line, never exception text
+            lines.append("config_explain: unavailable (probe_failed)")
     return "\n".join(lines)
 
 
@@ -1001,6 +1332,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--explain-config", action="store_true",
+        help=(
+            "Also list effective vault-config policy keys tagged as [written], [default], "
+            "or [implicit] using content-free summaries only (no raw values or paths). "
+            "Read-only, fail-soft; never changes the exit code."
+        ),
+    )
+    parser.add_argument(
         "--require-vault", action="store_true",
         help=(
             "Exit 2 instead of 0 when the folder has no 00-meta/vault-config.json "
@@ -1095,6 +1434,12 @@ def main(argv: list[str] | None = None) -> int:
             report["coverage_matrix"] = diagnose_coverage(args.vault)
         except Exception:  # fail-soft by contract: fixed words, never exception text
             report["coverage_matrix"] = dict(COVERAGE_UNAVAILABLE)
+    if args.explain_config:
+        # Loaded only on request; content-free provenance listing, exit code stays the vault's.
+        try:
+            report["config_explain"] = explain_config(args.vault)
+        except Exception:  # fail-soft by contract: fixed words, never exception text
+            report["config_explain"] = dict(CONFIG_EXPLAIN_UNAVAILABLE)
     if args.format == "json":
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     else:

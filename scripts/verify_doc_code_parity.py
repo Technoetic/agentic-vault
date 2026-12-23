@@ -34,13 +34,16 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import posixpath
 import re
 import stat
 import sys
+import tempfile
 import unicodedata
+import urllib.parse
 import warnings
 from pathlib import Path
 from typing import Any
@@ -48,6 +51,11 @@ from typing import Any
 
 SCHEMA = "agentic-vault/doc-code-parity/v1"
 AUDIT_REPORT_SCHEMA = "agentic-vault/security-audit-report/v1"
+DOC_LINKS_SCHEMA = "agentic-vault/doc-links-parity/v1"
+CODE_CATALOG_SCHEMA = "agentic-vault/diagnostic-code-catalog/v1"
+DEFAULT_CODE_CATALOG_REL = "docs/diagnostic-codes.md"
+_REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_MAX_DOC_BYTES = 4 * 1024 * 1024
 
 CORE_CLI_SCRIPTS: tuple[str, ...] = (
     "skills/agentic-vault/scripts/vault_healthcheck.py",
@@ -76,6 +84,7 @@ CORE_CLI_SCRIPTS: tuple[str, ...] = (
     "scripts/verify_contract_compat.py",
     "scripts/verify_doc_code_parity.py",
     "scripts/eval_integrity.py",
+    "scripts/run_unittest_parallel.py",
 )
 
 # Folders whose CLI scripts are counted against CORE_CLI_SCRIPTS (report only).
@@ -119,6 +128,11 @@ _FENCE_RE = re.compile(r"^([`~]{3,})([^\n]*)$")
 _FLAG_RE = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
 _BACKTICK_RE = re.compile(r"`([^`\s]+)`")
 _SCRIPT_CALL_RE = re.compile(r"(?:^|[\s/\\\"'])([a-zA-Z0-9_]+\.py)(?=[\s\"']|$)")
+_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_MD_LINK_TARGET_RE = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_HTML_ATTR_RE = re.compile(r'\b(?:href|src)="([^"]+)"')
+_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 _NON_REPO_PATH_PREFIXES = (
     "http://",
     "https://",
@@ -712,20 +726,477 @@ def _loads_strict_json(raw: str) -> Any:
     return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_reject_const)
 
 
+def _is_symlink_or_reparse(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG)
+
+
+def _read_regular_utf8(path: Path) -> str:
+    st = os.lstat(path)
+    if _is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_DOC_BYTES:
+        raise ValueError("unsafe_or_oversized_file")
+    return path.read_bytes().decode("utf-8")
+
+
+def _strip_fences(text: str) -> str:
+    out_lines: list[str] = []
+    open_fence: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if open_fence is None:
+            m = _FENCE_RE.match(stripped)
+            if m:
+                open_fence = m.group(1)
+                out_lines.append("")
+            else:
+                out_lines.append(line)
+        else:
+            if stripped.startswith(open_fence[0] * len(open_fence)) and stripped.strip(open_fence[0]) == "":
+                open_fence = None
+            out_lines.append("")
+    return "\n".join(out_lines)
+
+
+def _github_heading_anchor(heading: str) -> str:
+    """Compute GitHub's heading anchor slug (preserving Unicode letters/marks/numbers and '_')."""
+    text = re.sub(r"<[^>]+>", "", heading)
+    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = text.replace("`", "")
+    text = re.sub(r"[*~]", "", text).strip().lower()
+    chars: list[str] = []
+    for ch in text:
+        cat = unicodedata.category(ch)
+        if ch in " -_" or cat.startswith(("L", "N", "M")):
+            chars.append(ch)
+    return "".join(chars).replace(" ", "-")
+
+
+def _heading_anchors(md_path: Path, cache: dict[Path, set[str]]) -> set[str]:
+    if md_path in cache:
+        return cache[md_path]
+    stripped = _strip_fences(_read_regular_utf8(md_path))
+    seen: dict[str, int] = {}
+    anchors: set[str] = set()
+    for line in stripped.splitlines():
+        m = _HEADING_RE.match(line)
+        if not m:
+            continue
+        slug = _github_heading_anchor(m.group(1))
+        if slug in seen:
+            seen[slug] += 1
+            anchors.add(f"{slug}-{seen[slug]}")
+        else:
+            seen[slug] = 0
+            anchors.add(slug)
+    cache[md_path] = anchors
+    return anchors
+
+
+def _extract_doc_links(text: str) -> list[tuple[int, str]]:
+    """Extract (1-based line, target) for Markdown links/images (including nested badges) and HTML href/src."""
+    stripped = _strip_fences(text)
+    out: list[tuple[int, str]] = []
+    for lineno, line in enumerate(stripped.splitlines(), 1):
+        clean = _INLINE_CODE_RE.sub("", line)
+        for m in _MD_LINK_TARGET_RE.finditer(clean):
+            target = m.group(1)
+            if target.startswith("<") and target.endswith(">"):
+                target = target[1:-1]
+            out.append((lineno, target))
+        for m in _HTML_ATTR_RE.finditer(clean):
+            out.append((lineno, m.group(1)))
+    return out
+
+
+def check_doc_links_parity(repo_root: Path) -> dict[str, Any]:
+    """Verify relative file/image links and GitHub #heading anchors across active docs (zero network).
+
+    Adapted from the README/docs link and anchor check pattern in
+    ``bsafdi/axionMultiPhysics`` (``scripts/docs/check_readme.py``, BSD-3-Clause),
+    extended across active docs with nested-badge extraction and repo-root containment.
+    """
+    resolved_root = repo_root.resolve()
+    docs = _active_docs(repo_root)
+    anchor_cache: dict[Path, set[str]] = {}
+    broken_targets: list[dict[str, Any]] = []
+    broken_anchors: list[dict[str, Any]] = []
+    escaped_targets: list[dict[str, Any]] = []
+    links_checked = 0
+
+    for doc in docs:
+        rel_doc = doc.relative_to(repo_root).as_posix()
+        text = _read_regular_utf8(doc)
+        for lineno, target in _extract_doc_links(text):
+            if not target or _SCHEME_RE.match(target):
+                continue
+            links_checked += 1
+            path_part, _, frag = target.partition("#")
+            if path_part.startswith("/"):
+                escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
+                continue
+            dest = doc if not path_part else (doc.parent / urllib.parse.unquote(path_part))
+            try:
+                resolved_dest = dest.resolve()
+            except OSError:
+                broken_targets.append({"doc": rel_doc, "line": lineno, "target": target})
+                continue
+            if resolved_dest != resolved_root and resolved_root not in resolved_dest.parents:
+                escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
+                continue
+            if not dest.exists():
+                broken_targets.append({"doc": rel_doc, "line": lineno, "target": target})
+                continue
+            if os.path.islink(dest):
+                escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
+                continue
+            if frag and dest.is_file() and dest.suffix.lower() == ".md":
+                ufrag = urllib.parse.unquote(frag).lower()
+                try:
+                    valid_anchors = _heading_anchors(dest, anchor_cache)
+                except ValueError:
+                    escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
+                    continue
+                if ufrag not in valid_anchors:
+                    broken_anchors.append({
+                        "doc": rel_doc,
+                        "line": lineno,
+                        "target": target,
+                        "anchor": ufrag,
+                    })
+
+    ok = not (broken_targets or broken_anchors or escaped_targets)
+    return {
+        "schema": DOC_LINKS_SCHEMA,
+        "ok": ok,
+        "docs_checked": len(docs),
+        "links_checked": links_checked,
+        "broken_targets": broken_targets,
+        "broken_anchors": broken_anchors,
+        "escaped_targets": escaped_targets,
+    }
+
+
+def _ast_const_strings(node: ast.AST, env: dict[str, set[str]]) -> set[str]:
+    if isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+        return {
+            elt.value
+            for elt in node.elts
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+        }
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("frozenset", "set"):
+        if len(node.args) == 1:
+            return _ast_const_strings(node.args[0], env)
+    if isinstance(node, ast.Name) and node.id in env:
+        return set(env[node.id])
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
+        return _ast_const_strings(node.left, env) - _ast_const_strings(node.right, env)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _ast_const_strings(node.left, env) | _ast_const_strings(node.right, env)
+    return set()
+
+
+def _ast_string_dict(node: ast.AST) -> dict[str, str]:
+    if not isinstance(node, ast.Dict):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in zip(node.keys, node.values):
+        if (
+            isinstance(k, ast.Constant)
+            and isinstance(k.value, str)
+            and isinstance(v, ast.Constant)
+            and isinstance(v.value, str)
+        ):
+            out[k.value] = v.value
+    return out
+
+
+def _extract_module_bindings(tree: ast.Module) -> tuple[dict[str, set[str]], dict[str, dict[str, str]]]:
+    sets_env: dict[str, set[str]] = {}
+    dicts_env: dict[str, dict[str, str]] = {}
+    for node in tree.body:
+        target_name: str | None = None
+        value: ast.AST | None = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target_name = node.targets[0].id
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            target_name = node.target.id
+            value = node.value
+        if target_name is None or value is None:
+            continue
+        vals = _ast_const_strings(value, sets_env)
+        if vals:
+            sets_env[target_name] = vals
+        mapping = _ast_string_dict(value)
+        if mapping:
+            dicts_env[target_name] = mapping
+    return sets_env, dicts_env
+
+
+def extract_diagnostic_codes(repo_root: Path) -> dict[str, Any]:
+    """Statically extract closed diagnostic/warning/error code registries via AST (zero exec)."""
+    # 1. vault_lint_extensions.py (WARNING_CODES & PROMOTABLE_CODES)
+    lint_path = repo_root / "skills" / "agentic-vault" / "scripts" / "vault_lint_extensions.py"
+    lint_tree = ast.parse(_read_regular_utf8(lint_path))
+    lint_sets, _ = _extract_module_bindings(lint_tree)
+    warning_codes = sorted(lint_sets.get("WARNING_CODES", set()))
+    promotable_codes = set(lint_sets.get("PROMOTABLE_CODES", set()))
+    lint_rows = [
+        {
+            "code": code,
+            "kind": "promotable" if code in promotable_codes else "warning_only",
+        }
+        for code in warning_codes
+    ]
+
+    # 2. vault_doctor.py (reason codes, states, misplaced & CLI-only config keys)
+    doc_path = repo_root / "skills" / "agentic-vault" / "scripts" / "vault_doctor.py"
+    doc_tree = ast.parse(_read_regular_utf8(doc_path))
+    doc_sets, doc_dicts = _extract_module_bindings(doc_tree)
+    doctor_reasons: set[str] = set()
+    for node in ast.walk(doc_tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("_terminal_report", "_base_section", "_host_report"):
+                if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                    doctor_reasons.add(node.args[1].value)
+            elif node.func.id == "_explain_unavailable":
+                if len(node.args) >= 1 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    doctor_reasons.add(node.args[0].value)
+        elif isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple) and len(node.value.elts) == 3:
+            first, second = node.value.elts[0], node.value.elts[1]
+            if (
+                isinstance(first, ast.Constant)
+                and first.value in ("truncated", "ready")
+                and isinstance(second, ast.Constant)
+                and isinstance(second.value, str)
+            ):
+                doctor_reasons.add(second.value)
+
+    # 3. vault_derived_audit.py (T1-T4 failure & exception categories)
+    audit_path = repo_root / "skills" / "agentic-vault" / "scripts" / "vault_derived_audit.py"
+    audit_tree = ast.parse(_read_regular_utf8(audit_path))
+    audit_failures: set[str] = set()
+    audit_exceptions: set[str] = set()
+    for node in ast.walk(audit_tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in ("fail", "exception") and node.args:
+                arg0 = node.args[0]
+                if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+                    if node.func.attr == "fail":
+                        audit_failures.add(arg0.value)
+                    else:
+                        audit_exceptions.add(arg0.value)
+
+    # 4. eval_integrity.py (ALLOWED_ERROR_CODES)
+    eval_path = repo_root / "scripts" / "eval_integrity.py"
+    eval_tree = ast.parse(_read_regular_utf8(eval_path))
+    eval_sets, _ = _extract_module_bindings(eval_tree)
+    eval_error_codes = sorted(eval_sets.get("ALLOWED_ERROR_CODES", set()))
+
+    return {
+        "lint_warnings": lint_rows,
+        "doctor_warning_states": sorted(doc_sets.get("WARNING_STATES", set())),
+        "doctor_fatal_states": sorted(doc_sets.get("FATAL_STATES", set())),
+        "doctor_reason_codes": sorted(doctor_reasons),
+        "doctor_misplaced_keys": sorted(doc_dicts.get("_MISPLACED_CONFIG_KEYS", {}).items()),
+        "doctor_cli_only_keys": sorted(doc_dicts.get("_CLI_ONLY_CONFIG_KEYS", {}).items()),
+        "derived_audit_failures": sorted(audit_failures),
+        "derived_audit_exceptions": sorted(audit_exceptions),
+        "eval_integrity_errors": eval_error_codes,
+    }
+
+
+def render_diagnostic_code_catalog(repo_root: Path) -> str:
+    """Deterministically render ``docs/diagnostic-codes.md`` from AST-extracted code tables.
+
+    Adapted from ``scripts/docs/gen_error_codes.py`` in ``bsafdi/axionMultiPhysics``
+    (BSD-3-Clause); zero code execution, deterministic LF-only Markdown output.
+    """
+    data = extract_diagnostic_codes(repo_root)
+    lines = [
+        "# Diagnostic, warning and error code catalog",
+        "",
+        "<!-- Generated by scripts/verify_doc_code_parity.py --write-code-catalog; do not edit by hand. -->",
+        "",
+        "Machine-checked reference of closed diagnostic, warning, failure and config-key",
+        "codes extracted statically via Python AST from the core engine and verifier",
+        "scripts. Regenerate with:",
+        "",
+        "```text",
+        "python scripts/verify_doc_code_parity.py --write-code-catalog docs/diagnostic-codes.md",
+        "```",
+        "",
+        "Verify parity (fails closed on any drift):",
+        "",
+        "```text",
+        "python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code-catalog --json",
+        "```",
+        "",
+        "## Lint extension warning codes (`skills/agentic-vault/scripts/vault_lint_extensions.py`)",
+        "",
+        "| code | promotion |",
+        "|---|---|",
+    ]
+    for row in data["lint_warnings"]:
+        lines.append(f"| `{row['code']}` | `{row['kind']}` |")
+
+    lines.extend([
+        "",
+        "## Doctor states and reason codes (`skills/agentic-vault/scripts/vault_doctor.py`)",
+        "",
+        f"- Warning states: {', '.join(f'`{s}`' for s in data['doctor_warning_states'])}",
+        f"- Fatal states: {', '.join(f'`{s}`' for s in data['doctor_fatal_states'])}",
+        "",
+        "| reason_code |",
+        "|---|",
+    ])
+    for code in data["doctor_reason_codes"]:
+        lines.append(f"| `{code}` |")
+
+    lines.extend([
+        "",
+        "### Doctor misplaced nested config keys (`misplaced_key`)",
+        "",
+        "| top-level key | expected_section |",
+        "|---|---|",
+    ])
+    for key, sec in data["doctor_misplaced_keys"]:
+        lines.append(f"| `{key}` | `{sec}` |")
+
+    lines.extend([
+        "",
+        "### Doctor CLI-only config keys (`cli_only_key`)",
+        "",
+        "| config key | cli_flag |",
+        "|---|---|",
+    ])
+    for key, flag in data["doctor_cli_only_keys"]:
+        lines.append(f"| `{key}` | `{flag}` |")
+
+    lines.extend([
+        "",
+        "## Derived-view audit categories (`skills/agentic-vault/scripts/vault_derived_audit.py`)",
+        "",
+        "| tier | category |",
+        "|---|---|",
+    ])
+    for code in data["derived_audit_failures"]:
+        lines.append(f"| `failure` | `{code}` |")
+    for code in data["derived_audit_exceptions"]:
+        lines.append(f"| `exception` | `{code}` |")
+
+    lines.extend([
+        "",
+        "## Evaluation integrity error codes (`scripts/eval_integrity.py`)",
+        "",
+        "| error_code |",
+        "|---|",
+    ])
+    for code in data["eval_integrity_errors"]:
+        lines.append(f"| `{code}` |")
+
+    return "\n".join(lines) + "\n"
+
+
+def write_diagnostic_code_catalog(repo_root: Path, output_path: Path) -> dict[str, Any]:
+    """Atomically write LF-only rendered catalog to ``output_path`` (refusing symlinks)."""
+    if os.path.lexists(output_path) and _is_symlink_or_reparse(os.lstat(output_path)):
+        raise ValueError("catalog_output_symlink_refused")
+    rendered = render_diagnostic_code_catalog(repo_root)
+    payload = rendered.encode("utf-8")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".diag-catalog-", suffix=".tmp", dir=str(output_path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+        os.replace(tmp_name, output_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return {
+        "schema": CODE_CATALOG_SCHEMA,
+        "status": "written",
+        "path": output_path.as_posix(),
+        "bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+
+
+def check_code_catalog_parity(
+    repo_root: Path,
+    catalog_path: Path | None = None,
+) -> dict[str, Any]:
+    """Compare committed diagnostic-code catalog against AST-generated bytes (fail closed)."""
+    target = catalog_path if catalog_path is not None else (repo_root / DEFAULT_CODE_CATALOG_REL)
+    expected = render_diagnostic_code_catalog(repo_root)
+    expected_sha = hashlib.sha256(expected.encode("utf-8")).hexdigest()
+    try:
+        rel_label = target.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        rel_label = target.name
+    if not os.path.lexists(target):
+        return {
+            "schema": CODE_CATALOG_SCHEMA,
+            "ok": False,
+            "catalog_path": rel_label,
+            "reason": "missing_catalog",
+            "expected_sha256": expected_sha,
+            "actual_sha256": None,
+            "drift_detected": True,
+        }
+    try:
+        actual = _read_regular_utf8(target).replace("\r\n", "\n")
+    except (OSError, ValueError):
+        return {
+            "schema": CODE_CATALOG_SCHEMA,
+            "ok": False,
+            "catalog_path": rel_label,
+            "reason": "unreadable_or_unsafe_catalog",
+            "expected_sha256": expected_sha,
+            "actual_sha256": None,
+            "drift_detected": True,
+        }
+    actual_sha = hashlib.sha256(actual.encode("utf-8")).hexdigest()
+    matched = actual == expected
+    return {
+        "schema": CODE_CATALOG_SCHEMA,
+        "ok": matched,
+        "catalog_path": rel_label,
+        "reason": "matched" if matched else "catalog_drift",
+        "expected_sha256": expected_sha,
+        "actual_sha256": actual_sha,
+        "drift_detected": not matched,
+    }
+
+
 def run_parity_gate(
     repo_root: Path,
     *,
     audit_report_path: Path | None = None,
     forbid_not_read: bool = False,
     required_read_clean: list[str] | tuple[str, ...] | None = None,
+    check_doc_links: bool = False,
+    check_code_catalog: bool = False,
+    code_catalog_path: Path | None = None,
 ) -> dict[str, Any]:
     if type(forbid_not_read) is not bool:
         raise ValueError("invalid_override_options")
     req_paths = _validate_required_read_clean(required_read_clean)
     if (forbid_not_read or req_paths) and audit_report_path is None:
         raise ValueError("audit_override_requires_audit_report")
+    if code_catalog_path is not None and not check_code_catalog:
+        raise ValueError("code_catalog_path_requires_check_code_catalog")
     cli_res = check_cli_flag_parity(repo_root)
     sec_res = check_security_claims_parity(repo_root)
+    doc_links_res = check_doc_links_parity(repo_root) if check_doc_links else None
+    code_catalog_res = (
+        check_code_catalog_parity(repo_root, code_catalog_path)
+        if check_code_catalog
+        else None
+    )
     audit_res = None
     if audit_report_path is not None:
         try:
@@ -743,20 +1214,27 @@ def run_parity_gate(
     ok = (
         cli_res["ok"]
         and sec_res["ok"]
+        and (doc_links_res is None or doc_links_res["ok"])
+        and (code_catalog_res is None or code_catalog_res["ok"])
         and (audit_res is None or (audit_res["ok"] and audit_res.get("verdict") == "PASS"))
     )
-    return {
+    out: dict[str, Any] = {
         "schema": SCHEMA,
         "status": "pass" if ok else "fail",
         "cli_flag_parity": cli_res,
         "security_claims_parity": sec_res,
         "audit_report": audit_res,
     }
+    if doc_links_res is not None:
+        out["doc_links_parity"] = doc_links_res
+    if code_catalog_res is not None:
+        out["code_catalog_parity"] = code_catalog_res
+    return out
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Verify bidirectional doc-vs-code CLI/SECURITY parity and optional adversarial audit reports."
+        description="Verify bidirectional doc-vs-code CLI/SECURITY parity, doc links/anchors, diagnostic-code catalog, and optional adversarial audit reports."
     )
     parser.add_argument(
         "--repo",
@@ -783,6 +1261,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --audit-report, require this repo-relative POSIX path in coverage.read_clean (repeatable).",
     )
     parser.add_argument(
+        "--check-doc-links",
+        action="store_true",
+        help="Also verify relative file/image links and GitHub #heading anchors across active docs (zero network).",
+    )
+    parser.add_argument(
+        "--check-code-catalog",
+        action="store_true",
+        help="Also verify docs/diagnostic-codes.md (or --code-catalog) matches AST-extracted code tables byte-for-byte.",
+    )
+    parser.add_argument(
+        "--code-catalog",
+        type=Path,
+        default=None,
+        help="Optional path to diagnostic code catalog markdown file when --check-code-catalog is set.",
+    )
+    parser.add_argument(
+        "--write-code-catalog",
+        type=Path,
+        default=None,
+        help="Generate and atomically write the AST-extracted diagnostic code catalog to PATH and exit.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -798,14 +1298,29 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     args = build_parser().parse_args(argv)
+    if args.write_code_catalog is not None:
+        try:
+            res = write_diagnostic_code_catalog(args.repo, args.write_code_catalog)
+        except (OSError, ValueError, SyntaxError) as exc:
+            err = {"schema": CODE_CATALOG_SCHEMA, "status": "error", "error": type(exc).__name__}
+            print(json.dumps(err, ensure_ascii=False))
+            return 2
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            print(f"[WRITTEN] {res['path']} ({res['bytes']} bytes, sha256={res['sha256'][:12]})")
+        return 0
     try:
         report = run_parity_gate(
             args.repo,
             audit_report_path=args.audit_report,
             forbid_not_read=args.forbid_not_read,
             required_read_clean=args.required_read_clean,
+            check_doc_links=args.check_doc_links,
+            check_code_catalog=args.check_code_catalog,
+            code_catalog_path=args.code_catalog,
         )
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, SyntaxError, json.JSONDecodeError) as exc:
         err = {"schema": SCHEMA, "status": "error", "error": type(exc).__name__}
         print(json.dumps(err, ensure_ascii=False))
         return 2
@@ -822,6 +1337,19 @@ def main(argv: list[str] | None = None) -> int:
             f"security_claims(paths={sec['checked_paths']}, broken={len(sec['broken_security_paths'])}, "
             f"missing_docs={len(sec['missing_surface_docs'])}, missing_tests={len(sec['missing_surface_tests'])})"
         )
+        if "doc_links_parity" in report:
+            dl = report["doc_links_parity"]
+            print(
+                f"doc_links_parity(docs={dl['docs_checked']}, links={dl['links_checked']}, "
+                f"broken_targets={len(dl['broken_targets'])}, broken_anchors={len(dl['broken_anchors'])}, "
+                f"escaped={len(dl['escaped_targets'])})"
+            )
+        if "code_catalog_parity" in report:
+            cc = report["code_catalog_parity"]
+            print(
+                f"code_catalog_parity(path={cc['catalog_path']}, reason={cc['reason']}, "
+                f"drift={str(cc['drift_detected']).lower()})"
+            )
         scopes = cli["cli_script_enumeration"]
         print(
             "cli_script_enumeration("

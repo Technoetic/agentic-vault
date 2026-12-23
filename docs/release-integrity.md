@@ -9,8 +9,8 @@ GitHub 기능 설명은 공식 문서 [Immutable releases](https://docs.github.c
 직접 조회·실행한 측정값이며 각 항목에 대상 수를 적는다. 저장소의 현재 불변 릴리스 설정은
 2026-10-20 API 조회에서 `"enabled": true`, `"enforced_by_owner": false`였다. v0.23.0과 v0.24.0은
 불변 릴리스로 게시됐고(같은 날 `gh release view`의 `isImmutable`이 둘 다 `true`), v0.25.0도 2026-10-19
-게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.84.0의 최종 소스·CI·ZIP/blob 대조와
-재빌드 명세는 [릴리스 검증](verification/v0.84.0.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
+게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.85.0의 최종 소스·CI·ZIP/blob 대조와
+재빌드 명세는 [릴리스 검증](verification/v0.85.0.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
 `post-publication.json`에 보관한다. 게시 전 대기 상태를 검증 통과로 해석하지 않는다.
 
 ## 공개 자산
@@ -498,9 +498,9 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
   막아 준다고 가정하지 말라고 적는다.
 - 해시 고정은 CI의 pip-audit 설치에만 적용된다. 플러그인 런타임은 계속 표준 라이브러리만 쓰며 새 런타임 의존성은 없다.
 
-## 릴리스 주장·오프라인 검증·경계 인벤토리·호환성 게이트 CLI (v0.63.0–v0.84.0)
+## 릴리스 주장·오프라인 검증·경계 인벤토리·호환성 게이트 CLI (v0.63.0–v0.85.0)
 
-게시 전 릴리스 주장과 정확한 번들 트리 소속은 `scripts/verify_release_claims.py`(v0.81.0부터 `verification.json` 중복 JSON 키 거부 및 미포착 예외→`2` 가드 포함)로, 문서↔코드 양방향 CLI·보안 범위 일치와 적대적 감사 보고서 스키마(v0.68.0 선택형 `--forbid-not-read`·`--require-read-clean` 포함)는 `scripts/verify_doc_code_parity.py`([감사 규약](security-audit-protocol.md))로 기계 검증한다. 볼트 설치 상태 스냅숏은 `vault_install_state.py record --engine-version`으로 엔진 판을 고정하고, 관리 파일 제거가 필요할 때만 `vault_install_state.py uninstall --apply`를 사용한다. v0.67.0([CVE-2026-86063](https://nvd.nist.gov/vuln/detail/CVE-2026-86063))부터는 `vault_install_state.py verify-pins --plugins-manifest` 또는 `vault_install_state.py status --plugins-manifest`로 `git` 하위 프로세스 없이 `.git/HEAD`·`packed-refs`·연결 worktree `commondir`를 직접 읽어 설치된 플러그인의 실제 40자 Git 커밋 SHA가 매니페스트의 고정 SHA와 일치하는지 내용 비노출로 검증할 수 있다(`verify-pins` 종료 코드: `0` = `verified`, `1` = `mismatch`/`unverifiable`, `2` = 매니페스트 누락·스키마/경로 오류). v0.84.0부터는 `vault_install_state.py status --check-surface-consistency [--plugin-root DIR]`로 볼트 내 설치 표면 스탬프·설치 상태·플러그인 매니페스트 버전 교차 일관성을 함께 점검할 수 있고, `verify_release_offline.py --readback-dir DIR`로 로컬 릴리스 자산과 별도 내려받은 공개 사본 디렉터리의 2-way 바이트·크기·SHA-256·잉여 파일 동등성을 무네트워크로 대조할 수 있다. 또한 `release_rebuild.py`·`verify_contract_compat.py`·`build_antigravity_package.py`는 `GIT_NO_LAZY_FETCH=1`·`GIT_TERMINAL_PROMPT=0` 및 환경 `GIT_CONFIG_COUNT`·`GIT_CONFIG_PARAMETERS`·`GIT_CONFIG_KEY_*`·`GIT_CONFIG_VALUE_*` 제거로 부분 클론 지연 페치를 차단하며, `scripts/evaluate_verifier_mutations.py`로 핵심 검증기 16종 변이 살상(및 `--control always_pass` 음성 대조군)을, `skills/agentic-vault/scripts/vault_derived_audit.py`로 비신뢰 읽기 보조 파생 뷰(T1–T4)를 감사한다.
+게시 전 릴리스 주장과 정확한 번들 트리 소속은 `scripts/verify_release_claims.py`(v0.81.0부터 `verification.json` 중복 JSON 키 거부 및 미포착 예외→`2` 가드 포함)로, 문서↔코드 양방향 CLI·보안 범위 일치와 적대적 감사 보고서 스키마(v0.68.0 선택형 `--forbid-not-read`·`--require-read-clean` 포함)는 `scripts/verify_doc_code_parity.py`([감사 규약](security-audit-protocol.md))로 기계 검증한다. v0.85.0부터는 `scripts/verify_doc_code_parity.py`에 `--check-doc-links`(활성 문서 상대 링크·이미지·GitHub `#heading` 앵커 정적 검증)와 `--write-code-catalog PATH`·`--check-code-catalog [--code-catalog PATH]`(AST 추출 [진단·오류 코드 카탈로그](diagnostic-codes.md) 바이트 패리티)가 추가되었고, `scripts/run_unittest_parallel.py`에 `--manifest ci/test-manifest.json --check-manifest`(전체 `tests/test_*.py` 누락·중복 차단), `--fail-on-skip`, `--allow-skip-module`, `--json` 무음 스킵 차단 게이트가 추가되었다. 볼트 설치 상태 스냅숏은 `vault_install_state.py record --engine-version`으로 엔진 판을 고정하고, 관리 파일 제거가 필요할 때만 `vault_install_state.py uninstall --apply`를 사용한다. v0.67.0([CVE-2026-86063](https://nvd.nist.gov/vuln/detail/CVE-2026-86063))부터는 `vault_install_state.py verify-pins --plugins-manifest` 또는 `vault_install_state.py status --plugins-manifest`로 `git` 하위 프로세스 없이 `.git/HEAD`·`packed-refs`·연결 worktree `commondir`를 직접 읽어 설치된 플러그인의 실제 40자 Git 커밋 SHA가 매니페스트의 고정 SHA와 일치하는지 내용 비노출로 검증할 수 있다(`verify-pins` 종료 코드: `0` = `verified`, `1` = `mismatch`/`unverifiable`, `2` = 매니페스트 누락·스키마/경로 오류). v0.84.0부터는 `vault_install_state.py status --check-surface-consistency [--plugin-root DIR]`로 볼트 내 설치 표면 스탬프·설치 상태·플러그인 매니페스트 버전 교차 일관성을 함께 점검할 수 있고, `verify_release_offline.py --readback-dir DIR`로 로컬 릴리스 자산과 별도 내려받은 공개 사본 디렉터리의 2-way 바이트·크기·SHA-256·잉여 파일 동등성을 무네트워크로 대조할 수 있다. 또한 `release_rebuild.py`·`verify_contract_compat.py`·`build_antigravity_package.py`는 `GIT_NO_LAZY_FETCH=1`·`GIT_TERMINAL_PROMPT=0` 및 환경 `GIT_CONFIG_COUNT`·`GIT_CONFIG_PARAMETERS`·`GIT_CONFIG_KEY_*`·`GIT_CONFIG_VALUE_*` 제거로 부분 클론 지연 페치를 차단하며, `scripts/evaluate_verifier_mutations.py`로 핵심 검증기 16종 변이 살상(및 `--control always_pass` 음성 대조군)을, `skills/agentic-vault/scripts/vault_derived_audit.py`로 비신뢰 읽기 보조 파생 뷰(T1–T4)를 감사한다.
 
 v0.81.0부터 아래 오프라인 검증·경계 감사·계약 호환성 CLI 네 종이 더해지며, 모두 네트워크 호출 없이 엄격 3-way 종료 코드(`0=VERIFIED`, `1=NOT_VERIFIED`, `2=NO_VERDICT`)를 따른다.
 
@@ -512,18 +512,23 @@ v0.81.0부터 아래 오프라인 검증·경계 감사·계약 호환성 CLI �
 
 ```bash
 python scripts/release_rebuild.py check --repo . --tag v0.81.0 --zip agentic-vault-0.81.0.zip --spec verification.json --tz UTC0 --strict-exit
-python scripts/verify_release_offline.py --tag v0.84.0 --repo . --checksums SHA256SUMS --zip agentic-vault-0.84.0.zip --verification verification.json --release-note docs/releases/v0.84.0.md --envelope release.dsse.json --envelope-subject agentic-vault-0.84.0.zip --envelope-subject-name agentic-vault-0.84.0.zip --hmac-key-file hmac.key --hmac-keyid hmac-sha256 --tz UTC0 --expected-checker-sha256 <SHA256> --require-independent-review --require-lf --readback-dir <READBACK_DIR> --json
+python scripts/verify_release_offline.py --tag v0.85.0 --repo . --checksums SHA256SUMS --zip agentic-vault-0.85.0.zip --verification verification.json --release-note docs/releases/v0.85.0.md --envelope release.dsse.json --envelope-subject agentic-vault-0.85.0.zip --envelope-subject-name agentic-vault-0.85.0.zip --hmac-key-file hmac.key --hmac-keyid hmac-sha256 --tz UTC0 --expected-checker-sha256 <SHA256> --require-independent-review --require-lf --readback-dir <READBACK_DIR> --json
 python scripts/evaluate_verifier_mutations.py --json
 python scripts/evaluate_verifier_mutations.py --control always_pass --json
 python skills/agentic-vault/scripts/vault_derived_audit.py --vault <VAULT> --view-manifest <VIEW_JSON> --allow-uncovered --max-examples 10 --json
 python scripts/verify_boundary_inventory.py --repo . --tsv ci/boundary-access.tsv --check --json
 python scripts/generate_protocol_vectors.py --check --out tests/fixtures/protocol_vectors.json --json
 python scripts/generate_protocol_vectors.py --write --out tests/fixtures/protocol_vectors.json --json
-python scripts/verify_contract_compat.py --repo . --base-ref v0.80.0 --allowlist breaking-changes.json --json
-python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.81.0.md --checksums SHA256SUMS --tag v0.81.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
-python scripts/verify_doc_code_parity.py --repo . --json
+python scripts/verify_contract_compat.py --repo . --base-ref v0.84.0 --allowlist breaking-changes.json --json
+python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.85.0.md --checksums SHA256SUMS --tag v0.85.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
+python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code-catalog --code-catalog docs/diagnostic-codes.md --json
+python scripts/verify_doc_code_parity.py --repo . --write-code-catalog docs/diagnostic-codes.md --json
 python scripts/verify_doc_code_parity.py --repo . --audit-report audit-report.json --forbid-not-read --require-read-clean skills/agentic-vault/scripts/vault_coverage.py --json
-python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.84.0
+python scripts/run_unittest_parallel.py --manifest ci/test-manifest.json --check-manifest --json
+python scripts/run_unittest_parallel.py --workers 4 --timeout 300 --manifest ci/test-manifest.json --fail-on-skip --allow-skip-module test_windows_long_paths --json
+python scripts/run_unittest_parallel.py --list
+python scripts/run_unittest_parallel.py --workers 2 --modules test_000_environment test_first_handoff
+python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.85.0
 python skills/agentic-vault/scripts/vault_install_state.py status --vault <VAULT> --plugins-manifest <INSTALLED_PLUGINS_JSON> --check-surface-consistency --plugin-root <PLUGIN_ROOT> --format json
 python skills/agentic-vault/scripts/vault_install_state.py verify-pins --plugins-manifest <INSTALLED_PLUGINS_JSON> --format json
 python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault <VAULT> --apply

@@ -19,20 +19,187 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import time
+from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS_DIR = ROOT / "tests"
+SCHEMA = "agentic-vault/unittest-parallel/v1"
+MANIFEST_SCHEMA = "agentic-vault/test-manifest/v1"
 ENV_GUARD_MODULE = "test_000_environment"
 RAN_RE = re.compile(r"^Ran (\d+) tests? in ([0-9.]+)s$", re.MULTILINE)
 SKIPPED_RE = re.compile(r"\bskipped=(\d+)\b")
 DEFAULT_WORKERS = 4
+MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+_REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+class ManifestError(ValueError):
+    """Malformed, unreadable, or unsafe test manifest (exit 2)."""
+
+
+def _is_symlink_or_reparse(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG)
+
+
+def _loads_strict_json(raw: str) -> Any:
+    def _no_dups(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ManifestError(f"duplicate_json_key:{k}")
+            out[k] = v
+        return out
+
+    def _no_const(tok: str) -> Any:
+        raise ManifestError(f"non_finite_constant:{tok}")
+
+    try:
+        return json.loads(raw, object_pairs_hook=_no_dups, parse_constant=_no_const)
+    except ManifestError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise ManifestError("invalid_manifest_json") from exc
+
+
+def load_test_manifest(path: Path) -> dict[str, Any]:
+    """Read and validate the schema shape of a test coverage manifest (fail closed)."""
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise ManifestError("manifest_unreadable") from exc
+    if _is_symlink_or_reparse(st):
+        raise ManifestError("manifest_symlink_refused")
+    if not stat.S_ISREG(st.st_mode):
+        raise ManifestError("manifest_not_regular_file")
+    if st.st_size > MAX_MANIFEST_BYTES:
+        raise ManifestError("manifest_too_large")
+    try:
+        raw = path.read_bytes().decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ManifestError("manifest_unreadable") from exc
+    obj = _loads_strict_json(raw)
+    if not isinstance(obj, dict) or obj.get("schema") != MANIFEST_SCHEMA:
+        raise ManifestError("invalid_manifest_schema")
+    required = obj.get("required_modules")
+    excluded = obj.get("excluded_modules")
+    allow_skip = obj.get("allow_skip_modules")
+    if not isinstance(required, list) or not all(isinstance(x, str) and x.strip() for x in required):
+        raise ManifestError("invalid_required_modules")
+    if not isinstance(excluded, dict) or not all(
+        isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+        for k, v in excluded.items()
+    ):
+        raise ManifestError("invalid_excluded_modules")
+    if not isinstance(allow_skip, dict):
+        raise ManifestError("invalid_allow_skip_modules")
+    for k, entry in allow_skip.items():
+        if not isinstance(k, str) or not k.strip() or not isinstance(entry, dict):
+            raise ManifestError("invalid_allow_skip_modules")
+        reason = entry.get("reason")
+        allow_all = entry.get("allow_all_skipped", False)
+        if not isinstance(reason, str) or not reason.strip() or type(allow_all) is not bool:
+            raise ManifestError("invalid_allow_skip_modules")
+    return obj
+
+
+def validate_test_manifest(
+    manifest: dict[str, Any],
+    discovered_modules: list[str],
+) -> dict[str, Any]:
+    """Static check ensuring every tests/test_*.py module is accounted for and non-stale.
+
+    Adapted from the pre-merge manifest coverage and silent-skip check in
+    ``bsafdi/axionMultiPhysics`` (``scripts/premerge_tests.py``, BSD-3-Clause).
+    """
+    discovered_set = set(discovered_modules)
+    req_list: list[str] = list(manifest["required_modules"])
+    excluded_map: dict[str, str] = dict(manifest["excluded_modules"])
+    allow_skip_map: dict[str, dict[str, Any]] = dict(manifest["allow_skip_modules"])
+
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for mod in req_list:
+        if mod in seen:
+            duplicates.append(mod)
+        seen.add(mod)
+
+    req_set = set(req_list)
+    excl_set = set(excluded_map)
+    allow_set = set(allow_skip_map)
+
+    overlap = sorted(req_set & excl_set)
+    missing_required = sorted(req_set - discovered_set)
+    missing_excluded = sorted(excl_set - discovered_set)
+    missing_allow_skip = sorted(allow_set - discovered_set)
+    orphan_allow_skip = sorted(allow_set - req_set)
+    unlisted_modules = sorted(discovered_set - (req_set | excl_set))
+    guard_issues: list[str] = []
+    if ENV_GUARD_MODULE in discovered_set:
+        if ENV_GUARD_MODULE not in req_set:
+            guard_issues.append("env_guard_not_required")
+        if ENV_GUARD_MODULE in allow_set:
+            guard_issues.append("env_guard_cannot_allow_skip")
+
+    ok = not (
+        duplicates
+        or overlap
+        or missing_required
+        or missing_excluded
+        or missing_allow_skip
+        or orphan_allow_skip
+        or unlisted_modules
+        or guard_issues
+    )
+    return {
+        "schema": SCHEMA,
+        "mode": "check_manifest",
+        "ok": ok,
+        "discovered_count": len(discovered_modules),
+        "required_count": len(req_set),
+        "excluded_count": len(excl_set),
+        "allow_skip_count": len(allow_set),
+        "zero_skip_enforced_count": len(req_set - allow_set),
+        "duplicates": sorted(set(duplicates)),
+        "overlap": overlap,
+        "missing_required": missing_required,
+        "missing_excluded": missing_excluded,
+        "missing_allow_skip": missing_allow_skip,
+        "orphan_allow_skip": orphan_allow_skip,
+        "unlisted_modules": unlisted_modules,
+        "guard_issues": guard_issues,
+    }
+
+
+def evaluate_skip_violations(
+    results: list[dict[str, object]],
+    *,
+    allow_skip_modules: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """Return (unexpected_skip_modules, zero_coverage_modules) for --fail-on-skip."""
+    unexpected: list[dict[str, object]] = []
+    zero_cov: list[dict[str, object]] = []
+    for res in sorted(results, key=lambda r: str(r["module"])):
+        mod = str(res["module"])
+        ran = int(res["ran"])
+        skipped = int(res["skipped"])
+        rule = allow_skip_modules.get(mod)
+        allow_all = bool(rule.get("allow_all_skipped", False)) if rule else False
+        if ran == 0 or (ran > 0 and skipped >= ran):
+            if not allow_all:
+                zero_cov.append({"module": mod, "ran": ran, "skipped": skipped})
+            continue
+        if skipped > 0 and rule is None:
+            unexpected.append({"module": mod, "ran": ran, "skipped": skipped})
+    return unexpected, zero_cov
 
 
 def discover_modules(tests_dir: Path = TESTS_DIR) -> list[str]:
@@ -161,19 +328,96 @@ def main(argv: list[str] | None = None) -> int:
         metavar="MODULE",
         help="explicit module stems (without 'tests.' prefix) to run instead of all discovered modules",
     )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="optional test coverage manifest JSON (agentic-vault/test-manifest/v1)",
+    )
+    parser.add_argument(
+        "--check-manifest",
+        action="store_true",
+        help="statically validate --manifest against tests/test_*.py without running tests",
+    )
+    parser.add_argument(
+        "--fail-on-skip",
+        action="store_true",
+        help="fail closed (exit 1) when an unlisted module skips tests or any required module runs zero active tests",
+    )
+    parser.add_argument(
+        "--allow-skip-module",
+        action="append",
+        default=None,
+        metavar="MODULE",
+        help="repeatable module stem permitted to have partial skips under --fail-on-skip",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="emit structured JSON summary (agentic-vault/unittest-parallel/v1)",
+    )
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers must be >= 1")
     if args.timeout is not None and args.timeout < 1:
         parser.error("--timeout must be >= 1")
+    if args.check_manifest and args.manifest is None:
+        parser.error("--check-manifest requires --manifest")
 
     discovered = discover_modules()
+    manifest_obj: dict[str, Any] | None = None
+    allow_skip_map: dict[str, dict[str, Any]] = {}
+    if args.manifest is not None:
+        try:
+            manifest_obj = load_test_manifest(args.manifest)
+        except ManifestError as exc:
+            if args.as_json:
+                print(json.dumps({"schema": SCHEMA, "ok": False, "error": str(exc)}, ensure_ascii=False))
+            else:
+                print(f"run_unittest_parallel: manifest error: {exc}", file=sys.stderr)
+            return 2
+        check_report = validate_test_manifest(manifest_obj, discovered)
+        if args.check_manifest:
+            if args.as_json:
+                print(json.dumps(check_report, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                status = "OK" if check_report["ok"] else "FAILED"
+                print(
+                    f"[{status}] manifest check: discovered={check_report['discovered_count']}, "
+                    f"required={check_report['required_count']}, excluded={check_report['excluded_count']}, "
+                    f"zero_skip_enforced={check_report['zero_skip_enforced_count']}, "
+                    f"unlisted={len(check_report['unlisted_modules'])}"
+                )
+            return 0 if check_report["ok"] else 1
+        if not check_report["ok"]:
+            if args.as_json:
+                print(json.dumps(check_report, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"run_unittest_parallel: manifest coverage check failed "
+                    f"(unlisted={check_report['unlisted_modules']}, "
+                    f"missing_required={check_report['missing_required']})",
+                    file=sys.stderr,
+                )
+            return 1
+        allow_skip_map.update(manifest_obj["allow_skip_modules"])
+
+    for mod in args.allow_skip_module or ():
+        if mod not in discovered:
+            print(f"run_unittest_parallel: unknown --allow-skip-module: {mod}", file=sys.stderr)
+            return 2
+        allow_skip_map.setdefault(mod, {"reason": "cli_override", "allow_all_skipped": False})
+
     if args.modules is not None:
         unknown = [m for m in args.modules if m not in discovered]
         if unknown:
             print(f"run_unittest_parallel: unknown test module(s): {', '.join(unknown)}", file=sys.stderr)
             return 2
         selected = list(dict.fromkeys(args.modules))
+    elif manifest_obj is not None:
+        selected = list(manifest_obj["required_modules"])
     else:
         selected = discovered
 
@@ -195,8 +439,30 @@ def main(argv: list[str] | None = None) -> int:
         remaining.remove(ENV_GUARD_MODULE)
         guard_res = run_module(ENV_GUARD_MODULE, timeout=args.timeout)
         results.append(guard_res)
-        _print_result_line(guard_res)
+        if not args.as_json:
+            _print_result_line(guard_res)
         if not guard_res["ok"]:
+            if args.as_json:
+                print(
+                    json.dumps(
+                        {
+                            "schema": SCHEMA,
+                            "mode": "run",
+                            "ok": False,
+                            "total_tests": int(guard_res["ran"]),
+                            "total_modules": 1,
+                            "total_skipped": int(guard_res["skipped"]),
+                            "failed_modules": [ENV_GUARD_MODULE],
+                            "unexpected_skip_modules": [],
+                            "zero_coverage_modules": [],
+                            "wall_elapsed_s": round(time.monotonic() - wall_start, 2),
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                        sort_keys=True,
+                    )
+                )
+                return 1
             if guard_res["stdout"]:
                 print(guard_res["stdout"], file=sys.stderr)
             if guard_res["stderr"]:
@@ -218,7 +484,8 @@ def main(argv: list[str] | None = None) -> int:
             for future in concurrent.futures.as_completed(future_map):
                 res = future.result()
                 results.append(res)
-                _print_result_line(res)
+                if not args.as_json:
+                    _print_result_line(res)
 
     wall_elapsed = time.monotonic() - wall_start
     total_tests = sum(int(r["ran"]) for r in results)
@@ -229,6 +496,27 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if failed:
+        if args.as_json:
+            print(
+                json.dumps(
+                    {
+                        "schema": SCHEMA,
+                        "mode": "run",
+                        "ok": False,
+                        "total_tests": total_tests,
+                        "total_modules": len(results),
+                        "total_skipped": total_skipped,
+                        "failed_modules": [str(r["module"]) for r in failed],
+                        "unexpected_skip_modules": [],
+                        "zero_coverage_modules": [],
+                        "wall_elapsed_s": round(wall_elapsed, 2),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return 1
         print("\n=== FAILED MODULES ===", file=sys.stderr)
         for res in failed:
             print(
@@ -247,6 +535,47 @@ def main(argv: list[str] | None = None) -> int:
             f"FAILED (failed_modules={len(failed)}, skipped={total_skipped})",
             file=sys.stderr,
         )
+        return 1
+
+    unexpected_skips: list[dict[str, object]] = []
+    zero_coverage: list[dict[str, object]] = []
+    if args.fail_on_skip:
+        unexpected_skips, zero_coverage = evaluate_skip_violations(
+            results, allow_skip_modules=allow_skip_map
+        )
+
+    skip_failed = bool(unexpected_skips or zero_coverage)
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "schema": SCHEMA,
+                    "mode": "run",
+                    "ok": not skip_failed,
+                    "total_tests": total_tests,
+                    "total_modules": len(results),
+                    "total_skipped": total_skipped,
+                    "failed_modules": [],
+                    "unexpected_skip_modules": unexpected_skips,
+                    "zero_coverage_modules": zero_coverage,
+                    "wall_elapsed_s": round(wall_elapsed, 2),
+                },
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 1 if skip_failed else 0
+
+    if skip_failed:
+        print(
+            f"\nRan {total_tests} tests across {len(results)} modules in {wall_elapsed:.2f}s (workers={worker_count})",
+            file=sys.stderr,
+        )
+        if unexpected_skips:
+            print(f"FAILED (--fail-on-skip unexpected_skip_modules={unexpected_skips})", file=sys.stderr)
+        if zero_coverage:
+            print(f"FAILED (--fail-on-skip zero_coverage_modules={zero_coverage})", file=sys.stderr)
         return 1
 
     skip_part = f" (skipped={total_skipped})" if total_skipped else ""

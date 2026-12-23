@@ -103,6 +103,21 @@ python skills/agentic-vault/scripts/vault_doctor.py --vault "C:/vault" --format 
 최대 20개 담고, 더 있으면 `{"code": "more_unknown_keys", "count"}` 하나를 덧붙인다. 값은 담지
 않으며, 이 필드는 종료 코드를 바꾸지 않는다.
 
+### 유효 설정 출처 해명 (`--explain-config`, v0.85.0)
+
+`--explain-config`를 주면 `00-meta/vault-config.json`의 모든 유효 정책 키와 엔진 암묵 제약
+(`hook.host_char_cap`, `hook.effective_token_budget`, `warning_policy.effective_mode`,
+`fm_exempt_zones` 별칭을 상속한 `frontmatter_exempt_paths`)을 `[written]`·`[default]`·`[implicit]`
+세 출처 표지로 구분해 `config_explain`(`agentic-vault/config-explain/v1`)에 덧붙인다.
+
+```text
+python skills/agentic-vault/scripts/vault_doctor.py --vault "C:/vault" --explain-config --format json
+```
+
+원문 문자열·경로·정규식·알 수 없는 키의 값은 절대 출력하지 않고 정수·불리언·열거형과
+`set`/`empty`/`unset`/`count=N`/`groups=N`/`actions=N`/`keys=N`/`levels=N` 요약만 보고한다.
+읽기 전용·fail-soft로 동작하며 종료 코드를 바꾸지 않는다.
+
 기존 사용자 소유 문서의 교훈 적용 기록은 [교훈 제안 절차](lesson-proposals.md)를 따른다.
 
 ## 호스트 버전과 SessionStart 실측
@@ -380,7 +395,7 @@ what its runs did. That record is what `--session-evidence` reads.
 ### SessionStart 훅 실측 절차 (아직 실행하지 않음)
 
 > 이 절차는 작성만 했고 아직 실행하지 않았다. 이 절차의 측정값(훅 소요 시간·resume 재주입)은 아직 없다.
-> 실행하면 결과를 날짜·버전과 함께 [검증 기록](https://github.com/Technoetic/agentic-vault/tree/v0.84.0/docs/verification)에 따로 남긴다.
+> 실행하면 결과를 날짜·버전과 함께 [검증 기록](https://github.com/Technoetic/agentic-vault/tree/v0.85.0/docs/verification)에 따로 남긴다.
 
 훅별 소요 시간은 Claude Code 2.1.296 이상의 디버그 로그에 남는다. 같은 변경 기록의 2.1.296 항목:
 "Improved `--debug` output for hooks: command hooks on tool calls, prompts, SessionStart and
