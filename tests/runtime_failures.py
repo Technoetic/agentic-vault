@@ -1,17 +1,19 @@
 """Content-free failure classification for concurrent run-receipt test children.
 
 Test support only; nothing in the engine imports it. The concurrent-prepare test
-in test_vault_runs.py fails intermittently on Windows and its root cause is not
-measured. This module turns each failing child into a signature that can be
+in test_vault_runs.py fails intermittently on Windows. One cause is measured since
+v0.84.1 (docs/evaluation-stability.md): a path that Windows names as deleted, which
+vault_state looks up again. The cause of an access denial is not. This module turns
+each failing child into a signature that can be
 compared across runs: exception class names, errno, winerror, the innermost
 code site and a path category derived from the engine's runtime layout
 (vault_state.RUNTIME_DIR, the advisory lock and guard names, the staged
 temporary prefix and the run receipt names). It never returns a raw path, note
 text or a free-form exception message.
 
-A retry is deliberately not added here or in the engine. One is considered only
-after the lock path's delete-pending state is confirmed: access denied (winerror
-5, or EACCES without winerror from os.open's C runtime mapping) on a lock or
+A retry after an access denial is deliberately not added here or in the engine. One
+is considered only after the lock path's delete-pending state is confirmed: access
+denied (winerror 5, or EACCES without winerror from os.open's C runtime mapping) on a lock or
 guard file. Even then it reuses the existing bounded schedule
 (vault_state.REPLACE_RETRY_DELAYS) instead of a new one.
 """

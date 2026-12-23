@@ -471,7 +471,12 @@ def verify_mapping(vault, expansion, *, deny=(), exclude=(), byte_limit=MAX_MAPP
 
 
 def rank_expanded(rel_path, text, phrase, terms, *, match=None):
-    """Prefer a body passage without changing the document's original score."""
+    """Prefer a body passage without changing the document's original score.
+
+    A heading applies to every line of its section, so a query term found in the
+    enclosing headings counts for a line that holds at least one term itself.
+    Each heading is searched once; the cited line and snippet stay the body line.
+    """
     import vault_recall as recall
     if match is None:
         match = recall._rank_document(rel_path, text, phrase, terms)
@@ -481,6 +486,7 @@ def rank_expanded(rel_path, text, phrase, terms, *, match=None):
     frontmatter = bool(lines and lines[0].strip() == '---')
     best = None
     fenced = False
+    sections = []  # enclosing headings: (level, terms found in this heading or above it)
     for number, line in enumerate(lines, 1):
         if frontmatter:
             if number > 1 and line.strip() == '---':
@@ -489,10 +495,28 @@ def rank_expanded(rel_path, text, phrase, terms, *, match=None):
         if line.lstrip().startswith(('```', '~~~')):
             fenced = not fenced
             continue
-        if fenced or not line.strip() or recall._heading_label(line) is not None:
+        if fenced or not line.strip():
             continue
-        quality = recall._line_quality(recall._normalize(line), phrase, terms)
-        if quality[1] and (best is None or quality > best[0]):
+        heading = recall._heading_label(line)
+        if heading is not None:
+            marks = line.lstrip(' ')
+            if len(line) - len(marks) > 3 or marks[:1] != '#':
+                continue  # indented code, such as a shell comment, opens no section
+            level = len(marks) - len(marks.lstrip('#'))
+            while sections and sections[-1][0] >= level:
+                sections.pop()
+            label = recall._normalize(heading)
+            found = frozenset(term for term in terms if term in label)
+            sections.append((level, found | sections[-1][1] if sections else found))
+            continue
+        body = recall._normalize(line)
+        phrase_hit, own_terms, occurrences = recall._line_quality(body, phrase, terms)
+        if not own_terms:
+            continue
+        inherited = sections[-1][1] if sections else ()
+        scoped_terms = own_terms + sum(term not in body for term in inherited)
+        quality = (phrase_hit, scoped_terms, own_terms, occurrences)
+        if best is None or quality > best[0]:
             best = (quality, number, line)
     if best:
         match.update(line=best[1], snippet=recall._snippet(best[2], phrase, terms))

@@ -668,9 +668,16 @@ class HiddenTextLongLineTests(unittest.TestCase):
 
     def _assert_grows_with_the_input(self, run, build, small=30_000):
         # Four times the input may take about four times as long. Work that grows with the
-        # square of the input takes sixteen times as long, whatever the machine.
+        # square of the input takes sixteen times as long, whatever the machine. Other work on
+        # the machine only ever adds time, so a ratio that is too high is measured again and
+        # each size keeps its fastest run.
         short = self._best(run, build(small))
         long = self._best(run, build(small * 4))
+        for _ in range(4):
+            if long < max(short, 0.004) * 10:
+                break
+            short = min(short, self._best(run, build(small)))
+            long = min(long, self._best(run, build(small * 4)))
         self.assertLess(long, max(short, 0.004) * 10, (short, long))
 
     def test_tag_name_runs_give_the_end_the_pattern_gives(self):

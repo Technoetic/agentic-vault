@@ -63,6 +63,11 @@ BM25는 어휘 검색이며, `hybrid`는 어휘 점수/BM25/명시적 외부 후
 (`QRGs`) 그 이름의 별칭이나 지정한 매핑이 없으면 단수 별칭(`QRG`)도 확인한다.
 외부 후보와 매핑 파일은 자동으로 읽지 않는다.
 
+인용할 줄을 고를 때는 그 줄이 속한 절의 제목도 함께 본다(`--expand-query`도 같다). ‘시험 환경
+재시도 간격’을 검색하면 같은 문장이 ‘운영 환경’ 절에 먼저 나와도 ‘시험 환경’ 절의 줄을 인용한다.
+제목은 검색어가 하나 이상 들어간 본문 줄을 고르는 데만 쓰고 인용문에는 넣지 않으므로, 값이 어느
+절에 속하는지는 반환된 행 번호로 확인한다. 노트의 점수와 순위는 바뀌지 않는다.
+
 `diagnostics.literal_query_coverage`는 원래 검색어의 중복을 뺀 단어 수(`terms`)와
 그중 인용문 안에 문자열로 나타난 수(`in_context`)를 제공한다. 경로와 예산 밖의 문장은
 제외한다. ‘점검 담당자 연락처’를 검색해서 점검 주기만 나왔다면 담당자와 연락처는
@@ -105,7 +110,7 @@ python scripts/evaluate_recall.py --fixture tests/fixtures/recall_hard --compare
 **측정(2026-10-17, Windows 11·Python 3.12.10에서 직접 실행, 소스 `46ed685`).** `recall_hard`
 fixture 64질의(한국어 32·영어 32, 정답 있음 56·정답 없음 8)에서 같은 옵션의 개선 조건을 채널
 없이/있이 비교했다. p값은 정답 있는 56질의를 짝지은 `paired_randomization`(시드 1707, 10,000회,
-양측)이다. 상세는 [검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/hangul2-bigram-20261017.md)에 있다.
+양측)이다. 상세는 [검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/hangul2-bigram-20261017.md)에 있다.
 
 - CI와 같은 옵션(`--expand-query`·질의 매핑, top 3·5, 백엔드 미지정=lexical): 64/64질의에서 채널이
   무시됐고 지표가 같았다(recall@k 1.0000, nDCG@5 0.9803, p=1.0).

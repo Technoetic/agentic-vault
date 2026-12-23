@@ -9,8 +9,8 @@ GitHub 기능 설명은 공식 문서 [Immutable releases](https://docs.github.c
 직접 조회·실행한 측정값이며 각 항목에 대상 수를 적는다. 저장소의 현재 불변 릴리스 설정은
 2026-10-20 API 조회에서 `"enabled": true`, `"enforced_by_owner": false`였다. v0.23.0과 v0.24.0은
 불변 릴리스로 게시됐고(같은 날 `gh release view`의 `isImmutable`이 둘 다 `true`), v0.25.0도 2026-10-19
-게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.84.0의 최종 소스·CI·ZIP/blob 대조와
-재빌드 명세는 [릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.84.0.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
+게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.84.1의 최종 소스·CI·ZIP/blob 대조와
+재빌드 명세는 [릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.84.1.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
 `post-publication.json`에 보관한다. 게시 전 대기 상태를 검증 통과로 해석하지 않는다.
 
 ## 공개 자산
@@ -24,7 +24,10 @@ GitHub 기능 설명은 공식 문서 [Immutable releases](https://docs.github.c
 아래 `TAG`는 확인할 릴리스 태그(예: `v0.27.0`), `VERSION`은 태그에서 앞의 `v`를 뺀 번호다.
 2026-10-17 v0.23.0 게시 전 GitHub 릴리스 23개 중 v0.15.0부터 v0.22.1까지 10개가
 이 세 파일을 올렸다(당시 측정).
-ZIP은 유지관리자가 `git archive`로 만들어 올린다. CI가 만든 파일이 아니다(v0.22.1 `verification.json` 기록).
+v0.84.1부터 ZIP은 [`release.yml`](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/.github/workflows/release.yml) 워크플로가 `master`에 병합된 커밋에서 `git archive`로 만들어
+올린다. `SHA256SUMS`와 `verification.json`도 같은 실행에서 만든다. 독립 검토 통과 기록이 없으면 게시하지 않는다. 버전을 올리고
+게시하는 절차는 [릴리스하기](https://github.com/Technoetic/agentic-vault/blob/master/docs/releasing.md)에 있다. v0.84.0까지는 유지관리자가 직접 만들어 올렸고 CI가 만든 파일이 아니다
+(v0.22.1 `verification.json` 기록).
 v0.48.0부터 ZIP에는 커밋한 Antigravity CLI 생성 패키지 `antigravity/`도 들어 있다. 풀어서 그 폴더를 agy의 로컬
 설치 경로로 쓸 수 있다([Antigravity CLI 안내](antigravity.md#설치)).
 만드는 명령과 다시 만들어 대조하는 방법은 아래 "ZIP 재현과 재빌드 명세"에 적는다.
@@ -48,11 +51,15 @@ v0.48.0부터 ZIP에는 커밋한 Antigravity CLI 생성 패키지 `antigravity/
   게시한 릴리스의 태그만 잠근다. 같은 날 `git ls-remote --tags`와 `gh api repos/Technoetic/agentic-vault/releases`(초안은
   쓰기 권한이 있는 인증 조회에서만 보인다)로 세면 v0.52.0 이전 태그 70개 가운데 41개가 불변 릴리스 밖에 있었다. 불변
   설정 전에 게시한 릴리스 23개, 초안만 있는 태그 4개, 릴리스가 없는 태그 14개다. 규칙 집합은 켜져 있는 동안 이 태그들도
-  옮기거나 지우지 못하게 한다. 같은 날 비공개 취약점 제보도 켰다([보안 정책](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/SECURITY.md#reporting-a-vulnerability)).
+  옮기거나 지우지 못하게 한다. 같은 날 비공개 취약점 제보도 켰다([보안 정책](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/SECURITY.md#reporting-a-vulnerability)).
   v0.52.0은 공개하지 않은 후보다. 그 태그는 릴리스가 없는 태그로 남아 불변 릴리스 밖에 있으며, 규칙 집합이 켜져 있는 동안 옮기거나
-  지울 수 없다. v0.52.1은 태그를 push하기 직전에 두 설정을 다시 읽어 그대로 켜져 있는지 확인한다([검증 계약](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.52.1.md)).
+  지울 수 없다. v0.52.1은 태그를 push하기 직전에 두 설정을 다시 읽어 그대로 켜져 있는지 확인한다([검증 계약](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.52.1.md)).
 
-게시 순서(유지관리자):
+v0.84.1부터는 아래 2~4단계를 `release.yml`이 한다. 워크플로는 초안에 올린 파일을 다시 내려받아 해시와 본문을 비교한 뒤에
+태그를 만들고 게시한다. 1단계의 설정은 워크플로의 권한으로 읽을 수 없으므로 유지관리자가 확인하고, 게시 결과의 `immutable` 값은
+실행 기록에 남긴다. 5단계는 게시 뒤 따로 한다. 아래는 v0.84.0까지 유지관리자가 손으로 한 순서다.
+
+게시 순서(유지관리자, v0.84.0까지):
 
 1. 저장소 Settings의 Releases 섹션에서 **Enable release immutability**가 켜져 있는지 확인한다.
    `GET /repos/Technoetic/agentic-vault/immutable-releases`의 2026-10-20 응답은 `"enabled": true`,
@@ -155,7 +162,7 @@ ZIP 항목의 시각 필드에는 시간대가 없다. git은 `git archive`로 Z
 
 ### 만드는 명령(v0.26.0부터)
 
-유지관리자는 태그를 만든 저장소에서 다음 명령으로 ZIP을 만든다. `VERSION`은 앞의 `v`를 뺀 번호다.
+태그가 있는 저장소에서 다음 명령으로 ZIP을 만든다. v0.84.1부터 워크플로도 같은 명령을 쓴다. `VERSION`은 앞의 `v`를 뺀 번호다.
 v0.26.0 ZIP이 이 절차로 만드는 첫 릴리스 자산이다(`TZ=UTC0`, `--prefix agentic-vault-0.26.0/`).
 
 Linux·macOS·Git Bash:
@@ -184,7 +191,7 @@ try {
 - PowerShell 형식은 v0.25.0 태그로 실행해 아래 UTC0 측정과 같은 SHA-256을 얻었고, 실행 뒤 `$env:TZ`는 원래대로
   비어 있었다(2026-10-20, 1회).
 
-같은 일을 하는 선택형 스크립트 [`scripts/release_rebuild.py`](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/scripts/release_rebuild.py)도 있다. 표준
+같은 일을 하는 선택형 스크립트 [`scripts/release_rebuild.py`](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/scripts/release_rebuild.py)도 있다. 표준
 라이브러리만 쓰고 네트워크를 쓰지 않는다. 위 명령을 그대로 실행하되 `TZ`는 git 하위 프로세스의 환경 사본에만
 넣고, 이미 있는 출력 파일은 덮어쓰지 않는다. 끝나면 아래 `rebuild_spec` JSON을 출력한다.
 
@@ -251,8 +258,9 @@ python scripts/release_rebuild.py check --spec verification.json --zip agentic-v
 
 ### 재현의 한계
 
-- 바이트 재현(L1)은 같은 git 빌드(git 2.55.0.windows.3)에서만 측정했다. 다른 git 버전이나 OS에서 같은 바이트가
-  나오는지는 측정하지 않았다. 그때는 L2 blob 대조를 기준으로 쓴다. L2에는 git 2.40 이상이 필요하다.
+- 바이트 재현(L1)은 git 2.55.0.windows.3으로 만든 v0.83.0과 v0.84.0 ZIP을 Linux의 git 2.43.0에서 다시 만들어 같은
+  SHA-256을 얻었다(2026-12-22, 각 1회). 그 밖의 git 버전이나 OS에서 같은 바이트가 나오는지는 측정하지 않았다. 다를 때는 L2 blob
+  대조를 기준으로 쓴다. L2에는 git 2.40 이상이 필요하다.
 - L2는 파일 목록과 내용만 본다. 항목 시각, 실행 권한, 압축 방식, ZIP 주석은 비교하지 않는다(ZIP 주석이 커밋
   id인지는 참고로만 보고한다).
 - 재빌드 확인은 ZIP이 태그 소스에서 다시 만들어지는지를 보여 준다. 그 ZIP이 게시된 자산과 같은지는 위의
@@ -294,7 +302,7 @@ python scripts/release_rebuild.py check --tag v0.25.0 --zip agentic-vault-0.25.0
 - **서명 주체:** 다른 저장소의 불변 릴리스 1건(zizmorcore/zizmor-action v0.7.1)을 `--format json`으로 보면 인증서
   발급자는 `CN=Fulcio Intermediate l1,O=GitHub\, Inc.`, 주체 대체 이름은 `https://dotcom.releases.github.com`이다
   (측정). 서명하는 쪽은 GitHub 릴리스 서비스이며 유지관리자나 CI 실행의 신원은 증명에 없다.
-- **빌드 출처:** 앞으로 CI에서 ZIP을 만들고 [`actions/attest`](https://github.com/actions/attest)로 빌드 출처
+- **빌드 출처:** v0.84.1부터 CI가 ZIP을 만들고 `verification.json`의 `built_by`에 실행 번호를 적지만, 이 값은 서명된 증명이 아니다. [`actions/attest`](https://github.com/actions/attest)로 빌드 출처
   증명(SLSA provenance)을 남기면 `gh attestation verify`로 그 ZIP을 만든 워크플로를 확인할 수 있다. 이 방식에는
   `id-token: write`와 `attestations: write` 등 쓰기 권한이 필요하며(actions/attest README) 아직 도입하지 않았다.
 - **승인자 신원:** 릴리스 증명도 `verification.json`의 `verified_by`도 게시를 승인한 사람의 신원을 증명하지 않는다.
@@ -309,7 +317,7 @@ v0.22.1까지 게시한 GitHub 릴리스 23개는 불변 릴리스로 게시되�
 `No attestations for tag v0.22.1`과 함께 종료 코드 1로 끝났다(2026-10-17 측정). 이 릴리스들은 `SHA256SUMS`
 대조만 할 수 있다.
 
-이전 검증 기록([v0.20.0](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.20.0.md)·[v0.21.0](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.21.0.md)·[v0.22.0](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.22.0.md)·[v0.22.1](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.22.1.md))에
+이전 검증 기록([v0.20.0](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.20.0.md)·[v0.21.0](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.21.0.md)·[v0.22.0](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.22.0.md)·[v0.22.1](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.22.1.md))에
 쓴 "immutable"은 커밋·트리 해시와 `SHA256SUMS`로 고정한 소스·자산 내용을 뜻한다. GitHub 불변 릴리스
 기능을 뜻하지 않는다.
 
@@ -398,7 +406,7 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
   기본으로는 원격 변조를 확인하지 않고 배포본의 코드를 실행한다고 설명하고, 해시 확인 모드(`--require-hashes`)와
   소스 배포본 금지(`--only-binary :all:`)를 함께 쓰라고 안내한다. 이 모드에서는 모든 요구사항과 의존성에 해시가
   있어야 하고 버전을 `==` 등으로 고정해야 하며, 파일에 적히지 않은 의존성은 오류가 된다(2026-10-19에 읽은 pip 26.2.1
-  문서의 설명). [`ci/requirements-audit.txt`](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/ci/requirements-audit.txt)는 pip-audit 2.10.1과 그 의존성을 합친
+  문서의 설명). [`ci/requirements-audit.txt`](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/ci/requirements-audit.txt)는 pip-audit 2.10.1과 그 의존성을 합친
   29개 패키지를 고정하고, 각 고정 버전에 대해 PyPI에 올라온 파일 전체의 sha256 362개를 담는다. 해시가 맞지 않는
   파일, 목록에 없는 의존성, 소스 배포본은 설치하지 않는다. 설치가 실패하면 감사 단계를 건너뛰고 경고 두 개(설치,
   pip-audit)가 남는다.
@@ -449,7 +457,7 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
 
 1. **기준 시각을 정한다.** 갱신하는 날(UTC)의 14일 전 00:00Z를 `CUTOFF`로 쓴다. 지금 파일은 2026-10-18(UTC)에
    만들었고 `CUTOFF`는 `2026-10-04T00:00:00Z`다. 이보다 늦게 PyPI에 올라온 버전은 고르지 않는다(게시 14일 유예).
-   pip-audit을 올리려면 PyPI 게시일이 `CUTOFF`보다 앞선 버전으로 [`ci/requirements-audit.in`](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/ci/requirements-audit.in)의
+   pip-audit을 올리려면 PyPI 게시일이 `CUTOFF`보다 앞선 버전으로 [`ci/requirements-audit.in`](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/ci/requirements-audit.in)의
    고정값을 바꾼다.
 2. **저장소 밖 새 가상환경에 도구를 설치한다.** `VENV`는 저장소 밖 경로다. Windows에서는 `VENV/bin/` 대신
    `VENV\Scripts\`를 쓴다.
@@ -498,21 +506,25 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
   막아 준다고 가정하지 말라고 적는다.
 - 해시 고정은 CI의 pip-audit 설치에만 적용된다. 플러그인 런타임은 계속 표준 라이브러리만 쓰며 새 런타임 의존성은 없다.
 
-## 릴리스 주장·오프라인 검증·경계 인벤토리·호환성 게이트 CLI (v0.63.0–v0.84.0)
+## 릴리스 주장·오프라인 검증·경계 인벤토리·호환성 게이트 CLI (v0.63.0–v0.84.1)
 
 게시 전 릴리스 주장과 정확한 번들 트리 소속은 `scripts/verify_release_claims.py`(v0.81.0부터 `verification.json` 중복 JSON 키 거부 및 미포착 예외→`2` 가드 포함)로, 문서↔코드 양방향 CLI·보안 범위 일치와 적대적 감사 보고서 스키마(v0.68.0 선택형 `--forbid-not-read`·`--require-read-clean` 포함)는 `scripts/verify_doc_code_parity.py`([감사 규약](security-audit-protocol.md))로 기계 검증한다. 볼트 설치 상태 스냅숏은 `vault_install_state.py record --engine-version`으로 엔진 판을 고정하고, 관리 파일 제거가 필요할 때만 `vault_install_state.py uninstall --apply`를 사용한다. v0.67.0([CVE-2026-86063](https://nvd.nist.gov/vuln/detail/CVE-2026-86063))부터는 `vault_install_state.py verify-pins --plugins-manifest` 또는 `vault_install_state.py status --plugins-manifest`로 `git` 하위 프로세스 없이 `.git/HEAD`·`packed-refs`·연결 worktree `commondir`를 직접 읽어 설치된 플러그인의 실제 40자 Git 커밋 SHA가 매니페스트의 고정 SHA와 일치하는지 내용 비노출로 검증할 수 있다(`verify-pins` 종료 코드: `0` = `verified`, `1` = `mismatch`/`unverifiable`, `2` = 매니페스트 누락·스키마/경로 오류). v0.84.0부터는 `vault_install_state.py status --check-surface-consistency [--plugin-root DIR]`로 볼트 내 설치 표면 스탬프·설치 상태·플러그인 매니페스트 버전 교차 일관성을 함께 점검할 수 있고, `verify_release_offline.py --readback-dir DIR`로 로컬 릴리스 자산과 별도 내려받은 공개 사본 디렉터리의 2-way 바이트·크기·SHA-256·잉여 파일 동등성을 무네트워크로 대조할 수 있다. 또한 `release_rebuild.py`·`verify_contract_compat.py`·`build_antigravity_package.py`는 `GIT_NO_LAZY_FETCH=1`·`GIT_TERMINAL_PROMPT=0` 및 환경 `GIT_CONFIG_COUNT`·`GIT_CONFIG_PARAMETERS`·`GIT_CONFIG_KEY_*`·`GIT_CONFIG_VALUE_*` 제거로 부분 클론 지연 페치를 차단하며, `scripts/evaluate_verifier_mutations.py`로 핵심 검증기 16종 변이 살상(및 `--control always_pass` 음성 대조군)을, `skills/agentic-vault/scripts/vault_derived_audit.py`로 비신뢰 읽기 보조 파생 뷰(T1–T4)를 감사한다.
 
 v0.81.0부터 아래 오프라인 검증·경계 감사·계약 호환성 CLI 네 종이 더해지며, 모두 네트워크 호출 없이 엄격 3-way 종료 코드(`0=VERIFIED`, `1=NOT_VERIFIED`, `2=NO_VERDICT`)를 따른다.
 
+v0.84.1부터 릴리스 파일은 `scripts/release_receipt.py`가 만든다. `review`는 커밋에 든 독립 검토 기록이 통과이고 기록을 뺀 나머지 파일이 검토한 파일과 모두 같은지 확인하며(`0` 통과, `1` 중단, `2` 사용법·Git 오류), `build`는 세 파일을 만들어 위 오프라인 검증기로 확인한다. `--checks` 없이 만든 파일은 `status`가 `trial`이며 게시용이 아니다. 자동으로 만든 영수증에는 150자 Windows TEMP 시험, 로컬 전체 시험, Codex 설치 확인, 태그 CI의 결과가 없다. 그래서 `verify_release_offline.py`에 `--release-note`까지 주면 v0.82.0~v0.83.0처럼 `release_claims`가 실패한다. 근거가 없는 주장은 영수증의 `release_claims.not_evidenced`에, Codex 설치 확인이 없다는 것은 `limitations`에 적는다.
+
 | 상태 구분 | 이 저장소가 오프라인으로 보장·검증하는 범위 | 대응 명령 |
 |---|---|---|
 | **현재 보장(오프라인 검증 가능)** | `SHA256SUMS` 대조, 태그 소스 L1/L2 ZIP 재빌드, `verification.json` 주장·필드 diff, 런타임 AST 네트워크 0건·경계 호출 목록 일치, 정준 프로토콜 벡터 일치, 직전 `v*` 태그 대비 공개 계약 비삭제 | `verify_release_offline.py`, `verify_boundary_inventory.py`, `generate_protocol_vectors.py`, `verify_contract_compat.py` |
 | **선택형 / 외부 도구 의존** | GitHub 불변 릴리스 증명(`gh release verify`), 외부 비대칭 서명(`cosign`·`minisign`), `--strict-exit`·`--require-lf`·`--require-independent-review`·`--allowlist` | `gh release verify-asset`, 선택 플래그 명시 실행 |
-| **보장하지 않음** | 외부 비대칭 서명 자체의 런타임 검증, OS 샌드박스 수준의 실행 격리, 같은 이름의 플래그·스키마 내부 의미 변화 자동 판정 | [보안 정책](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/SECURITY.md) |
+| **보장하지 않음** | 외부 비대칭 서명 자체의 런타임 검증, OS 샌드박스 수준의 실행 격리, 같은 이름의 플래그·스키마 내부 의미 변화 자동 판정 | [보안 정책](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/SECURITY.md) |
 
 ```bash
 python scripts/release_rebuild.py check --repo . --tag v0.81.0 --zip agentic-vault-0.81.0.zip --spec verification.json --tz UTC0 --strict-exit
 python scripts/verify_release_offline.py --tag v0.84.0 --repo . --checksums SHA256SUMS --zip agentic-vault-0.84.0.zip --verification verification.json --release-note docs/releases/v0.84.0.md --envelope release.dsse.json --envelope-subject agentic-vault-0.84.0.zip --envelope-subject-name agentic-vault-0.84.0.zip --hmac-key-file hmac.key --hmac-keyid hmac-sha256 --tz UTC0 --expected-checker-sha256 <SHA256> --require-independent-review --require-lf --readback-dir <READBACK_DIR> --json
+python scripts/release_receipt.py review --version 0.84.1 --repo . --commit HEAD
+python scripts/release_receipt.py build --version 0.84.1 --repo . --out <EMPTY_DIR>
 python scripts/evaluate_verifier_mutations.py --json
 python scripts/evaluate_verifier_mutations.py --control always_pass --json
 python skills/agentic-vault/scripts/vault_derived_audit.py --vault <VAULT> --view-manifest <VIEW_JSON> --allow-uncovered --max-examples 10 --json
@@ -523,7 +535,7 @@ python scripts/verify_contract_compat.py --repo . --base-ref v0.80.0 --allowlist
 python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.81.0.md --checksums SHA256SUMS --tag v0.81.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
 python scripts/verify_doc_code_parity.py --repo . --json
 python scripts/verify_doc_code_parity.py --repo . --audit-report audit-report.json --forbid-not-read --require-read-clean skills/agentic-vault/scripts/vault_coverage.py --json
-python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.84.0
+python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.84.1
 python skills/agentic-vault/scripts/vault_install_state.py status --vault <VAULT> --plugins-manifest <INSTALLED_PLUGINS_JSON> --check-surface-consistency --plugin-root <PLUGIN_ROOT> --format json
 python skills/agentic-vault/scripts/vault_install_state.py verify-pins --plugins-manifest <INSTALLED_PLUGINS_JSON> --format json
 python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault <VAULT> --apply

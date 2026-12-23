@@ -6,12 +6,12 @@ v0.24.0에 포함된 선택형 평가 도구와 Windows 부분 편집 보강, v0
 문서만 바꿨다), v0.34.0에서 더한 선택형 [문자열 인자 패턴 짝 비교](#문자열-인자-패턴-짝-비교)다. 요청·설명 언어와 문자열 보존 지시, 공개 fixture의 검색 순위를 따로 비교하고, 로컬 모델
 실행의 프롬프트 캐시·슬롯 부하·반복 일치를 선택해서 기록한다. 간헐 실패 테스트는 같은 조건으로 반복해 x/N과
 정확한 상한으로 보고한다. 기본 세션 훅·모델 호출·런타임 의존성·검색 설정을 추가하지 않는다. 기존 설치 캐시와
-볼트는 설치·upgrade를 별도로 수행하기 전까지 그대로다. v0.34.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/releases/v0.34.0.md)와 [릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.34.0.md),
-v0.31.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/releases/v0.31.0.md)와
-[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.31.0.md), v0.26.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/releases/v0.26.0.md)와
-[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.26.0.md), v0.25.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/releases/v0.25.0.md)와
-[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.25.0.md), v0.24.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/releases/v0.24.0.md)와
-[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.24.0.md)을 함께 확인한다.
+볼트는 설치·upgrade를 별도로 수행하기 전까지 그대로다. v0.34.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/releases/v0.34.0.md)와 [릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.34.0.md),
+v0.31.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/releases/v0.31.0.md)와
+[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.31.0.md), v0.26.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/releases/v0.26.0.md)와
+[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.26.0.md), v0.25.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/releases/v0.25.0.md)와
+[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.25.0.md), v0.24.0의 [릴리스 노트](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/releases/v0.24.0.md)와
+[릴리스 검증](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.24.0.md)을 함께 확인한다.
 
 ## 요청·설명 언어와 문자열 보존 비교
 
@@ -115,7 +115,7 @@ python scripts/evaluate_tool_matrix.py --backend local-model --model <local-mode
   `cache_prompt`가 가능하면 이전 요청의 KV 캐시를 재사용하며 기본값이 true라고 적는다. 백엔드에 따라 배치 크기가
   다르면 logits가 비트 단위로 같다는 보장이 없어 이 옵션이 비결정 결과를 낼 수 있다고도 적는다. `GET /slots`는
   기본으로 켜져 있고 `--no-slots`로 끌 수 있으며, 응답 예시는 슬롯마다 `id`·`is_processing` 등을 담은 배열이다.
-- 이 저장소의 [2026-10-18 관측](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/eval-stability-20261018.md)에서 첫 32에피소드는 별도 구조화 기억 추론과
+- 이 저장소의 [2026-10-18 관측](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/eval-stability-20261018.md)에서 첫 32에피소드는 별도 구조화 기억 추론과
   동시에 실행해 모델 오류 8건(요청 시간 초과 7, transport 오류 1)이 났다. 뒤의 8에피소드(0/4와 4/4)는 경쟁 호출 없이
   실행했다. v0.24.0의 행렬 도구도 원 응답은 영수증에 보관하므로 반복끼리 출력을 비교할 수는 있었다. 빠진 것은 같은
   seed의 반복과 조건 기록이다. 반복은 seed를 하나씩 올려 요청했고(뒤의 8에피소드는 17과 18) 같은 구성의 반복이 아니었으며, 슬롯
@@ -347,8 +347,9 @@ UNC/device 표기를 임의로 같은 경로로 취급하지 않는다. 협조 �
 
 `tests/test_vault_runs.py`의 동시 prepare 테스트
 (`test_concurrent_prepares_preserve_one_manifest_and_at_most_one_completion`)는 Windows에서 가끔
-실패한다. 원인은 아직 측정하지 못했다. 그래서 고치기 전에 실패를 분류하고, 효과는 반복 횟수와
-상한으로 잰다.
+실패한다. 그래서 고치기 전에 실패를 분류하고, 효과는 반복 횟수와 상한으로 잰다. 경로 거절
+(`unsafe_runtime_path`)의 원인은 v0.84.1에서 [확인했고](#원인-확인-지워지는-파일의-이름-v0841), 접근 거부의 원인은 아직
+측정하지 못했다.
 
 ### 실패 분류
 
@@ -362,7 +363,7 @@ UNC/device 표기를 임의로 같은 경로로 취급하지 않는다. 협조 �
 - 분류 코드는 테스트 지원 모듈 `tests/runtime_failures.py`에 있다. 엔진은 이 모듈을 가져오지 않으며
   엔진 동작은 바뀌지 않는다.
 
-### 재시도는 아직 넣지 않는다
+### 접근 거부에는 재시도를 아직 넣지 않는다
 
 [DeleteFileW 문서](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew)는
 지운 파일이 마지막 핸들이 닫힐 때까지 삭제 대기 상태로 남는다고 설명한다. 그 사이 같은 이름을 열면
@@ -385,6 +386,28 @@ ERROR_ACCESS_DENIED(5)로 실패한다. guard를 지우고 곧바로 다시 만�
   반복 측정과 최소 재현으로 삭제 대기임이 확인된 뒤에만 검토한다.
   그때도 새 일정을 만들지 않고 원자적 교체의 기존 제한 재시도(`REPLACE_RETRY_DELAYS`, WinError 5/32,
   최대 6회·총 대기 0.31초)를 재사용한다. 지속적인 거부·정책 변경·소유자 변경은 계속 fail-closed로 남긴다.
+
+### 원인 확인: 지워지는 파일의 이름 (v0.84.1)
+
+동시 prepare 시험이 Windows에서 가끔 `unsafe_runtime_path`로 실패하던 원인을 확인했다. 위의 삭제 대기와는 다르다.
+NTFS의 POSIX 삭제는 아직 열려 있는 파일을 `<드라이브>:\$Extend\$Deleted\`로 옮긴다. `Path.resolve()`가 잠금 파일을 연
+사이에 다른 프로세스가 그 파일을 지우면 이 이름이 돌아오고, 경로 검사는 볼트 밖이라고 보아 거절했다. 볼트 밖의 경로를
+허용한 적은 없다.
+
+- 최소 재현(2026-12-23, GitHub `windows-latest`): 프로세스 두 개가 같은 파일을 쉬지 않고 만들고 지우는 동안
+  `resolve_note_path`를 25초씩 불렀다. Python 3.12에서 13,175번 중 3,001번, 3.14에서 34,778번 중 7,849번이 거절됐고,
+  `Path.resolve()`가 답한 볼트 밖의 경로는 모두 이 폴더였다. 이 답일 때만 최대 8번까지 다시 확인하자 거절은 각각
+  11,927번 중 1번, 28,943번 중 7번이었다.
+- 고친 코드의 측정(같은 날, 같은 조건): 두 프로세스가 guard 파일을 쉬지 않고 만들고 지우는 20초 동안 `runtime()`의 거절은
+  Python 3.10, 3.12, 3.14에서 각각 v0.84.0 7,841번 중 674번, 14,181번 중 2,327번, 25,449번 중 5,920번이었고, 고친 뒤에는
+  7,140번, 11,028번, 19,526번 중 0번이었다. 동시 prepare 시험을 4개씩 함께 돌리면 v0.84.0은 812번 중 11번, 고친 뒤에는
+  852번 중 1번 실패했다. 남은 1번의 원인은 기록하지 못했다. 8개씩 함께 돌린 다음 측정에서는 1,608번(3.10 448번,
+  3.12 664번, 3.14 496번) 중 0번 실패했다.
+- `vault_state.py`는 런타임 파일의 경로가 이 이름으로 돌아왔을 때만 다시 확인한다. 확인마다 모든 경로 검사를 다시 하며,
+  8번 모두 이 이름이면 전처럼 거절한다. 접근 거부(`lock_access_denied`)에는 여전히 재시도를 넣지 않는다.
+- 인증서가 묶는 `vault_paths.py`는 고치지 않았다. 그래서 같은 순간에 다른 프로세스가 지우는 노트, 그리고 근거·제안·교훈
+  지표 저장소의 `.lock` 파일(`vault_evidence.py`, `vault_proposals.py`, `vault_lesson_metrics.py`)의 경로 검사는 전처럼
+  거절할 수 있다.
 
 ### 반복 측정 도구
 
@@ -502,10 +525,10 @@ python scripts/flaky_repeat.py test_tool_safety_evaluation.TransportTests.test_h
 - [JSON Schema Regular Expressions](https://json-schema.org/understanding-json-schema/reference/regular_expressions), [llama.cpp b10729](https://github.com/ggml-org/llama.cpp/tree/b10729): `pattern`이 ECMA-262 문법이고 이식 가능한 부분집합을 권장한다는 근거(그 부분집합에도 `.`와 전방 탐색이 있어 더 좁은 허용 목록을 쓴다)와, 서버가 문자열 값의 `pattern`을 문법에 넣지 않는다는 소스 근거. 서버 동작은 실행으로 확인하지 않았다.
 
 공식 논문의 데이터·코드를 복사하거나 공식 벤치마크 점수를 재현했다고 주장하지 않는다.
-2026-10-18 개발 브랜치에서 실행한 관측은 [당시 검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/eval-stability-20261018.md)과
-[기계 판독 요약](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/eval-stability-20261018.json)에 보존한다. 그 기록의 미공개·미설치
+2026-10-18 개발 브랜치에서 실행한 관측은 [당시 검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/eval-stability-20261018.md)과
+[기계 판독 요약](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/eval-stability-20261018.json)에 보존한다. 그 기록의 미공개·미설치
 서술은 관측 시점의 상태다. 최종 릴리스 소스의 검사와 공개 자산 검증은
-[v0.24.0 검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.84.0/docs/verification/v0.24.0.md) 및 공개 릴리스의 `verification.json`에서 확인한다.
+[v0.24.0 검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.84.1/docs/verification/v0.24.0.md) 및 공개 릴리스의 `verification.json`에서 확인한다.
 
 경쟁 모델 호출 없이 같은 예산으로 실행한 한국어 clean 조건에서 canonical은 0/4,
 literal-identifiers는 4/4 완료했다(설명 언어별 각 두 반복, 오류 0). 최초 32에피소드의
