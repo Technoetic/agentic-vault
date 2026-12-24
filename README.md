@@ -415,7 +415,7 @@ graph TB
 
 <img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장. 슬래시 명령 12개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 75개, 시험 모듈 218개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
 
-<img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,127개 중 시험(tests) 371개, 문서(docs) 347개, Antigravity 생성 패키지(antigravity) 196개, 스킬·엔진 스크립트(skills) 80개, 저장소 도구(scripts) 64개, 템플릿·어댑터·훅(assets) 34개, 그 외 35개"/>
+<img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,158개 중 시험(tests) 376개, 문서(docs) 360개, Antigravity 생성 패키지(antigravity) 198개, 스킬·엔진 스크립트(skills) 81개, 저장소 도구(scripts) 70개, 템플릿·어댑터·훅(assets) 34개, 그 외 39개"/>
 
 </details>
 
@@ -515,9 +515,9 @@ agentic-vault/
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
 ├── scripts/                           ← 저장소 도구 (Antigravity 패키지 생성·문서↔코드 대조·릴리스 재빌드·3-way 오프라인 검증·AST 경계 인벤토리·프로토콜 벡터·태그 호환 게이트·병렬 시험)
-├── tests/                             ← 시험 모듈 217개 (CI: OS 3종 × Python 3종)
+├── tests/                             ← 시험 모듈 218개 (CI: OS 3종 × Python 3종)
 ├── ci/                                ← CI 의존성 감사 요구사항 목록 · 런타임 AST 경계 인벤토리 (`boundary-access.tsv`)
-├── .github/workflows/tests.yml        ← CI 정의
+├── .github/workflows/                 ← CI(tests.yml · antigravity-verify.yml)와 릴리스 자동화(release.yml)
 ├── docs/                              ← 사용자 안내·릴리스 노트·검증 기록 (색인: docs/README.md)
 ├── SECURITY.md                        ← 지원 버전·비공개 취약점 제보
 └── LICENSE                            ← MIT
@@ -574,13 +574,13 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 </div>
 
-현재 버전은 **v0.85.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.85.0.md)에 있다. v0.85.0은 유효 설정 출처 해명(`vault_doctor.py --explain-config`, `[written]`/`[default]`/`[implicit]` 3태깅·내용 비노출), 활성 문서 상대 링크·GitHub `#heading` 앵커 정적 검증(`scripts/verify_doc_code_parity.py --check-doc-links`)과 AST 진단·오류 코드 카탈로그 패리티(`--write-code-catalog`·`--check-code-catalog`, [진단·오류 코드 카탈로그](docs/diagnostic-codes.md)), 그리고 테스트 커버리지 매니페스트·무음 스킵 차단 게이트(`scripts/run_unittest_parallel.py --manifest ci/test-manifest.json --check-manifest --fail-on-skip`)를 더한다. 새 옵션을 쓰지 않으면 기본 런타임 결과는 바뀌지 않는다.
+현재 버전은 **v0.85.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.85.0.md)에 있다. v0.85.0은 유효 설정 출처 해명(`vault_doctor.py --explain-config`, `[written]`/`[default]`/`[implicit]` 3태깅·내용 비노출), 활성 문서 상대 링크·GitHub `#heading` 앵커 정적 검증(`scripts/verify_doc_code_parity.py --check-doc-links`)과 AST 진단·오류 코드 카탈로그 패리티(`--write-code-catalog`·`--check-code-catalog`, [진단·오류 코드 카탈로그](docs/diagnostic-codes.md)), 그리고 테스트 커버리지 매니페스트·무음 스킵 차단 게이트(`scripts/run_unittest_parallel.py --manifest ci/test-manifest.json --check-manifest --fail-on-skip`)를 더한다. 새 옵션을 쓰지 않으면 기본 런타임 결과는 바뀌지 않는다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
 
 git 볼트의 healthcheck 스탬프는 `engine=0.85.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
 
 아래 Codex와 Antigravity 설치 명령은 v0.85.0 태그를 지정한다. Claude Code의 GitHub 설치 명령은 기본 브랜치를 사용한다. Claude Code에서도 같은 버전을 고정하려면 [v0.85.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.85.0)을 풀어 방법 3으로 설치한다.
 
-[v0.85.0 검증 기록](docs/verification/v0.85.0.md)에서 검증 범위와 게시 조건을 확인할 수 있다. 최종 CI·자산·설치 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
+[v0.85.0 검증 기록](docs/verification/v0.85.0.md)에서 검증 범위와 게시 조건을 확인할 수 있다. 최종 CI와 자산 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
 
 경고를 `fatal`로 승격해 쓰는 볼트는 플러그인을 갱신하거나 되돌리기 전에 위 ‘이번 변경·검증 범위’ 노트의 하위호환·업그레이드 절을 먼저 본다. 경고 승격 인증서가 묶는 파일이 바뀐 버전을 건널 때는 승격 단계를 `warning`으로 되돌리고, 볼트를 검사하는 엔진 사본(Claude Code·Codex·Antigravity CLI 설치본과 git 볼트의 `00-meta/scripts/`)을 모두 같은 버전으로 바꾼 뒤, 바꾼 설치본에서 `vault_warning_policy.py --certificate`로 인증서를 다시 만들어 승격한다. 인증서는 설치본의 실제 바이트를 묶으므로, 같은 버전이라도 줄바꿈 등이 다른 사본에서는 맞지 않을 수 있다. `/vault-upgrade`는 인증서를 다시 만들지 않는다.
 

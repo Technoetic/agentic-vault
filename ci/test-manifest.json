@@ -147,6 +147,7 @@
     "test_v0820_consolidation_mcp_bitemporal",
     "test_v0830_graph_recall_astra_pfe",
     "test_v0840_verifier_mutations_derived_audit",
+    "test_v0841_release_automation",
     "test_v0850_config_explain_parity_skips",
     "test_vault_adapters",
     "test_vault_assembly",

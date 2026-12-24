@@ -497,5 +497,82 @@ class QueryExpansionTests(unittest.TestCase):
                 self.assertEqual(changed['inventory_verification']['listing_diagnostics'], [])
 
 
+class SectionHeadingPassageTests(unittest.TestCase):
+    """A query term in an enclosing heading decides between look-alike body lines."""
+
+    def cited(self, text, query):
+        expansion = importlib.import_module('vault_query_expansion')
+        match = expansion.rank_expanded('n.md', text, recall._normalize(query), list(recall._terms(query)))
+        self.assertEqual(match['snippet'], text.splitlines()[match['line'] - 1].strip())
+        return match['snippet']
+
+    def test_recall_cites_the_value_of_the_section_the_query_names(self):
+        text = ('---\ntitle: "재시도 간격"\n---\n# 재시도 간격\n\n'
+                '## 운영 환경\n재시도 간격은 30초로 둔다.\n\n## 시험 환경\n재시도 간격은 1초로 둔다.\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            (vault / '00-meta').mkdir()
+            (vault / '00-meta/vault-config.json').write_text('{"deny_zones": []}', encoding='utf-8')
+            (vault / 'retry.md').write_text(text, encoding='utf-8')
+            for query, expected in (('운영 환경 재시도 간격', '30초'), ('시험 환경 재시도 간격', '1초로')):
+                for options in ({'backend': 'auto'}, {'expand_query': True}):
+                    with self.subTest(query=query, options=options):
+                        result = recall.recall(vault, query, **options)
+                        self.assertIn(expected, result['context'])
+                        self.assertNotIn('##', result['context'])
+
+    def test_nested_headings_apply_and_a_sibling_heading_ends_them(self):
+        text = ('# Limits\n## Production\n### Upload\nThe size cap is 10 MB.\n### Download\nThe size cap is 20 MB.\n'
+                '## Staging\n### Upload\nThe size cap is 30 MB.\n### Download\nThe size cap is 40 MB.\n'
+                '## Notes\nThe size cap is reviewed yearly.\n')
+        for query, expected in (('production upload size cap', '10 MB'), ('production download size cap', '20 MB'),
+                                ('staging upload size cap', '30 MB'), ('staging download size cap', '40 MB'),
+                                ('notes size cap', 'yearly')):
+            with self.subTest(query=query):
+                self.assertIn(expected, self.cited(text, query))
+
+    def test_heading_terms_alone_never_select_a_line_and_own_words_win_ties(self):
+        text = ('## Staging\nUnrelated text.\n## Other\nThe staging port is 81.\n'
+                '## Staging port\nThe port is 82.\n')
+        self.assertIn('81', self.cited(text, 'staging port'))
+        self.assertIn('81', self.cited('## Staging\nUnrelated text.\n## Other\nThe port is 81.\n', 'staging port'))
+
+    def test_exact_phrase_line_keeps_priority_and_notes_without_headings_are_unchanged(self):
+        self.assertIn('81', self.cited('## Retry staging port\nThe port is 82.\n## Other\nstaging retry port is 81.\n',
+                                       'staging retry port'))
+        self.assertIn('first', self.cited('retry first\nretry second\n', 'retry'))
+
+    def test_heading_marks_inside_a_code_fence_do_not_open_a_section(self):
+        text = ('## Production\nThe port is 81.\n```\n## Staging\n```\nThe port is 82.\n'
+                '## Staging\nThe port is 83.\n')
+        self.assertIn('83', self.cited(text, 'staging port'))
+
+    def test_an_indented_code_comment_does_not_open_a_section(self):
+        for indent in ('    ', '\t', ' \t'):
+            with self.subTest(indent=indent):
+                text = (f'## Production\n\n{indent}# install\n\nThe port is 81.\n'
+                        '## Staging and production differences\nThe port is 82.\n')
+                self.assertIn('81', self.cited(text, 'production port'))
+        self.assertIn('82', self.cited('## Production\nThe port is 81.\n   ## Staging\nThe port is 82.\n', 'staging port'))
+
+    def test_score_title_and_order_of_the_notes_do_not_depend_on_headings(self):
+        expansion = importlib.import_module('vault_query_expansion')
+        section = '## Production\nThe port is 81.\n## Staging\nThe port is 82.\n'
+        for query in ('staging port', 'production port', 'port'):
+            phrase, terms = recall._normalize(query), list(recall._terms(query))
+            with self.subTest(query=query):
+                plain = recall._rank_document('n.md', section, phrase, terms)
+                chosen = expansion.rank_expanded('n.md', section, phrase, terms)
+                self.assertEqual({key: value for key, value in plain.items() if key not in ('line', 'snippet')},
+                                 {key: value for key, value in chosen.items() if key not in ('line', 'snippet')})
+
+    def test_each_heading_is_searched_once_however_many_lines_it_covers(self):
+        text = '## Staging long heading\n' + 'The port is 81.\n' * 50
+        with patch.object(recall, '_normalize', wraps=recall._normalize) as normalize:
+            importlib.import_module('vault_query_expansion').rank_expanded(
+                'n.md', text, 'staging port', ['staging', 'port'], match={})
+        self.assertEqual(sum('long heading' in call.args[0] for call in normalize.call_args_list), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

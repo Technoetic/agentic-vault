@@ -42,6 +42,9 @@ MAX_ITEMS = 128
 MAX_WAIT_SECONDS = 60
 MAX_TTL_SECONDS = 86400
 REPLACE_RETRY_DELAYS = (.01, .02, .04, .08, .16)
+# Where NTFS keeps a deleted file that is still open, as repr() writes it in an error text.
+_DELETED_NAME = re.compile(r'[A-Za-z]:\\+\$Extend\\+\$Deleted\\', re.IGNORECASE)
+DELETED_PATH_LOOKUPS = 8
 HASH_RE = re.compile(r'[0-9a-f]{64}')
 TOKEN_RE = re.compile(r'[0-9a-f]{32}')
 ITEM_ID_RE = re.compile(r'(?:[A-Za-z][A-Za-z0-9_]{0,23}-?\d{1,10}|av-[0-9a-f]{20})')
@@ -96,6 +99,16 @@ def _read(resolver, limit=MAX_BYTES):
     return _stable(resolver, limit, contents=True)
 
 
+def _named_as_deleted(exc):
+    r"""Whether a path was refused because Windows named a file that was being deleted.
+
+    While another process deletes a lock file, NTFS moves it to <drive>:\$Extend\$Deleted, and a
+    lookup that has it open gets that name. The next lookup finds the real place or no file, and
+    goes through every check again. Any other path outside the vault is refused at once.
+    """
+    return exc.__cause__ is not None and _DELETED_NAME.search(str(exc.__cause__)) is not None
+
+
 class _Policy:
     def __init__(self, vault):
         self.vault = plain_path(Path(vault))
@@ -135,11 +148,17 @@ class _Policy:
             raise StateError('unsafe_path') from exc
 
     def runtime(self, name=''):
+        relative = RUNTIME_DIR + ('/' + name if name else '')
         try:
             if name and (len(relative_parts(name, 'runtime file')) != 1 or len(name) > 120):
                 raise StateError('unsafe_runtime_path')
-            return plain_path(resolve_note_path(self.vault, RUNTIME_DIR + ('/' + name if name else ''),
-                                                self.denied))
+            for _ in range(DELETED_PATH_LOOKUPS - 1):
+                try:
+                    return plain_path(resolve_note_path(self.vault, relative, self.denied))
+                except ValueError as exc:
+                    if not _named_as_deleted(exc):
+                        raise
+            return plain_path(resolve_note_path(self.vault, relative, self.denied))
         except StateError:
             raise
         except (ValueError, OSError, RuntimeError) as exc:

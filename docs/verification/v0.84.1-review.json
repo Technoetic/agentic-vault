@@ -1,0 +1,592 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.84.1",
+  "reviewer": "Separate read-only AI review agents, a new one for each round, that did not write the change and saw only the repository and the earlier review reports. They were started by the AI session that wrote the change; no person took part in the review.",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "e15cfdb5195c33d7580730b8d20bcf29ae818d21",
+  "reviewed_tree": "81e55e19c8184111062a63dec68a7eff576582b9",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "297c03c44a303c59b81cbfa7f0b3d53d38a7af6f",
+      "verdict": "FAIL",
+      "summary": "One major finding: once the version is published, the trial job would fail on every pull request that leaves the version unchanged. Five minor findings: a wrong reviewed_commit was accepted, an indented code comment opened a section, a statement about the tests was wrong, two documents named an installation check that the receipt does not hold, and the release note left out two dependent changes. All were fixed in 2a49f068f8f136d6111c9c95a91deb5770133937, together with a risk in resuming with an existing tag."
+    },
+    {
+      "round": 2,
+      "commit": "2a49f068f8f136d6111c9c95a91deb5770133937",
+      "verdict": "PASS",
+      "summary": "The six findings of round 1 are fixed. Two new minor findings: the record said that the receipt lists the missing Codex installation check, and the documents did not say that a squash merge drops the reviewed commit from the history. Both were fixed in efcd173cd11bede2025685eef0cd29e86014f467."
+    },
+    {
+      "round": 3,
+      "commit": "efcd173cd11bede2025685eef0cd29e86014f467",
+      "verdict": "PASS",
+      "summary": "Both findings of round 2 are fixed, nothing else changed since round 2, and there are no open findings."
+    },
+    {
+      "round": 4,
+      "commit": "505b665688cdaf0ad17a4cb4c82bf2108b11e97b",
+      "verdict": "PASS",
+      "summary": "After round 3 passed, two older tests failed by chance in CI and were fixed. The fixes do not weaken the tests. One new minor finding: the verification contract limited the review to three rounds. It was fixed in 0ade9c0bcc4b29ad9272fb887854143dafc74bd8."
+    },
+    {
+      "round": 5,
+      "commit": "0ade9c0bcc4b29ad9272fb887854143dafc74bd8",
+      "verdict": "PASS",
+      "summary": "The finding of round 4 is fixed, only one paragraph changed since round 4, the two test fixes were judged again, and there are no open findings."
+    },
+    {
+      "round": 6,
+      "commit": "1222f21da68d93009ffb239ed6643cdd7c51a407",
+      "verdict": "PASS",
+      "summary": "The release workflow can start checks again that never got a machine. Four minor findings: an incomplete list of jobs could hide a failed one, two statements about time were wrong, and a failed check was told to be re-run without asking for its reason. All were fixed in c93d05520ac499574213043dc45f7873a02bafdb."
+    },
+    {
+      "round": 7,
+      "commit": "c93d05520ac499574213043dc45f7873a02bafdb",
+      "verdict": "PASS",
+      "summary": "The four findings of round 6 are fixed, the restarts were judged again as a whole, and there are no open findings."
+    },
+    {
+      "round": 8,
+      "commit": "6fffb1a0b4ba7226976f2407cb3678931fe4a6b2",
+      "verdict": "PASS",
+      "summary": "A lock file that Windows names as deleted is looked up again. Four minor findings: stale statements, a claim that was too strong, other lock files with the same race that were not named, and a test that did not notice a limit of one. All were fixed in e15cfdb5195c33d7580730b8d20bcf29ae818d21."
+    },
+    {
+      "round": 9,
+      "commit": "e15cfdb5195c33d7580730b8d20bcf29ae818d21",
+      "verdict": "PASS",
+      "summary": "The four findings of round 8 are fixed and the measured numbers match the logs of the Windows jobs. One minor finding stays open for the next version: docs/evaluation-stability.md gives the new failure counts without the upper bounds that the same chapter asks for."
+    }
+  ],
+  "not_run": [
+    "Windows and macOS, and Python 3.10 and 3.14, by this review: their results come from job logs of a trial branch. The reviewed commit was not on GitHub, so it has no CI result",
+    "a measurement on Windows of the three lock files and the notes that keep the old behaviour",
+    "the seven files bound by the certificate and checker_sha256 were not computed again; no file under skills has changed since round 8, which did it",
+    "the whole test suite and the evaluation steps of tests.yml (they run separately; not verified here)",
+    "release.test.cjs; its files have not changed since round 8, which ran it",
+    "a restart on the real GitHub, and whether GitHub accepts the workflow file and the permission; no request but GET was made",
+    "the mutations and simulated courses of the release workflow, test_vault_query_expansion and the other checks of rounds 1 to 8: carried over",
+    "the trial job with its comparison of a rebuild with the published v0.84.0 files",
+    "write access of the workflow token, the tag rule, immutable releases, the release environment, and whether GitHub returns the release text unchanged",
+    "the measurements in the verification record (15, 60, 676 and 680 questions): their scripts are outside the repository",
+    "links to other sites named in the documents",
+    "the review record that will replace docs/verification/v0.84.1-review.json: it is added after this verdict"
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "version": "0.84.1",
+    "reviewed_commit": "e15cfdb5195c33d7580730b8d20bcf29ae818d21",
+    "base_commit": "cdea6f9c360784c89c5965b76d9485d911fa37fe",
+    "round": 9,
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".github/release/recipe.cjs",
+        ".github/release/release.cjs",
+        ".github/release/release.test.cjs",
+        ".github/workflows/release.yml",
+        "AGENTS.md",
+        "README.md",
+        "SECURITY.md",
+        "docs/README.md",
+        "docs/antigravity.md",
+        "docs/codex.md",
+        "docs/evaluation-stability.md",
+        "docs/memory-patterns.md",
+        "docs/release-integrity.md",
+        "docs/releases/v0.84.1.md",
+        "docs/releasing.md",
+        "docs/screenshots/readme/antigravity-package.svg",
+        "docs/screenshots/readme/kpi.svg",
+        "docs/screenshots/readme/repo-donut.svg",
+        "docs/verification/v0.84.1-review.json",
+        "docs/verification/v0.84.1.md",
+        "scripts/release_receipt.py",
+        "skills/agentic-vault/scripts/vault_healthcheck.py",
+        "skills/agentic-vault/scripts/vault_install_state.py",
+        "skills/agentic-vault/scripts/vault_mcp_server.py",
+        "skills/agentic-vault/scripts/vault_paths.py",
+        "skills/agentic-vault/scripts/vault_query_expansion.py",
+        "skills/agentic-vault/scripts/vault_state.py",
+        "tests/runtime_failures.py",
+        "tests/test_healthcheck_duplicate_entry_ids.py",
+        "tests/test_release_metadata.py",
+        "tests/test_task_workflow_release.py",
+        "tests/test_v0771_review_fixes.py",
+        "tests/test_v0841_release_automation.py",
+        "tests/test_vault_query_expansion.py",
+        "tests/test_vault_state.py"
+      ],
+      "not_read": [
+        "antigravity",
+        "scripts/release_rebuild.py",
+        "scripts/verify_release_claims.py",
+        "scripts/verify_release_offline.py",
+        "scripts/build_antigravity_package.py",
+        "scripts/verify_doc_code_parity.py",
+        ".github/workflows/tests.yml",
+        ".github/workflows/antigravity-verify.yml",
+        "skills/agentic-vault/scripts/vault_hidden_text.py",
+        "skills/agentic-vault/scripts/vault_evidence.py",
+        "skills/agentic-vault/scripts/vault_proposals.py",
+        "skills/agentic-vault/scripts/vault_lesson_metrics.py",
+        "skills/agentic-vault/scripts/vault_runs.py",
+        "skills/agentic-vault/scripts/vault_operations.py",
+        "skills/agentic-vault/scripts/vault_bundle.py"
+      ],
+      "out_of_scope": [
+        "GitHub service behaviour and repository settings",
+        "GitHub runner images and the checkout action",
+        "measurement scripts outside the repository",
+        "code unchanged since v0.84.0 that the change does not call"
+      ]
+    },
+    "coverage_notes": [
+      "read_clean joins what the nine rounds read. Round 9 read the whole change 6fffb1a..HEAD (six files) line by line, the change c93d055..HEAD of the skills, the tests and the documents once more, docs/releases/v0.84.1.md in full, docs/verification/v0.84.1.md in its changed paragraphs, its gates and its boundaries, the section of docs/evaluation-stability.md on flaky tests, runtime() and the guard loop in vault_state.py, and the head of tests/runtime_failures.py. Everything else in read_clean is carried over from rounds 1 to 8; none of it has changed since round 8. One file in the list carries an open minor finding, which is named under findings.",
+      "The change since round 8 touches documents, one module text and one assertion. No file of the engine, the hooks, the workflow or the scripts changed.",
+      "Measurements: the three jobs with OLD and NEW lines and the three jobs with LOAD lines ran a vault_state.py that is byte for byte the file of the reviewed commit, and the old file they compared with is the one of v0.84.0. vault_paths.py, vault_runs.py and tests/test_vault_runs.py were identical too. The two jobs of the first probe ran the vault_state.py and vault_paths.py of v0.84.0 and repeated Path.resolve() inside one path check, which is not the shipped code.",
+      "Observed and not counted: the last sentence of line 30 in docs/releases/v0.84.1.md (rarely refused even after eight lookups) rests on that first probe, 1 of 11,927 and 7 of 28,943. The shipped code was refused in 0 of 37,694 lookups. The sentence errs on the careful side, and docs/evaluation-stability.md gives both results.",
+      "Observed and not counted: 'under the same conditions' in docs/evaluation-stability.md joins two probes that differ in length (25 and 20 seconds), in the file name and in the function asked. The text names the length and the function each time.",
+      "Observed and not counted: the one failure among 852 runs with the fix has no recorded cause, because that probe threw the output away. Both documents that give the number say so. In 1,608 further runs, eight at a time, nothing failed.",
+      "Observed and not counted: 'no retry after an access denial in the engine' in tests/runtime_failures.py means lock and guard files, as the rest of the sentence says. The atomic replace has repeated error 5 and 32 since earlier versions, and the same text names that schedule.",
+      "Observed and not counted: files that are replaced, such as the vault configuration, go through the same unrepeated path check. The list of what remains names notes and three lock files and does not claim to be complete.",
+      "docs/verification/v0.84.1-review.json in the reviewed commit records round 7 and is out of date on purpose. The review command refuses the commit because of it. It will be replaced after this verdict.",
+      "Carried over from round 8, not looked at again unless said above:",
+      "vault_evidence.py, vault_proposals.py and vault_lesson_metrics.py were read only at their path check and their lock, vault_runs.py, vault_operations.py and vault_bundle.py only at their calls of runtime(); they stay in not_read.",
+      "Containment: each lookup is a complete resolve_note_path() call, and only the result of a call that passed is returned, so the change accepts nothing that a fresh call of the old code would not accept. The match on the error text decides only whether to look again. A crafted name that matches, which is possible on POSIX because a file name may hold ':' and backslashes there, costs seven more lookups and is refused.",
+      "The error text was followed through the Windows branch of _contained_relative_path() with Windows path objects on Linux (Python 3.11, 3.12, 3.13): with and without the extended prefix the text holds the drive form, so the pattern matches. The text comes from pathlib and is not localized. Python 3.10 and 3.14 were judged from knowledge of pathlib only.",
+      "Observed and not counted: the pattern does not match a vault on a UNC share, a volume GUID path, or a volume mounted in a folder. There the check refuses at once as before, and the documents name only the <drive>: form.",
+      "Observed and not counted, older than this change: for a vault that is the root of a drive, <drive>:\\$Extend\\$Deleted\\... lies inside the vault by name, so the check accepts it and the following file access fails. No second lookup is made there.",
+      "Observed and not counted: the logs of the two failed CI jobs show the refusal by relative_to() under unsafe_runtime_path but not the path itself. That it was the deleted name is a conclusion from the reproduction, in which every path outside the vault had this form; it is well supported.",
+      "Observed and not counted: the new tests do not notice a pattern without the drive, with folders before $Extend, without the last separator or without IGNORECASE, a later lookup without deny zones, a search in __context__ in place of __cause__, or a repeat after OSError. The code is right in all of them. A wider pattern cannot let a path through.",
+      "Carried over from rounds 6 and 7, not looked at again:",
+      ".github/workflows/tests.yml and antigravity-verify.yml were read only for triggers, concurrency, matrix, time limits, continue-on-error, needs and permissions, so they stay in not_read. Neither has a job that needs another one, and fail-fast is off, so a job without a machine does not make other jobs skipped or cancelled.",
+      "For files that existed before v0.84.1, read_clean covers the changes since v0.84.0 and the code they call directly, not every older line. antigravity was checked with the generator only (198 files identical).",
+      "The list of jobs: an empty list with total_count 0 stops the release; a total_count that is missing, null, too high or too low, an empty list with a count above 0, and a lost page make the script wait and look again, and stop it at the end of the wait. None of them leads to a restart or a release. The rule also holds for the build and publish commands, which use the same function without restarts.",
+      "From knowledge of GitHub and not tested here: a token of GitHub Actions lives as long as its job on GitHub's machines, a job may take 6 hours, a run can be started again up to 50 times and for 30 days, and actions: write has no narrower form for restarts.",
+      "Observed and not counted: in the publishing job an incomplete list of jobs would be waited for until GitHub ends the job after its 60 minutes, because the wait of 330 minutes is longer. That comes before the draft, so nothing is public, and the check job has read the same list completely before.",
+      "Observed and not counted: with an incomplete list the last message is 'has not finished', although the run has ended. The line before it in the log names the real reason, and the advice (re-run later) fits.",
+      "Observed and not counted: release.test.cjs does not notice when the completeness of the list is checked only with restarts, when '<' stands in place of '!==', when only the first page is read, or when workflows that have passed are looked at again. In the first case a missing job could be left out of a success, but the run itself still has to have ended as success; the other three cannot let anything through. The code is right in all of them.",
+      "Observed and not counted: a person may still re-run a failed check after finding that this version is not the cause. The script never does that, and the message and docs/releasing.md now put the search for the reason first.",
+      "Observed and not counted, carried over from round 6: actions: write also allows switching workflows off and deleting artifacts, logs and caches; no other workflow of the repository has write access, so starting one gives no way to code, tags or releases. A lost answer to a restart or a restart by hand at the same moment can stop the release with HTTP 403. A restart may be requested just before the release stops for another reason. Removing 'checks: read' or reading filter=all is not noticed by the tests and can only stop a release. A revert of the version does not end the wait, but the old commit is stopped before anything is written."
+    ],
+    "findings": [
+      {
+        "severity": "major",
+        "status": "fixed",
+        "adversary_and_input": "No attacker is needed: any pull request that leaves the version unchanged, opened after v0.84.1 has been published. The trial job checks out with fetch-depth 0, so the v0.84.1 tag is present and points at the release commit, not at the pull-request merge commit.",
+        "guard": "build() in scripts/release_receipt.py (tag exists here on another commit) reached from the trial command of .github/release/release.cjs, which builds the current version even when that version is already published.",
+        "trust_boundary": "Release gate and CI integrity: the pull-request check that tells the maintainer what a merge publishes and that compares a rebuild with the published release.",
+        "broken_goal": "docs/releasing.md says that a pull request which does not change a published version releases nothing, that the trial job fails when something does not agree or the review record is missing, and that each trial rebuilds v0.84.0 and compares it. After the release the job fails on every ordinary pull request and never reaches the comparison.",
+        "observed_result": "Reproduced with a full clone, a tag v0.84.1 on the release commit, one later commit that changes only docs/README.md, and a simulated GitHub on which v0.84.1 is published: 'release stopped: v0.84.1 exists here on another commit', exit 1, no baseline table printed. The release tree itself passes the same trial while the tag does not exist yet.",
+        "refutation_attempted": true,
+        "refutation_summary": "Checked whether the tag could be absent (compareBaseline needs the fetched tags in the same job, so they are there), whether the published state skips the build (it skips only the note and the gate), and whether a test covers it (release.test.cjs only runs trial with the tag on HEAD). Nothing wrong can be published through it, and pull requests that raise the version still work; the failure of ordinary pull requests remains certain.",
+        "variant_hunt_paths": [
+          ".github/release/release.cjs",
+          ".github/release/recipe.cjs",
+          ".github/release/release.test.cjs",
+          ".github/workflows/release.yml",
+          "scripts/release_receipt.py",
+          "docs/releasing.md"
+        ],
+        "suggested_fix": "In the trial command, build the current version only when it is not published yet and always run compareBaseline, or let a build without --checks use a private scratch repository for its temporary tag. Add a test with the tag on an earlier commit than HEAD.",
+        "found_in_round": 1,
+        "verified_fixed": "Reproduced the failure with the 297c03c script (v0.84.1 published, tag on the release commit, a later documentation commit): 'v0.84.1 exists here on another commit'. With 2a49f06 the same trial passes, builds nothing for the published version and still rebuilds and compares v0.84.0. The new test in release.test.cjs covers it."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "An author who types a wrong reviewed_commit in the review record (and the same value in the last round).",
+        "guard": "_problems() and check_review() in scripts/release_receipt.py check the form of reviewed_commit and compare reviewed_tree with the released tree, but never compare reviewed_commit with reviewed_tree.",
+        "trust_boundary": "Release receipt truth: verification.json becomes an immutable public file.",
+        "broken_goal": "The receipt has to state only facts; independent_release_review.reviewed_commit can name a commit that was not reviewed or does not exist.",
+        "observed_result": "A record with reviewed_commit set to forty times 'f' is accepted with exit 0, and the answer that goes into the receipt repeats that id next to released_tree_matches_reviewed_tree=true.",
+        "refutation_attempted": true,
+        "refutation_summary": "The released files are still bound by the tree id, so no unreviewed file can pass. The check and publish jobs use a shallow clone and cannot look the commit up, but the trial job has the full history and can.",
+        "variant_hunt_paths": [
+          "scripts/release_receipt.py",
+          ".github/release/recipe.cjs",
+          ".github/workflows/release.yml"
+        ],
+        "suggested_fix": "When the reviewed commit is present, require that its tree without the record equals reviewed_tree; the trial job then stops a wrong id before the merge.",
+        "found_in_round": 1,
+        "verified_fixed": "A record that names the round-1 commit with the tree of the candidate is accepted by the 297c03c script and stopped by 2a49f06 in a full clone ('reviewed_tree is not the tree of reviewed_commit'); an unknown commit is stopped as well. In a shallow clone, as in the release jobs, only the tree is compared, which is documented. See the open finding about squash merges for a side effect."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A note with an indented code block whose comment line starts with '# ' (for example a shell comment four spaces in).",
+        "guard": "rank_expanded() in skills/agentic-vault/scripts/vault_query_expansion.py skips fenced code, but takes every line that _heading_label() accepts at any indentation as a section heading.",
+        "trust_boundary": "Correctness of the cited line in automatic recall; no security boundary.",
+        "broken_goal": "The cited line should follow the section that encloses it; the comment closes the real section.",
+        "observed_result": "A note with '## Production', an indented '    # install', 'The port is 81.', then '## Staging and production differences' and 'The port is 82.': the query 'production port' cites line 9 (81) in v0.84.0 and line 12 (82) in the candidate.",
+        "refutation_attempted": true,
+        "refutation_summary": "_heading_label() accepted indented headings before, but then only to skip the line; the new code also uses it to open a section. A second note in which such a comment precedes the queried section cited the same line in both versions, so the effect needs a particular shape of note. The note's scores and ranking stay the same and the returned line number shows the place.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_query_expansion.py",
+          "skills/agentic-vault/scripts/vault_recall.py",
+          "antigravity/skills/agentic-vault/scripts/vault_query_expansion.py"
+        ],
+        "suggested_fix": "Open a section only for a heading indented by at most three spaces and keep skipping the other lines as before, or state the limit in the release note.",
+        "found_in_round": 1,
+        "verified_fixed": "The example cites line 5 in v0.84.0, line 7 in 297c03c and line 5 in 2a49f06. On 40000 random notes (33279 with a match, with indented, tabbed and fenced heading marks) the cited line equals that of an independently written model in every case."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A reader of docs/verification/v0.84.1.md.",
+        "guard": "SectionHeadingPassageTests in tests/test_vault_query_expansion.py.",
+        "trust_boundary": "Claims to tests (section 4 of the protocol).",
+        "broken_goal": "The record says that the six tests cover 'unchanged ranking'; none of them compares a score or the order of notes.",
+        "observed_result": "A copy in which rank_expanded() adds seven points to the score for each open section still passes all six tests.",
+        "refutation_attempted": true,
+        "refutation_summary": "The behaviour itself is right: 60000 random notes and 60 queries on real documents showed the same scores and order in both versions. Only the statement about the tests is wrong.",
+        "variant_hunt_paths": [
+          "docs/verification/v0.84.1.md",
+          "tests/test_vault_query_expansion.py"
+        ],
+        "suggested_fix": "Add an assertion that the score and the order are unchanged, or remove 'and unchanged ranking'.",
+        "found_in_round": 1,
+        "verified_fixed": "The copy that adds seven points per open section now fails three subtests of the new score test; the sentence in the verification record now says 'unchanged scores'."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A reader of README.md or docs/codex.md.",
+        "guard": "receipt written by build() in scripts/release_receipt.py.",
+        "trust_boundary": "Claims to code (section 4 of the protocol).",
+        "broken_goal": "Both documents say that the results of the installation checks are in verification.json. The generated receipt has no Codex installation check any more, and the list of what it lacks in the release note does not name it.",
+        "observed_result": "v0.84.0's receipt has codex_plugin_check and antigravity_package_check; the receipt built from the candidate has only the CI jobs, of which the Antigravity package jobs install that package. No key or job records a Codex installation.",
+        "refutation_attempted": true,
+        "refutation_summary": "The Antigravity half is covered by the CI job names, so the sentence is partly true. The missing Codex half was confirmed by reading the generated file.",
+        "variant_hunt_paths": [
+          "README.md",
+          "docs/codex.md",
+          "docs/release-integrity.md",
+          "scripts/release_receipt.py",
+          "docs/releases/v0.84.1.md"
+        ],
+        "suggested_fix": "Say that the receipt has CI and file checks, or name the missing installation check among the known limits.",
+        "found_in_round": 1,
+        "verified_fixed": "README.md, docs/codex.md and the generated copies no longer promise installation results, and the release note names the missing Codex installation check. One sentence of the fix goes too far: see the open finding on not_evidenced."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "Existing users of --backend auto with a query that names a section heading.",
+        "guard": "The section on changed default results in docs/releases/v0.84.1.md.",
+        "trust_boundary": "Release rule in AGENTS.md: every result that changes without a new option is listed.",
+        "broken_goal": "The note names the cited line and its number. Two dependent fields that follow from it are not named: diagnostics.literal_query_coverage and, with a small token budget, how many notes are quoted.",
+        "observed_result": "On 60 queries with the default budget literal_query_coverage.in_context changed in 4 (three down, one up). With a budget of 300 tokens the number of quoted notes changed in 6 of 60. commands/vault-recall.md tells the agent to act on a low coverage value.",
+        "refutation_attempted": true,
+        "refutation_summary": "Both follow from quoting another line and the command already says that the count may differ, so the effect is small. The rule still asks for the statement.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.84.1.md",
+          "docs/verification/v0.84.1.md",
+          "docs/memory-patterns.md",
+          "commands/vault-recall.md",
+          "skills/agentic-vault/scripts/vault_retrieval.py"
+        ],
+        "suggested_fix": "Add one sentence: heading words are not in the quote, so the coverage count and the number of quotes that fit the budget can change as well.",
+        "found_in_round": 1,
+        "verified_fixed": "The release note and the verification record now name literal_query_coverage and the number of quoted notes."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "found_in_round": 2,
+        "adversary_and_input": "A reader of docs/verification/v0.84.1.md who looks for the missing Codex installation check in the published receipt.",
+        "guard": "NOT_EVIDENCED and LIMITATIONS in scripts/release_receipt.py, which decide what the receipt says about missing evidence.",
+        "trust_boundary": "Claims to code (section 4 of the protocol).",
+        "broken_goal": "docs/verification/v0.84.1.md (Required release gates) lists 'a Codex installation' among the things without evidence and goes on: verify_release_claims.py 'therefore reports those claims as failed' and 'the receipt lists them under release_claims.not_evidenced'. For the Codex installation both statements are untrue. The last line of docs/releases/v0.84.1.md and the matching sentence in docs/release-integrity.md suggest the same less directly.",
+        "observed_result": "verify_release_claims.py has no claim about a Codex installation. A receipt built from the candidate with a simulated record and simulated CI results has five entries in not_evidenced, none about an installation, and the words 'codex' and 'install' occur nowhere in the file.",
+        "refutation_attempted": true,
+        "refutation_summary": "Checked limitations, ci and postpublication of the generated receipt for another mention: there is none. The statement that the receipt lacks the check is itself true, and the release note says so openly, so no reader is told that the check was made. Only the pointer to where the receipt says it is wrong.",
+        "variant_hunt_paths": [
+          "docs/verification/v0.84.1.md",
+          "docs/releases/v0.84.1.md",
+          "docs/release-integrity.md",
+          "docs/releasing.md",
+          "scripts/release_receipt.py",
+          "scripts/verify_release_claims.py"
+        ],
+        "suggested_fix": "Add a sentence about the installation check to LIMITATIONS in scripts/release_receipt.py, or say in the verification record that the receipt does not mention it. Any such edit needs a new review, so it can wait for the next version.",
+        "verified_fixed_in_round": 3,
+        "verified_fixed": "LIMITATIONS in scripts/release_receipt.py now says that no installation of the plugin with the Codex command line was checked. A trial receipt and a receipt built with a simulated review record and simulated CI results both carry the sentence under limitations, and not_evidenced still lists the five claims without evidence. The release note, the verification record and both copies of docs/release-integrity.md now point to not_evidenced for the claims and to limitations for the installation, which matches the built files. A test pins the sentence."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "found_in_round": 2,
+        "adversary_and_input": "A maintainer who merges the version pull request with squash or rebase and deletes its branch, and anyone who later runs the documented review command in a full clone.",
+        "guard": "check_review() in scripts/release_receipt.py: a reviewed commit that is missing from a repository that is not shallow is treated as an error.",
+        "trust_boundary": "Release receipt truth and the reproducibility of the gate after publication; the publishing decision itself is not affected.",
+        "broken_goal": "docs/release-integrity.md gives 'release_receipt.py review --version 0.84.1 --repo . --commit HEAD' as the way to check the record. After a squash merge the workflow publishes, but the same command on the same commit in a full clone exits 1 with 'reviewed_commit is not in this repository'.",
+        "observed_result": "Reproduced with a squash commit that holds the reviewed files plus a valid record: a depth-1 clone exits 0, a full clone of that branch alone exits 1.",
+        "refutation_attempted": true,
+        "refutation_summary": "The reviewed commit stays reachable after a merge commit, and the pull requests merged most recently were all merged that way, so v0.84.1 is not affected when it is merged like them. No unreviewed file can pass and no release is stopped, because the release jobs use a shallow clone. docs/releasing.md does not say which kind of merge to use.",
+        "variant_hunt_paths": [
+          "scripts/release_receipt.py",
+          "docs/releasing.md",
+          "docs/release-integrity.md",
+          ".github/workflows/release.yml",
+          ".github/release/recipe.cjs"
+        ],
+        "suggested_fix": "Merge the version pull request with a merge commit and say so in docs/releasing.md, or report a missing commit as 'not checked' outside the trial job.",
+        "verified_fixed_in_round": 3,
+        "verified_fixed": "docs/releasing.md now tells the maintainer to use 'Create a merge commit' and says what a squash or rebase merge costs. Reproduced: with a merge commit the review command exits 0 in a depth-1 clone and in a full clone of the branch; with a squash commit it exits 0 in the depth-1 clone, so publishing works, and 1 in the full clone, as the text says. The behaviour of the script is unchanged by choice."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "found_in_round": 4,
+        "adversary_and_input": "A reader of docs/verification/v0.84.1.md who compares it with the review record of the same release.",
+        "guard": "The paragraph 'Required release gates' in docs/verification/v0.84.1.md, line 26.",
+        "trust_boundary": "Claims to facts (section 4 of the protocol): public files of an immutable tag.",
+        "broken_goal": "The document says that the independent review returns its verdict 'in at most three rounds'. The change after round 3 made a fourth round necessary, so the release does not keep a limit that its own verification record states as a requirement.",
+        "observed_result": "The record that will accompany this commit has to list four rounds, because release_receipt.py review refuses the round 3 record for this tree. The limit occurs nowhere else that applies to v0.84.1: not in docs/releasing.md, docs/release-integrity.md, docs/security-audit-protocol.md or AGENTS.md, and no script checks it.",
+        "refutation_attempted": true,
+        "refutation_summary": "Checked whether 'at most three rounds' could mean something else: the same limit stands in the records of v0.80.0, v0.81.0, v0.82.0, v0.83.0 and v0.84.0 and bounds the number of review rounds. The number of rounds has no effect on what is released, nothing unreviewed can pass, and the record itself shows all four rounds openly, so no reader is misled about the review. The sentence is still untrue.",
+        "variant_hunt_paths": [
+          "docs/verification/v0.84.1.md",
+          "docs/releases/v0.84.1.md",
+          "docs/releasing.md",
+          "docs/release-integrity.md",
+          "docs/security-audit-protocol.md",
+          "AGENTS.md",
+          "scripts/release_receipt.py",
+          "scripts/verify_release_claims.py"
+        ],
+        "suggested_fix": "Remove 'in at most three rounds' (that edit needs one more, small review), or publish as it is, say in the summary of round 4 that the limit was exceeded and why, and correct the sentence with a dated errata section in the next version.",
+        "verified_fixed_in_round": 5,
+        "verified_fixed": "The limit is gone from the requirement for v0.84.1. The paragraph now says that the contracts of earlier releases allowed at most three rounds (true for v0.80.0 through v0.84.0), that this release passed in its third round (round 3 is a PASS of efcd173) and that the fixes of two older tests were reviewed in further rounds (505b665 changes exactly those two tests and round 4 reviewed it). It names no number of rounds that another round could make untrue. That the two tests failed in CI, and by chance, was not checked against CI; one of the two failures was reproduced locally with a temporary folder whose name holds '14d'. No other statement in the repository limits or counts the rounds of v0.84.1, apart from the review record that is going to be replaced."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "No attacker: GitHub answers the list of jobs incompletely (fewer jobs than total_count and then an empty page) while a job that ran and failed is among the missing ones.",
+        "guard": "look() in .github/release/release.cjs, lines 148 to 166: an empty page ends the reading, and the number of jobs read is not compared with total_count before a restart is allowed.",
+        "trust_boundary": "Release gate: which failures may be started again.",
+        "broken_goal": "A test that ran and failed must stop the release and must never be started again. rerun-failed-jobs would start the missing failed job as well, and its later pass would hide the failure.",
+        "observed_result": "Simulated: total_count 3, answered are one passed job and one job without a machine, page 2 is empty, the failed job is missing. One restart is sent, the second attempt passes, and requireChecks returns PASS.",
+        "refutation_attempted": true,
+        "refutation_summary": "The runs of this repository have 12 jobs or fewer and all real answers read here were complete, so it needs a wrong answer of GitHub. A success cannot be misread this way, because the conclusion of the run has to be 'success' too. The end on an empty page is older than this change; new is that a restart depends on it.",
+        "variant_hunt_paths": [
+          ".github/release/release.cjs",
+          ".github/release/recipe.cjs",
+          ".github/release/release.test.cjs"
+        ],
+        "suggested_fix": "Allow a restart only when the number of jobs read equals the total_count of the first page, and otherwise look again or stop. Add a test.",
+        "found_in_round": 6,
+        "verified_fixed_in_round": 7,
+        "verified_fixed": "look() now compares the number of jobs read with total_count before it judges anything, and waits when they differ. The course of round 6 (a failed job hidden behind total_count 3 and an empty page) ends as 'has not finished' with no restart; when the list becomes complete later, the failed job stops the release, a complete success passes and a job without a machine is started again. Removing the check, applying it only to failed runs, not returning, or taking the count of an empty page as 0 is noticed by the new test."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A reader of docs/releasing.md, docs/verification/v0.84.1.md or the comment above requireChecks.",
+        "guard": "look() reads the jobs only of a run whose status is 'completed'.",
+        "trust_boundary": "Claims to code (section 4 of the protocol).",
+        "broken_goal": "The texts say that a job that ran and failed stops the release 'at once' ('바로').",
+        "observed_result": "Simulated: with a failed job in a run that is still going, the script keeps waiting and stops only when the run has ended. On the real repository macOS jobs were in the queue for up to 89 minutes, so the stop can come that much later. In that time the other workflow may still be started again.",
+        "refutation_attempted": true,
+        "refutation_summary": "The result is the same: nothing is released and the failed job is not started again. Only the time is stated wrongly.",
+        "variant_hunt_paths": [
+          ".github/release/release.cjs",
+          "docs/releasing.md",
+          "docs/verification/v0.84.1.md",
+          "docs/releases/v0.84.1.md"
+        ],
+        "suggested_fix": "Say 'as soon as its run has ended' in docs/releasing.md line 68, docs/verification/v0.84.1.md line 8 and release.cjs line 132.",
+        "found_in_round": 6,
+        "verified_fixed_in_round": 7,
+        "verified_fixed": "docs/releasing.md line 68, docs/verification/v0.84.1.md line 8 and release.cjs line 132 now say that the release stops as soon as the run has ended. This matches look(), apart from the pause of 30 seconds between two looks. docs/releases/v0.84.1.md never named a time."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A reader of .github/release/recipe.cjs.",
+        "guard": "The comment on restarts, line 44.",
+        "trust_boundary": "Claims to measured data (section 4 of the protocol).",
+        "broken_goal": "The comment says that GitHub gave up on the macOS jobs after 15 to 80 minutes.",
+        "observed_result": "Read-only measurement on 121 failed runs: 47 jobs without a machine, given up 15.0 to 89.4 minutes after they were created, seven of them after more than 80 minutes.",
+        "refutation_attempted": true,
+        "refutation_summary": "The limits stay sensible with 90 minutes (three restarts fit into 330 minutes in the worst case). Only the number is wrong.",
+        "variant_hunt_paths": [
+          ".github/release/recipe.cjs",
+          "docs/releasing.md"
+        ],
+        "suggested_fix": "Write '15 to 90 minutes'.",
+        "found_in_round": 6,
+        "verified_fixed_in_round": 7,
+        "verified_fixed": "The comment in recipe.cjs line 44 now says 15 to 90 minutes, which covers the 15.0 to 89.4 minutes measured in round 6."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A maintainer or an agent that reads the error after a test has failed.",
+        "guard": "The message in .github/release/release.cjs, line 166, and the entry on failed checks in docs/releasing.md.",
+        "trust_boundary": "Release process: the requirement that a failed test is never retried until it passes.",
+        "broken_goal": "The script itself never restarts a failed test, but its message says 'Re-run it until it passes, then re-run this workflow'.",
+        "observed_result": "The message is printed for each failed check, and docs/releasing.md gives the same advice ('다시 돌려 통과시키세요').",
+        "refutation_attempted": true,
+        "refutation_summary": "The advice is older than this change and leaves the decision to a person with write access; the script does not act on it. It contradicts the rule the maintainer has now set.",
+        "variant_hunt_paths": [
+          ".github/release/release.cjs",
+          "docs/releasing.md",
+          ".github/release/release.test.cjs"
+        ],
+        "suggested_fix": "Say that the reason has to be found first, for example 'Find out why. After a fix, or once it is known to be no fault of this version, re-run it and then this workflow.'",
+        "found_in_round": 6,
+        "verified_fixed_in_round": 7,
+        "verified_fixed": "The message now says 'Find out why. Re-run it only if this version is not the cause, and then re-run this workflow.', and docs/releasing.md asks for the reason first and for a new review after a fix. No text of the release process advises any more to re-run a check until it passes."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A reader of docs/evaluation-stability.md or of the head of tests/runtime_failures.py.",
+        "guard": "The paragraph on the concurrent prepare test in docs/evaluation-stability.md, lines 348 to 351, and the module text of tests/runtime_failures.py, lines 3 to 16.",
+        "trust_boundary": "Claims to code (section 4 of the protocol).",
+        "broken_goal": "Both still say in the present tense that the cause of the Windows failure has not been measured, and tests/runtime_failures.py says that no retry is added in the engine and that one is considered only for access denied on a lock. Since this change the cause of the unsafe_runtime_path failures is known and the engine repeats the lookup.",
+        "observed_result": "docs/evaluation-stability.md line 350 says '원인은 아직 측정하지 못했다', and line 391 of the same file says that the cause has been confirmed. The generated copy in antigravity/docs holds the same contradiction. The heading '재시도는 아직 넣지 않는다' (line 365) is right only for access denied.",
+        "refutation_attempted": true,
+        "refutation_summary": "The new section stands in the same chapter, carries the version and limits itself to unsafe_runtime_path, and the access-denied failures are indeed still unexplained, so a reader who goes on finds the right state. The records of v0.26.0 say the same but describe that release. The two statements about today remain untrue.",
+        "variant_hunt_paths": [
+          "docs/evaluation-stability.md",
+          "antigravity/docs/evaluation-stability.md",
+          "tests/runtime_failures.py",
+          "tests/test_vault_runs.py",
+          "docs/releases/v0.26.0.md",
+          "docs/verification/v0.26.0.md"
+        ],
+        "suggested_fix": "In line 350 say that the cause of the unsafe_runtime_path failures was found in v0.84.1 (link to the section) and that the access-denied failures are still unexplained; name access denied in the heading of line 365; say the same in tests/runtime_failures.py; build the antigravity copy again.",
+        "found_in_round": 8,
+        "verified_fixed_in_round": 9,
+        "verified_fixed": "docs/evaluation-stability.md lines 350 to 352 now say that the cause of the path refusals was confirmed in v0.84.1, with a link to the section, and that the cause of the access denials is not measured. The heading of line 366 names access denials. tests/runtime_failures.py says the same. The generated copy agrees. A search of the current documents, tests and scripts found no other statement of this kind; the remaining ones stand in the records of old releases or concern the access denial."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A Windows user who reads the section on changed default results in docs/releases/v0.84.1.md.",
+        "guard": "Line 29 of docs/releases/v0.84.1.md.",
+        "trust_boundary": "Claims to measured data (section 4 of the protocol) and the release rule on changed results.",
+        "broken_goal": "The line says that work which sometimes ended with unsafe_runtime_path now succeeds or answers lock_busy. This is stated without a remainder, but eight lookups can all get the deleted name, and other answers are possible after the lookup.",
+        "observed_result": "The measurement in docs/evaluation-stability.md still has 1 refusal in 11,927 and 7 in 28,943 under constant deletion. With eight such answers runtime() raises unsafe_runtime_path, which the new test itself asserts. A second concurrent record of a run can also answer immutable_receipt_exists, which the test in tests/test_vault_runs.py allows.",
+        "refutation_attempted": true,
+        "refutation_summary": "Line 17 of the same note gives the limit of eight, and in ordinary use the remainder is far smaller than under constant deletion. The refusal that remains is the safe one. The sentence is still more than was measured.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.84.1.md",
+          "docs/verification/v0.84.1.md",
+          "docs/evaluation-stability.md",
+          "tests/test_vault_runs.py"
+        ],
+        "suggested_fix": "Say that this work is now refused far less often and goes on to its normal answer, for example success or lock_busy, and that a refusal remains possible when all eight lookups get the deleted name.",
+        "found_in_round": 8,
+        "verified_fixed_in_round": 9,
+        "verified_fixed": "Line 30 of docs/releases/v0.84.1.md now says that the refusals become far fewer, that the work then goes on or gets its usual answer such as lock_busy, and that a refusal stays possible after eight lookups. The job logs support it: the concurrent test failed in 11 of 812 runs before and 1 of 852 after, the lookups under constant deletion were refused in 8,921 of 47,471 before and 0 of 37,694 after."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "No attacker: two processes on Windows that use the evidence store, the lesson proposals or the lesson metrics at the same time.",
+        "guard": "Store.path() and lock() in vault_evidence.py (lines 236 and 294), vault_proposals.py (lines 155 and 190) and vault_lesson_metrics.py (lines 156 and 327), which look up their own .lock file with resolve_note_path() and not with _Policy.runtime().",
+        "trust_boundary": "Claims to code (section 4 of the protocol); containment is not affected, all of them refuse.",
+        "broken_goal": "docs/releases/v0.84.1.md line 17 says in general that the lookup of a lock file that another process deletes is now repeated. docs/evaluation-stability.md line 402 names only notes as the place where the old refusal remains. Three other lock files have the same race and are not fixed.",
+        "observed_result": "With a simulated first answer <drive>:\\$Extend\\$Deleted\\..., _Policy.runtime() succeeds at the second lookup, while the three locks stop at the first one: EvidenceError unsafe_path, ValueError 'note path escapes the vault', LessonMetricsError unsafe_path. Files that are replaced, such as the vault configuration, go through the same unrepeated check.",
+        "refutation_attempted": true,
+        "refutation_summary": "The heading of item 3 in the release note and docs/verification/v0.84.1.md name unsafe_runtime_path and vault_state.py, so the scope can be found, and these three locks refuse a second process anyway (locked_manual_recovery_required), so only the error code differs in most cases. The race was simulated, not seen on Windows. The list of what stays is still incomplete.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_evidence.py",
+          "skills/agentic-vault/scripts/vault_proposals.py",
+          "skills/agentic-vault/scripts/vault_lesson_metrics.py",
+          "skills/agentic-vault/scripts/vault_state.py",
+          "skills/agentic-vault/scripts/vault_worktrees.py",
+          "docs/evaluation-stability.md",
+          "docs/releases/v0.84.1.md"
+        ],
+        "suggested_fix": "Add to line 402 that the .lock files of the evidence store, the lesson proposals and the lesson metrics, and files that are being replaced, can still be refused, and name the runtime folder in line 17 of the release note. Repeating the lookup there can wait for a later version.",
+        "found_in_round": 8,
+        "verified_fixed_in_round": 9,
+        "verified_fixed": "docs/releases/v0.84.1.md names the runtime lock files and the two modules in line 17 and what remains in line 18. docs/evaluation-stability.md names the three stores with their modules, and docs/verification/v0.84.1.md says that they keep the old behaviour. The three modules are unchanged since v0.84.0 and still look up their lock with resolve_note_path()."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A later change that sets DELETED_PATH_LOOKUPS to 1.",
+        "guard": "test_a_lock_name_that_windows_gives_as_deleted_is_looked_up_again in tests/test_vault_state.py, lines 73 to 84.",
+        "trust_boundary": "Claims to tests (section 4 of the protocol).",
+        "broken_goal": "The test should fail when the fix is gone, and docs/verification/v0.84.1.md says that the tests cover the repeated lookup and its limit. The test takes the number of deleted answers from the constant it checks.",
+        "observed_result": "With DELETED_PATH_LOOKUPS = 1 the lookup is never repeated, the test gives no deleted answer in its first part, and all of tests/test_vault_state.py passes. 7 and 90 pass too. A loop that runs once more or once less than the constant, a condition that is inverted, always true or always false, and a pattern that never matches are noticed.",
+        "refutation_attempted": true,
+        "refutation_summary": "The code in the reviewed commit is right and the constant is 8. Only a change of that one number goes unnoticed. The race itself cannot be tested reliably, so nothing else would notice it.",
+        "variant_hunt_paths": [
+          "tests/test_vault_state.py",
+          "tests/test_windows_state_replace.py",
+          "tests/test_vault_runs.py",
+          "skills/agentic-vault/scripts/vault_state.py"
+        ],
+        "suggested_fix": "Assert that DELETED_PATH_LOOKUPS equals 8, or give one deleted answer and require success whatever the constant is.",
+        "found_in_round": 8,
+        "verified_fixed_in_round": 9,
+        "verified_fixed": "The test now asserts that DELETED_PATH_LOOKUPS equals 8. In a copy, the values 1, 2, 7 and 9 each fail the test, and so does the vault_state.py of v0.84.0."
+      },
+      {
+        "severity": "minor",
+        "status": "open",
+        "adversary_and_input": "A reader of docs/evaluation-stability.md who compares the new measurement of the fix with the rule in the same chapter.",
+        "guard": "The bullet on the measurement of the fixed code in docs/evaluation-stability.md, lines 401 to 405, and the rule in lines 438 and 439 of the same file.",
+        "trust_boundary": "Claims to measured data (section 4 of the protocol).",
+        "broken_goal": "The chapter says that the effect of a fix is reported as x/N with the exact upper bound, and that zero failures are written as not observed in N runs with a bound. The new bullet reports the effect of this fix as x of N only.",
+        "observed_result": "1 of 852 and 0 of 1,608 stand there without a bound. scripts/eval_stats.py gives 0.0056 and 0.0019 (one-sided 95% Clopper-Pearson), and 0.0223 for 11 of 812 with v0.84.0. All numbers in the bullet agree with the job logs.",
+        "refutation_attempted": true,
+        "refutation_summary": "Both x and N are given, so every reader can compute the bound, the text does not claim that the failure is gone, and it says that the cause of the one failure is unknown. The upper bound after the fix lies below the observed rate before it, so the conclusion does not change. Only the form that the document asks for is missing.",
+        "variant_hunt_paths": [
+          "docs/evaluation-stability.md",
+          "antigravity/docs/evaluation-stability.md",
+          "docs/verification/v0.84.1.md",
+          "docs/releases/v0.84.1.md",
+          "scripts/eval_stats.py",
+          "scripts/flaky_repeat.py"
+        ],
+        "suggested_fix": "Add the bounds to the bullet: 11/812 (at most 0.0223), 1/852 (at most 0.0056), 0/1,608 (not observed, at most 0.0019), and build the antigravity copy again. It can wait for the next version.",
+        "found_in_round": 9
+      }
+    ],
+    "checks_run": [
+      "Diff 6fffb1a..HEAD (six files, one commit) and c93d055..HEAD for the skills, tests and documents: read in full; git diff --check since v0.84.0 clean; lines added since v0.84.0 searched for personal and company names, machine paths, addresses and tokens: only test placeholders",
+      "release_receipt.py review --version 0.84.1 on the reviewed commit: refused, exit 1, 'something changed after the review', as intended",
+      "Python 3.13, one process: test_vault_state, test_vault_runs, test_runtime_failures, test_windows_state_replace, test_release_metadata, test_readme_truth, test_repo_hygiene, test_v0841_release_automation: 447 tests passed, 13 of them skipped on Linux",
+      "test_vault_state with Python 3.11 and 3.12: passed, 1 skipped each",
+      "build_antigravity_package.py check --repo . --against antigravity: 198 files identical, exit 0; verify_doc_code_parity.py: exit 0",
+      "The logs of the eight probe jobs on GitHub (Python 3.10, 3.12, 3.14 on windows-latest) and the three probe scripts: every number in docs/evaluation-stability.md and docs/verification/v0.84.1.md agrees, the sums over the Python versions included; run lengths, process counts and versions agree too",
+      "The blob ids of vault_state.py, vault_paths.py, vault_runs.py and tests/test_vault_runs.py at the three probe commits compared with the reviewed commit and with v0.84.0",
+      "The same logs show 58 passed tests of test_vault_state and test_windows_state_replace on Windows with Python 3.10, 3.12 and 3.14, with the fix and with the tests of round 8 (without the new assertion)",
+      "Mutations in a copy: DELETED_PATH_LOOKUPS set to 1, 2, 7 and 9, and vault_state.py of v0.84.0: all noticed by test_vault_state"
+    ],
+    "not_run": [
+      "Windows and macOS, and Python 3.10 and 3.14, by this review: their results come from job logs of a trial branch. The reviewed commit was not on GitHub, so it has no CI result",
+      "a measurement on Windows of the three lock files and the notes that keep the old behaviour",
+      "the seven files bound by the certificate and checker_sha256 were not computed again; no file under skills has changed since round 8, which did it",
+      "the whole test suite and the evaluation steps of tests.yml (they run separately; not verified here)",
+      "release.test.cjs; its files have not changed since round 8, which ran it",
+      "a restart on the real GitHub, and whether GitHub accepts the workflow file and the permission; no request but GET was made",
+      "the mutations and simulated courses of the release workflow, test_vault_query_expansion and the other checks of rounds 1 to 8: carried over",
+      "the trial job with its comparison of a rebuild with the published v0.84.0 files",
+      "write access of the workflow token, the tag rule, immutable releases, the release environment, and whether GitHub returns the release text unchanged",
+      "the measurements in the verification record (15, 60, 676 and 680 questions): their scripts are outside the repository",
+      "links to other sites named in the documents",
+      "the review record that will replace docs/verification/v0.84.1-review.json: it is added after this verdict"
+    ]
+  }
+}

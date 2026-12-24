@@ -24,7 +24,10 @@ GitHub 기능 설명은 공식 문서 [Immutable releases](https://docs.github.c
 아래 `TAG`는 확인할 릴리스 태그(예: `v0.27.0`), `VERSION`은 태그에서 앞의 `v`를 뺀 번호다.
 2026-10-17 v0.23.0 게시 전 GitHub 릴리스 23개 중 v0.15.0부터 v0.22.1까지 10개가
 이 세 파일을 올렸다(당시 측정).
-ZIP은 유지관리자가 `git archive`로 만들어 올린다. CI가 만든 파일이 아니다(v0.22.1 `verification.json` 기록).
+v0.84.1부터 ZIP은 [`release.yml`](https://github.com/Technoetic/agentic-vault/blob/v0.85.0/.github/workflows/release.yml) 워크플로가 `master`에 병합된 커밋에서 `git archive`로 만들어
+올린다. `SHA256SUMS`와 `verification.json`도 같은 실행에서 만든다. 독립 검토 통과 기록이 없으면 게시하지 않는다. 버전을 올리고
+게시하는 절차는 [릴리스하기](https://github.com/Technoetic/agentic-vault/blob/master/docs/releasing.md)에 있다. v0.84.0까지는 유지관리자가 직접 만들어 올렸고 CI가 만든 파일이 아니다
+(v0.22.1 `verification.json` 기록).
 v0.48.0부터 ZIP에는 커밋한 Antigravity CLI 생성 패키지 `antigravity/`도 들어 있다. 풀어서 그 폴더를 agy의 로컬
 설치 경로로 쓸 수 있다([Antigravity CLI 안내](antigravity.md#설치)).
 만드는 명령과 다시 만들어 대조하는 방법은 아래 "ZIP 재현과 재빌드 명세"에 적는다.
@@ -52,7 +55,11 @@ v0.48.0부터 ZIP에는 커밋한 Antigravity CLI 생성 패키지 `antigravity/
   v0.52.0은 공개하지 않은 후보다. 그 태그는 릴리스가 없는 태그로 남아 불변 릴리스 밖에 있으며, 규칙 집합이 켜져 있는 동안 옮기거나
   지울 수 없다. v0.52.1은 태그를 push하기 직전에 두 설정을 다시 읽어 그대로 켜져 있는지 확인한다([검증 계약](https://github.com/Technoetic/agentic-vault/blob/v0.85.0/docs/verification/v0.52.1.md)).
 
-게시 순서(유지관리자):
+v0.84.1부터는 아래 2~4단계를 `release.yml`이 한다. 워크플로는 초안에 올린 파일을 다시 내려받아 해시와 본문을 비교한 뒤에
+태그를 만들고 게시한다. 1단계의 설정은 워크플로의 권한으로 읽을 수 없으므로 유지관리자가 확인하고, 게시 결과의 `immutable` 값은
+실행 기록에 남긴다. 5단계는 게시 뒤 따로 한다. 아래는 v0.84.0까지 유지관리자가 손으로 한 순서다.
+
+게시 순서(유지관리자, v0.84.0까지):
 
 1. 저장소 Settings의 Releases 섹션에서 **Enable release immutability**가 켜져 있는지 확인한다.
    `GET /repos/Technoetic/agentic-vault/immutable-releases`의 2026-10-20 응답은 `"enabled": true`,
@@ -155,7 +162,7 @@ ZIP 항목의 시각 필드에는 시간대가 없다. git은 `git archive`로 Z
 
 ### 만드는 명령(v0.26.0부터)
 
-유지관리자는 태그를 만든 저장소에서 다음 명령으로 ZIP을 만든다. `VERSION`은 앞의 `v`를 뺀 번호다.
+태그가 있는 저장소에서 다음 명령으로 ZIP을 만든다. v0.84.1부터 워크플로도 같은 명령을 쓴다. `VERSION`은 앞의 `v`를 뺀 번호다.
 v0.26.0 ZIP이 이 절차로 만드는 첫 릴리스 자산이다(`TZ=UTC0`, `--prefix agentic-vault-0.26.0/`).
 
 Linux·macOS·Git Bash:
@@ -251,8 +258,9 @@ python scripts/release_rebuild.py check --spec verification.json --zip agentic-v
 
 ### 재현의 한계
 
-- 바이트 재현(L1)은 같은 git 빌드(git 2.55.0.windows.3)에서만 측정했다. 다른 git 버전이나 OS에서 같은 바이트가
-  나오는지는 측정하지 않았다. 그때는 L2 blob 대조를 기준으로 쓴다. L2에는 git 2.40 이상이 필요하다.
+- 바이트 재현(L1)은 git 2.55.0.windows.3으로 만든 v0.83.0과 v0.84.0 ZIP을 Linux의 git 2.43.0에서 다시 만들어 같은
+  SHA-256을 얻었다(2026-12-22, 각 1회). 그 밖의 git 버전이나 OS에서 같은 바이트가 나오는지는 측정하지 않았다. 다를 때는 L2 blob
+  대조를 기준으로 쓴다. L2에는 git 2.40 이상이 필요하다.
 - L2는 파일 목록과 내용만 본다. 항목 시각, 실행 권한, 압축 방식, ZIP 주석은 비교하지 않는다(ZIP 주석이 커밋
   id인지는 참고로만 보고한다).
 - 재빌드 확인은 ZIP이 태그 소스에서 다시 만들어지는지를 보여 준다. 그 ZIP이 게시된 자산과 같은지는 위의
@@ -294,7 +302,7 @@ python scripts/release_rebuild.py check --tag v0.25.0 --zip agentic-vault-0.25.0
 - **서명 주체:** 다른 저장소의 불변 릴리스 1건(zizmorcore/zizmor-action v0.7.1)을 `--format json`으로 보면 인증서
   발급자는 `CN=Fulcio Intermediate l1,O=GitHub\, Inc.`, 주체 대체 이름은 `https://dotcom.releases.github.com`이다
   (측정). 서명하는 쪽은 GitHub 릴리스 서비스이며 유지관리자나 CI 실행의 신원은 증명에 없다.
-- **빌드 출처:** 앞으로 CI에서 ZIP을 만들고 [`actions/attest`](https://github.com/actions/attest)로 빌드 출처
+- **빌드 출처:** v0.84.1부터 CI가 ZIP을 만들고 `verification.json`의 `built_by`에 실행 번호를 적지만, 이 값은 서명된 증명이 아니다. [`actions/attest`](https://github.com/actions/attest)로 빌드 출처
   증명(SLSA provenance)을 남기면 `gh attestation verify`로 그 ZIP을 만든 워크플로를 확인할 수 있다. 이 방식에는
   `id-token: write`와 `attestations: write` 등 쓰기 권한이 필요하며(actions/attest README) 아직 도입하지 않았다.
 - **승인자 신원:** 릴리스 증명도 `verification.json`의 `verified_by`도 게시를 승인한 사람의 신원을 증명하지 않는다.
@@ -504,6 +512,8 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
 
 v0.81.0부터 아래 오프라인 검증·경계 감사·계약 호환성 CLI 네 종이 더해지며, 모두 네트워크 호출 없이 엄격 3-way 종료 코드(`0=VERIFIED`, `1=NOT_VERIFIED`, `2=NO_VERDICT`)를 따른다.
 
+v0.84.1부터 릴리스 파일은 `scripts/release_receipt.py`가 만든다. `review`는 커밋에 든 독립 검토 기록이 통과이고 기록을 뺀 나머지 파일이 검토한 파일과 모두 같은지 확인하며(`0` 통과, `1` 중단, `2` 사용법·Git 오류), `build`는 세 파일을 만들어 위 오프라인 검증기로 확인한다. `--checks` 없이 만든 파일은 `status`가 `trial`이며 게시용이 아니다. 자동으로 만든 영수증에는 150자 Windows TEMP 시험, 로컬 전체 시험, Codex 설치 확인, 태그 CI의 결과가 없다. 그래서 `verify_release_offline.py`에 `--release-note`까지 주면 v0.82.0~v0.83.0처럼 `release_claims`가 실패한다. 근거가 없는 주장은 영수증의 `release_claims.not_evidenced`에, Codex 설치 확인이 없다는 것은 `limitations`에 적는다.
+
 | 상태 구분 | 이 저장소가 오프라인으로 보장·검증하는 범위 | 대응 명령 |
 |---|---|---|
 | **현재 보장(오프라인 검증 가능)** | `SHA256SUMS` 대조, 태그 소스 L1/L2 ZIP 재빌드, `verification.json` 주장·필드 diff, 런타임 AST 네트워크 0건·경계 호출 목록 일치, 정준 프로토콜 벡터 일치, 직전 `v*` 태그 대비 공개 계약 비삭제 | `verify_release_offline.py`, `verify_boundary_inventory.py`, `generate_protocol_vectors.py`, `verify_contract_compat.py` |
@@ -513,6 +523,8 @@ v0.81.0부터 아래 오프라인 검증·경계 감사·계약 호환성 CLI �
 ```bash
 python scripts/release_rebuild.py check --repo . --tag v0.81.0 --zip agentic-vault-0.81.0.zip --spec verification.json --tz UTC0 --strict-exit
 python scripts/verify_release_offline.py --tag v0.85.0 --repo . --checksums SHA256SUMS --zip agentic-vault-0.85.0.zip --verification verification.json --release-note docs/releases/v0.85.0.md --envelope release.dsse.json --envelope-subject agentic-vault-0.85.0.zip --envelope-subject-name agentic-vault-0.85.0.zip --hmac-key-file hmac.key --hmac-keyid hmac-sha256 --tz UTC0 --expected-checker-sha256 <SHA256> --require-independent-review --require-lf --readback-dir <READBACK_DIR> --json
+python scripts/release_receipt.py review --version 0.85.0 --repo . --commit HEAD
+python scripts/release_receipt.py build --version 0.85.0 --repo . --out <EMPTY_DIR>
 python scripts/evaluate_verifier_mutations.py --json
 python scripts/evaluate_verifier_mutations.py --control always_pass --json
 python skills/agentic-vault/scripts/vault_derived_audit.py --vault <VAULT> --view-manifest <VIEW_JSON> --allow-uncovered --max-examples 10 --json

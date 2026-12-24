@@ -56,6 +56,43 @@ class VaultStateTests(unittest.TestCase):
         path.write_bytes(data)
         return path
 
+    @contextmanager
+    def lookups(self, name, *answers):
+        """Path.resolve() gives these answers for the runtime file first, and counts how often it is asked."""
+        real, asked, left = Path.resolve, [], list(answers)
+
+        def resolve(path, strict=False):
+            if path.name != name:
+                return real(path, strict=strict)
+            asked.append(path)
+            return left.pop(0) if left else real(path, strict=strict)
+
+        with mock.patch.object(Path, 'resolve', resolve):
+            yield asked
+
+    def test_a_lock_name_that_windows_gives_as_deleted_is_looked_up_again(self):
+        self.assertEqual(state.DELETED_PATH_LOOKUPS, 8)
+        policy, name = state._Policy(self.vault), 'lock-' + 'a' * 64 + '.json.guard'
+        expected = policy.runtime(name)
+        for deleted in ('C:\\$Extend\\$Deleted\\00100000000A1B2C3D4E5F60', '\\\\?\\D:\\$Extend\\$Deleted\\001000'):
+            most = state.DELETED_PATH_LOOKUPS - 1
+            with self.subTest(deleted=deleted), self.lookups(name, *[Path(deleted)] * most) as asked:
+                self.assertEqual(policy.runtime(name), expected)
+                self.assertEqual(len(asked), most + 1)
+        with self.lookups(name, *[Path('C:\\$Extend\\$Deleted\\001000')] * 99) as asked:
+            with self.assertRaisesRegex(state.StateError, 'unsafe_runtime_path'):
+                policy.runtime(name)
+            self.assertEqual(len(asked), state.DELETED_PATH_LOOKUPS)
+
+    def test_every_other_path_outside_the_vault_is_refused_at_the_first_lookup(self):
+        policy, name = state._Policy(self.vault), 'lock-' + 'a' * 64 + '.json.guard'
+        outside = Path(self.tmp.name).resolve() / 'outside' / name
+        for answer in (outside, Path('C:\\$Extend\\other'), Path('C:\\Users\\x\\$Deleted\\001000')):
+            with self.subTest(answer=answer), self.lookups(name, answer) as asked:
+                with self.assertRaisesRegex(state.StateError, 'unsafe_runtime_path'):
+                    policy.runtime(name)
+                self.assertEqual(len(asked), 1)
+
     def project(self, **kwargs):
         return state.project_handoff(self.vault, 'notes/log.md', 'notes/tasks.md',
                                      'notes/handoff.md', **kwargs)
