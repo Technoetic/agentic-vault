@@ -80,6 +80,7 @@ EXTRA_CONTRACT_CLI_SCRIPTS: tuple[str, ...] = (
     "scripts/verify_boundary_inventory.py",
     "scripts/generate_protocol_vectors.py",
     "scripts/verify_contract_compat.py",
+    "scripts/run_unittest_parallel.py",
 )
 
 CONTRACT_CLI_SCRIPTS: tuple[str, ...] = tuple(dict.fromkeys((

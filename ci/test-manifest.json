@@ -1,0 +1,543 @@
+{
+  "schema": "agentic-vault/test-manifest/v1",
+  "required_modules": [
+    "test_000_environment",
+    "test_action_gates",
+    "test_anchor_placeholder",
+    "test_answer_rates",
+    "test_antigravity_hooks",
+    "test_antigravity_live",
+    "test_antigravity_package",
+    "test_antigravity_texts",
+    "test_antigravity_verification",
+    "test_backup_vault",
+    "test_bench_directory_listing",
+    "test_codex_verification",
+    "test_command_bodies",
+    "test_config_keys",
+    "test_conformal_abstention",
+    "test_consolidation_blocking_evaluation",
+    "test_contract_texts",
+    "test_contributor_guide",
+    "test_deny_guard",
+    "test_deny_guard_worktrees",
+    "test_env_vary",
+    "test_eval_activation",
+    "test_eval_recall_hygiene",
+    "test_eval_stats",
+    "test_evidence_insufficiency_evaluation",
+    "test_first_handoff",
+    "test_flaky_repeat",
+    "test_frontmatter_links",
+    "test_generated_memory_lifecycle",
+    "test_git_env",
+    "test_git_hooks",
+    "test_gold_removal_twins",
+    "test_goldset_evaluation",
+    "test_handoff_fold_evaluation",
+    "test_handoff_resume_evaluation",
+    "test_hangul_bigram_retrieval",
+    "test_hardening_integration",
+    "test_healthcheck_duplicate_entry_ids",
+    "test_healthcheck_summary",
+    "test_healthcheck_worktree_heads",
+    "test_http_handlers",
+    "test_improvement_accounting",
+    "test_knowledge_evolution",
+    "test_korean_memory_evaluation",
+    "test_korean_order_recall",
+    "test_lesson_cue_effects",
+    "test_lesson_cues",
+    "test_linear_line_parsers",
+    "test_long_path_helper_copies",
+    "test_long_temp_suite",
+    "test_memory_checkout",
+    "test_memory_formation",
+    "test_memory_lifecycle",
+    "test_memory_recovery",
+    "test_memory_reliability",
+    "test_memory_revocation_integration",
+    "test_memory_stages",
+    "test_memory_trust_evaluation",
+    "test_memory_workflows",
+    "test_model_korean_memory",
+    "test_model_memory_lifecycle",
+    "test_note_suffix",
+    "test_ontology_example",
+    "test_permission_ask_sample",
+    "test_prospective_memory_evaluation",
+    "test_qmd_candidates",
+    "test_readme_truth",
+    "test_real_vault_audit",
+    "test_recall_evaluation",
+    "test_recall_hard_evaluation",
+    "test_recall_scope",
+    "test_recall_support",
+    "test_recall_support_evaluation",
+    "test_relation_preservation_evaluation",
+    "test_relation_probes",
+    "test_release_metadata",
+    "test_release_rebuild",
+    "test_render_matched",
+    "test_repo_hygiene",
+    "test_retrieval_backend_evaluation",
+    "test_revocation_egress",
+    "test_rule_sources",
+    "test_run_costs",
+    "test_run_evaluator_binding",
+    "test_run_flips",
+    "test_run_unittest_parallel",
+    "test_runtime_failures",
+    "test_session_checkpoint",
+    "test_session_end_texts",
+    "test_session_header_lines",
+    "test_session_security_and_stop_dedup",
+    "test_session_start",
+    "test_skill_routing_catalog",
+    "test_skill_routing_cli",
+    "test_skill_routing_contract",
+    "test_skill_routing_fixtures",
+    "test_small_sample_stats",
+    "test_staged_growth",
+    "test_state_revision_evaluation",
+    "test_stateful_memory_lifecycle",
+    "test_stateful_relation_probes",
+    "test_stateful_revocation_egress",
+    "test_success_bounds",
+    "test_supply_chain",
+    "test_support_row_diagnostics",
+    "test_sync_result_tables",
+    "test_task_workflow_demo",
+    "test_task_workflow_release",
+    "test_tool_matrix",
+    "test_tool_measurement_conditions",
+    "test_tool_safety_evaluation",
+    "test_v0600_hidden_and_lifecycle",
+    "test_v0610_cve_recall_hygiene_savi",
+    "test_v0620_shirudo_hardening",
+    "test_v0630_parsegap_multihost_hidden_handoff",
+    "test_v0640_ansi_echoleak_workspace_exec_hygiene",
+    "test_v0650_env_encoding_completeness_residue",
+    "test_v0660_sakana_eval_hardening",
+    "test_v0670_pin_env_planting_rot",
+    "test_v0680_caller_overrides",
+    "test_v0690_epistemic_proof_provenance",
+    "test_v0700_cli_enumeration",
+    "test_v0700_git_absolute_path",
+    "test_v0700_item_variance",
+    "test_v0700_ontology_keys",
+    "test_v0700_review_digest_split",
+    "test_v0700_skill_metadata",
+    "test_v0700_stdlib_shadow",
+    "test_v0710_bloat_bytes",
+    "test_v0710_meme_knowledge_evolution",
+    "test_v0710_proposal_hidden_text",
+    "test_v0720_external_judgment_removal",
+    "test_v0730_harnesstax_stats",
+    "test_v0730_run_endings_and_cost_decomp",
+    "test_v0760_handoff_parallax_bioq",
+    "test_v0770_fidelity_origin_updates",
+    "test_v0771_review_fixes",
+    "test_v0780_abstention_lineage",
+    "test_v0790_claim_ledger",
+    "test_v0790_mcp_server",
+    "test_v0790_transparency",
+    "test_v0800_security_closure",
+    "test_v0810_offline_verification",
+    "test_v0820_consolidation_mcp_bitemporal",
+    "test_v0830_graph_recall_astra_pfe",
+    "test_v0840_verifier_mutations_derived_audit",
+    "test_v0841_release_automation",
+    "test_v0850_config_explain_parity_skips",
+    "test_vault_adapters",
+    "test_vault_assembly",
+    "test_vault_bundle",
+    "test_vault_capacity",
+    "test_vault_capture_provenance",
+    "test_vault_cloud_sync",
+    "test_vault_commit",
+    "test_vault_compile_quality",
+    "test_vault_coverage",
+    "test_vault_coverage_matrix",
+    "test_vault_declarative_rules",
+    "test_vault_doctor",
+    "test_vault_doctor_host_version",
+    "test_vault_egress",
+    "test_vault_evidence",
+    "test_vault_handoff_fold",
+    "test_vault_healthcheck",
+    "test_vault_hook_wiring",
+    "test_vault_impact",
+    "test_vault_improvement_cycles",
+    "test_vault_improvements",
+    "test_vault_index_fold",
+    "test_vault_init_cleanliness",
+    "test_vault_install_state",
+    "test_vault_instruction_budget",
+    "test_vault_lesson_clusters",
+    "test_vault_lesson_delta",
+    "test_vault_lesson_metrics",
+    "test_vault_lifecycle",
+    "test_vault_links",
+    "test_vault_lint_extensions",
+    "test_vault_memory",
+    "test_vault_memory_trust",
+    "test_vault_okf",
+    "test_vault_ontology",
+    "test_vault_ontology_cli",
+    "test_vault_ontology_query",
+    "test_vault_operations",
+    "test_vault_path_exit",
+    "test_vault_period",
+    "test_vault_period_metamorphic",
+    "test_vault_plugin_scope",
+    "test_vault_policy_drift",
+    "test_vault_procedures",
+    "test_vault_proposal_preservation",
+    "test_vault_proposal_rollback",
+    "test_vault_proposals",
+    "test_vault_provenance",
+    "test_vault_query_expansion",
+    "test_vault_recall",
+    "test_vault_retrieval",
+    "test_vault_review_plan",
+    "test_vault_revocation",
+    "test_vault_runs",
+    "test_vault_session_evidence",
+    "test_vault_ssot",
+    "test_vault_staged_evaluation",
+    "test_vault_state",
+    "test_vault_sync_warnings",
+    "test_vault_task_contracts",
+    "test_vault_token_calibration",
+    "test_vault_worktrees",
+    "test_verifier_fidelity_evaluation",
+    "test_verify_eval_plan",
+    "test_verify_release_claims",
+    "test_windows_long_paths",
+    "test_windows_state_replace",
+    "test_winfs",
+    "test_winfs_paths",
+    "test_worktree_zone_paths",
+    "test_zone_normalization"
+  ],
+  "excluded_modules": {},
+  "allow_skip_modules": {
+    "test_action_gates": {
+      "reason": "Optional runtime/environment conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_antigravity_hooks": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_antigravity_package": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_antigravity_texts": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_backup_vault": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_codex_verification": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_deny_guard": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_env_vary": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_evidence_insufficiency_evaluation": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_flaky_repeat": {
+      "reason": "Optional runtime/environment conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_frontmatter_links": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_git_env": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_git_hooks": {
+      "reason": "POSIX sh shell availability conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_goldset_evaluation": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_hardening_integration": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_healthcheck_duplicate_entry_ids": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_healthcheck_summary": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_healthcheck_worktree_heads": {
+      "reason": "Local git binary availability conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_lesson_cues": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_linear_line_parsers": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_memory_checkout": {
+      "reason": "Local git binary availability conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_memory_revocation_integration": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_qmd_candidates": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_release_metadata": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_release_rebuild": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_rule_sources": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_session_start": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_skill_routing_contract": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_state_revision_evaluation": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_stateful_memory_lifecycle": {
+      "reason": "Optional Hypothesis dev dependency runs in dedicated stateful CI job",
+      "allow_all_skipped": true
+    },
+    "test_stateful_relation_probes": {
+      "reason": "Optional Hypothesis dev dependency runs in dedicated stateful CI job",
+      "allow_all_skipped": true
+    },
+    "test_stateful_revocation_egress": {
+      "reason": "Optional Hypothesis dev dependency runs in dedicated stateful CI job",
+      "allow_all_skipped": true
+    },
+    "test_success_bounds": {
+      "reason": "Optional runtime/environment conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_sync_result_tables": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0700_git_absolute_path": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0700_stdlib_shadow": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0790_claim_ledger": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0790_mcp_server": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0810_offline_verification": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0840_verifier_mutations_derived_audit": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_adapters": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_assembly": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_bundle": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_capacity": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_commit": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_coverage_matrix": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_doctor": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_evidence": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_handoff_fold": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_healthcheck": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_impact": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_improvements": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_index_fold": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_install_state": {
+      "reason": "Host filesystem capability (symlink/hardlink/case-folding) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_instruction_budget": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_lesson_metrics": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_lifecycle": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_links": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_lint_extensions": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_okf": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_ontology": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_period_metamorphic": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_plugin_scope": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_proposal_rollback": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_proposals": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_recall": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_retrieval": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_review_plan": {
+      "reason": "Host filesystem capability (symlink/hardlink/case-folding) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_revocation": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_runs": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_ssot": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_state": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_task_contracts": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_vault_worktrees": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_windows_long_paths": {
+      "reason": "Windows-only path and TemporaryDirectory regression tests",
+      "allow_all_skipped": true
+    },
+    "test_windows_state_replace": {
+      "reason": "Windows-only atomic file replacement and sharing semantics tests",
+      "allow_all_skipped": true
+    },
+    "test_winfs": {
+      "reason": "Windows-only junction and reparse-point helper tests",
+      "allow_all_skipped": true
+    },
+    "test_winfs_paths": {
+      "reason": "Windows-only junction path normalization tests",
+      "allow_all_skipped": true
+    },
+    "test_zone_normalization": {
+      "reason": "Host filesystem capability (symlink/hardlink/case-folding) conditional test cases",
+      "allow_all_skipped": false
+    }
+  }
+}
