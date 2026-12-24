@@ -149,6 +149,16 @@ git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD
 
 To check only the copied rules: `python -m unittest tests.test_rule_sources -v` (the full suite includes it).
 
+The full suite takes tens of minutes on Windows. The stateful lifecycle tests need the development
+dependencies: `python -m pip install -r requirements-dev.txt`, then
+`python -m unittest tests.test_stateful_memory_lifecycle tests.test_stateful_relation_probes tests.test_stateful_revocation_egress -v`.
+The evaluation smoke commands are the other steps of the `unittest` job in the workflow file.
+
+Tests do not assert on elapsed time, write nothing inside the repository, and build vaults and git
+repositories in temporary folders. Use `tests/_git_env.py` to keep a developer's git settings out of test
+repositories, and switch off git's automatic maintenance (`maintenance.auto=false`, `gc.auto=0`) in a test
+repository that another test copies.
+
 ### How much to test and review
 
 Every run and every review round costs the maintainer waiting time. For one task, unless the maintainer sets
@@ -167,13 +177,3 @@ other numbers:
 At a limit, stop, tell the maintainer what is still open and ask whether to go on. A limit never replaces a
 check: a failed test, a missing PASS or a FAIL still stops the release. For a failure that is hard to reproduce
 or a risky change, run the targeted tests as often as the work needs; the two limits stay.
-
-The full suite takes tens of minutes on Windows. The stateful lifecycle tests need the development
-dependencies: `python -m pip install -r requirements-dev.txt`, then
-`python -m unittest tests.test_stateful_memory_lifecycle tests.test_stateful_relation_probes tests.test_stateful_revocation_egress -v`.
-The evaluation smoke commands are the other steps of the `unittest` job in the workflow file.
-
-Tests do not assert on elapsed time, write nothing inside the repository, and build vaults and git
-repositories in temporary folders. Use `tests/_git_env.py` to keep a developer's git settings out of test
-repositories, and switch off git's automatic maintenance (`maintenance.auto=false`, `gc.auto=0`) in a test
-repository that another test copies.
