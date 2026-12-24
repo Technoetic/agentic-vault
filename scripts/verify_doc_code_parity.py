@@ -341,8 +341,8 @@ def _iter_fenced_blocks(text: str) -> list[tuple[int, str, list[tuple[int, str]]
         if open_fence is None:
             m = _FENCE_RE.match(stripped)
             if m:
-                open_fence = m.group(1)
-                open_lang = m.group(2).strip().lower()
+                open_fence = m.group(1) or m.group(3)
+                open_lang = (m.group(2) if m.group(1) is not None else m.group(4)).strip().lower()
                 open_line = lineno
                 current = []
         else:
@@ -1080,7 +1080,9 @@ def check_doc_links_parity(repo_root: Path) -> dict[str, Any]:
             if not unquoted:
                 dest = doc
             else:
-                dest_checked, err = _walk_checked_target(doc.parent, unquoted, resolved_root)
+                # Anchor start_dir to resolved_root so relative --repo . never clips Path('.').parent.
+                start_dir = (resolved_root / doc.relative_to(repo_root)).parent
+                dest_checked, err = _walk_checked_target(start_dir, unquoted, resolved_root)
                 if err == "escaped":
                     escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
                     continue

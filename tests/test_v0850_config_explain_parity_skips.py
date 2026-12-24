@@ -327,6 +327,41 @@ class DocLinksAndCodeCatalogParityTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_doc_code_parity.write_diagnostic_code_catalog(REPO_ROOT, sub_dir / "out.md")
 
+    def test_relative_repo_root_escapes_and_tilde_fences_work_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / "docs").mkdir(parents=True)
+            (repo / "README.md").write_text(
+                "~~~bash\n"
+                "echo hello\n"
+                "~~~\n"
+                "[escape1](../README.md)\n"
+                "[escape2](../../README.md)\n"
+                "[outside](../secret.txt)\n",
+                encoding="utf-8",
+            )
+            (repo / "docs" / "a.md").write_text("[escape3](../../README.md)\n", encoding="utf-8")
+
+            # Passing relative Path(".") must NOT clip Path(".").parent to Path(".").
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(repo)
+                res = verify_doc_code_parity.check_doc_links_parity(Path("."))
+            finally:
+                os.chdir(prev_cwd)
+            self.assertFalse(res["ok"])
+            self.assertEqual(
+                sorted(r["target"] for r in res["escaped_targets"]),
+                ["../../README.md", "../../README.md", "../README.md", "../secret.txt"],
+            )
+            self.assertEqual(res["broken_targets"], [])
+
+            # Tilde fenced blocks must parse cleanly in _iter_fenced_blocks (no AttributeError).
+            blocks = verify_doc_code_parity._iter_fenced_blocks((repo / "README.md").read_text(encoding="utf-8"))
+            self.assertEqual(len(blocks), 1)
+            self.assertEqual(blocks[0][1], "bash")
+            self.assertEqual(blocks[0][2], [(2, "echo hello")])
+
     def test_code_catalog_includes_all_doctor_reasons_and_derived_audit_exceptions(self) -> None:
         data = verify_doc_code_parity.extract_diagnostic_codes(REPO_ROOT)
         for expected_reason in (

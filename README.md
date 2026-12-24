@@ -413,9 +413,9 @@ graph TB
 <summary><b>📊 숫자로 보는 구성</b> — 태그 v0.85.0의 파일에서 센 값</summary>
 <br/>
 
-<img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장. 슬래시 명령 12개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 75개, 시험 모듈 218개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
+<img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장. 슬래시 명령 12개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 75개, 시험 모듈 219개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
 
-<img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,158개 중 시험(tests) 376개, 문서(docs) 360개, Antigravity 생성 패키지(antigravity) 198개, 스킬·엔진 스크립트(skills) 81개, 저장소 도구(scripts) 70개, 템플릿·어댑터·훅(assets) 34개, 그 외 39개"/>
+<img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,165개 중 시험(tests) 377개, 문서(docs) 364개, Antigravity 생성 패키지(antigravity) 199개, 스킬·엔진 스크립트(skills) 81개, 저장소 도구(scripts) 70개, 템플릿·어댑터·훅(assets) 34개, 그 외 40개"/>
 
 </details>
 
