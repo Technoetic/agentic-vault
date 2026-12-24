@@ -312,10 +312,11 @@ class DocLinksAndCodeCatalogParityTests(unittest.TestCase):
 
             # Simulated Windows junction (FILE_ATTRIBUTE_REPARSE_POINT) on intermediate dir must be escaped.
             sub_dir = repo / "docs" / "sub"
+            sub_targets = {sub_dir, sub_dir.resolve()}
             orig_lstat = os.lstat
 
             def _fake_lstat(p):
-                if Path(p) == sub_dir:
+                if Path(p) in sub_targets:
                     return types.SimpleNamespace(st_mode=0o040755, st_file_attributes=0x400, st_size=0, st_dev=0, st_ino=0)
                 return orig_lstat(p)
 
