@@ -56,13 +56,20 @@ python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code
 |---|
 | `budget_disabled` |
 | `config_encoding_invalid` |
+| `config_explained` |
 | `config_json_invalid` |
 | `config_not_found` |
 | `config_path_unsafe` |
 | `config_schema_invalid` |
 | `config_too_large` |
 | `config_unreadable` |
+| `context_intentionally_disabled` |
+| `context_ready` |
+| `current_directory_executable_refused` |
+| `executable_not_found` |
 | `host_char_cap` |
+| `launch_failed` |
+| `nonzero_exit` |
 | `note_empty` |
 | `note_missing` |
 | `note_path_unreadable` |
@@ -70,15 +77,19 @@ python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code
 | `note_unreadable` |
 | `path_disabled` |
 | `probe_failed` |
+| `section_fatal` |
 | `section_header_exceeds_budget` |
 | `section_ready` |
+| `section_warning` |
 | `session_hook_not_bundled` |
 | `source_byte_limit` |
+| `timeout` |
 | `token_budget_limit` |
 | `vault_path_not_found` |
 | `version_at_or_above_recommended_min` |
 | `version_below_recommended_min` |
 | `version_unparsed` |
+| `windows_non_exe_launcher_not_run` |
 
 ### Doctor misplaced nested config keys (`misplaced_key`)
 
@@ -144,6 +155,19 @@ python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code
 | `failure` | `source_hash_mismatch` |
 | `failure` | `uncovered_in_scope_note` |
 | `failure` | `wrong_used_mark` |
+| `exception` | `deny_zone_skipped` |
+| `exception` | `exclude_dir_skipped` |
+| `exception` | `exempt_folder:<top>` |
+| `exception` | `index_note_disabled` |
+| `exception` | `index_self` |
+| `exception` | `journal_type_exempt` |
+| `exception` | `nested_git_dir_skipped` |
+| `exception` | `outside_index_scopes` |
+| `exception` | `retired_status:<status>` |
+| `exception` | `secret_dir_skipped` |
+| `exception` | `secret_file_skipped` |
+| `exception` | `symlink_skipped` |
+| `exception` | `vault_root_note` |
 
 ## Evaluation integrity error codes (`scripts/eval_integrity.py`)
 

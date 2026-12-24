@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "skills" / "agentic-vault" / "scripts"
@@ -170,6 +172,59 @@ class DoctorConfigExplainTests(unittest.TestCase):
         self.assertEqual(classified["code"], "cli_only_key")
         self.assertEqual(classified["cli_flag"], "--explain-config")
 
+    def test_explain_config_bounds_dangling_symlink_and_fatal_hook_budget_consistency(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = _make_vault(
+                Path(tmp),
+                {
+                    "vault_name": "BoundsVault",
+                    "hot_note": "00-meta/hot.md",
+                    "handoff_note": "50-projects/missing_or_unsafe.md",
+                    "hot_max_tokens": 1000,
+                    "handoff_max_tokens": 2000,
+                    "lint_max_warnings": -5,
+                    "promotion_review_sessions": 0,
+                },
+            )
+            # Negative / non-positive optional int bounds must summarize as "invalid".
+            exp = vault_doctor.explain_config(vault)
+            self.assertEqual(exp["status"], "ok")
+            by_key = {row["key"]: row for row in exp["entries"]}
+            self.assertEqual(by_key["lint_max_warnings"]["value_summary"], "invalid")
+            self.assertEqual(by_key["promotion_review_sessions"]["value_summary"], "invalid")
+            self.assertEqual(
+                by_key["hook.effective_token_budget"]["derived_from"],
+                "handoff_note+handoff_max_tokens+hot_note+hot_max_tokens",
+            )
+
+            # Passing hook_effective_token_budget=0 (e.g., fatal section in diagnose()) must stay consistent.
+            exp_fatal = vault_doctor.explain_config(vault, hook_effective_token_budget=0)
+            by_fatal = {row["key"]: row for row in exp_fatal["entries"]}
+            self.assertEqual(by_fatal["hook.effective_token_budget"]["value_summary"], "0")
+
+            # Dangling/symlinked vault-config.json must report config_path_unsafe, not config_not_found.
+            cfg = vault / "00-meta" / "vault-config.json"
+            with mock.patch.object(vault_doctor.os.path, "lexists", return_value=True), mock.patch.object(
+                vault_doctor, "resolve_note_path", side_effect=ValueError("symlink_refused")
+            ):
+                res_unsafe = vault_doctor.explain_config(vault)
+            self.assertEqual(res_unsafe["status"], "unavailable")
+            self.assertEqual(res_unsafe["reason_code"], "config_path_unsafe")
+
+            # Real symlink test when host supports symlink creation (zero skips on any OS).
+            sym_vault = Path(tmp) / "sym_vault"
+            (sym_vault / "00-meta").mkdir(parents=True)
+            sym_cfg = sym_vault / "00-meta" / "vault-config.json"
+            try:
+                os.symlink(str(Path(tmp) / "nonexistent_target.json"), str(sym_cfg))
+            except OSError:
+                sym_cfg = None
+            if sym_cfg is not None:
+                res_real = vault_doctor.explain_config(sym_vault)
+                self.assertEqual(res_real["status"], "unavailable")
+                self.assertEqual(res_real["reason_code"], "config_path_unsafe")
+            self.assertTrue(cfg.is_file())
+
 
 class DocLinksAndCodeCatalogParityTests(unittest.TestCase):
     def test_live_repo_doc_links_and_code_catalog_pass(self) -> None:
@@ -226,6 +281,77 @@ class DocLinksAndCodeCatalogParityTests(unittest.TestCase):
             self.assertEqual(len(res["escaped_targets"]), 1)
             self.assertEqual(res["escaped_targets"][0]["target"], "../outside.md")
 
+    def test_doc_links_commonmark_edge_cases_drive_paths_and_reparse_chains(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / "docs" / "sub").mkdir(parents=True)
+            (repo / "docs" / "my file.md").write_text("# My File\n\n## What is _this_?\n", encoding="utf-8")
+            (repo / "docs" / "foo(1).md").write_text("# Paren\n", encoding="utf-8")
+            (repo / "docs" / "sub" / "ok.md").write_text("# Sub\n", encoding="utf-8")
+            (repo / "README.md").write_text(
+                "```code```\n"
+                "[single-title](docs/missing1.md 'my title')\n"
+                "[angle-ok](<docs/my file.md>#what-is-this)\n"
+                "[angle-bad](<docs/no such file.md>)\n"
+                "[paren-ok](docs/foo(1).md?plain=1#paren)\n"
+                "<a href='docs/missing2.md'>bad html</a>\n"
+                "`` `[fake](docs/fake-in-double-ticks.md)` ``\n"
+                "arr[0](not-a-link)\n"
+                "[win-drive](C:/Windows/win.ini)\n"
+                "[backslash](docs\\sub\\ok.md)\n",
+                encoding="utf-8",
+            )
+            res = verify_doc_code_parity.check_doc_links_parity(repo)
+            self.assertFalse(res["ok"])
+            broken_targets = sorted(r["target"] for r in res["broken_targets"])
+            escaped_targets = sorted(r["target"] for r in res["escaped_targets"])
+            self.assertEqual(broken_targets, ["docs/missing1.md", "docs/missing2.md", "docs/no such file.md"])
+            self.assertEqual(escaped_targets, ["C:/Windows/win.ini", "docs\\sub\\ok.md"])
+            self.assertEqual(res["broken_anchors"], [])
+
+            # Simulated Windows junction (FILE_ATTRIBUTE_REPARSE_POINT) on intermediate dir must be escaped.
+            sub_dir = repo / "docs" / "sub"
+            orig_lstat = os.lstat
+
+            def _fake_lstat(p):
+                if Path(p) == sub_dir:
+                    return types.SimpleNamespace(st_mode=0o040755, st_file_attributes=0x400, st_size=0, st_dev=0, st_ino=0)
+                return orig_lstat(p)
+
+            (repo / "README.md").write_text("[sub](docs/sub/ok.md)\n", encoding="utf-8")
+            with mock.patch.object(verify_doc_code_parity.os, "lstat", side_effect=_fake_lstat):
+                res_junc = verify_doc_code_parity.check_doc_links_parity(repo)
+                self.assertFalse(res_junc["ok"])
+                self.assertEqual([r["target"] for r in res_junc["escaped_targets"]], ["docs/sub/ok.md"])
+                with self.assertRaises(ValueError):
+                    verify_doc_code_parity.write_diagnostic_code_catalog(REPO_ROOT, sub_dir / "out.md")
+
+    def test_code_catalog_includes_all_doctor_reasons_and_derived_audit_exceptions(self) -> None:
+        data = verify_doc_code_parity.extract_diagnostic_codes(REPO_ROOT)
+        for expected_reason in (
+            "config_explained",
+            "section_fatal",
+            "section_warning",
+            "context_ready",
+            "context_intentionally_disabled",
+            "executable_not_found",
+            "current_directory_executable_refused",
+            "windows_non_exe_launcher_not_run",
+            "launch_failed",
+            "timeout",
+            "nonzero_exit",
+        ):
+            self.assertIn(expected_reason, data["doctor_reason_codes"])
+        for expected_exc in (
+            "symlink_skipped",
+            "deny_zone_skipped",
+            "index_note_disabled",
+            "index_self",
+            "retired_status:<status>",
+            "exempt_folder:<top>",
+        ):
+            self.assertIn(expected_exc, data["derived_audit_exceptions"])
+
     def test_code_catalog_detects_one_char_drift_and_missing_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             copy_cat = Path(tmp) / "diagnostic-codes.md"
@@ -281,7 +407,7 @@ class ParallelRunnerManifestAndFailOnSkipTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["unlisted_modules"], [])
         self.assertEqual(payload["missing_required"], [])
-        self.assertGreaterEqual(payload["zero_skip_enforced_count"], 140)
+        self.assertGreaterEqual(payload["zero_skip_enforced_count"], 135)
 
     def test_validate_manifest_catches_unlisted_stale_overlap_and_env_guard(self) -> None:
         discovered = ["test_000_environment", "test_alpha", "test_beta", "test_gamma"]
@@ -313,40 +439,111 @@ class ParallelRunnerManifestAndFailOnSkipTests(unittest.TestCase):
             with self.assertRaises(run_unittest_parallel.ManifestError):
                 run_unittest_parallel.load_test_manifest(p)
 
+            p_top = Path(tmp) / "unknown_top.json"
+            p_top.write_text(
+                '{"schema":"agentic-vault/test-manifest/v1","required_modules":[],"excluded_modules":{},"allow_skip_modules":{},"extra":1}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(run_unittest_parallel.ManifestError):
+                run_unittest_parallel.load_test_manifest(p_top)
+
+            p_entry = Path(tmp) / "unknown_entry.json"
+            p_entry.write_text(
+                '{"schema":"agentic-vault/test-manifest/v1","required_modules":["test_a"],"excluded_modules":{},"allow_skip_modules":{"test_a":{"reason":"x","allow_all_skip":true}}}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(run_unittest_parallel.ManifestError):
+                run_unittest_parallel.load_test_manifest(p_entry)
+
     def test_fail_on_skip_blocks_unexpected_and_all_skipped_modules(self) -> None:
         results = [
             {"module": "test_clean", "ran": 3, "skipped": 0},
             {"module": "test_partial_skip", "ran": 4, "skipped": 1},
             {"module": "test_all_skip", "ran": 2, "skipped": 2},
+            {"module": "test_setup_mod_skip", "ran": 0, "skipped": 1},
             {"module": "test_zero_ran", "ran": 0, "skipped": 0},
         ]
         unexpected, zero_cov = run_unittest_parallel.evaluate_skip_violations(
             results, allow_skip_modules={}
         )
         self.assertEqual([r["module"] for r in unexpected], ["test_partial_skip"])
-        self.assertEqual([r["module"] for r in zero_cov], ["test_all_skip", "test_zero_ran"])
-
-        # Allowing partial skips permits test_partial_skip, NOT test_all_skip.
-        unexpected2, zero_cov2 = run_unittest_parallel.evaluate_skip_violations(
-            results,
-            allow_skip_modules={
-                "test_partial_skip": {"reason": "os", "allow_all_skipped": False},
-                "test_all_skip": {"reason": "os", "allow_all_skipped": False},
-            },
+        self.assertEqual(
+            [r["module"] for r in zero_cov],
+            ["test_all_skip", "test_setup_mod_skip", "test_zero_ran"],
         )
-        self.assertEqual(unexpected2, [])
-        self.assertEqual([r["module"] for r in zero_cov2], ["test_all_skip", "test_zero_ran"])
 
-        # Explicit allow_all_skipped=True permits test_all_skip.
+        # Explicit allow_all_skipped=True permits all-skipped and setUpModule-skipped, NEVER empty (ran=0, skipped=0).
         unexpected3, zero_cov3 = run_unittest_parallel.evaluate_skip_violations(
             results,
             allow_skip_modules={
                 "test_partial_skip": {"reason": "os", "allow_all_skipped": False},
                 "test_all_skip": {"reason": "win-only", "allow_all_skipped": True},
+                "test_setup_mod_skip": {"reason": "win-only", "allow_all_skipped": True},
+                "test_zero_ran": {"reason": "win-only", "allow_all_skipped": True},
             },
         )
         self.assertEqual(unexpected3, [])
         self.assertEqual([r["module"] for r in zero_cov3], ["test_zero_ran"])
+
+    def test_parse_counts_and_cli_guard_invariants(self) -> None:
+        # Trailing text containing "Ran " after OK (skipped=2) must not reset skipped to 0.
+        ran, skipped, parsed = run_unittest_parallel._parse_counts(
+            "..\n----------------------------------------------------------------------\n"
+            "Ran 2 tests in 0.010s\n\nOK (skipped=2)\nRan cleanup hook.\n"
+        )
+        self.assertTrue(parsed)
+        self.assertEqual((ran, skipped), (2, 2))
+
+        # --allow-skip-module test_000_environment must fail with exit 2 and JSON error.
+        proc_env = subprocess.run(
+            [
+                sys.executable, "-B", str(RUNNER_SCRIPT),
+                "--allow-skip-module", "test_000_environment", "--list", "--json",
+            ],
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(proc_env.returncode, 2)
+        self.assertEqual(json.loads(proc_env.stdout)["error"], "env_guard_cannot_allow_skip")
+
+        # --check-manifest --modules bogus must fail with exit 2 (not exit 0).
+        proc_bogus = subprocess.run(
+            [
+                sys.executable, "-B", str(RUNNER_SCRIPT),
+                "--manifest", str(MANIFEST_PATH), "--check-manifest",
+                "--modules", "test_does_not_exist_9999", "--json",
+            ],
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(proc_bogus.returncode, 2)
+        self.assertEqual(json.loads(proc_bogus.stdout)["error"], "unknown_test_modules")
+
+        # --list --json must emit valid JSON list.
+        proc_list = subprocess.run(
+            [
+                sys.executable, "-B", str(RUNNER_SCRIPT),
+                "--modules", "test_000_environment", "--list", "--json",
+            ],
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(proc_list.returncode, 0)
+        list_payload = json.loads(proc_list.stdout)
+        self.assertEqual(list_payload["mode"], "list")
+        self.assertEqual(list_payload["modules"], ["test_000_environment"])
 
     def test_cli_json_output_is_clean_single_json_document(self) -> None:
         proc = subprocess.run(

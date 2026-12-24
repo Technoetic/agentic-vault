@@ -234,6 +234,10 @@
       "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
       "allow_all_skipped": false
     },
+    "test_antigravity_texts": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
+      "allow_all_skipped": false
+    },
     "test_backup_vault": {
       "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
       "allow_all_skipped": false
@@ -266,6 +270,10 @@
       "reason": "Local git binary or release-tag availability conditional test cases",
       "allow_all_skipped": false
     },
+    "test_git_hooks": {
+      "reason": "POSIX sh shell availability conditional test cases",
+      "allow_all_skipped": false
+    },
     "test_goldset_evaluation": {
       "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
       "allow_all_skipped": false
@@ -283,7 +291,7 @@
       "allow_all_skipped": false
     },
     "test_healthcheck_worktree_heads": {
-      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "reason": "Local git binary availability conditional test cases",
       "allow_all_skipped": false
     },
     "test_lesson_cues": {
@@ -295,7 +303,7 @@
       "allow_all_skipped": false
     },
     "test_memory_checkout": {
-      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "reason": "Local git binary availability conditional test cases",
       "allow_all_skipped": false
     },
     "test_memory_revocation_integration": {
@@ -304,6 +312,10 @@
     },
     "test_qmd_candidates": {
       "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_release_metadata": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
       "allow_all_skipped": false
     },
     "test_release_rebuild": {

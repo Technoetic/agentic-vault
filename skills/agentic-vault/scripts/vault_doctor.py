@@ -184,12 +184,13 @@ _EXPLAIN_OPTIONAL_BOOL_KEYS = frozenset({
     "checked_at_annual_rollover",
     "exclude_retired_from_active_checks",
 })
-_EXPLAIN_OPTIONAL_INT_KEYS = frozenset({
-    "staged_growth_max_tokens",
-    "lint_max_warnings",
-    "promotion_review_sessions",
-    "checked_at_stale_days",
-})
+_EXPLAIN_OPTIONAL_INT_MIN = {
+    "staged_growth_max_tokens": 0,
+    "lint_max_warnings": 0,
+    "promotion_review_sessions": 1,
+    "checked_at_stale_days": 1,
+}
+_EXPLAIN_OPTIONAL_INT_KEYS = frozenset(_EXPLAIN_OPTIONAL_INT_MIN)
 _EXPLAIN_OPTIONAL_LIST_KEYS = frozenset({
     "sync_conflict_patterns",
     "privileged_notes",
@@ -274,7 +275,8 @@ def _summarize_optional_key(key: str, raw: dict) -> tuple[str, str, str | None]:
     if key in _EXPLAIN_OPTIONAL_INT_KEYS:
         if key in raw:
             val = raw[key]
-            if isinstance(val, int) and not isinstance(val, bool):
+            min_val = _EXPLAIN_OPTIONAL_INT_MIN[key]
+            if isinstance(val, int) and not isinstance(val, bool) and val >= min_val:
                 return "written", str(val), None
             return "written", "invalid", None
         return "default", "unset", None
@@ -310,7 +312,7 @@ def _explain_unavailable(reason_code: str) -> dict:
     }
 
 
-def explain_config(vault: Path) -> dict:
+def explain_config(vault: Path, *, hook_effective_token_budget: int | None = None) -> dict:
     """Explain effective vault-config provenance as [written], [default], or [implicit].
 
     Read-only and strictly content-free: never echoes raw string values, vault
@@ -324,9 +326,11 @@ def explain_config(vault: Path) -> dict:
         return _explain_unavailable("vault_path_not_found")
     config_candidate = vault / session_hook.CONFIG_REL
     try:
-        if not config_candidate.is_file():
+        if not os.path.lexists(config_candidate):
             return _explain_unavailable("config_not_found")
         config_path = resolve_note_path(vault, session_hook.CONFIG_REL)
+        if not config_path.is_file():
+            return _explain_unavailable("config_path_unsafe")
     except ValueError:
         return _explain_unavailable("config_path_unsafe")
     except (OSError, RuntimeError):
@@ -377,12 +381,15 @@ def explain_config(vault: Path) -> dict:
 
     # Implicit runtime constraints derived by the engine rather than directly written.
     host_cap = session_hook.HOST_MAX_OUTPUT_CHARS
-    effective_budget = 0
-    for _, path_key, budget_key, _ in SECTION_SPECS:
-        rel_path = effective.get(path_key, "")
-        budget = effective.get(budget_key, 0)
-        if isinstance(rel_path, str) and rel_path.strip() and isinstance(budget, int) and budget > 0:
-            effective_budget += budget
+    if isinstance(hook_effective_token_budget, int) and not isinstance(hook_effective_token_budget, bool):
+        effective_budget = hook_effective_token_budget
+    else:
+        effective_budget = 0
+        for _, path_key, budget_key, _ in SECTION_SPECS:
+            rel_path = effective.get(path_key, "")
+            budget = effective.get(budget_key, 0)
+            if isinstance(rel_path, str) and rel_path.strip() and isinstance(budget, int) and budget > 0:
+                effective_budget += budget
     wp = raw.get("warning_policy")
     wp_levels = wp.get("levels") if isinstance(wp, dict) else None
     has_fatal_promotion = isinstance(wp_levels, dict) and any(
@@ -393,7 +400,7 @@ def explain_config(vault: Path) -> dict:
             "key": "hook.effective_token_budget",
             "source": "implicit",
             "value_summary": str(effective_budget),
-            "derived_from": "handoff_max_tokens+hot_max_tokens",
+            "derived_from": "handoff_note+handoff_max_tokens+hot_note+hot_max_tokens",
         },
         {
             "key": "hook.host_char_cap",
@@ -1437,9 +1444,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.explain_config:
         # Loaded only on request; content-free provenance listing, exit code stays the vault's.
         try:
-            report["config_explain"] = explain_config(args.vault)
+            hook_budget = (
+                report["hook"].get("effective_token_budget")
+                if isinstance(report.get("hook"), dict)
+                else None
+            )
+            report["config_explain"] = explain_config(
+                args.vault,
+                hook_effective_token_budget=hook_budget,
+            )
         except Exception:  # fail-soft by contract: fixed words, never exception text
-            report["config_explain"] = dict(CONFIG_EXPLAIN_UNAVAILABLE)
+            report["config_explain"] = deepcopy(CONFIG_EXPLAIN_UNAVAILABLE)
     if args.format == "json":
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     else:

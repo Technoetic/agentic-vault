@@ -111,9 +111,10 @@ REPORT_WARNINGS_V0240 = (
 # in this order; steps may be added around them. Change a gate here deliberately.
 # v0.53.1: single-process unittest discover reached 55.45/60 min on windows-latest/Python 3.10;
 # scripts/run_unittest_parallel.py runs the same full tests/test_*.py suite across 4 workers.
+# v0.85.0: enforce ci/test-manifest.json coverage and fail-on-skip on the same full parallel suite.
 BLOCKING_RUNS_V0240 = {
     "unittest": (
-        "python scripts/run_unittest_parallel.py --workers 4",
+        "python scripts/run_unittest_parallel.py --workers 4 --manifest ci/test-manifest.json --fail-on-skip",
         "python scripts/evaluate_recall.py",
         "python scripts/evaluate_recall.py --fixture tests/fixtures/recall_advanced --compare"
         " --max-no-answer-false-positive-rate 0 --max-forbidden-exposure-rate 0 --max-stale-top-1-rate 0",

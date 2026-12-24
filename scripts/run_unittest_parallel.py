@@ -26,6 +26,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -42,12 +43,48 @@ MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 _REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
+_MANIFEST_TOP_KEYS = frozenset({
+    "schema",
+    "required_modules",
+    "excluded_modules",
+    "allow_skip_modules",
+})
+_ALLOW_SKIP_ENTRY_KEYS = frozenset({"reason", "allow_all_skipped"})
+
+
 class ManifestError(ValueError):
     """Malformed, unreadable, or unsafe test manifest (exit 2)."""
 
 
 def _is_symlink_or_reparse(st: os.stat_result) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG)
+
+
+def _has_symlink_or_reparse_in_chain(path: Path) -> bool:
+    tmp = Path(tempfile.gettempdir())
+    stop_roots: set[Path] = {ROOT, tmp}
+    for base in (ROOT, tmp):
+        try:
+            stop_roots.add(base.resolve())
+        except OSError:
+            pass
+    cur = path
+    visited: set[Path] = set()
+    while True:
+        if cur in stop_roots or cur in visited:
+            return False
+        visited.add(cur)
+        if os.path.lexists(cur):
+            try:
+                st = os.lstat(cur)
+            except OSError:
+                return True
+            if _is_symlink_or_reparse(st):
+                return True
+        parent = cur.parent
+        if parent == cur:
+            return False
+        cur = parent
 
 
 def _loads_strict_json(raw: str) -> Any:
@@ -72,6 +109,8 @@ def _loads_strict_json(raw: str) -> Any:
 
 def load_test_manifest(path: Path) -> dict[str, Any]:
     """Read and validate the schema shape of a test coverage manifest (fail closed)."""
+    if _has_symlink_or_reparse_in_chain(path):
+        raise ManifestError("manifest_symlink_refused")
     try:
         st = os.lstat(path)
     except OSError as exc:
@@ -89,6 +128,8 @@ def load_test_manifest(path: Path) -> dict[str, Any]:
     obj = _loads_strict_json(raw)
     if not isinstance(obj, dict) or obj.get("schema") != MANIFEST_SCHEMA:
         raise ManifestError("invalid_manifest_schema")
+    if set(obj.keys()) - _MANIFEST_TOP_KEYS:
+        raise ManifestError("unknown_manifest_keys")
     required = obj.get("required_modules")
     excluded = obj.get("excluded_modules")
     allow_skip = obj.get("allow_skip_modules")
@@ -103,6 +144,8 @@ def load_test_manifest(path: Path) -> dict[str, Any]:
         raise ManifestError("invalid_allow_skip_modules")
     for k, entry in allow_skip.items():
         if not isinstance(k, str) or not k.strip() or not isinstance(entry, dict):
+            raise ManifestError("invalid_allow_skip_modules")
+        if set(entry.keys()) - _ALLOW_SKIP_ENTRY_KEYS:
             raise ManifestError("invalid_allow_skip_modules")
         reason = entry.get("reason")
         allow_all = entry.get("allow_all_skipped", False)
@@ -193,7 +236,11 @@ def evaluate_skip_violations(
         skipped = int(res["skipped"])
         rule = allow_skip_modules.get(mod)
         allow_all = bool(rule.get("allow_all_skipped", False)) if rule else False
-        if ran == 0 or (ran > 0 and skipped >= ran):
+        # Empty test module (0 tests discovered and 0 skipped) is always a coverage failure.
+        if ran == 0 and skipped == 0:
+            zero_cov.append({"module": mod, "ran": ran, "skipped": skipped})
+            continue
+        if (ran == 0 and skipped > 0) or (ran > 0 and skipped >= ran):
             if not allow_all:
                 zero_cov.append({"module": mod, "ran": ran, "skipped": skipped})
             continue
@@ -225,11 +272,12 @@ def schedule_order(modules: list[str], tests_dir: Path = TESTS_DIR) -> list[str]
 
 
 def _parse_counts(stderr: str) -> tuple[int, int, bool]:
-    ran_matches = RAN_RE.findall(stderr)
+    ran_matches = list(RAN_RE.finditer(stderr))
     if not ran_matches:
         return 0, 0, False
-    ran = int(ran_matches[-1][0])
-    tail = stderr[stderr.rfind("Ran "):]
+    last = ran_matches[-1]
+    ran = int(last.group(1))
+    tail = stderr[last.end():]
     skip_match = SKIPPED_RE.search(tail)
     skipped = int(skip_match.group(1)) if skip_match else 0
     return ran, skipped, True
@@ -367,17 +415,33 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--check-manifest requires --manifest")
 
     discovered = discover_modules()
+
+    def _emit_cli_error(code: str, message: str) -> int:
+        if args.as_json:
+            print(json.dumps({"schema": SCHEMA, "ok": False, "error": code}, ensure_ascii=False))
+        else:
+            print(f"run_unittest_parallel: {message}", file=sys.stderr)
+        return 2
+
+    # Validate explicit CLI module arguments before any early-exit mode (--check-manifest/--list).
+    for mod in args.allow_skip_module or ():
+        if mod not in discovered:
+            return _emit_cli_error("unknown_allow_skip_module", f"unknown --allow-skip-module: {mod}")
+        if mod == ENV_GUARD_MODULE:
+            return _emit_cli_error("env_guard_cannot_allow_skip", f"--allow-skip-module cannot allow {ENV_GUARD_MODULE}")
+
+    if args.modules is not None:
+        unknown = [m for m in args.modules if m not in discovered]
+        if unknown:
+            return _emit_cli_error("unknown_test_modules", f"unknown test module(s): {', '.join(unknown)}")
+
     manifest_obj: dict[str, Any] | None = None
     allow_skip_map: dict[str, dict[str, Any]] = {}
     if args.manifest is not None:
         try:
             manifest_obj = load_test_manifest(args.manifest)
         except ManifestError as exc:
-            if args.as_json:
-                print(json.dumps({"schema": SCHEMA, "ok": False, "error": str(exc)}, ensure_ascii=False))
-            else:
-                print(f"run_unittest_parallel: manifest error: {exc}", file=sys.stderr)
-            return 2
+            return _emit_cli_error(str(exc), f"manifest error: {exc}")
         check_report = validate_test_manifest(manifest_obj, discovered)
         if args.check_manifest:
             if args.as_json:
@@ -405,16 +469,9 @@ def main(argv: list[str] | None = None) -> int:
         allow_skip_map.update(manifest_obj["allow_skip_modules"])
 
     for mod in args.allow_skip_module or ():
-        if mod not in discovered:
-            print(f"run_unittest_parallel: unknown --allow-skip-module: {mod}", file=sys.stderr)
-            return 2
         allow_skip_map.setdefault(mod, {"reason": "cli_override", "allow_all_skipped": False})
 
     if args.modules is not None:
-        unknown = [m for m in args.modules if m not in discovered]
-        if unknown:
-            print(f"run_unittest_parallel: unknown test module(s): {', '.join(unknown)}", file=sys.stderr)
-            return 2
         selected = list(dict.fromkeys(args.modules))
     elif manifest_obj is not None:
         selected = list(manifest_obj["required_modules"])
@@ -422,8 +479,24 @@ def main(argv: list[str] | None = None) -> int:
         selected = discovered
 
     if args.list:
-        for mod in selected:
-            print(mod)
+        if args.as_json:
+            print(
+                json.dumps(
+                    {
+                        "schema": SCHEMA,
+                        "mode": "list",
+                        "ok": True,
+                        "count": len(selected),
+                        "modules": selected,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        else:
+            for mod in selected:
+                print(mod)
         return 0
 
     if not selected:

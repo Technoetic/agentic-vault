@@ -124,15 +124,14 @@ _VALID_SEVERITIES = frozenset({"blocking", "major", "minor"})
 _VALID_FINDING_STATUSES = frozenset({"open", "fixed"})
 _VALID_VERDICTS = frozenset({"PASS", "FAIL"})
 
-_FENCE_RE = re.compile(r"^([`~]{3,})([^\n]*)$")
+_FENCE_RE = re.compile(r"^(?:(`{3,})([^`\n]*)|(~{3,})([^\n]*))$")
 _FLAG_RE = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
 _BACKTICK_RE = re.compile(r"`([^`\s]+)`")
 _SCRIPT_CALL_RE = re.compile(r"(?:^|[\s/\\\"'])([a-zA-Z0-9_]+\.py)(?=[\s\"']|$)")
-_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-_MD_LINK_TARGET_RE = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-_HTML_ATTR_RE = re.compile(r'\b(?:href|src)="([^"]+)"')
+_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]+:")
+_DRIVE_PREFIX_RE = re.compile(r"^[a-zA-Z]:")
+_HTML_ATTR_RE = re.compile(r"""\b(?:href|src)\s*=\s*(?:"([^"]+)"|'([^']+)')""")
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
-_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 _NON_REPO_PATH_PREFIXES = (
     "http://",
     "https://",
@@ -730,11 +729,76 @@ def _is_symlink_or_reparse(st: os.stat_result) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_FLAG)
 
 
-def _read_regular_utf8(path: Path) -> str:
-    st = os.lstat(path)
-    if _is_symlink_or_reparse(st) or not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_DOC_BYTES:
+def _default_stop_roots(repo_root: Path | None = None) -> set[Path]:
+    tmp = Path(tempfile.gettempdir())
+    roots: set[Path] = {tmp}
+    try:
+        roots.add(tmp.resolve())
+    except OSError:
+        pass
+    if repo_root is not None:
+        roots.add(repo_root)
+        try:
+            roots.add(repo_root.resolve())
+        except OSError:
+            pass
+    return roots
+
+
+def _has_symlink_or_reparse_in_chain(path: Path, stop_roots: set[Path]) -> bool:
+    """Return True if ``path`` or any ancestor below ``stop_roots`` is a symlink or reparse point."""
+    cur = path
+    visited: set[Path] = set()
+    while True:
+        if cur in stop_roots or cur in visited:
+            return False
+        visited.add(cur)
+        if os.path.lexists(cur):
+            try:
+                st = os.lstat(cur)
+            except OSError:
+                return True
+            if _is_symlink_or_reparse(st):
+                return True
+        parent = cur.parent
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def _read_regular_utf8(path: Path, *, repo_root: Path | None = None) -> str:
+    if _has_symlink_or_reparse_in_chain(path, _default_stop_roots(repo_root)):
         raise ValueError("unsafe_or_oversized_file")
-    return path.read_bytes().decode("utf-8")
+    try:
+        lst = os.lstat(path)
+    except OSError as exc:
+        raise ValueError("unsafe_or_oversized_file") from exc
+    if _is_symlink_or_reparse(lst) or not stat.S_ISREG(lst.st_mode) or lst.st_size > _MAX_DOC_BYTES:
+        raise ValueError("unsafe_or_oversized_file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise ValueError("unsafe_or_oversized_file") from exc
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size > _MAX_DOC_BYTES:
+            raise ValueError("unsafe_or_oversized_file")
+        if lst.st_ino and (lst.st_dev, lst.st_ino) != (fst.st_dev, fst.st_ino):
+            raise ValueError("unsafe_or_oversized_file")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _MAX_DOC_BYTES:
+                raise ValueError("unsafe_or_oversized_file")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8")
 
 
 def _strip_fences(text: str) -> str:
@@ -745,7 +809,7 @@ def _strip_fences(text: str) -> str:
         if open_fence is None:
             m = _FENCE_RE.match(stripped)
             if m:
-                open_fence = m.group(1)
+                open_fence = m.group(1) or m.group(3)
                 out_lines.append("")
             else:
                 out_lines.append(line)
@@ -756,13 +820,59 @@ def _strip_fences(text: str) -> str:
     return "\n".join(out_lines)
 
 
+def _strip_inline_code(line: str) -> str:
+    """Replace CommonMark inline code spans (any backtick count) with spaces in O(n)."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] != "`":
+            out.append(line[i])
+            i += 1
+            continue
+        run_end = i
+        while run_end < n and line[run_end] == "`":
+            run_end += 1
+        tick_len = run_end - i
+        # Find the next exact run of tick_len backticks.
+        j = run_end
+        close_end = -1
+        while j < n:
+            if line[j] == "`":
+                k = j
+                while k < n and line[k] == "`":
+                    k += 1
+                if k - j == tick_len:
+                    close_end = k
+                    break
+                j = k
+            else:
+                j += 1
+        if close_end != -1:
+            out.append(" " * (close_end - i))
+            i = close_end
+        else:
+            out.append(line[i:run_end])
+            i = run_end
+    return "".join(out)
+
+
 def _github_heading_anchor(heading: str) -> str:
-    """Compute GitHub's heading anchor slug (preserving Unicode letters/marks/numbers and '_')."""
+    """Compute GitHub's heading anchor slug (preserving identifiers' '_' and Unicode)."""
     text = re.sub(r"<[^>]+>", "", heading)
     text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = text.replace("`", "")
-    text = re.sub(r"[*~]", "", text).strip().lower()
+    # Strip emphasis underscores/asterisks/tildes outside inline code spans while keeping code '_'.
+    parts = re.split(r"(`+[^`]*`+)", text)
+    cleaned_parts: list[str] = []
+    for part in parts:
+        if part.startswith("`") and part.endswith("`"):
+            cleaned_parts.append(part.strip("`"))
+        else:
+            seg = re.sub(r"(?<!\w)_+([^_\n]+?)_+(?!\w)", r"\1", part)
+            seg = re.sub(r"[*~]", "", seg)
+            cleaned_parts.append(seg)
+    text = "".join(cleaned_parts).strip().lower()
     chars: list[str] = []
     for ch in text:
         cat = unicodedata.category(ch)
@@ -771,10 +881,10 @@ def _github_heading_anchor(heading: str) -> str:
     return "".join(chars).replace(" ", "-")
 
 
-def _heading_anchors(md_path: Path, cache: dict[Path, set[str]]) -> set[str]:
+def _heading_anchors(md_path: Path, cache: dict[Path, set[str]], *, repo_root: Path | None = None) -> set[str]:
     if md_path in cache:
         return cache[md_path]
-    stripped = _strip_fences(_read_regular_utf8(md_path))
+    stripped = _strip_fences(_read_regular_utf8(md_path, repo_root=repo_root))
     seen: dict[str, int] = {}
     anchors: set[str] = set()
     for line in stripped.splitlines():
@@ -792,20 +902,151 @@ def _heading_anchors(md_path: Path, cache: dict[Path, set[str]]) -> set[str]:
     return anchors
 
 
+def _find_matching_open_bracket(line: str, close_idx: int) -> int:
+    """Return index of matching '[' for ']' at ``close_idx``, or -1."""
+    depth = 0
+    for i in range(close_idx, -1, -1):
+        ch = line[i]
+        if ch == "]":
+            depth += 1
+        elif ch == "[":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _parse_md_link_dest(line: str, start: int) -> str | None:
+    """Parse a Markdown inline link destination starting right after ']('."""
+    n = len(line)
+    i = start
+    while i < n and line[i] in " \t":
+        i += 1
+    if i >= n:
+        return None
+    if line[i] == "<":
+        end = line.find(">", i + 1)
+        if end == -1:
+            return None
+        target = line[i + 1:end]
+        j = end + 1
+    else:
+        buf: list[str] = []
+        depth = 0
+        j = i
+        while j < n:
+            ch = line[j]
+            if ch == "\\" and j + 1 < n and line[j + 1] in "()\\ ":
+                buf.append(line[j + 1])
+                j += 2
+                continue
+            if ch in " \t":
+                break
+            if ch == "(":
+                depth += 1
+                buf.append(ch)
+                j += 1
+                continue
+            if ch == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+                buf.append(ch)
+                j += 1
+                continue
+            buf.append(ch)
+            j += 1
+        if not buf or depth != 0:
+            return None
+        target = "".join(buf)
+
+    while j < n and line[j] in " \t":
+        j += 1
+    if j < n and line[j] == ")":
+        return target
+    # Optional quoted or parenthesized title followed by ')'.
+    if j < n and line[j] in ("\"", "'", "("):
+        open_q = line[j]
+        close_q = ")" if open_q == "(" else open_q
+        j += 1
+        while j < n:
+            if line[j] == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if line[j] == close_q:
+                j += 1
+                break
+            j += 1
+        else:
+            return None
+        while j < n and line[j] in " \t":
+            j += 1
+        if j < n and line[j] == ")":
+            return target
+    return None
+
+
 def _extract_doc_links(text: str) -> list[tuple[int, str]]:
     """Extract (1-based line, target) for Markdown links/images (including nested badges) and HTML href/src."""
     stripped = _strip_fences(text)
     out: list[tuple[int, str]] = []
     for lineno, line in enumerate(stripped.splitlines(), 1):
-        clean = _INLINE_CODE_RE.sub("", line)
-        for m in _MD_LINK_TARGET_RE.finditer(clean):
-            target = m.group(1)
-            if target.startswith("<") and target.endswith(">"):
-                target = target[1:-1]
-            out.append((lineno, target))
+        clean = _strip_inline_code(line)
+        pos = 0
+        while True:
+            idx = clean.find("](", pos)
+            if idx == -1:
+                break
+            open_idx = _find_matching_open_bracket(clean, idx)
+            # Skip plain code-like indexing such as arr[0](foo) where ASCII identifier immediately precedes '['.
+            if open_idx != -1 and not (
+                open_idx > 0 and clean[open_idx - 1].isascii() and (clean[open_idx - 1].isalnum() or clean[open_idx - 1] == "_")
+            ):
+                target = _parse_md_link_dest(clean, idx + 2)
+                if target is not None:
+                    out.append((lineno, target))
+            pos = idx + 2
         for m in _HTML_ATTR_RE.finditer(clean):
-            out.append((lineno, m.group(1)))
+            target = m.group(1) if m.group(1) is not None else m.group(2)
+            if target is not None:
+                out.append((lineno, target))
     return out
+
+
+def _is_unsafe_link_path(raw: str) -> bool:
+    return raw.startswith("/") or "\\" in raw or bool(_DRIVE_PREFIX_RE.match(raw))
+
+
+def _walk_checked_target(doc_dir: Path, unquoted: str, resolved_root: Path) -> tuple[Path | None, str | None]:
+    """Walk link path components checking every intermediate/leaf component for symlinks/reparse/escape."""
+    cur = doc_dir
+    for part in unquoted.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            try:
+                cur_res = cur.resolve()
+            except OSError:
+                return None, "broken"
+            if cur_res != resolved_root and resolved_root not in cur_res.parents:
+                return None, "escaped"
+            continue
+        cur = cur / part
+        if os.path.lexists(cur):
+            try:
+                st = os.lstat(cur)
+            except OSError:
+                return None, "escaped"
+            if _is_symlink_or_reparse(st):
+                return None, "escaped"
+    try:
+        resolved_dest = cur.resolve()
+    except OSError:
+        return None, "broken"
+    if resolved_dest != resolved_root and resolved_root not in resolved_dest.parents:
+        return None, "escaped"
+    return cur, None
 
 
 def check_doc_links_parity(repo_root: Path) -> dict[str, Any]:
@@ -825,34 +1066,35 @@ def check_doc_links_parity(repo_root: Path) -> dict[str, Any]:
 
     for doc in docs:
         rel_doc = doc.relative_to(repo_root).as_posix()
-        text = _read_regular_utf8(doc)
+        text = _read_regular_utf8(doc, repo_root=repo_root)
         for lineno, target in _extract_doc_links(text):
             if not target or _SCHEME_RE.match(target):
                 continue
             links_checked += 1
             path_part, _, frag = target.partition("#")
-            if path_part.startswith("/"):
+            path_no_query = path_part.split("?", 1)[0]
+            unquoted = urllib.parse.unquote(path_no_query)
+            if _is_unsafe_link_path(path_no_query) or _is_unsafe_link_path(unquoted):
                 escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
                 continue
-            dest = doc if not path_part else (doc.parent / urllib.parse.unquote(path_part))
-            try:
-                resolved_dest = dest.resolve()
-            except OSError:
-                broken_targets.append({"doc": rel_doc, "line": lineno, "target": target})
-                continue
-            if resolved_dest != resolved_root and resolved_root not in resolved_dest.parents:
-                escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
-                continue
+            if not unquoted:
+                dest = doc
+            else:
+                dest_checked, err = _walk_checked_target(doc.parent, unquoted, resolved_root)
+                if err == "escaped":
+                    escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
+                    continue
+                if err == "broken" or dest_checked is None:
+                    broken_targets.append({"doc": rel_doc, "line": lineno, "target": target})
+                    continue
+                dest = dest_checked
             if not dest.exists():
                 broken_targets.append({"doc": rel_doc, "line": lineno, "target": target})
-                continue
-            if os.path.islink(dest):
-                escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
                 continue
             if frag and dest.is_file() and dest.suffix.lower() == ".md":
                 ufrag = urllib.parse.unquote(frag).lower()
                 try:
-                    valid_anchors = _heading_anchors(dest, anchor_cache)
+                    valid_anchors = _heading_anchors(dest, anchor_cache, repo_root=repo_root)
                 except ValueError:
                     escaped_targets.append({"doc": rel_doc, "line": lineno, "target": target})
                     continue
@@ -933,11 +1175,31 @@ def _extract_module_bindings(tree: ast.Module) -> tuple[dict[str, set[str]], dic
     return sets_env, dicts_env
 
 
+def _ast_string_expr_values(node: ast.AST) -> set[str]:
+    """Extract constant string literal values from a Constant, IfExp, or JoinedStr template."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.IfExp):
+        return _ast_string_expr_values(node.body) | _ast_string_expr_values(node.orelse)
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for val in node.values:
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                parts.append(val.value)
+            elif isinstance(val, ast.FormattedValue) and isinstance(val.value, ast.Name):
+                parts.append(f"<{val.value.id}>")
+            else:
+                parts.append("<value>")
+        rendered = "".join(parts)
+        return {rendered} if rendered else set()
+    return set()
+
+
 def extract_diagnostic_codes(repo_root: Path) -> dict[str, Any]:
     """Statically extract closed diagnostic/warning/error code registries via AST (zero exec)."""
     # 1. vault_lint_extensions.py (WARNING_CODES & PROMOTABLE_CODES)
     lint_path = repo_root / "skills" / "agentic-vault" / "scripts" / "vault_lint_extensions.py"
-    lint_tree = ast.parse(_read_regular_utf8(lint_path))
+    lint_tree = ast.parse(_read_regular_utf8(lint_path, repo_root=repo_root))
     lint_sets, _ = _extract_module_bindings(lint_tree)
     warning_codes = sorted(lint_sets.get("WARNING_CODES", set()))
     promotable_codes = set(lint_sets.get("PROMOTABLE_CODES", set()))
@@ -951,45 +1213,74 @@ def extract_diagnostic_codes(repo_root: Path) -> dict[str, Any]:
 
     # 2. vault_doctor.py (reason codes, states, misplaced & CLI-only config keys)
     doc_path = repo_root / "skills" / "agentic-vault" / "scripts" / "vault_doctor.py"
-    doc_tree = ast.parse(_read_regular_utf8(doc_path))
+    doc_tree = ast.parse(_read_regular_utf8(doc_path, repo_root=repo_root))
     doc_sets, doc_dicts = _extract_module_bindings(doc_tree)
     doctor_reasons: set[str] = set()
     for node in ast.walk(doc_tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id in ("_terminal_report", "_base_section", "_host_report"):
-                if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
-                    doctor_reasons.add(node.args[1].value)
+                if len(node.args) >= 2:
+                    doctor_reasons.update(_ast_string_expr_values(node.args[1]))
             elif node.func.id == "_explain_unavailable":
-                if len(node.args) >= 1 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                    doctor_reasons.add(node.args[0].value)
-        elif isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple) and len(node.value.elts) == 3:
-            first, second = node.value.elts[0], node.value.elts[1]
-            if (
-                isinstance(first, ast.Constant)
-                and first.value in ("truncated", "ready")
-                and isinstance(second, ast.Constant)
-                and isinstance(second.value, str)
-            ):
-                doctor_reasons.add(second.value)
+                if len(node.args) >= 1:
+                    doctor_reasons.update(_ast_string_expr_values(node.args[0]))
+        elif isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values):
+                if isinstance(k, ast.Constant) and k.value == "reason_code" and v is not None:
+                    doctor_reasons.update(_ast_string_expr_values(v))
+        elif isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == "reason_code":
+                    doctor_reasons.update(_ast_string_expr_values(node.value))
+        elif isinstance(node, ast.FunctionDef):
+            if node.name == "_truncation_state":
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Return) and isinstance(sub.value, ast.Tuple) and len(sub.value.elts) == 3:
+                        doctor_reasons.update(_ast_string_expr_values(sub.value.elts[1]))
+            elif node.name == "_resolve_host_executable":
+                for sub in ast.walk(node):
+                    if (
+                        isinstance(sub, ast.Return)
+                        and isinstance(sub.value, ast.Tuple)
+                        and len(sub.value.elts) == 2
+                        and isinstance(sub.value.elts[0], ast.Constant)
+                        and sub.value.elts[0].value is None
+                    ):
+                        doctor_reasons.update(_ast_string_expr_values(sub.value.elts[1]))
+            elif node.name == "_run_host_version":
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Return) and isinstance(sub.value, ast.Tuple) and len(sub.value.elts) == 2:
+                        for code in _ast_string_expr_values(sub.value.elts[0]):
+                            if code != "completed":
+                                doctor_reasons.add(code)
 
     # 3. vault_derived_audit.py (T1-T4 failure & exception categories)
     audit_path = repo_root / "skills" / "agentic-vault" / "scripts" / "vault_derived_audit.py"
-    audit_tree = ast.parse(_read_regular_utf8(audit_path))
+    audit_tree = ast.parse(_read_regular_utf8(audit_path, repo_root=repo_root))
     audit_failures: set[str] = set()
     audit_exceptions: set[str] = set()
     for node in ast.walk(audit_tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in ("fail", "exception") and node.args:
-                arg0 = node.args[0]
-                if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
-                    if node.func.attr == "fail":
-                        audit_failures.add(arg0.value)
-                    else:
-                        audit_exceptions.add(arg0.value)
+            if node.func.attr in ("fail", "exc") and node.args:
+                vals = _ast_string_expr_values(node.args[0])
+                if node.func.attr == "fail":
+                    audit_failures.update(vals)
+                else:
+                    audit_exceptions.update(vals)
+        elif isinstance(node, ast.FunctionDef) and node.name == "_is_in_index_scope":
+            for sub in ast.walk(node):
+                if (
+                    isinstance(sub, ast.Return)
+                    and isinstance(sub.value, ast.Tuple)
+                    and len(sub.value.elts) == 2
+                    and isinstance(sub.value.elts[0], ast.Constant)
+                    and sub.value.elts[0].value is False
+                ):
+                    audit_exceptions.update(_ast_string_expr_values(sub.value.elts[1]))
 
     # 4. eval_integrity.py (ALLOWED_ERROR_CODES)
     eval_path = repo_root / "scripts" / "eval_integrity.py"
-    eval_tree = ast.parse(_read_regular_utf8(eval_path))
+    eval_tree = ast.parse(_read_regular_utf8(eval_path, repo_root=repo_root))
     eval_sets, _ = _extract_module_bindings(eval_tree)
     eval_error_codes = sorted(eval_sets.get("ALLOWED_ERROR_CODES", set()))
 
@@ -1099,12 +1390,14 @@ def render_diagnostic_code_catalog(repo_root: Path) -> str:
 
 
 def write_diagnostic_code_catalog(repo_root: Path, output_path: Path) -> dict[str, Any]:
-    """Atomically write LF-only rendered catalog to ``output_path`` (refusing symlinks)."""
-    if os.path.lexists(output_path) and _is_symlink_or_reparse(os.lstat(output_path)):
+    """Atomically write LF-only rendered catalog to ``output_path`` (refusing symlinks/junctions)."""
+    if _has_symlink_or_reparse_in_chain(output_path, _default_stop_roots(repo_root)):
         raise ValueError("catalog_output_symlink_refused")
     rendered = render_diagnostic_code_catalog(repo_root)
     payload = rendered.encode("utf-8")
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if _has_symlink_or_reparse_in_chain(output_path, _default_stop_roots(repo_root)):
+        raise ValueError("catalog_output_symlink_refused")
     fd, tmp_name = tempfile.mkstemp(prefix=".diag-catalog-", suffix=".tmp", dir=str(output_path.parent))
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -1148,7 +1441,7 @@ def check_code_catalog_parity(
             "drift_detected": True,
         }
     try:
-        actual = _read_regular_utf8(target).replace("\r\n", "\n")
+        actual = _read_regular_utf8(target, repo_root=repo_root).replace("\r\n", "\n")
     except (OSError, ValueError):
         return {
             "schema": CODE_CATALOG_SCHEMA,
