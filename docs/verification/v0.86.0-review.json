@@ -1,0 +1,147 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.86.0",
+  "reviewer": "Two separate read-only AI review agents, one per round, that did not write the change. They were started by the AI session that wrote the change; no person took part in the review.",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "2c442b388e6127db9794de5d3c67ce42bdcb91a6",
+  "reviewed_tree": "1380406bc8acfeb38ad873208ce060168b968e28",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "073c9327725d2be9483fd3755dc81237c8a8d5e2",
+      "verdict": "PASS",
+      "summary": "Read the whole v0.85.0..HEAD source diff, both changed commands in full, the contributor guide, the release documents, the changed tests and the README figures. The engine diff is version strings only (four lines in three files); no workflow, gate script, certificate-bound file, hook or adapter changed, and the release gates are not weaker. The new report item agrees with the deny-zone, lint and SSOT rules, and the tracked-file count of 1,168 is right once the review record is added (1,167 now). Targeted tests and checkers passed. Three open minor findings, no blocking or major one: the record says no blog text was copied although two short phrases match, five text mutations survive the new tests, and \"prose\" is undefined in the full-suite limit."
+    },
+    {
+      "round": 2,
+      "commit": "2c442b388e6127db9794de5d3c67ce42bdcb91a6",
+      "verdict": "PASS",
+      "summary": "The three minor findings of round 1 are fixed, and the fixes add no contradiction, untrue claim or weaker release gate. The hand-written part of the v0.85.0..HEAD diff was read again: engine scripts change only in version strings, the seven certificate-bound files, the workflows, scripts/ and assets/ are unchanged, and the new texts agree with the release rules and the deny-zone rules. All targeted tests and checkers passed on Python 3.13. The new exception for a minor finding after a PASS still requires another review round, so it opens no way around the review. No finding is open."
+    }
+  ],
+  "not_run": [
+    "The full parallel test suite (run separately) and the stateful lifecycle tests",
+    "The evaluation steps and verifier mutation benchmark of tests.yml, the boundary inventory, protocol vector and contract compatibility checks",
+    "Windows and macOS, and any Python version other than 3.13",
+    "Building the release files, verify_release_offline.py, verify_release_claims.py and the release workflow trial; release_receipt.py review stopped only because the review record does not exist yet, as expected",
+    "Installation with Claude Code, Codex or Antigravity CLI",
+    "External links; the blog post was not opened in this round, so the wording overlap was judged from the quotes in the round 1 record",
+    "Whether a model follows the new instructions"
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "version": "0.86.0",
+    "reviewed_commit": "2c442b388e6127db9794de5d3c67ce42bdcb91a6",
+    "base_commit": "2b60dcd095863eca3fa042d74f87b17ebee97dbd",
+    "round": 2,
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin.json",
+        ".claude/CLAUDE.md",
+        ".codex-plugin/plugin.json",
+        "AGENTS.md",
+        "README.md (changed lines)",
+        "SECURITY.md (changed lines)",
+        "commands/vault-ingest.md",
+        "commands/vault-process-inbox.md",
+        "docs/README.md (changed lines)",
+        "docs/antigravity.md (changed lines)",
+        "docs/codex.md (changed lines)",
+        "docs/integrity-interop.md (changed lines)",
+        "docs/release-integrity.md (changed lines)",
+        "docs/releases/v0.86.0.md",
+        "docs/releasing.md",
+        "docs/screenshots/readme/antigravity-package.svg (changed lines)",
+        "docs/screenshots/readme/kpi.svg (changed lines)",
+        "docs/screenshots/readme/repo-donut.svg (changed lines)",
+        "docs/security-audit-protocol.md",
+        "docs/verification/v0.86.0.md",
+        "skills/agentic-vault/scripts/vault_healthcheck.py (changed lines)",
+        "skills/agentic-vault/scripts/vault_install_state.py (changed lines)",
+        "skills/agentic-vault/scripts/vault_mcp_server.py (changed lines)",
+        "tests/test_command_bodies.py (changed test)",
+        "tests/test_contributor_guide.py (changed test)",
+        "tests/test_release_metadata.py (changed lines)",
+        "tests/test_task_workflow_release.py (changed lines)"
+      ],
+      "not_read": [
+        "antigravity/ (199 generated files; compared by the package check and the package tests, and only its changed lines were sampled)",
+        ".github/ (confirmed unchanged since v0.85.0, not read again)",
+        "scripts/ (confirmed unchanged since v0.85.0, not read again)"
+      ],
+      "out_of_scope": [
+        "Files unchanged since v0.85.0 that the diff does not touch",
+        "Whether a model follows the new instructions, which the release says is not measured",
+        "Host internals of Claude Code, Codex and Antigravity CLI"
+      ]
+    },
+    "findings": [
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "docs/verification/v0.86.0.md:5",
+        "adversary_and_input": "No attacker. Any reader of the public verification record who compares AGENTS.md with the linked blog post.",
+        "guard": "AGENTS.md rule that published records keep their text, so a wrong claim can only be corrected by a dated erratum; no test checks this sentence.",
+        "trust_boundary": "None of the SECURITY.md boundaries; accuracy of a published release claim.",
+        "broken_goal": "Release claims have to be supported by the tree.",
+        "observed_result": "Fixed in 2c442b3: the sentence \"no text is copied from it\" is gone from docs/verification/v0.86.0.md:5, the source stays named and linked, and the two AGENTS.md phrases were reworded. A search of the release note, README, docs/codex.md and the Codex manifest finds no other no-copy claim. Seen in round 1: The record says \"no text is copied from it\". The example CLAUDE.md in the blog post, read through a page fetch, has \"Run the tests for what you changed\" and \"If you notice other work worth doing, list it at the end and leave it alone.\" AGENTS.md lines 167 and 174-175 have \"run the tests for what you changed\" and \"List other work worth doing at the end and leave it alone.\"",
+        "refutation_attempted": true,
+        "refutation_summary": "The overlap is two short phrases, the source is named and linked, and the Korean note says only that the advice was rewritten for this repository, which is fair. The absolute sentence in the English record is still not true.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.86.0.md",
+          "docs/codex.md",
+          "README.md",
+          "commands/vault-ingest.md",
+          "commands/vault-process-inbox.md"
+        ],
+        "found_in_round": 1
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "tests/test_command_bodies.py:69; tests/test_contributor_guide.py:226",
+        "adversary_and_input": "A later editor who drops or inverts one sentence of the new texts and rebuilds the generated package.",
+        "guard": "test_reports_ask_for_places_where_sources_disagree and test_guide_limits_test_runs_and_review_rounds.",
+        "trust_boundary": "Deny zone (moved originals under 10-inbox/_processed are not to be read again), by instruction text only.",
+        "broken_goal": "The new tests should fail on a broken text.",
+        "observed_result": "Fixed in 2c442b3: in a scratch copy with the package rebuilt after each command edit, all five mutations that survived round 1 now fail the two test modules (10 of 12 mutations tried in round 2 are caught; the two that survive change \"CI runs do not count\" and the sentence on engine files, which no release text claims to test). Seen in round 1: In a scratch copy with the package rebuilt after each edit, both test modules and V0860ReleaseMetadataTests still passed after: replacing the /vault-process-inbox sentence about moved originals with one that tells the agent to read them again; deleting that sentence; deleting the comparison between originals of the same run; changing \"A limit never replaces a check\" to \"A limit replaces a check\"; allowing a fix after a PASS without another round. Five other mutations were caught.",
+        "refutation_attempted": true,
+        "refutation_summary": "The rule against reading moved originals is also stated in sections 1 and 2d of the same command, the release gate is enforced by release_receipt.py, and the release note claims only that the tests check the instructions are present. The shipped text is right, so only later regressions are exposed.",
+        "variant_hunt_paths": [
+          "commands/vault-ingest.md",
+          "commands/vault-process-inbox.md",
+          "antigravity/skills/vault-ingest/SKILL.md",
+          "antigravity/skills/vault-process-inbox/SKILL.md",
+          "AGENTS.md",
+          "docs/releasing.md"
+        ],
+        "found_in_round": 1
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "AGENTS.md:169-171",
+        "adversary_and_input": "An agent that fixes a review finding in a command, skill or rule template and has to decide whether a second local full-suite run is due.",
+        "guard": "The wording \"touches anything other than prose\" in the section on limits.",
+        "trust_boundary": "None of the SECURITY.md boundaries; contributor instructions.",
+        "broken_goal": "The instruction should have one reading.",
+        "observed_result": "Fixed in 2c442b3: AGENTS.md:169-171 now says \"anything other than explanatory documents\" and states that commands, skills, rules and templates are engine files, not documents, which agrees with the section on engine files. Seen in round 1: \"Prose\" is not defined. The same file calls commands, skills and templates engine files that change what agents do, and many tests pin their text and the generated package, yet they are Markdown. An agent can treat such a fix as prose and skip the second full run.",
+        "refutation_attempted": true,
+        "refutation_summary": "No gate gets weaker: the targeted tests are still required, CI runs the whole suite on the pull request and on the merged commit, and the release workflow waits for it. The effect is a later failure in CI, not a wrong release.",
+        "variant_hunt_paths": [
+          "docs/releasing.md",
+          "docs/verification/v0.86.0.md",
+          "docs/codex.md"
+        ],
+        "found_in_round": 1
+      }
+    ]
+  }
+}
