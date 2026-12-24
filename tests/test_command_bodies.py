@@ -66,6 +66,20 @@ class CommandBodyTests(unittest.TestCase):
             with self.subTest(negative=text):
                 self.assertFalse(injected(text))
 
+    def test_reports_ask_for_places_where_sources_disagree(self) -> None:
+        # The item sits in the report section, the last one, of each command and of its generated skill.
+        for command, heading in (("vault-ingest", "\n## 5. 보고\n"), ("vault-process-inbox", "\n## 4. 보고\n")):
+            for relative in (f"commands/{command}.md", f"antigravity/skills/{command}/SKILL.md"):
+                with self.subTest(path=relative):
+                    text = (ROOT / relative).read_text(encoding="utf-8")
+                    self.assertEqual(text.count(heading), 1)
+                    items = [line for line in text.split(heading)[1].splitlines()
+                             if line.startswith("- **서로 맞지 않는 곳**: ")]
+                    self.assertEqual(len(items), 1)
+                    for literal in ("본문과 그림·표", "기존 노트", "양쪽 내용과 위치로", "어느 쪽이 맞는지 고르지 마라",
+                                    "무엇을 대조했는지와 함께"):
+                        self.assertIn(literal, items[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -223,6 +223,18 @@ class ContributorGuideTests(unittest.TestCase):
                 self.assertIn(literal, guide)
         self.assertTrue((ROOT / GENERATOR).is_file(), f"the guide runs {GENERATOR}")
 
+    def test_guide_limits_test_runs_and_review_rounds(self) -> None:
+        guide = self._read("AGENTS.md")
+        self.assertEqual(guide.count("\n### How much to test and review\n"), 1)
+        section = " ".join(guide.split("\n### How much to test and review\n")[1].split("\n#")[0].split())
+        for literal in ("Run the full suite locally at most twice",
+                        "takes at most three rounds, FAIL rounds included",
+                        "At a limit, stop, tell the maintainer what is still open and ask whether to go on.",
+                        "a failed test, a missing PASS or a FAIL still stops the release"):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, section)
+        self.assertIn("](../AGENTS.md#how-much-to-test-and-review)", self._read("docs/releasing.md"))
+
 
 if __name__ == "__main__":
     unittest.main()
