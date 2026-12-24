@@ -1,0 +1,202 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.85.0",
+  "reviewer": "Separate read-only AI review agents (one for pre-merge rounds 1 to 3 and a fresh agent for post-merge rounds 4 and 5) that did not write the change and inspected only the repository and earlier review summaries. They were started by the AI session that wrote the change; no person took part in the review.",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "fa053ac5eac2c4ab7e919638297cc5cf6e0ca66c",
+  "reviewed_tree": "52a61bd8caf63499ac136957956106ad81aceedd",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "0a1220e719b6b9fb0ec1296b3a5be8efc6d34444",
+      "verdict": "FAIL",
+      "summary": "Four major findings: symlink/junction ancestor and Windows drive-path escapes in verify_doc_code_parity.py; 11 missing vault_doctor reason codes and a dead .exception AST branch in diagnostic-code extraction; CommonMark fence/link blind spots; empty-module --fail-on-skip bypass, --allow-skip-module test_000_environment gap, rfind fragility, and three SkipTest modules missing from ci/test-manifest.json. Three minor findings in doctor explain bounds/consistency, manifest key strictness, and TOCTOU/anchor underscores. All fixed in ccca264cd0c57621526f71ec0bd8177e59845508."
+    },
+    {
+      "round": 2,
+      "commit": "ccca264cd0c57621526f71ec0bd8177e59845508",
+      "verdict": "PASS",
+      "summary": "All four major and three minor findings of round 1 were verified fixed. Two non-blocking minor polish items (angle-bracket anchor fixture syntax in tests/test_v0850_config_explain_parity_skips.py and NUL-byte classification in _is_unsafe_link_path) plus an AGENTS.md CI command alignment caught by tests.test_contributor_guide were fixed in 6a66a22abfc59cdf22abb660005e07ddcc6d8684."
+    },
+    {
+      "round": 3,
+      "commit": "6a66a22abfc59cdf22abb660005e07ddcc6d8684",
+      "verdict": "PASS",
+      "summary": "Verified AGENTS.md test command alignment, NUL-byte classification, and angle-bracket anchor test coverage on the pre-merge candidate tree. After round 3, origin/master (02da71b7dff92af1fb43ec062ed96d5b86905ad1, including v0.84.1 and the gated release workflow) was merged into release/v0.85.0 in 2e89af3ef8803a94bbae3c05f859efd77191bea6."
+    },
+    {
+      "round": 4,
+      "commit": "2e89af3ef8803a94bbae3c05f859efd77191bea6",
+      "verdict": "FAIL",
+      "summary": "Fresh independent post-merge audit confirmed zero regressions on v0.84.1 code, tests, release workflow, and warning-certificate files, and uncovered two major bugs in scripts/verify_doc_code_parity.py (relative --repo . clipping Path('.').parent during .. traversal and _iter_fenced_blocks AttributeError on CommonMark tilde ~~~ fences after the 4-group _FENCE_RE split) plus one minor stale count in README.md alt text and docs/screenshots/readme/repo-donut.svg. All three were fixed in fa053ac5eac2c4ab7e919638297cc5cf6e0ca66c."
+    },
+    {
+      "round": 5,
+      "commit": "fa053ac5eac2c4ab7e919638297cc5cf6e0ca66c",
+      "verdict": "PASS",
+      "summary": "Verified all three round 4 findings fixed (including re-running both major reproducers and adversarial variants), confirmed all release gates, contract compatibility against v0.84.1, 199-file antigravity package parity, unchanged checker_sha256, and 355 targeted tests passing with zero open findings."
+    }
+  ],
+  "not_run": [
+    "Full 219-module parallel unittest suite (scripts/run_unittest_parallel.py --workers 4 --manifest ci/test-manifest.json --fail-on-skip); only the manifest check and targeted regression suites (410 tests across 7 modules in Round 4 and 355 tests across 4 modules in Round 5) were executed locally",
+    "Verifier mutation-kill benchmark (scripts/evaluate_verifier_mutations.py and --control always_pass)",
+    "Linux, macOS, and Python 3.10/3.13/3.14 CI matrix runs and GitHub Actions release.yml trial/publish jobs",
+    "Windows symlink creation probe (os.symlink returned WinError 1314 without elevated privilege or Developer Mode on this Windows host; symlink and junction refusal were verified via lstat mocks and unit tests)",
+    "Release ZIP rebuild and offline receipt verification (scripts/release_receipt.py build, scripts/release_rebuild.py, scripts/verify_release_offline.py, scripts/verify_release_claims.py)",
+    "Antigravity and Codex CLI installation verifiers (scripts/verify_antigravity_plugin.py, scripts/verify_codex_plugin.py)",
+    "External HTTP(S) links in documentation and docs/releases/v0.85.0.md",
+    "The docs/verification/v0.85.0-review.json file itself, which is added after this verdict"
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "version": "0.85.0",
+    "reviewed_commit": "fa053ac5eac2c4ab7e919638297cc5cf6e0ca66c",
+    "base_commit": "02da71b7dff92af1fb43ec062ed96d5b86905ad1",
+    "round": 5,
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".github/release/recipe.cjs",
+        ".github/workflows/tests.yml",
+        "AGENTS.md",
+        "README.md",
+        "SECURITY.md",
+        "antigravity/README.md",
+        "antigravity/plugin.json",
+        "ci/test-manifest.json",
+        "docs/README.md",
+        "docs/antigravity.md",
+        "docs/codex.md",
+        "docs/diagnostic-codes.md",
+        "docs/integrity-interop.md",
+        "docs/release-integrity.md",
+        "docs/releases/v0.85.0.md",
+        "docs/releasing.md",
+        "docs/reliability.md",
+        "docs/screenshots/readme/antigravity-package.svg",
+        "docs/screenshots/readme/kpi.svg",
+        "docs/screenshots/readme/repo-donut.svg",
+        "docs/security-audit-protocol.md",
+        "docs/verification/v0.85.0.md",
+        "scripts/release_receipt.py",
+        "scripts/run_unittest_parallel.py",
+        "scripts/verify_contract_compat.py",
+        "scripts/verify_doc_code_parity.py",
+        "skills/agentic-vault/scripts/vault_doctor.py",
+        "skills/agentic-vault/scripts/vault_healthcheck.py",
+        "skills/agentic-vault/scripts/vault_install_state.py",
+        "skills/agentic-vault/scripts/vault_mcp_server.py",
+        "skills/agentic-vault/scripts/vault_warning_policy.py",
+        "tests/test_readme_truth.py",
+        "tests/test_release_metadata.py",
+        "tests/test_supply_chain.py",
+        "tests/test_task_workflow_release.py",
+        "tests/test_v0841_release_automation.py",
+        "tests/test_v0850_config_explain_parity_skips.py"
+      ],
+      "not_read": [
+        ".github/release/release.cjs",
+        ".github/release/release.test.cjs",
+        ".github/workflows/release.yml",
+        "antigravity/assets",
+        "antigravity/docs",
+        "antigravity/hooks",
+        "antigravity/skills",
+        "scripts/build_antigravity_package.py",
+        "scripts/eval_integrity.py",
+        "scripts/generate_protocol_vectors.py",
+        "scripts/verify_boundary_inventory.py",
+        "scripts/verify_release_claims.py",
+        "skills/agentic-vault/scripts/vault_derived_audit.py",
+        "skills/agentic-vault/scripts/vault_lint_extensions.py",
+        "skills/agentic-vault/scripts/vault_query_expansion.py",
+        "skills/agentic-vault/scripts/vault_state.py"
+      ],
+      "out_of_scope": [
+        "GitHub Actions runner behavior and remote repository settings",
+        "External HTTP(S) link targets referenced in documentation",
+        "Unchanged engine and test modules outside origin/master..HEAD not invoked by v0.85.0 changes"
+      ]
+    },
+    "coverage_notes": [
+      "Round 5 (post-merge round 2 of at most 3 on the merged candidate tree) inspected the entire 2e89af3..fa053ac delta (4 files, +55/-18 lines: README.md, docs/screenshots/readme/repo-donut.svg, scripts/verify_doc_code_parity.py, tests/test_v0850_config_explain_parity_skips.py) line by line and re-ran both Round 4 reproducers plus parity, antigravity package, contract-compat, manifest, whitespace, and unit test checks.",
+      "All other entries in read_clean are carried over from Round 4 on 2e89af3ef8803a94bbae3c05f859efd77191bea6; none of them changed in 2e89af3..fa053ac.",
+      "All v0.84.1 source, workflow, receipt, and test files (.github/workflows/release.yml, .github/release/*, scripts/release_receipt.py, docs/releasing.md, vault_query_expansion.py, vault_state.py, test_v0841_release_automation.py, test_vault_query_expansion.py, test_vault_state.py, V0841ReleaseMetadataTests) remain untouched in origin/master..HEAD; all seven warning-certificate files remain untouched in origin/master..HEAD and checker_sha256 remains 5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f.",
+      "docs/screenshots/readme/repo-donut.svg and README.md line 418 alt state 1,165 tracked files (tests 377, docs 364, antigravity 199, skills 81, scripts 70, assets 34, other 40), which equals the 1,164 tracked files at fa053ac plus the 1 upcoming docs/verification/v0.85.0-review.json commit that will be tagged as v0.85.0 (matching the v0.84.1 convention).",
+      "antigravity/ was verified byte-identical (199 files, 114 git modes) via scripts/build_antigravity_package.py check.",
+      "No open findings remain across Rounds 4 and 5."
+    ],
+    "findings": [
+      {
+        "severity": "major",
+        "status": "fixed",
+        "found_in_round": 4,
+        "adversary_and_input": "Any active Markdown file containing a relative parent-traversal link above the repository root (for example README.md with [escape](../README.md) or [escape2](../../README.md), or docs/a.md with [escape3](../../README.md) or [outside](../secret.txt)) audited with a relative repository root via scripts/verify_doc_code_parity.py --repo . --check-doc-links (the exact invocation used in .github/workflows/tests.yml, docs/release-integrity.md, and docs/diagnostic-codes.md).",
+        "guard": "_walk_checked_target(doc_dir, unquoted, resolved_root) called from check_doc_links_parity(repo_root) in scripts/verify_doc_code_parity.py.",
+        "trust_boundary": "Repository-root containment and symlink/reparse traversal guard in scripts/verify_doc_code_parity.py --check-doc-links.",
+        "broken_goal": "--check-doc-links must detect and fail closed on links escaping the repository root in escaped_targets. Because check_doc_links_parity passed unresolved relative doc.parent (Path('.') for root docs and Path('docs') for docs/*.md when repo_root is Path('.')), _walk_checked_target ran cur = cur.parent on each '..' component; Python pathlib clips Path('.').parent to Path('.'), silently dropping every '..' above the repository root while keeping cur.resolve() equal to resolved_root.",
+        "observed_result": "In Round 4 (2e89af3), check_doc_links_parity(Path('.')) in an isolated temporary repository containing README.md ([escape](../README.md), [escape2](../../README.md)) and docs/a.md ([escape3](../../README.md)) returned ok=true, links_checked=3, broken_targets=[], broken_anchors=[], escaped_targets=[] (exit 0), and misclassified [outside](../secret.txt) under broken_targets with escaped_targets=[].",
+        "refutation_attempted": true,
+        "refutation_summary": "Verified that --repo . yields relative Path('.') (not resolved at CLI parse time), that .github/workflows/tests.yml line 128 and docs/release-integrity.md explicitly pass --repo ., that _is_unsafe_link_path does not reject '..', and that Round 4 tests passed only absolute Path(tmp) / 'repo' paths. The containment bypass survived refutation on Windows, Linux, and macOS.",
+        "variant_hunt_paths": [
+          "scripts/verify_doc_code_parity.py",
+          "scripts/run_unittest_parallel.py",
+          "skills/agentic-vault/scripts/vault_doctor.py",
+          ".github/workflows/tests.yml",
+          "tests/test_v0850_config_explain_parity_skips.py"
+        ],
+        "verified_fixed_in_round": 5,
+        "verified_fixed": "Commit fa053ac anchors start_dir = (resolved_root / doc.relative_to(repo_root)).parent before calling _walk_checked_target(start_dir, unquoted, resolved_root). Re-running the Round 4 reproducer plus docs/../../README.md and ../../../docs/a.md returned exact parity between check_doc_links_parity(Path('.')) and check_doc_links_parity(repo): ok=false, 6/6 links in escaped_targets, broken_targets=[]. Covered by test_relative_repo_root_escapes_and_tilde_fences_work_cleanly in tests/test_v0850_config_explain_parity_skips.py."
+      },
+      {
+        "severity": "major",
+        "status": "fixed",
+        "found_in_round": 4,
+        "adversary_and_input": "Any active Markdown document (for example README.md) containing a valid CommonMark tilde fenced code block (~~~bash ... ~~~ or ~~~ ... ~~~), audited with scripts/verify_doc_code_parity.py --repo <repo> --json even in default mode without any new v0.85.0 flags.",
+        "guard": "_FENCE_RE, _iter_fenced_blocks, and main() exception handler in scripts/verify_doc_code_parity.py.",
+        "trust_boundary": "Default-behavior invariance (v0.84.1 parity without opt-in flags) and strict no-uncaught-exception structured-JSON 0/1/2 exit contract in scripts/verify_doc_code_parity.py.",
+        "broken_goal": "Default verify_doc_code_parity.py must continue parsing CommonMark tilde fences as in v0.84.1 and must never crash with an unhandled traceback or empty --json stdout. Splitting _FENCE_RE from 2 groups to 4 groups in v0.85.0 updated _strip_fences to m.group(1) or m.group(3), but left _iter_fenced_blocks reading m.group(1) and m.group(2).strip().lower(), where group(2) is None on any tilde fence.",
+        "observed_result": "In Round 4 (2e89af3), running python -B scripts/verify_doc_code_parity.py --repo <temp_repo> --json on a repository whose README.md contained a ~~~bash block exited 1 with empty stdout and an unhandled AttributeError: 'NoneType' object has no attribute 'strip' in _iter_fenced_blocks.",
+        "refutation_attempted": true,
+        "refutation_summary": "Confirmed via git diff origin/master..HEAD -- scripts/verify_doc_code_parity.py that pre-v0.85.0 _FENCE_RE had 2 groups supporting tilde fences cleanly, confirmed no current active doc happens to contain '~~~' (masking the regression in live repo runs), and confirmed main() catches only (OSError, ValueError, SyntaxError, json.JSONDecodeError) so AttributeError escaped unhandled.",
+        "variant_hunt_paths": [
+          "scripts/verify_doc_code_parity.py",
+          "tests/test_v0850_config_explain_parity_skips.py",
+          "tests/test_v0620_shirudo_hardening.py"
+        ],
+        "verified_fixed_in_round": 5,
+        "verified_fixed": "Commit fa053ac updates _iter_fenced_blocks to use open_fence = m.group(1) or m.group(3) and open_lang = (m.group(2) if m.group(1) is not None else m.group(4)).strip().lower(). Re-running the CLI reproducer with ~~~bash, ~~~~text containing --phantom-tilde-flag, and bare ~~~ containing an absent link emitted clean JSON with empty stderr, detected --phantom-tilde-flag in phantom_doc_flags, and ignored the link inside the tilde fence (doc_links_parity.ok=true). Covered by test_relative_repo_root_escapes_and_tilde_fences_work_cleanly."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "found_in_round": 4,
+        "adversary_and_input": "A reader inspecting README.md under '<summary><b>📊 숫자로 보는 구성</b> — 태그 v0.85.0의 파일에서 센 값</summary>' and the embedded SVGs docs/screenshots/readme/kpi.svg and docs/screenshots/readme/repo-donut.svg.",
+        "guard": "README composition summary, SVG assets, and tests/test_readme_truth.py.",
+        "trust_boundary": "Bidirectional documentation-to-repository factual accuracy (Section 4 of docs/security-audit-protocol.md).",
+        "broken_goal": "Composition counts and alt text under the v0.85.0 summary must match the repository tree and embedded SVGs.",
+        "observed_result": "In Round 4 (2e89af3), docs/screenshots/readme/kpi.svg showed 219 test modules while README.md line 416 alt read '시험 모듈 218개', and docs/screenshots/readme/repo-donut.svg (and README.md line 418 alt) still displayed v0.84.1 counts (1,158 tracked files, antigravity/ 198) under the v0.85.0 summary.",
+        "refutation_attempted": true,
+        "refutation_summary": "Checked git ls-tree -r --name-only on v0.84.1 (1,158 files) and HEAD (1,164 files plus 1 upcoming review record = 1,165; 219 tests/test_*.py; 199 antigravity/ files), and confirmed tests/test_readme_truth.py does not check alt text or repo-donut.svg.",
+        "variant_hunt_paths": [
+          "README.md",
+          "docs/screenshots/readme/kpi.svg",
+          "docs/screenshots/readme/repo-donut.svg",
+          "docs/screenshots/readme/antigravity-package.svg",
+          "antigravity/README.md",
+          "tests/test_readme_truth.py"
+        ],
+        "verified_fixed_in_round": 5,
+        "verified_fixed": "Commit fa053ac updates README.md line 416 alt to '시험 모듈 219개', updates README.md line 418 alt to '1,165개' (tests 377, docs 364, antigravity 199, skills 81, scripts 70, assets 34, other 40), and regenerates docs/screenshots/readme/repo-donut.svg with '태그 v0.85.0 · git ls-tree', total 1165, verified slice sum 1165, matching rounded percentages [32.4, 31.2, 17.1, 7.0, 6.0, 2.9, 3.4], and continuous closed donut arc geometry."
+      }
+    ]
+  }
+}
