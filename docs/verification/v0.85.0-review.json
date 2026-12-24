@@ -1,10 +1,10 @@
 {
   "schema": "agentic-vault/release-review/v1",
   "version": "0.85.0",
-  "reviewer": "Separate read-only AI review agents (one for pre-merge rounds 1 to 3 and a fresh agent for post-merge rounds 4 and 5) that did not write the change and inspected only the repository and earlier review summaries. They were started by the AI session that wrote the change; no person took part in the review.",
+  "reviewer": "Separate read-only AI review agents (one for pre-merge rounds 1 to 3 and a fresh agent for post-merge rounds 4 to 6) that did not write the change and inspected only the repository and earlier review summaries. They were started by the AI session that wrote the change; no person took part in the review.",
   "reviewer_wrote_the_change": false,
-  "reviewed_commit": "fa053ac5eac2c4ab7e919638297cc5cf6e0ca66c",
-  "reviewed_tree": "52a61bd8caf63499ac136957956106ad81aceedd",
+  "reviewed_commit": "df65192ee3de441b9d456f1ec095f6d144ca41bf",
+  "reviewed_tree": "5f4c6b65264d0129be46db7e4b66e560984ba425",
   "verdict": "PASS",
   "rounds": [
     {
@@ -36,10 +36,16 @@
       "commit": "fa053ac5eac2c4ab7e919638297cc5cf6e0ca66c",
       "verdict": "PASS",
       "summary": "Verified all three round 4 findings fixed (including re-running both major reproducers and adversarial variants), confirmed all release gates, contract compatibility against v0.84.1, 199-file antigravity package parity, unchanged checker_sha256, and 355 targeted tests passing with zero open findings."
+    },
+    {
+      "round": 6,
+      "commit": "df65192ee3de441b9d456f1ec095f6d144ca41bf",
+      "verdict": "PASS",
+      "summary": "Verified 1-file test-only delta fa053ac..df65192 (tests/test_v0850_config_explain_parity_skips.py, +2/-1 lines matching both sub_dir and sub_dir.resolve() in _fake_lstat for macOS /var->/private/var and Windows 8.3 short temp paths). Confirmed tree_without_record 5f4c6b65264d0129be46db7e4b66e560984ba425, zero engine/doc/antigravity changes, 20/20 tests passing in test_v0850_config_explain_parity_skips, exact 1,165 tracked files matching repo-donut.svg, unchanged checker_sha256, and zero open findings."
     }
   ],
   "not_run": [
-    "Full 219-module parallel unittest suite (scripts/run_unittest_parallel.py --workers 4 --manifest ci/test-manifest.json --fail-on-skip); only the manifest check and targeted regression suites (410 tests across 7 modules in Round 4 and 355 tests across 4 modules in Round 5) were executed locally",
+    "Full 219-module parallel unittest suite (scripts/run_unittest_parallel.py --workers 4 --manifest ci/test-manifest.json --fail-on-skip); only the manifest check and targeted regression suites (410 tests across 7 modules in Round 4, 355 tests across 4 modules in Round 5, and 20 tests across 1 module in Round 6) were executed locally",
     "Verifier mutation-kill benchmark (scripts/evaluate_verifier_mutations.py and --control always_pass)",
     "Linux, macOS, and Python 3.10/3.13/3.14 CI matrix runs and GitHub Actions release.yml trial/publish jobs",
     "Windows symlink creation probe (os.symlink returned WinError 1314 without elevated privilege or Developer Mode on this Windows host; symlink and junction refusal were verified via lstat mocks and unit tests)",
@@ -52,9 +58,9 @@
     "schema": "agentic-vault/security-audit-report/v1",
     "verdict": "PASS",
     "version": "0.85.0",
-    "reviewed_commit": "fa053ac5eac2c4ab7e919638297cc5cf6e0ca66c",
+    "reviewed_commit": "df65192ee3de441b9d456f1ec095f6d144ca41bf",
     "base_commit": "02da71b7dff92af1fb43ec062ed96d5b86905ad1",
-    "round": 5,
+    "round": 6,
     "claims_checked": {
       "forward_checked": true,
       "reverse_checked": true
@@ -132,7 +138,8 @@
       "All v0.84.1 source, workflow, receipt, and test files (.github/workflows/release.yml, .github/release/*, scripts/release_receipt.py, docs/releasing.md, vault_query_expansion.py, vault_state.py, test_v0841_release_automation.py, test_vault_query_expansion.py, test_vault_state.py, V0841ReleaseMetadataTests) remain untouched in origin/master..HEAD; all seven warning-certificate files remain untouched in origin/master..HEAD and checker_sha256 remains 5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f.",
       "docs/screenshots/readme/repo-donut.svg and README.md line 418 alt state 1,165 tracked files (tests 377, docs 364, antigravity 199, skills 81, scripts 70, assets 34, other 40), which equals the 1,164 tracked files at fa053ac plus the 1 upcoming docs/verification/v0.85.0-review.json commit that will be tagged as v0.85.0 (matching the v0.84.1 convention).",
       "antigravity/ was verified byte-identical (199 files, 114 git modes) via scripts/build_antigravity_package.py check.",
-      "No open findings remain across Rounds 4 and 5."
+      "Round 6 (post-merge round 3 of at most 3 on the merged candidate tree) inspected the entire fa053ac..df65192 delta excluding docs/verification/v0.85.0-review.json: 1 file changed (tests/test_v0850_config_explain_parity_skips.py, +2/-1 lines, matching both sub_dir and sub_dir.resolve() in _fake_lstat so macOS /var->/private/var and Windows 8.3 short temp paths match after fa053ac anchored start_dir). Verified tree_without_record == 5f4c6b65264d0129be46db7e4b66e560984ba425, zero engine/doc/antigravity changes, 20/20 tests in test_v0850_config_explain_parity_skips passing, exact 1,165 tracked files at HEAD matching repo-donut.svg, and zero open findings.",
+      "No open findings remain across Rounds 4 to 6."
     ],
     "findings": [
       {
