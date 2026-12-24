@@ -230,7 +230,8 @@ class ContributorGuideTests(unittest.TestCase):
         for literal in ("Run the full suite locally at most twice",
                         "takes at most three rounds, FAIL rounds included",
                         "At a limit, stop, tell the maintainer what is still open and ask whether to go on.",
-                        "a failed test, a missing PASS or a FAIL still stops the release"):
+                        "any edit needs another round",
+                        "A limit never replaces a check: a failed test, a missing PASS or a FAIL still stops the release"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, section)
         self.assertIn("](../AGENTS.md#how-much-to-test-and-review)", self._read("docs/releasing.md"))

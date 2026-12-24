@@ -79,6 +79,9 @@ class CommandBodyTests(unittest.TestCase):
                     for literal in ("본문과 그림·표", "기존 노트", "양쪽 내용과 위치로", "어느 쪽이 맞는지 고르지 마라",
                                     "무엇을 대조했는지와 함께"):
                         self.assertIn(literal, items[0])
+                    if command == "vault-process-inbox":
+                        self.assertIn("이번에 처리한 원본끼리", items[0])
+                        self.assertIn("이동한 원본은 다시 읽을 수 없으므로 2에서 읽을 때 찾아 둔다", items[0])
 
 
 if __name__ == "__main__":

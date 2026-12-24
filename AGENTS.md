@@ -164,15 +164,16 @@ repository that another test copies.
 Every run and every review round costs the maintainer waiting time. For one task, unless the maintainer sets
 other numbers:
 
-- While you work, run the tests for what you changed. Do not repeat a run that passed when nothing it covers
-  has changed.
+- While you work, run only the tests that cover your change. Do not repeat a run that passed when nothing it
+  covers has changed.
 - Run the full suite locally at most twice: once when the change is finished, and once more if a later fix
-  touches anything other than prose. CI runs do not count.
+  touches anything other than explanatory documents. Commands, skills, rules and templates are engine files,
+  not documents. CI runs do not count.
 - An independent review of a release takes at most three rounds, FAIL rounds included. Collect every finding of
   a round and fix them together. After a PASS, list a minor finding in the pull request for a later version
-  instead of fixing it: any edit needs another round.
-- Do not add benchmarks or old-against-new comparisons that neither the task nor a release rule asks for. List
-  other work worth doing at the end and leave it alone.
+  instead of fixing it, unless it makes a published text untrue: any edit needs another round.
+- Do not add benchmarks or old-against-new comparisons that neither the task nor a release rule asks for. Name
+  other useful work in the final report without starting it.
 
 At a limit, stop, tell the maintainer what is still open and ask whether to go on. A limit never replaces a
 check: a failed test, a missing PASS or a FAIL still stops the release. For a failure that is hard to reproduce
