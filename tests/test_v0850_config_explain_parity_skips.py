@@ -291,13 +291,14 @@ class DocLinksAndCodeCatalogParityTests(unittest.TestCase):
             (repo / "README.md").write_text(
                 "```code```\n"
                 "[single-title](docs/missing1.md 'my title')\n"
-                "[angle-ok](<docs/my file.md>#what-is-this)\n"
+                "[angle-ok](<docs/my file.md#what-is-this>)\n"
                 "[angle-bad](<docs/no such file.md>)\n"
                 "[paren-ok](docs/foo(1).md?plain=1#paren)\n"
                 "<a href='docs/missing2.md'>bad html</a>\n"
                 "`` `[fake](docs/fake-in-double-ticks.md)` ``\n"
                 "arr[0](not-a-link)\n"
                 "[win-drive](C:/Windows/win.ini)\n"
+                "[nul-byte](docs/ok%00.md)\n"
                 "[backslash](docs\\sub\\ok.md)\n",
                 encoding="utf-8",
             )
@@ -306,7 +307,7 @@ class DocLinksAndCodeCatalogParityTests(unittest.TestCase):
             broken_targets = sorted(r["target"] for r in res["broken_targets"])
             escaped_targets = sorted(r["target"] for r in res["escaped_targets"])
             self.assertEqual(broken_targets, ["docs/missing1.md", "docs/missing2.md", "docs/no such file.md"])
-            self.assertEqual(escaped_targets, ["C:/Windows/win.ini", "docs\\sub\\ok.md"])
+            self.assertEqual(escaped_targets, ["C:/Windows/win.ini", "docs/ok%00.md", "docs\\sub\\ok.md"])
             self.assertEqual(res["broken_anchors"], [])
 
             # Simulated Windows junction (FILE_ATTRIBUTE_REPARSE_POINT) on intermediate dir must be escaped.

@@ -1014,7 +1014,7 @@ def _extract_doc_links(text: str) -> list[tuple[int, str]]:
 
 
 def _is_unsafe_link_path(raw: str) -> bool:
-    return raw.startswith("/") or "\\" in raw or bool(_DRIVE_PREFIX_RE.match(raw))
+    return "\x00" in raw or raw.startswith("/") or "\\" in raw or bool(_DRIVE_PREFIX_RE.match(raw))
 
 
 def _walk_checked_target(doc_dir: Path, unquoted: str, resolved_root: Path) -> tuple[Path | None, str | None]:
