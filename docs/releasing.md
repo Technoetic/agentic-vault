@@ -9,7 +9,7 @@
 
 1. [AGENTS.md](../AGENTS.md)의 Release rules에 따라 매니페스트, healthcheck 스탬프, README, SECURITY.md, docs/codex.md의 버전을 함께 올리고 `antigravity/`를 다시 만듭니다. 버전은 `0.84.1`처럼 숫자 세 개만 씁니다.
 2. `docs/releases/v<버전>.md`를 씁니다. 이 파일이 그대로 릴리스 본문이 되고, 첫 줄의 `# ` 제목이 릴리스 제목이 됩니다. 제목에는 버전 번호가 들어가야 하고, 본문의 링크는 모두 `https://`로 시작해야 합니다. `docs/verification/v<버전>.md`에는 검증 범위를 영어로 씁니다.
-3. 전체 시험을 돌린 뒤, 변경을 작성하지 않은 검토자에게 PR의 마지막 커밋을 검토받습니다. 검토 규약은 [security-audit-protocol.md](security-audit-protocol.md)입니다. 전체 시험과 검토 횟수의 한도는 [AGENTS.md](../AGENTS.md#how-much-to-test-and-review)에 있고, 한도에 닿으면 멈추고 소유자에게 물어봅니다.
+3. 전체 시험을 돌린 뒤, 변경을 작성하지 않은 검토자에게 PR의 마지막 커밋을 검토받습니다. 검토 규약은 [security-audit-protocol.md](security-audit-protocol.md)입니다. 전체 시험과 검토 횟수의 한도는 [AGENTS.md](../AGENTS.md#how-much-to-test-and-review)에 있고, 한도에 닿으면 멈추고 소유자에게 물어봅니다. 설명하는 글만 바꾼 버전은 검토 1번이 기본이고, 다시 검토받을 때는 지난번에 검토한 커밋 뒤로 바뀐 부분만 봅니다. 어떤 변경이 여기에 드는지도 같은 곳에 있습니다. 이때도 아래의 통과 기록은 똑같이 필요합니다.
 4. 검토가 통과하면 `docs/verification/v<버전>-review.json`에 결과를 적습니다(아래 형식). 이 파일만 더한 커밋을 올립니다.
 5. PR의 **Trial Build** 결과를 봅니다. 병합하면 어떤 버전이 공개되는지, 버전 표기가 서로 맞는지, 첨부 파일이 만들어지는지, 검토 기록이 유효한지 나옵니다. 어긋난 것이 있으면 이유를 알려 주고 실패합니다. 이 작업은 읽기 권한만 쓰고 아무것도 공개하지 않습니다. 검토 기록을 올리기 전에는 이 작업이 실패하는 것이 정상입니다.
 6. 소유자의 답을 받고 **Create a merge commit**으로 병합합니다. squash나 rebase로 병합해도 공개는 되지만, 검토한 커밋이 `master` 기록에 남지 않아 나중에 `release_receipt.py review`로 다시 확인할 때 실패합니다.

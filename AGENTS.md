@@ -172,9 +172,20 @@ other numbers:
 - An independent review of a release takes at most three rounds, FAIL rounds included. Collect every finding of
   a round and fix them together. After a PASS, list a minor finding in the pull request for a later version
   instead of fixing it, unless it makes a published text untrue: any edit needs another round.
+- When every change since the last published version only explains, one review round is the norm. If another
+  round is still needed, its reviewer reads what changed since the commit reviewed last and checks that the
+  earlier findings are settled. Files not read again go under `not_read` in the report, and `not_run` names the
+  round that read them. The release still needs the recorded PASS for exactly the released files.
 - Do not add benchmarks or old-against-new comparisons that neither the task nor a release rule asks for. Name
   other useful work in the final report without starting it.
 
 At a limit, stop, tell the maintainer what is still open and ask whether to go on. A limit never replaces a
 check: a failed test, a missing PASS or a FAIL still stops the release. For a failure that is hard to reproduce
 or a risky change, run the targeted tests as often as the work needs; the two limits stay.
+
+A change only explains when it is text in `README.md`, `SECURITY.md` or `docs/` that alters no step, command,
+option, default, limit, permission or guarantee, together with the version fields, the rebuilt `antigravity/`
+copies and the tests that pin those texts. These never count, not even for one reworded sentence: commands,
+skills, rules, templates, hooks, adapters, scripts, workflows, this guide, `docs/releasing.md` and
+`docs/security-audit-protocol.md`. The reviewer confirms in the record that the change only explains. If the
+reviewer or the author doubts it, or a later edit goes further, the review is a full one.

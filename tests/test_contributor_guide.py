@@ -231,6 +231,12 @@ class ContributorGuideTests(unittest.TestCase):
                         "takes at most three rounds, FAIL rounds included",
                         "At a limit, stop, tell the maintainer what is still open and ask whether to go on.",
                         "any edit needs another round",
+                        "When every change since the last published version only explains, one review round is the norm.",
+                        "reads what changed since the commit reviewed last",
+                        "The release still needs the recorded PASS for exactly the released files.",
+                        "These never count, not even for one reworded sentence: commands, skills, rules, templates, "
+                        "hooks, adapters, scripts, workflows, this guide, `docs/releasing.md` and "
+                        "`docs/security-audit-protocol.md`.",
                         "A limit never replaces a check: a failed test, a missing PASS or a FAIL still stops the release"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, section)
