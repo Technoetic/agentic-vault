@@ -1,8 +1,8 @@
 """Texts of /vault-session-end and of the lessons and mistakes templates.
 
 They tell an agent when a lesson or a mistakes entry may be retired, how a promotion draft states its scope
-and reason, who reads the outputs of the session end, when a remote push is allowed, and how work a model could not do
-is recorded and offered again.
+and reason, who reads the outputs of the session end, when a remote push is allowed, how work a model could not do
+is recorded and offered again, and that recall picks its evidence first.
 """
 from __future__ import annotations
 
@@ -116,9 +116,8 @@ class SessionEndTextTests(unittest.TestCase):
         starts = [line for line in read(SESSION_START).splitlines() if line.startswith('- **다시 해 볼 작업**:')]
         self.assertEqual(len(starts), 1)
         for literal in ('`모델 한계:`', '남는 작업이 없으면 이 줄을 생략하라',
-                        '① 지금 세션의 모델이 그 줄에 이미 적혀 있으면 제안하지 말고 그 작업은 빼라. '
-                        '② 지금 모델을 모르거나 그 줄에 `미확인`이 하나라도 있으면 비교할 수 없다고만 알려라. '
-                        '③ 그 밖에는 작업과 앞서 실패한 모델·날짜를 밝히고 다시 시도해 보자고 제안하라.',
+                        '③ 지금 모델을 모르거나 그 줄에 `미확인`이 하나라도 있으면 비교할 수 없다고만 알려라. '
+                        '④ 그 밖에는 작업과 앞서 실패한 모델·날짜를 밝히고 다시 시도해 보자고 제안하라.',
                         '사용자가 고르기 전에는 시작하지 마라'):
             with self.subTest(literal=literal):
                 self.assertIn(literal, starts[0])
@@ -128,6 +127,29 @@ class SessionEndTextTests(unittest.TestCase):
                 self.assertIn('모델이 해내지 못해 멈췄으면 모델 이름과 날짜도', template)
                 # A placeholder with the marker would look like a held task in a new vault.
                 self.assertNotIn('모델 한계:', template)
+
+    def test_solved_or_declined_retry_is_not_offered_again(self):
+        ends = [line for line in read(SESSION_END).splitlines() if '`재시도 거절: <지금 모델 이름>, <YYYY-MM-DD>`' in line]
+        self.assertEqual(len(ends), 1)
+        for literal in ('**끝났으면** §3에서 빼고 §1에 적어라. tasks 노트의 Blocked에도 있으면 그 줄을 Done으로 옮겨라.',
+                        '그 줄의 `모델 한계:` 바로 앞에', '같은 모델로는 다시 제안하지 않게 하라',
+                        '답하지 않았거나 다른 일을 먼저 고른 것은 거절이 아니다',
+                        '모델 이름을 모를 때, 이어 적을 때, tasks 노트의 Blocked에도 있을 때는 `모델 한계:`와 같은 방식으로 적어라.'):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, ends[0])
+        starts = [line for line in read(SESSION_START).splitlines() if line.startswith('- **다시 해 볼 작업**:')]
+        self.assertEqual(len(starts), 1)
+        # Solved work and a declined retry leave the list before any notice or suggestion.
+        order = [starts[0].index(literal) for literal in (
+            '① 읽은 내용에 그 작업이 끝났다는 기록(handoff의 §1, 기준 커밋 이후의 변경 등)이 있으면 빼라. ', '끝났는지 분명하지 않으면 끝난 것으로 보지 마라',
+            '② 지금 세션의 모델이 그 줄의 `모델 한계:`나 `재시도 거절:`에 이미 적혀 있으면 제안하지 말고 그 작업은 빼라',
+            '지금 모델을 모를 때는 `재시도 거절:`에 `미확인`이 있으면 빼라', '③ ', '④ ')]
+        self.assertEqual(order, sorted(order))
+
+    def test_recall_picks_the_matching_sentences_before_it_answers(self):
+        step = between(read(ROOT / 'commands/vault-recall.md'), '\n3. ', '\n4. ')
+        self.assertIn('답을 쓰기 전에 반환된 `context`에서 질문의 대상·조건·값에 맞는 문장을 출처 경로·행 번호와 함께 먼저 골라라. '
+                      '서로 어긋나는 문장은 모두 골라라. 그다음 고른 문장을 근거로 답하라.', ' '.join(step.split()))
 
 
 if __name__ == '__main__':

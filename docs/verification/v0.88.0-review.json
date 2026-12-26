@@ -1,0 +1,226 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.88.0",
+  "reviewer": "Two separate read-only AI review agents, one per round, that did not write the change. They were started by the AI session that wrote the change; no person took part in the review.",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "6c30ffbb06529ffddff16e599a0ad5e0d124e890",
+  "reviewed_tree": "260bac7c13b01f76fd1f9fe7dfdf645b0c66fb8d",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "0012242dc516e60cf78336926ddba533501c9752",
+      "verdict": "FAIL",
+      "summary": "Read the hand-written part of the v0.87.0..HEAD diff, the three changed commands, the release documents, both templates, the changed tests and the loading code of hooks/session_start.py, and ran 404 targeted tests, the package check, doc-code parity, test-manifest, boundary, protocol-vector and contract checks, 11 text mutations and hook runs on a synthetic vault. Version surfaces, engine stamps, the generated package, the seven certificate-bound files with checker_sha256, and the README figures (1,173 tracked files now, 1,174 with the review record) are right, and all checks passed. The four cases of the retry suggestion have a consistent order, and no blocking or major finding was found. Four minor findings are open. Two of them make sentences of the Korean release note untrue: finished or declined work can still be suggested by default, and one 'cannot compare' case now drops the task without the notice that the note says is unchanged; because that note is immutable once published, the verdict is FAIL until the wording is corrected. Fixed in 6c30ffbb06529ffddff16e599a0ad5e0d124e890."
+    },
+    {
+      "round": 2,
+      "commit": "6c30ffbb06529ffddff16e599a0ad5e0d124e890",
+      "verdict": "PASS",
+      "summary": "Full review of c6dc19e..HEAD: the three changed commands, both templates, the release documents, the loading code of hooks/session_start.py, the changed tests and a sample of the generated package. All four round 1 findings are settled, and the release note, verification contract, docs/codex.md, README.md and manifest text now say only what the commands and the hook support, with every default-result change listed. 461 targeted tests, the package check, doc-code parity, test-manifest, boundary, protocol-vector and contract checks passed; version surfaces, stamps, the seven certificate-bound files and the README figures (1,173 tracked files now, 1,174 with the review record) are right. Two new minor findings stay open: one unpinned condition in a test, and a cut line that can hide a suggestion for another model. Neither makes a published text untrue, so the verdict is PASS."
+    }
+  ],
+  "not_run": [
+    "The full test suite (run separately)",
+    "Benchmarks, evaluation steps and the verifier mutation harness",
+    "Windows and macOS, and any Python version other than 3.13",
+    "Building the release files and the release workflow; release_receipt.py review stopped only because docs/verification/v0.88.0-review.json does not exist yet, as expected",
+    "Installation with Claude Code, Codex or Antigravity CLI",
+    "External links",
+    "Any run of the three commands by a model"
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "version": "0.88.0",
+    "reviewed_commit": "6c30ffbb06529ffddff16e599a0ad5e0d124e890",
+    "base_commit": "c6dc19e9ab24bf70e8449e1631618e97593f4f7e",
+    "round": 2,
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        ".claude-plugin/marketplace.json (changed lines)",
+        ".claude-plugin/plugin.json (changed lines)",
+        ".codex-plugin/plugin.json (changed text; the rest compared equal to v0.87.0)",
+        "AGENTS.md",
+        "README.md (changed lines and the command table)",
+        "SECURITY.md (changed lines)",
+        "assets/templates/handoff.md",
+        "assets/templates/tasks.md",
+        "commands/vault-recall.md",
+        "commands/vault-session-start.md",
+        "docs/README.md (changed line)",
+        "docs/antigravity.md (changed lines)",
+        "docs/codex.md (changed lines)",
+        "docs/integrity-interop.md (changed line)",
+        "docs/release-integrity.md (changed lines)",
+        "docs/verification/v0.88.0.md",
+        "docs/screenshots/readme/antigravity-package.svg (changed lines)",
+        "docs/screenshots/readme/kpi.svg (changed lines)",
+        "docs/screenshots/readme/repo-donut.svg (counts, percentages and outer arc points recomputed)",
+        "docs/security-audit-protocol.md",
+        "skills/agentic-vault/scripts/vault_healthcheck.py (changed lines)",
+        "skills/agentic-vault/scripts/vault_install_state.py (changed lines)",
+        "skills/agentic-vault/scripts/vault_mcp_server.py (changed lines)",
+        "tests/test_task_workflow_release.py (changed lines)"
+      ],
+      "not_read": [
+        "antigravity/ (199 generated files; compared by the package check, changed lines of the skills and two documents sampled)",
+        "commands/vault-upgrade.md (only its lines on the handoff and tasks notes)",
+        "hooks/session_start.py outside the source loading, compaction and Antigravity parts (unchanged since v0.87.0)",
+        "tests/test_release_metadata.py (beyond a sample of the changed lines and the new class)",
+        ".github/, scripts/, ci/ and assets/ other than the two templates (confirmed unchanged since v0.87.0)",
+        "Documents, skills and scripts that the diff does not touch, except where searched for the two markers and the three commands"
+      ],
+      "out_of_scope": [
+        "Whether a model follows the new instructions or recall answers become more accurate, which the release says is not measured",
+        "Host internals of Claude Code, Codex and Antigravity CLI"
+      ]
+    },
+    "findings": [
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "refutation_attempted": true,
+        "file": "docs/releases/v0.88.0.md:8, :23, :44; docs/verification/v0.88.0.md:22, :32; commands/vault-session-start.md:56",
+        "adversary_and_input": "No attacker. A user whose held task was finished and recorded only under Done of the tasks note, or whose decline marker sits at the end of a long line.",
+        "guard": "AGENTS.md release rules (default changes stated correctly) and the 'known limits' section of the release note. hooks/session_start.py decides what is loaded: _session_sources (handoff and hot only) and _compact_fixed_source (tasks note after compaction only: Blocked items and the first Now item, each cut at MAX_FIXED_LINE_CHARS=120).",
+        "trust_boundary": "None of the SECURITY.md boundaries; accuracy of a published, immutable statement.",
+        "broken_goal": "Release claims have to be supported by the tree and default-result changes stated correctly.",
+        "observed_result": "Line 23 says without a condition that finished work and work declined on the current model does not appear in the retry line. The same note's limits and the hook contradict it. On a synthetic vault, startup, resume and compact never printed the Done section of the tasks note, so of the listed evidence 'tasks의 Done' is never available from the standard loading, and a task still in §3 is suggested again. The decline marker, appended last, was cut while the older limit marker stayed visible: in the 'Blocked:' line after compaction (a 128-character item, cut at 120) and in the handoff at budgets 134-148 estimated tokens. The declined retry would then be offered again on the same model. The v0.87.0 note disclosed that the tasks note is normally read only after compaction; the v0.88.0 limits name only an omitted completion record or one that left §1.",
+        "refutation_summary": "Line 8 and the verification scope say 'if the loaded text shows it', which is literally true, and the limits section admits some repeats. That does not make the unconditional sentence in the default-change section true, and neither the Done gap nor the cut decline marker is mentioned anywhere. A host or user could have the tasks note read by other means, but no step of the command does so.",
+        "variant_hunt_paths": [
+          "hooks/session_start.py",
+          "antigravity/skills/vault-session-start/SKILL.md",
+          "antigravity/skills/vault-session-end/SKILL.md",
+          "docs/codex.md",
+          "README.md",
+          ".codex-plugin/plugin.json",
+          "docs/verification/v0.88.0.md"
+        ],
+        "suggested_fix": "Line 23: '읽은 내용에 끝났다는 기록이나 지금 모델의 거절 기록이 있는 작업은 ... 나오지 않습니다'. Add to the limits (and verification Boundaries): the hook never loads Done of the tasks note, reads Blocked only after compaction and at most 120 characters of a line, and a decline marker cut by a limit is not seen. Either drop 'tasks의 Done' from the command or keep it with that limit.",
+        "found_in_round": 1,
+        "resolution": "Settled. The default-change sentence now applies only to work whose loaded text holds a completion record or a decline on the current model; 'tasks의 Done' is gone from case ①; the limits and the verification Boundaries say that the tasks note is read only after a compaction, and then only Blocked and the first Now item, and that a finished task still in §3 or Blocked can return. The decline is now written directly before the model mark, and a hook run on a synthetic vault with a line over 120 characters kept the decline and cut the model mark, so the declined retry is not offered from that line.",
+        "fixed_in": "6c30ffbb06529ffddff16e599a0ad5e0d124e890"
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "refutation_attempted": true,
+        "file": "docs/releases/v0.88.0.md:10, :23; docs/codex.md:23; commands/vault-session-start.md:56",
+        "adversary_and_input": "No attacker. A session on a host that does not tell the model its name, with a line that holds '재시도 거절: 미확인'.",
+        "guard": "AGENTS.md release rule that every default-result change is listed in 기본 결과 변경; no test compares the sentence with case ② of the command.",
+        "trust_boundary": "None of the SECURITY.md boundaries; accuracy of a published statement.",
+        "broken_goal": "The release note states what the command does by default.",
+        "observed_result": "Line 10 says that when models cannot be compared, only a notice is given, as before. Case ② of the command now drops the task silently, without the notice, when the current model is unknown and the decline is 미확인. The verification contract states this branch, the release note and docs/codex.md do not. The two unnamed models may be different ones, so the promise that another model can get the suggestion does not hold there either.",
+        "refutation_summary": "The branch needs a new marker, so no v0.87.0 note changes behaviour by itself, and the limits mention declines stored as 미확인, but only for a later session that knows its model. The sentence in line 10 remains wrong for the opposite case.",
+        "variant_hunt_paths": [
+          "antigravity/skills/vault-session-start/SKILL.md",
+          "antigravity/skills/vault-session-end/SKILL.md",
+          "docs/codex.md",
+          "README.md",
+          ".codex-plugin/plugin.json",
+          "docs/verification/v0.88.0.md"
+        ],
+        "suggested_fix": "Add to line 10 or 23: '지금 모델을 모르고 거절 기록도 미확인이면 알림 없이 뺍니다(서로 다른 모델이어도 가려낼 수 없습니다)', and one clause in docs/codex.md; rebuild antigravity/.",
+        "found_in_round": 1,
+        "resolution": "Settled. Line 10 and the limits of the release note, docs/codex.md:23 and the verification Boundaries state the case without a notice, including that the two unnamed models may differ. This matches case ② of the command.",
+        "fixed_in": "6c30ffbb06529ffddff16e599a0ad5e0d124e890"
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "refutation_attempted": true,
+        "file": "commands/vault-session-end.md:29; docs/releases/v0.88.0.md:12, :24, :44",
+        "adversary_and_input": "No attacker. A task marked in both §3 of the handoff and Blocked of the tasks note is finished in a session that ends with /vault-session-end.",
+        "guard": "The finished-task sentence of vault-session-end; the move rule in assets/templates/tasks.md.",
+        "trust_boundary": "None of the SECURITY.md boundaries; correctness of the command text.",
+        "broken_goal": "Finished work is not suggested again.",
+        "observed_result": "The command moves the finished task from §3 to §1 but says nothing about its marked line under Blocked. The last sentence covers Blocked only for how to write the marker, which can be read as leaving or even adding one there. Once the completion has left §1, a briefing after compaction still sees the marked Blocked line and case ④ suggests the finished task. The limits mention only a task that stays in §3.",
+        "refutation_summary": "assets/templates/tasks.md tells users to move items when their state changes, so a careful agent would do it. The rule is not in this command, which names the Blocked copy for the other two situations, and an existing vault may not carry the template text.",
+        "variant_hunt_paths": [
+          "assets/templates/tasks.md",
+          "commands/vault-session-start.md",
+          "hooks/session_start.py",
+          "antigravity/skills/vault-session-start/SKILL.md",
+          "antigravity/skills/vault-session-end/SKILL.md",
+          "docs/codex.md",
+          "README.md",
+          ".codex-plugin/plugin.json",
+          "docs/verification/v0.88.0.md"
+        ],
+        "suggested_fix": "After '§1에 적어라' add: 'tasks 노트의 Blocked에도 있으면 그 줄을 Done으로 옮겨라.' Mirror it in the release note, the contract and a test literal, and rebuild antigravity/.",
+        "found_in_round": 1,
+        "resolution": "Settled. The command moves a finished task's Blocked line to Done, in line with the move rule of assets/templates/tasks.md. The release note (changes and default results), the verification contract, docs/codex.md and a test literal mirror it, and antigravity/ was rebuilt.",
+        "fixed_in": "6c30ffbb06529ffddff16e599a0ad5e0d124e890"
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "refutation_attempted": true,
+        "file": "tests/test_session_end_texts.py:131, :147; docs/releases/v0.88.0.md:18",
+        "adversary_and_input": "No attacker. A later edit that weakens one of the new sentences.",
+        "guard": "tests/test_session_end_texts.py",
+        "trust_boundary": "None of the SECURITY.md boundaries; regression protection.",
+        "broken_goal": "The release note says the test sees that the new guidance and the order are not missing.",
+        "observed_result": "Of 11 text mutations in a scratch copy, 7 were caught and 4 survived: the action of case ① changed from 'leave out' to 'suggest anyway', the list of completion records removed, the sentence on an unknown model, appending and the Blocked copy removed from vault-session-end, and 'sentences that match the subject, conditions and value, with path and line' replaced by 'any sentence' in vault-recall.",
+        "refutation_summary": "The order of the cases, the exclusions, the non-decline sentence, the conflicting sentences and the move to §1 are pinned. The generated-package test only compares copies with the changed source, so it does not catch these either.",
+        "variant_hunt_paths": [
+          "tests/test_antigravity_package.py",
+          "tests/test_release_metadata.py",
+          "commands/vault-session-start.md",
+          "commands/vault-session-end.md",
+          "commands/vault-recall.md"
+        ],
+        "suggested_fix": "Pin the whole sentence of case ① up to '있으면 빼라', the last sentence of the session-end bullet, and '질문의 대상·조건·값에 맞는 문장을 출처 경로·행 번호와'.",
+        "found_in_round": 1,
+        "resolution": "Settled. The four mutations that survived in round 1 are caught now; in total 11 of 13 mutations of the three commands were caught in a scratch clone. The two survivors are the separate open finding on the decline condition.",
+        "fixed_in": "6c30ffbb06529ffddff16e599a0ad5e0d124e890"
+      },
+      {
+        "severity": "minor",
+        "status": "open",
+        "found_in_round": 2,
+        "refutation_attempted": true,
+        "file": "tests/test_session_end_texts.py:132-137; commands/vault-session-end.md:29",
+        "adversary_and_input": "No attacker. A later edit that rewords when a decline is recorded, for example from 'the user declined to do it again' to 'the user put it off'.",
+        "guard": "tests/test_session_end_texts.py, test_solved_or_declined_retry_is_not_offered_again",
+        "trust_boundary": "None of the SECURITY.md boundaries; regression protection.",
+        "broken_goal": "The tests notice when the condition for writing a decline is weakened.",
+        "observed_result": "In a scratch clone, replacing '다시 하지 않겠다고 **거절했으면**' by '미루자고 하면' left all tests of the module green. Dropping the reason clause '줄이 잘려도 거절이 먼저 남고' also survived.",
+        "refutation_summary": "The marker, its place, the finished-task move, what is not a decline and the handling of unknown names, later declines and Blocked are pinned, so removing the instruction or contradicting it is caught. The verification contract lists exactly these pinned points and does not claim the condition, so no published text is untrue. The package check does not catch a reworded source after a rebuild.",
+        "variant_hunt_paths": [
+          "tests/test_antigravity_package.py",
+          "tests/test_release_metadata.py",
+          "commands/vault-session-start.md",
+          "commands/vault-recall.md"
+        ],
+        "suggested_fix": "In a later version add the literal '사용자가 이번 세션에서 그 작업을 다시 하지 않겠다고 **거절했으면** 그 줄의 `모델 한계:` 바로 앞에' to the test."
+      },
+      {
+        "severity": "minor",
+        "status": "open",
+        "found_in_round": 2,
+        "refutation_attempted": true,
+        "file": "commands/vault-session-end.md:29; hooks/session_start.py:594-631; docs/releases/v0.88.0.md:42-46",
+        "adversary_and_input": "No attacker. A long Blocked line with a decline of model A, read after a compaction by a session on model B while the matching handoff line is not loaded or also cut.",
+        "guard": "The entry condition of the retry line (`모델 한계:` in the loaded text) and MAX_FIXED_LINE_CHARS=120 in hooks/session_start.py.",
+        "trust_boundary": "None of the SECURITY.md boundaries; completeness of a suggestion.",
+        "broken_goal": "A model that is not in the decline record can still get the suggestion.",
+        "observed_result": "The decline is written before the model mark, so a cut line loses the mark first. On a synthetic vault the compact output showed 'Blocked: … 재시도 거절: A, 2026-12-26 모델 [excerpt cut]'. That line no longer holds the marker, so model B gets no suggestion from it. The limits name only suggestions that return, not ones that are missed.",
+        "refutation_summary": "The error is on the safe side (nothing declined is offered), the handoff line normally supplies the marker, and even without a decline a long line could lose it. The published texts say another model 'can' get the suggestion, which stays true, and the v0.87.0 note already discloses missed suggestions.",
+        "variant_hunt_paths": [
+          "antigravity/skills/vault-session-start/SKILL.md",
+          "antigravity/skills/vault-session-end/SKILL.md",
+          "docs/codex.md",
+          "docs/verification/v0.88.0.md",
+          "assets/templates/tasks.md"
+        ],
+        "suggested_fix": "In a later version either enter the retry line on `재시도 거절:` as well as `모델 한계:`, or add to the limits that a cut line can also hide a suggestion for another model."
+      }
+    ]
+  }
+}
