@@ -99,7 +99,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 | 입력 | 산출 |
 |:---|:---|
 | `/vault-init 연구볼트` | 표준 트리(말단 폴더 19개) + `vault-config.json` + 시스템 노트·템플릿 + 행동 계약(rules 6종 + CLAUDE.md 스텁 + AGENTS.md) |
-| `/vault-session-start` | handoff → hot → index 순서로 직전 상태 복원 + 4항목 브리핑 |
+| `/vault-session-start` | handoff → hot → index 순서로 직전 상태 복원 + 4항목 브리핑(다시 해 볼 작업이 있으면 한 줄 추가) |
 | `/vault-ingest 보고서.md` | 소스 1건 → 원자 노트 분해 + 위키링크 + 기존 노트 갱신 + index 등록 + `[ingest]` 로그 |
 | `/vault-process-inbox` | `10-inbox/` 대기열 정제 → 영구 지식 병합 → 원본 `_processed/` 격리 |
 | `/vault-day 오늘 미팅 요약…` | `30-journal/YYYY/MM/` 데일리 노트에 위키링크와 함께 기록 |
@@ -574,7 +574,7 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 </div>
 
-현재 버전은 **v0.87.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.87.0.md)에 있다. v0.87.0은 `/vault-session-end`가 모델이 해내지 못해 멈춘 작업에 모델 이름과 날짜를 적게 하고, `/vault-session-start`가 다른 모델로 시작한 세션에서 그 작업을 다시 해 보자고 제안하게 한다. 제안만 하며 사용자가 고르기 전에는 시작하지 않는다. 설명하는 글만 바꾼 릴리스는 독립 검토 1번을 기본으로 한다([기여자 안내](AGENTS.md)). 새 옵션 없이도 두 명령의 결과에 한 줄이 늘 수 있으며, 엔진 스크립트의 동작은 바뀌지 않는다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
+현재 버전은 **v0.87.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.87.0.md)에 있다. v0.87.0은 `/vault-session-end`가 모델이 해내지 못해 멈춘 작업에 모델 이름과 날짜를 적게 하고, `/vault-session-start`가 다른 모델로 시작한 세션에서 그 작업을 다시 해 보자고 제안하게 한다. 제안만 하며 사용자가 고르기 전에는 시작하지 않는다. 설명하는 글만 바꾼 릴리스는 독립 검토 1번을 기본으로 한다([기여자 안내](AGENTS.md)). 새 옵션 없이도 `/vault-session-end`는 보류된 작업마다 중단 사유와 재개 조건을 적고, `/vault-session-start`의 브리핑에는 한 줄이 늘 수 있다. 엔진 스크립트의 동작은 바뀌지 않는다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
 
 git 볼트의 healthcheck 스탬프는 `engine=0.87.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
 
