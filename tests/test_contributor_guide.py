@@ -237,10 +237,13 @@ class ContributorGuideTests(unittest.TestCase):
                         "These never count, not even for one reworded sentence: commands, skills, rules, templates, "
                         "hooks, adapters, scripts, workflows, this guide, `docs/releasing.md` and "
                         "`docs/security-audit-protocol.md`.",
+                        "or a later edit goes further, the review is a full one.",
                         "A limit never replaces a check: a failed test, a missing PASS or a FAIL still stops the release"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, section)
-        self.assertIn("](../AGENTS.md#how-much-to-test-and-review)", self._read("docs/releasing.md"))
+        releasing = self._read("docs/releasing.md")
+        self.assertIn("](../AGENTS.md#how-much-to-test-and-review)", releasing)
+        self.assertIn("이때도 아래의 통과 기록은 똑같이 필요합니다.", releasing)
 
 
 if __name__ == "__main__":
