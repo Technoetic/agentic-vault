@@ -1,7 +1,8 @@
 """Texts of /vault-session-end and of the lessons and mistakes templates.
 
 They tell an agent when a lesson or a mistakes entry may be retired, how a promotion draft states its scope
-and reason, who reads the outputs of the session end, and when a remote push is allowed.
+and reason, who reads the outputs of the session end, when a remote push is allowed, and how work a model could not do
+is recorded and offered again.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'skills/agentic-vault/scripts'))
 
 SESSION_END = ROOT / 'commands/vault-session-end.md'
+SESSION_START = ROOT / 'commands/vault-session-start.md'
 LESSONS = ROOT / 'assets/templates/lessons.md'
 MISTAKES = ROOT / 'assets/templates/mistakes.md'
 RETIRED_FORM = 'retired(사유, YYYY-MM-DD)'
@@ -100,6 +102,26 @@ class SessionEndTextTests(unittest.TestCase):
                         'pre-push 훅이 로컬 경로 원격은 허용한다'):
             with self.subTest(literal=literal):
                 self.assertIn(literal, commit)
+
+    def test_model_limit_is_recorded_at_the_end_and_offered_at_the_start(self):
+        ends = [line for line in read(SESSION_END).splitlines() if '`모델 한계: <모델 이름>, <YYYY-MM-DD>`' in line]
+        self.assertEqual(len(ends), 1)
+        for literal in ('추측하지 말고 `미확인`으로', '앞 기록을 지우지 말고',
+                        '사람의 답·권한·없는 파일을 기다리는 작업에는 붙이지 마라'):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, ends[0])
+        starts = [line for line in read(SESSION_START).splitlines() if line.startswith('- **다시 해 볼 작업**:')]
+        self.assertEqual(len(starts), 1)
+        for literal in ('`모델 한계:`', '없으면 이 줄을 생략하라', '지금 모델이 이미 적혀 있으면 제안하지 마라',
+                        '사용자가 고르기 전에는 시작하지 마라'):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, starts[0])
+        for name in ('handoff.md', 'tasks.md'):
+            with self.subTest(template=name):
+                template = read(ROOT / 'assets/templates' / name)
+                self.assertIn('모델이 해내지 못해 멈췄으면 모델 이름과 날짜도', template)
+                # A placeholder with the marker would look like a held task in a new vault.
+                self.assertNotIn('모델 한계:', template)
 
 
 if __name__ == '__main__':
