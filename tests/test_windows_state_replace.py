@@ -122,11 +122,25 @@ class WindowsStateReplaceTests(unittest.TestCase):
         self.assert_no_staged_files()
 
     def test_persistent_real_reader_fails_bounded_with_sanitized_error_and_original(self):
-        started = time.monotonic()
-        with reader_without_delete_share(self.target):
+        real_replace = os.replace
+        codes = []
+        def observe_replace(src, dst):
+            try:
+                return real_replace(src, dst)
+            except OSError as error:
+                codes.append(error.winerror)
+                raise
+        with reader_without_delete_share(self.target), \
+                mock.patch.object(state.os, 'replace', side_effect=observe_replace), \
+                mock.patch.object(state.time, 'sleep', wraps=time.sleep) as sleep:
             with self.assertRaises(state.StateError) as caught:
                 self.patch()
-        self.assertLess(time.monotonic() - started, 2)
+        # The bound is the retry schedule, not how fast the machine runs it.
+        delays = [call.args[0] for call in sleep.call_args_list]
+        self.assertEqual(delays, list(state.REPLACE_RETRY_DELAYS))
+        self.assertLess(sum(delays), 2)
+        self.assertEqual(len(codes), len(delays) + 1)
+        self.assertLessEqual(set(codes), {5, 32})
         self.assertEqual(str(caught.exception), 'replace_failed')
         self.assertIn(caught.exception.winerror, (5, 32))
         self.assertIsNone(caught.exception.__cause__)
