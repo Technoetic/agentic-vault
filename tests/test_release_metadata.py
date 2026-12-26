@@ -7663,3 +7663,5 @@ class V0881ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, section)
         manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
         self.assertIn("Release v0.88.1 changes one Windows test and nothing that an installed plugin does", manifest["interface"]["longDescription"])
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("명령, 훅, 템플릿, 엔진 스크립트는 버전 표시를 빼고 v0.88.0과 같다.", readme)
