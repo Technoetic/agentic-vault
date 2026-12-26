@@ -1,0 +1,171 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.88.1",
+  "reviewer": "Three separate read-only AI review agents, one per round, that did not write the change. They were started by the AI session that wrote the release commits; no person took part in the review.",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "d8968bbdffd5a953070eb87b9e081d0f037e1d10",
+  "reviewed_tree": "055c33c63c24797507162c3e0c7eaa57ba7b4fd4",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "eac9bfe55a34c489b20ba8a63beaf79d680df788",
+      "verdict": "FAIL",
+      "summary": "Read the whole diff since v0.88.0, the changed test with _atomic, patch_note and the lock code, the release note, the verification contract, the changed documents and the metadata tests. Engine scripts differ from v0.88.0 only in version strings (three files, four lines); commands, hooks, templates, adapters, rules, scripts and workflows are unchanged, file modes are unchanged, checker_sha256 was recomputed and is unchanged, the 0.67.0 stamps stay, the release-note links are https, and the README counts match 1,177 files once the review record is added (1,176 now). The 2.157 s failure was confirmed in the log of attempt 1 of the cited run, and the 0.31 s sum in the code. The changed test still proves the bounded retry: in a scratch copy with a faked winerror 32 it failed for a doubled, extra or missing wait, for one attempt fewer and for a schedule of 2 s. The time.sleep mock also catches lock waits, but one process does not wait for its own lock, so no realistic false failure was found; the Windows jobs of the pull request passed on Python 3.10, 3.12 and 3.14 at c2e0b4c. 701 targeted tests ran in 12 modules: 674 passed and 27 were skipped. Package check, doc-code parity, manifest, boundary inventory, protocol vectors and contract compatibility passed. Two minor findings make published texts untrue, so the verdict is FAIL: README.md compares v0.88.1 with itself instead of v0.88.0, and the release note and the verification contract say that a change to the waits or the number of attempts is caught, although the test reads the schedule from the constant and passed with three changed schedules. Fixed in 91f3e6ef2c8d7419b622c3dabfc6f7affe6cb083."
+    },
+    {
+      "round": 2,
+      "commit": "91f3e6ef2c8d7419b622c3dabfc6f7affe6cb083",
+      "verdict": "FAIL",
+      "summary": "Full review of v0.88.0..HEAD: the changed test now and at v0.88.0, the lock, retry and patch code of vault_state.py, the release note, the verification contract, all changed documents and figures, and the metadata tests. Both round 1 findings are settled: README.md compares with v0.88.0 and the sentence is pinned, and the two texts now say exactly which schedule changes the test catches. This was checked by running the old and the new test in a scratch copy with a faked winerror 32 against nine engine changes, which also confirms the added statement about the former test. Engine scripts differ from v0.88.0 only in four version lines of three files; commands, hooks, templates, adapters, scripts and workflows are unchanged, no file mode changed, the 0.67.0 stamps stay, checker_sha256 was recomputed and is unchanged, the links of the release note are https, and the README figures (1,176 tracked files now, 1,177 with the review record) are right. The job log shows 2.157 s on the merge commit of v0.88.0 and the first run of the release workflow stopped on that failed test run; the schedule adds up to 0.31 s. The three Windows jobs of the pull request passed the changed test module at c2e0b4c. 701 targeted tests in 12 modules ran: 674 passed and 27 were skipped. Package check, doc-code parity, test manifest, boundary inventory, protocol vectors and contract compatibility passed. One new minor finding is open: the release note says that a few more tests measure run time, but 38 test methods in 12 modules do. The note is immutable once published and this understates the remaining limit about tenfold, so the verdict is FAIL until that sentence is corrected. Fixed in d8968bbdffd5a953070eb87b9e081d0f037e1d10."
+    },
+    {
+      "round": 3,
+      "commit": "d8968bbdffd5a953070eb87b9e081d0f037e1d10",
+      "verdict": "PASS",
+      "summary": "Full review of v0.88.0..HEAD: the changed test now and at v0.88.0, the lock, retry and patch code of vault_state.py, the release note, the verification contract, all changed documents and figures, and the metadata tests. All three findings of rounds 1 and 2 are settled: README.md compares with v0.88.0, the texts say exactly which schedule changes the test catches, and the note now says that many tests in other modules still compare run time with a limit, which a separate scan confirms (35 test methods in 12 modules). The changed test was run together with the former one against the unchanged engine and ten changes of it with a faked winerror 32, and it catches and misses what the texts say. It observes every time.sleep of the process, so a wait for a lock guard would add an entry, but nothing else takes that lock in the test, and no realistic false failure was found. Engine scripts differ from v0.88.0 only in four version lines of three files; commands, hooks, templates, adapters, rules, scripts and workflows are unchanged, no file mode changed, the 0.67.0 stamps stay, checker_sha256 was recomputed and is unchanged, the links of the release note are https and point to files of the tree apart from the review record still to be added, and the README figures (1,176 tracked files now, 1,177 with the record) were recomputed and are right. The job log shows 2.157 s on the merge commit of v0.88.0, the first attempt of its release run failed, and the schedule adds up to 0.31 s. The Windows jobs of the pull request passed on Python 3.10, 3.12 and 3.14 at c2e0b4c. 625 targeted tests in 12 modules ran: 602 passed and 23 were skipped. Package check, doc-code parity, test manifest, boundary inventory, protocol vectors and contract compatibility passed. No personal name, machine path, e-mail address or secret was added. No finding is open. Outside the scope of the change: the rule in AGENTS.md that tests do not assert on elapsed time is not met by those older tests; the file is unchanged since v0.88.0 and the limit is disclosed, so this is a hint for a later version and not a finding."
+    }
+  ],
+  "not_run": [
+    "The full test suite (run separately)",
+    "Benchmarks, evaluation steps and the verifier mutation harness",
+    "Windows and macOS, and any Python version other than 3.13; the changed test was run here only with a faked Windows error. The Windows CI results of c2e0b4c were read, not produced, and the reviewed commit had no CI run yet",
+    "Building the release files and the release workflow; release_receipt.py review stopped only because docs/verification/v0.88.1-review.json does not exist yet, as expected",
+    "Installation with Claude Code, Codex or Antigravity CLI",
+    "External links; the targets of the release note were checked as files of the tree only"
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "version": "0.88.1",
+    "reviewed_commit": "d8968bbdffd5a953070eb87b9e081d0f037e1d10",
+    "base_commit": "620b2551c9f7eb5f0ccdaac9e6a3153dd4d6857f",
+    "round": 3,
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        ".claude-plugin/marketplace.json (changed line)",
+        ".claude-plugin/plugin.json (changed line)",
+        ".codex-plugin/plugin.json (changed text)",
+        ".github/workflows/tests.yml (test matrix)",
+        "AGENTS.md",
+        "README.md (changed lines)",
+        "SECURITY.md (changed lines)",
+        "commands/vault-upgrade.md (stamp, replacement and helper bundle rules of the Git gate)",
+        "docs/README.md (changed line)",
+        "docs/antigravity.md (changed lines)",
+        "docs/codex.md (changed lines)",
+        "docs/integrity-interop.md (changed line)",
+        "docs/release-integrity.md (changed lines)",
+        "docs/releases/v0.88.1.md",
+        "docs/releasing.md",
+        "docs/screenshots/readme/antigravity-package.svg (changed line)",
+        "docs/screenshots/readme/kpi.svg (changed line)",
+        "docs/screenshots/readme/repo-donut.svg (counts, percentages and outer arc points recomputed)",
+        "docs/security-audit-protocol.md",
+        "docs/verification/v0.88.1.md",
+        "scripts/release_receipt.py (lists of missing evidence and limitations)",
+        "skills/agentic-vault/scripts/vault_healthcheck.py (changed lines)",
+        "skills/agentic-vault/scripts/vault_install_state.py (changed line)",
+        "skills/agentic-vault/scripts/vault_mcp_server.py (changed line)",
+        "skills/agentic-vault/scripts/vault_state.py (locks, leases, _atomic, patch_note, cleanup)",
+        "tests/test_release_metadata.py (changed lines and the v0.88.1 class)",
+        "tests/test_task_workflow_release.py (changed lines)",
+        "tests/test_windows_state_replace.py (now and at v0.88.0)"
+      ],
+      "not_read": [
+        "antigravity/ (199 generated files; compared by the package check and by a comparison with the version strings masked)",
+        "assets/, hooks/, ci/, the other scripts and workflows, and the other commands (confirmed unchanged since v0.88.0)",
+        "Engine scripts and tests that the diff does not touch, except where searched for retries, sleeps and elapsed-time limits",
+        "Binary README figures (unchanged)"
+      ],
+      "out_of_scope": [
+        "Host internals of Claude Code, Codex and Antigravity CLI",
+        "The Windows file system's own sharing behaviour"
+      ]
+    },
+    "findings": [
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "refutation_attempted": true,
+        "file": "README.md:577",
+        "adversary_and_input": "No attacker. A user who reads the current-version paragraph of README.md in the v0.88.1 tag, ZIP or default branch.",
+        "guard": "AGENTS.md release rules (README describes the current version correctly); tests/test_release_metadata.py and tests/test_readme_truth.py pin the version surfaces but not this sentence.",
+        "trust_boundary": "None of the SECURITY.md boundaries; accuracy of a published statement.",
+        "broken_goal": "The comparison with the previous version, which supports the claim that nothing changes for users, has to name the previous version.",
+        "observed_result": "The sentence reads '명령, 훅, 템플릿, 엔진 스크립트는 버전 표시를 빼고 v0.88.1과 같다': v0.88.1 is said to equal v0.88.1 apart from version strings. The version it has to be compared with is v0.88.0, as docs/releases/v0.88.1.md and docs/codex.md say. The README copied into the released ZIP would keep the wrong sentence.",
+        "refutation_summary": "Read as a tautology the sentence is not false, but 'apart from version strings' makes no sense against the same version, and a reader cannot learn which version is meant. No other sentence of the paragraph names v0.88.0. All targeted tests pass with it, so no test would stop it.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.88.1.md",
+          "docs/verification/v0.88.1.md",
+          "docs/codex.md",
+          "docs/README.md",
+          "docs/antigravity.md",
+          "docs/release-integrity.md",
+          "docs/integrity-interop.md",
+          "SECURITY.md",
+          ".codex-plugin/plugin.json",
+          "antigravity/docs/codex.md",
+          "antigravity/README.md"
+        ],
+        "found_in_round": 1,
+        "fixed_in": "91f3e6ef2c8d7419b622c3dabfc6f7affe6cb083",
+        "resolution": "Settled. The sentence now names v0.88.0, which matches the tree: engine scripts differ from v0.88.0 only in four version lines of three files, and commands, hooks and templates are unchanged. tests/test_release_metadata.py pins the whole sentence, and no other changed text compares v0.88.1 with itself. Checked again in round 3: the sentence is unchanged and true."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "refutation_attempted": true,
+        "file": "docs/releases/v0.88.1.md; docs/verification/v0.88.1.md; tests/test_windows_state_replace.py:140",
+        "adversary_and_input": "No attacker. A maintainer who edits REPLACE_RETRY_DELAYS in vault_state.py, for example to one short wait or to six waits of 0.3 s, and relies on the statement that the test notices it.",
+        "guard": "tests/test_windows_state_replace.py: test_persistent_real_reader_fails_bounded_with_sanitized_error_and_original, which compares the requested waits with state.REPLACE_RETRY_DELAYS, the same constant that _atomic uses.",
+        "trust_boundary": "None of the SECURITY.md boundaries; accuracy of a published, immutable statement about test coverage.",
+        "broken_goal": "The release note and the verification contract have to state correctly what the changed test still catches.",
+        "observed_result": "The note says '대기 시간과 시도 횟수가 바뀌는 것은 잡습니다' and the contract says 'A change to the waits or to the number of attempts is still caught'. The waits and the number of attempts are set by REPLACE_RETRY_DELAYS alone, and the test follows whatever that constant says. In a scratch copy on Linux with a faked winerror 32, the test passed with the constant changed to (.01,), to () and to six waits of .3 s. It failed only for a sum of 2 s or more, or when _atomic departed from the constant (doubled wait, extra wait, no wait, one attempt fewer).",
+        "refutation_summary": "The sentence is true for code that departs from the constant and for schedules of 2 s or more, and item 1 of the note describes the comparison accurately. The plain reading is still false for the only place where the schedule is set. A repository search found no other test that pins the values; the released-reader test of the same module needs only one retry, so by reading it would stop the empty schedule but not the shorter or longer ones.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_state.py",
+          "tests/test_vault_state.py",
+          "tests/test_runtime_failures.py",
+          "tests/runtime_failures.py",
+          "docs/codex.md",
+          "README.md",
+          ".codex-plugin/plugin.json"
+        ],
+        "found_in_round": 1,
+        "fixed_in": "91f3e6ef2c8d7419b622c3dabfc6f7affe6cb083",
+        "resolution": "Settled. The release note and the verification contract now say that the test fails when the engine departs from the fixed schedule, when the number of attempts does not match it or when the waits add up to 2 seconds or more, and that another schedule below 2 seconds passes. Both the old and the new test were run in a scratch copy with a faked winerror 32 against nine changes of the engine: the new test failed for a doubled, extra or missing wait, for one attempt fewer and for a sum of 2 s, and passed for (.01,), (), six waits of .3 s and slow work between the retries. The former test failed only for the sum of 2 s and the slow work, so the added statement about it is true as well. Checked again in round 3 with ten changes of the engine: the new test failed for a doubled, extra or missing wait, for one attempt fewer or more and for a sum of 2 s, and passed for (.01,), (), six waits of .3 s and 0.4 s of slow work per attempt. The former test failed for the sum of 2 s and the slow work, and on this loaded machine also for six waits of .3 s, where the work added to 1.8 s of waits crossed 2 s. The texts stay true, because they say only that the former test did not check the schedule, or not directly."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "found_in_round": 2,
+        "refutation_attempted": true,
+        "file": "docs/releases/v0.88.1.md:32",
+        "adversary_and_input": "No attacker. A reader of the known limits who wants to know how much of the same risk, a slow machine that stops a check or a release, is left.",
+        "guard": "AGENTS.md release rules (what a release text says has to be right before it becomes immutable). tests/test_release_metadata.py does not pin or count this sentence.",
+        "trust_boundary": "None of the SECURITY.md boundaries; accuracy of a published, immutable statement.",
+        "broken_goal": "The known limits have to state the size of the remaining gap correctly.",
+        "observed_result": "The note says '실행 시간을 재는 시험이 몇 개 더 남아 있습니다', that is, a few more tests measure run time. A scan of the tests for assertLess on a measured time found 38 test methods in 12 modules; 36 of them run without an extra setting and 2 only with AGENTIC_VAULT_SLOW_TESTS=1. 19 are in tests/test_v0630_parsegap_multihost_hidden_handoff.py alone, 18 of those with limits of 2 seconds or less, two of them 0.5 seconds. The note therefore understates the number about tenfold.",
+        "refutation_summary": "The Korean word is vague, the fact that such tests remain is disclosed, and the English contract ('Other tests still compare elapsed time with a limit') is right without a number. Compared with about 5,450 test methods 36 is a small share. But the sentence counts tests, not a share, the word means a number that is not large, and a reader would expect a handful. A deadline check, a file-age check and tests that only use subprocess timeouts were not counted.",
+        "variant_hunt_paths": [
+          "docs/verification/v0.88.1.md",
+          "docs/codex.md",
+          "README.md",
+          ".codex-plugin/plugin.json",
+          "tests/test_v0630_parsegap_multihost_hidden_handoff.py",
+          "tests/test_linear_line_parsers.py",
+          "tests/test_v0771_review_fixes.py",
+          "tests/test_vault_state.py"
+        ],
+        "suggested_fix": "Replace the first sentence, for example by '실행 시간을 재는 시험은 12개 모듈에 30개 넘게 남아 있습니다.' or, without a number, '실행 시간을 재는 시험은 다른 모듈에도 많이 남아 있습니다.' No other file has to change.",
+        "fixed_in": "d8968bbdffd5a953070eb87b9e081d0f037e1d10",
+        "resolution": "Settled. The note now says that many tests in other modules still compare run time with a limit ('실행 시간을 한도와 비교하는 시험은 다른 모듈에도 많이 남아 있습니다'). A separate syntax-tree scan in round 3 found 36 candidate test methods in 13 modules; one of them compares a file age, so 35 in 12 modules, 19 of them in one module. The scan does not follow helper functions, so it is a lower bound. The sentence gives no number and is true. No other file repeats the former wording."
+      }
+    ]
+  }
+}
