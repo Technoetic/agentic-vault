@@ -106,13 +106,19 @@ class SessionEndTextTests(unittest.TestCase):
     def test_model_limit_is_recorded_at_the_end_and_offered_at_the_start(self):
         ends = [line for line in read(SESSION_END).splitlines() if '`모델 한계: <모델 이름>, <YYYY-MM-DD>`' in line]
         self.assertEqual(len(ends), 1)
-        for literal in ('추측하지 말고 `미확인`으로', '앞 기록을 지우지 말고',
+        for literal in ('§3의 각 항목에는 중단 사유와 재개 조건을 적어라',
+                        '필요한 자료·도구·권한이 있는데도 결과가 완료 기준에 닿지 못한 경우',
+                        '추측하지 말고 `미확인`으로', '앞 기록을 지우지 말고',
+                        'tasks 노트의 Blocked에도 있으면 그 줄에도 같은 표기를 적어라',
                         '사람의 답·권한·없는 파일을 기다리는 작업에는 붙이지 마라'):
             with self.subTest(literal=literal):
                 self.assertIn(literal, ends[0])
         starts = [line for line in read(SESSION_START).splitlines() if line.startswith('- **다시 해 볼 작업**:')]
         self.assertEqual(len(starts), 1)
-        for literal in ('`모델 한계:`', '없으면 이 줄을 생략하라', '지금 모델이 이미 적혀 있으면 제안하지 마라',
+        for literal in ('`모델 한계:`', '남는 작업이 없으면 이 줄을 생략하라',
+                        '① 지금 세션의 모델이 그 줄에 이미 적혀 있으면 제안하지 말고 그 작업은 빼라. '
+                        '② 지금 모델을 모르거나 그 줄에 `미확인`이 하나라도 있으면 비교할 수 없다고만 알려라. '
+                        '③ 그 밖에는 작업과 앞서 실패한 모델·날짜를 밝히고 다시 시도해 보자고 제안하라.',
                         '사용자가 고르기 전에는 시작하지 마라'):
             with self.subTest(literal=literal):
                 self.assertIn(literal, starts[0])

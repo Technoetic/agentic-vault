@@ -3,35 +3,35 @@
   <rect width="760" height="386" rx="12" fill="#0B0F1A" stroke="#27304A" stroke-width="1.5"/>
   <rect x="0" y="0" width="760" height="5" rx="2" fill="#338ced"/>
   <text x="26" y="38" fill="#F8FAFC" font-family="ui-sans-serif, system-ui, Segoe UI, Arial, sans-serif" font-size="19" font-weight="700">저장소 구성 · 추적 파일 수</text>
-  <text x="734" y="38" text-anchor="end" fill="#338ced" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.86.0 · git ls-tree</text>
-  <path d="M 195.00 87.00 A 122.00 122.00 0 0 1 304.47 262.86 L 258.49 240.24 A 70.76 70.76 0 0 0 195.00 138.24 Z" fill="#338ced"/>
+  <text x="734" y="38" text-anchor="end" fill="#338ced" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12" font-weight="700">태그 v0.87.0 · git ls-tree</text>
+  <path d="M 195.00 87.00 A 122.00 122.00 0 0 1 304.75 262.29 L 258.65 239.91 A 70.76 70.76 0 0 0 195.00 138.24 Z" fill="#338ced"/>
   <rect x="380" y="82" width="14" height="14" rx="3" fill="#338ced"/>
   <text x="404" y="94" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">시험 · tests/</text>
-  <text x="732" y="94" text-anchor="end" fill="#338ced" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">377 (32.3%)</text>
-  <path d="M 304.47 262.86 A 122.00 122.00 0 0 1 102.49 288.53 L 141.34 255.13 A 70.76 70.76 0 0 0 258.49 240.24 Z" fill="#e76624"/>
+  <text x="732" y="94" text-anchor="end" fill="#338ced" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">377 (32.2%)</text>
+  <path d="M 304.75 262.29 A 122.00 122.00 0 0 1 102.02 287.99 L 141.07 254.81 A 70.76 70.76 0 0 0 258.65 239.91 Z" fill="#e76624"/>
   <rect x="380" y="120" width="14" height="14" rx="3" fill="#e76624"/>
   <text x="404" y="132" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">문서 · docs/</text>
-  <text x="732" y="132" text-anchor="end" fill="#e76624" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">367 (31.4%)</text>
-  <path d="M 102.49 288.53 A 122.00 122.00 0 0 1 80.84 165.97 L 128.79 184.05 A 70.76 70.76 0 0 0 141.34 255.13 Z" fill="#00a888"/>
+  <text x="732" y="132" text-anchor="end" fill="#e76624" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">370 (31.6%)</text>
+  <path d="M 102.02 287.99 A 122.00 122.00 0 0 1 80.97 165.62 L 128.86 183.84 A 70.76 70.76 0 0 0 141.07 254.81 Z" fill="#00a888"/>
   <rect x="380" y="158" width="14" height="14" rx="3" fill="#00a888"/>
   <text x="404" y="170" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">Antigravity 생성 패키지 · antigravity/</text>
   <text x="732" y="170" text-anchor="end" fill="#00a888" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">199 (17.0%)</text>
-  <path d="M 80.84 165.97 A 122.00 122.00 0 0 1 109.67 121.81 L 145.51 158.43 A 70.76 70.76 0 0 0 128.79 184.05 Z" fill="#d28e05"/>
+  <path d="M 80.97 165.62 A 122.00 122.00 0 0 1 109.84 121.64 L 145.61 158.33 A 70.76 70.76 0 0 0 128.86 183.84 Z" fill="#d28e05"/>
   <rect x="380" y="196" width="14" height="14" rx="3" fill="#d28e05"/>
   <text x="404" y="208" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">스킬·엔진 스크립트 · skills/</text>
   <text x="732" y="208" text-anchor="end" fill="#d28e05" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">81 (6.9%)</text>
-  <path d="M 109.67 121.81 A 122.00 122.00 0 0 1 147.71 96.54 L 167.57 143.77 A 70.76 70.76 0 0 0 145.51 158.43 Z" fill="#e24d8b"/>
+  <path d="M 109.84 121.64 A 122.00 122.00 0 0 1 147.82 96.49 L 167.64 143.74 A 70.76 70.76 0 0 0 145.61 158.33 Z" fill="#e24d8b"/>
   <rect x="380" y="234" width="14" height="14" rx="3" fill="#e24d8b"/>
   <text x="404" y="246" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">저장소 도구 · scripts/</text>
   <text x="732" y="246" text-anchor="end" fill="#e24d8b" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">70 (6.0%)</text>
-  <path d="M 147.71 96.54 A 122.00 122.00 0 0 1 168.95 89.81 L 179.89 139.87 A 70.76 70.76 0 0 0 167.57 143.77 Z" fill="#0aac23"/>
+  <path d="M 147.82 96.49 A 122.00 122.00 0 0 1 169.02 89.80 L 179.93 139.86 A 70.76 70.76 0 0 0 167.64 143.74 Z" fill="#0aac23"/>
   <rect x="380" y="272" width="14" height="14" rx="3" fill="#0aac23"/>
   <text x="404" y="284" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">템플릿·어댑터·훅 · assets/</text>
   <text x="732" y="284" text-anchor="end" fill="#0aac23" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">34 (2.9%)</text>
-  <path d="M 168.95 89.81 A 122.00 122.00 0 0 1 195.00 87.00 L 195.00 138.24 A 70.76 70.76 0 0 0 179.89 139.87 Z" fill="#64748B"/>
+  <path d="M 169.02 89.80 A 122.00 122.00 0 0 1 195.00 87.00 L 195.00 138.24 A 70.76 70.76 0 0 0 179.93 139.86 Z" fill="#64748B"/>
   <rect x="380" y="310" width="14" height="14" rx="3" fill="#64748B"/>
   <text x="404" y="322" fill="#F8FAFC" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="600">명령·훅·설정 (그 밖의 9곳)</text>
   <text x="732" y="322" text-anchor="end" fill="#707E94" font-family="ui-monospace, Consolas, monospace" font-size="14" font-weight="700">40 (3.4%)</text>
-  <text x="195" y="207" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, Consolas, monospace" font-size="25" font-weight="800">1168</text>
+  <text x="195" y="207" text-anchor="middle" fill="#F8FAFC" font-family="ui-monospace, Consolas, monospace" font-size="25" font-weight="800">1171</text>
   <text x="195" y="229" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700">추적 파일</text>
 </svg>
