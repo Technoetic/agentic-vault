@@ -1,0 +1,261 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.87.0",
+  "reviewer": "Three separate read-only AI review agents, one per round, that did not write the change. They were started by the AI session that wrote the change; no person took part in the review.",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "316e5d1572cce0b0802bc2f2756a0fa459b3a523",
+  "reviewed_tree": "5c5dc5d80693cde75d0ec6cb49cef7027a9b197a",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "241e5ec4df56a4cb97d27e6ef974a59a95cbea93",
+      "verdict": "PASS",
+      "summary": "Read the hand-written part of the v0.86.0..HEAD diff, both changed commands in full, the contributor guide, the release documents, the templates and the changed tests, and compared them with the hook, /vault-upgrade and the skill rules. Engine scripts change only in version strings; the seven certificate-bound files, hooks, workflows, scripts/ and ci/ are unchanged and no release gate is weaker. Versions agree, the generated package equals its sources, and the tracked-file count of 1,171 is right once the review record is added (1,170 now). The targeted tests and checkers passed. Five open minor findings, no blocking or major one: the statement that /vault-upgrade leaves the handoff alone is untrue for a note without the anchor line, the suggestion cannot see a mark in the tasks note or in a truncated handoff although the texts name both notes, one default change is not listed, one condition has two readings, and the tests do not pin the central sentences. The first three make published text untrue, so they should be corrected before publication, which needs another round."
+    },
+    {
+      "round": 2,
+      "commit": "3f57bd2610fde0acf0ab6ea75a5281319be734d4",
+      "verdict": "PASS",
+      "summary": "Read the hand-written part of the v0.86.0..HEAD diff again, both changed commands, the contributor guide, the release documents, the templates, the changed tests and the session-start hook. The five minor findings of round 1 are settled; the hook limits were reproduced on a synthetic vault and the text mutations of round 1 now fail the tests. Engine scripts change only in version strings; the seven certificate-bound files, checker_sha256, hooks, workflows, scripts/ and ci/ are unchanged and no release gate is weaker. Versions agree, the generated package equals its sources, and the tracked-file count of 1,171 is right once the review record is added (1,170 now). All 437 targeted tests and the parity check passed on Python 3.13. Two new minor findings are open, both about wording that round 1 missed: the verification contract and the Codex guide say without a condition that the briefing gains a line, and the README describes the default change and the briefing format loosely. The release note itself is accurate; a correction of the other texts before publication needs another round."
+    },
+    {
+      "round": 3,
+      "commit": "316e5d1572cce0b0802bc2f2756a0fa459b3a523",
+      "verdict": "PASS",
+      "summary": "Full review of the v0.86.0..HEAD diff, not only of the last commit, because this release changes commands, templates and the contributor guide. The two minor findings left open by round 2 are settled, and the last commit changes only README.md, docs/codex.md with its generated copy and the verification contract, without a contradiction or an untrue claim. Engine scripts change only in version strings; the seven certificate-bound files are byte-identical in every tag from v0.72.0, checker_sha256 computed at HEAD is unchanged, and .github, scripts, ci and hooks are untouched, so no gate is weaker. The hook limits stated in the release note were reproduced on a synthetic vault, and nine text mutations of the new rules all made the tests fail. All 437 targeted tests, the package check, doc-code parity, the test-manifest check, boundary inventory, protocol vectors and contract compatibility with v0.86.0 passed on Python 3.13; the README figures are right once the review record is added (1,170 tracked files now, 1,171 then). No finding is open."
+    }
+  ],
+  "not_run": [
+    "The full test suite (run separately) and the stateful lifecycle tests",
+    "Benchmarks, evaluation steps and the verifier mutation harness",
+    "Windows and macOS, and any Python version other than 3.13",
+    "Building the release files, verify_release_offline.py, verify_release_claims.py and the release workflow trial; release_receipt.py review stopped only because the review record does not exist yet, as expected",
+    "Installation with Claude Code, Codex or Antigravity CLI",
+    "External links; the release note links to its own tag were checked as paths in the tree, and only the review record, which is added after this review, is missing",
+    "Any run of the two commands by a model"
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "version": "0.87.0",
+    "reviewed_commit": "316e5d1572cce0b0802bc2f2756a0fa459b3a523",
+    "base_commit": "c55fda7e7e9982b7b1df6e914a5d463704cf649b",
+    "round": 3,
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        ".claude-plugin/marketplace.json (changed lines)",
+        ".claude-plugin/plugin.json (changed lines)",
+        ".codex-plugin/plugin.json (changed lines)",
+        "AGENTS.md",
+        "README.md (changed lines and the command table)",
+        "SECURITY.md (changed lines)",
+        "assets/templates/handoff.md",
+        "assets/templates/tasks.md",
+        "commands/vault-session-end.md",
+        "commands/vault-session-start.md",
+        "commands/vault-upgrade.md (section 1, note and anchor steps)",
+        "docs/README.md (changed lines)",
+        "docs/antigravity.md (changed lines)",
+        "docs/codex.md (changed lines)",
+        "docs/integrity-interop.md (changed lines)",
+        "docs/release-integrity.md (changed lines)",
+        "docs/releases/v0.87.0.md",
+        "docs/releasing.md",
+        "docs/screenshots/readme/antigravity-package.svg (changed lines)",
+        "docs/screenshots/readme/kpi.svg (changed lines)",
+        "docs/screenshots/readme/repo-donut.svg (changed lines)",
+        "docs/security-audit-protocol.md",
+        "docs/verification/v0.87.0.md",
+        "hooks/session_start.py (event sources and compact note loading)",
+        "skills/agentic-vault/scripts/vault_healthcheck.py (changed lines)",
+        "skills/agentic-vault/scripts/vault_install_state.py (changed lines)",
+        "skills/agentic-vault/scripts/vault_mcp_server.py (changed lines)",
+        "tests/test_contributor_guide.py (changed test)",
+        "tests/test_release_metadata.py (changed lines)",
+        "tests/test_session_end_texts.py (changed test)",
+        "tests/test_task_workflow_release.py (changed lines)"
+      ],
+      "not_read": [
+        "antigravity/ (199 generated files; compared by the package check and tests, changed lines sampled only)",
+        ".github/, scripts/, ci/ and hooks/ (confirmed unchanged since v0.86.0; only the parts of hooks/session_start.py named above and the evidence lists of scripts/release_receipt.py were read)",
+        "Documents, skills and scripts that the diff does not touch, except where searched for mentions of the two commands and of the briefing"
+      ],
+      "out_of_scope": [
+        "Whether a model follows the new instructions or recognises a task it could not do, which the release says is not measured",
+        "Host internals of Claude Code, Codex and Antigravity CLI"
+      ]
+    },
+    "findings": [
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "docs/releases/v0.87.0.md:28; docs/verification/v0.87.0.md:23",
+        "adversary_and_input": "No attacker. The owner of an older vault whose handoff note has no anchor line, who reads the default-change section and then runs /vault-upgrade.",
+        "guard": "The AGENTS.md release rules (default changes stated correctly, published notes keep their text). No test compares the sentence with commands/vault-upgrade.md.",
+        "trust_boundary": "None of the SECURITY.md boundaries; accuracy of a published statement about which user notes a command edits.",
+        "broken_goal": "Release claims have to be supported by the tree.",
+        "observed_result": "The note says that neither the plugin update nor /vault-upgrade changes the handoff and tasks notes; the contract says the same (\"Neither a plugin update nor /vault-upgrade edits an existing handoff or tasks note\"). commands/vault-upgrade.md:50 (step 4) tells the agent to insert the anchor line under the title of the configured handoff note when it is missing.",
+        "refutation_summary": "The new template wording is indeed not carried into existing notes, the tasks note is indeed left alone, and vault-upgrade.md is unchanged since v0.86.0. The sentence is nevertheless absolute about the handoff note and wrong for a vault without the anchor line; the closing safety rule of vault-upgrade speaks of knowledge notes and does not cancel step 4.",
+        "variant_hunt_paths": [
+          "commands/vault-upgrade.md",
+          "commands/vault-init.md",
+          "docs/codex.md",
+          "README.md",
+          "antigravity/skills/vault-upgrade/SKILL.md"
+        ],
+        "refutation_attempted": true,
+        "found_in_round": 1,
+        "resolution": "docs/releases/v0.87.0.md:29 and docs/verification/v0.87.0.md:23 now say that neither path puts the new hint or a marker into the notes and that /vault-upgrade still inserts a missing anchor line, which matches commands/vault-upgrade.md step 4.",
+        "fixed_in": "3f57bd2610fde0acf0ab6ea75a5281319be734d4",
+        "makes_published_text_untrue": false
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "commands/vault-session-start.md:56; docs/releases/v0.87.0.md:12,26; docs/verification/v0.87.0.md:8,23; docs/codex.md:23",
+        "adversary_and_input": "No attacker. A user whose marker stands only in the tasks note (for example written by hand, as the note suggests), or stands in section 3 of a handoff that is longer than the injected excerpt.",
+        "guard": "The briefing instruction in /vault-session-start and the token budget and host cap in hooks/session_start.py.",
+        "trust_boundary": "None crossed. The budget and path rules that forbid reading the rest of a state file are the reason the marker is not seen, and they must stay.",
+        "broken_goal": "The suggestion should work from the notes the release names, and its limits should be stated.",
+        "observed_result": "The command says \"handoff or tasks content read above\", but no step of the command loads the tasks note, and the hook reads it only for a compact event. Synthetic vault, marker only on a Blocked line: startup output has no marker, compact output has it. With the marker in the last section of a handoff filled with 60 list items (4000-token budget), the startup output ends at 5,350 characters, lists section 3 among the omitted headings and has no marker; step 1 of the command forbids reading the omitted part. The contract and docs/codex.md say without a limit that the briefing adds a line when the handoff or the tasks note holds the marker. The known-limits section of the note names neither case. A vault with an empty handoff_note gets no mark at all, because section 1 of /vault-session-end is skipped, although the default-change section speaks of all users.",
+        "refutation_summary": "/vault-session-end always writes the mark to the handoff as well, a handoff near the recommended 500 words was injected whole (a 25-item one still carried the marker), and the Korean note says \"can\" once. The tasks-note half of the instruction still has no source in the default start, and the English texts are absolute. The result is a missing suggestion, not a wrong action.",
+        "variant_hunt_paths": [
+          "hooks/session_start.py",
+          "commands/vault-session-end.md",
+          "skills/agentic-vault/SKILL.md",
+          "skills/agentic-vault/references/codex.md",
+          "antigravity/skills/vault-session-start/SKILL.md",
+          "README.md"
+        ],
+        "refutation_attempted": true,
+        "found_in_round": 1,
+        "resolution": "The command, the note, the contract and the Codex guide now speak of the text loaded at the start, and the note (lines 46-47) and the contract (line 33) state the limits. Run again with hooks/session_start.py on a synthetic vault: mark in the handoff, seen at startup; mark only in the tasks note, not seen at startup and seen after a compaction; mark in the last section of an over-budget handoff, not seen.",
+        "fixed_in": "3f57bd2610fde0acf0ab6ea75a5281319be734d4",
+        "makes_published_text_untrue": false
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "commands/vault-session-end.md:28; docs/releases/v0.87.0.md:23; docs/verification/v0.87.0.md:23",
+        "adversary_and_input": "No attacker. Any user with a held task that waits on a person or a file and ends a session with v0.87.0.",
+        "guard": "AGENTS.md release rule: every change that alters a result for an existing vault without a new option is listed in the default-change section.",
+        "trust_boundary": "None of the SECURITY.md boundaries; completeness of the release note.",
+        "broken_goal": "The default-change section must list every default change.",
+        "observed_result": "The new line opens with a requirement for every item of section 3: write the reason for stopping and the condition for resuming. In v0.86.0 the command had no such sentence; the words were only in the placeholder of the handoff template. The note says that without a task the model could not do the result is the same as before, and the contract says that both commands behave as in v0.86.0. The change list does not mention the requirement either.",
+        "refutation_summary": "The template placeholder already asked for both, so a vault whose agents follow it sees no difference, and the added text is harmless. A handoff whose placeholder was replaced had no such instruction, so the stated equality does not hold.",
+        "variant_hunt_paths": [
+          "assets/templates/handoff.md",
+          "assets/templates/tasks.md",
+          "docs/codex.md",
+          "README.md",
+          "antigravity/skills/vault-session-end/SKILL.md"
+        ],
+        "refutation_attempted": true,
+        "found_in_round": 1,
+        "resolution": "The requirement for every held item is now in the change list (line 8), in the default-change section (line 26), in the contract (lines 7 and 23) and in docs/codex.md:23. The README still describes it loosely; see the separate finding.",
+        "fixed_in": "3f57bd2610fde0acf0ab6ea75a5281319be734d4",
+        "makes_published_text_untrue": false
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "commands/vault-session-start.md:56",
+        "adversary_and_input": "No attacker. A line that names a known model and an unknown one, for example \"model A, date; 미확인, date\", which /vault-session-end creates when a later failure is appended.",
+        "guard": "The order of the conditions in the briefing instruction.",
+        "trust_boundary": "None of the SECURITY.md boundaries; instruction text.",
+        "broken_goal": "The instruction should have one reading.",
+        "observed_result": "If the current model is B, the first condition (different from every model on the line) says to suggest, and the last one (a named model is unknown) says to state only that no comparison is possible. If the current model is A, one condition says not to suggest and the last says to report. The text gives no precedence.",
+        "refutation_summary": "Both readings are safe, since nothing starts before the user picks, and the known limits say that a record with an unknown name brings no suggestion, which points to the intended reading. The command itself does not say it for mixed lines.",
+        "variant_hunt_paths": [
+          "commands/vault-session-end.md",
+          "docs/releases/v0.87.0.md",
+          "docs/codex.md",
+          "antigravity/skills/vault-session-start/SKILL.md"
+        ],
+        "refutation_attempted": true,
+        "found_in_round": 1,
+        "resolution": "commands/vault-session-start.md:56 now gives a fixed order (current model named, then unknown, then suggest). Lines with a known and an unknown name have one reading, and an unknown current model falls through to the second case.",
+        "fixed_in": "3f57bd2610fde0acf0ab6ea75a5281319be734d4",
+        "makes_published_text_untrue": false
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "tests/test_session_end_texts.py:106; tests/test_contributor_guide.py:234; docs/releases/v0.87.0.md:20",
+        "adversary_and_input": "A later editor who drops one of the new sentences and rebuilds the generated package.",
+        "guard": "test_model_limit_is_recorded_at_the_end_and_offered_at_the_start and the contributor guide test.",
+        "trust_boundary": "None of the SECURITY.md boundaries; regression protection of instruction text.",
+        "broken_goal": "The note says that these tests see whether the new instructions are missing.",
+        "observed_result": "In a scratch copy, tests.test_session_end_texts, tests.test_contributor_guide and tests.test_command_bodies still pass after deleting: the sentence that makes the suggestion when the current model differs from every named one; the sentence on an unknown model; the sentence that copies the mark to the Blocked line; the definition of a task the model could not do. They also pass when the fallback \"the review is a full one\" becomes \"one round is enough\" and when docs/releasing.md says that the PASS record is not needed. Three other mutations were caught.",
+        "refutation_summary": "The English contract lists narrower checks and those are true. The shipped texts are right, and the release gate is enforced by release_receipt.py and the workflow, so only later regressions are exposed.",
+        "variant_hunt_paths": [
+          "commands/vault-session-end.md",
+          "commands/vault-session-start.md",
+          "AGENTS.md",
+          "docs/releasing.md"
+        ],
+        "refutation_attempted": true,
+        "found_in_round": 1,
+        "resolution": "In a scratch copy the four deletions named in round 1, the weakened fallback in AGENTS.md and the weakened sentence in docs/releasing.md now make the tests fail. Smaller sentences can still be removed unnoticed (use the host's model name as given; the reviewer confirms in the record; part of the definition of a change that only explains; the one-round sentence of docs/releasing.md); the contract does not claim that they are checked.",
+        "fixed_in": "3f57bd2610fde0acf0ab6ea75a5281319be734d4",
+        "makes_published_text_untrue": false
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "docs/verification/v0.87.0.md:23; docs/codex.md:23",
+        "adversary_and_input": "No attacker. A user whose loaded handoff holds a mark and who starts the next session on the model that the mark already names, the usual case for someone who does not switch models.",
+        "guard": "The AGENTS.md release rules (default changes stated correctly). No test compares these sentences with the command.",
+        "trust_boundary": "None of the SECURITY.md boundaries; accuracy of the published description of a default result.",
+        "broken_goal": "Release claims have to agree with the tree and with each other.",
+        "observed_result": "The contract says that /vault-session-start \"adds one briefing line when the loaded text holds a marker\", and the Codex guide says that it \"adds one line to its briefing when the handoff or tasks text loaded at the start holds such a mark\". commands/vault-session-start.md:56 leaves out every task whose line already names the current model and omits the whole line when no task is left. Line 8 of the same contract describes that case correctly, so line 23 contradicts it.",
+        "refutation_attempted": true,
+        "refutation_summary": "The release note is right: it says that one line can be added. The contract's own scope section gives the exact rule and the Codex guide goes on to name the condition for the suggestion, so a careful reader can work it out. Both sentences still state the added line without a condition, and it does not appear when only the current model is named. No behaviour is wrong.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.87.0.md",
+          "docs/verification/v0.87.0.md",
+          "docs/codex.md",
+          "README.md",
+          ".codex-plugin/plugin.json",
+          "antigravity/docs/codex.md",
+          "commands/vault-session-start.md"
+        ],
+        "makes_published_text_untrue": false,
+        "suggested_fix": "Say \"can add one briefing line when the loaded text holds a marker that does not name the current model\" in the contract and the same condition in docs/codex.md, then rebuild antigravity/.",
+        "found_in_round": 2,
+        "fixed_in": "316e5d1572cce0b0802bc2f2756a0fa459b3a523",
+        "resolution": "docs/verification/v0.87.0.md:23 and docs/codex.md:23 now say that the briefing can gain one line when the loaded text holds a mark on a task whose line does not name the current model, which matches commands/vault-session-start.md:56 and line 8 of the contract. antigravity/docs/codex.md was rebuilt with the same text."
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "file": "README.md:577; README.md:102",
+        "adversary_and_input": "No attacker. A reader who takes the default change and the briefing format from the README.",
+        "guard": "The AGENTS.md release rule that README.md describes the current version; tests/test_readme_truth.py does not cover these phrases.",
+        "trust_boundary": "None of the SECURITY.md boundaries; accuracy of the README.",
+        "broken_goal": "The README has to describe the commands of the version it names.",
+        "observed_result": "Line 577 sums up the default change as \"one line may be added to the result of both commands\". Only the briefing gains a line; /vault-session-end adds a stop reason and a resume condition to every held item and a mark on the line of a task that the model could not do (commands/vault-session-end.md:28), and the README does not mention the first of these. Line 102 still promises a briefing of four items, while commands/vault-session-start.md:52-56 now lists four fixed items and a fifth conditional one.",
+        "refutation_attempted": true,
+        "refutation_summary": "Line 577 links to the release note, whose default-change section is complete, and says \"may\". Line 102 was not touched and stays right for every briefing without a mark. The release rule asks for the complete list in the note, not in the README. The two sentences are imprecise and mislead no one into an unsafe step.",
+        "variant_hunt_paths": [
+          "README.md",
+          "skills/agentic-vault/SKILL.md",
+          "skills/agentic-vault/references/codex.md",
+          "skills/agentic-vault/references/antigravity.md",
+          "docs/antigravity.md",
+          "docs/codex.md"
+        ],
+        "makes_published_text_untrue": false,
+        "suggested_fix": "Line 577: say that held work gets its stop reason, resume condition and, where it applies, the model and date, and that the start briefing can gain one line. Line 102: \"4항목 브리핑(다시 해 볼 작업이 있으면 1줄 추가)\".",
+        "found_in_round": 2,
+        "fixed_in": "316e5d1572cce0b0802bc2f2756a0fa459b3a523",
+        "resolution": "README.md:577 now names the stop reason and the resume condition for every held item and says that only the /vault-session-start briefing can gain a line; the mark is named earlier in the same paragraph. README.md:102 adds the conditional line to the four-item briefing. Both agree with commands/vault-session-end.md:28 and commands/vault-session-start.md:52-56."
+      }
+    ]
+  }
+}
