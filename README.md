@@ -574,7 +574,7 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 </div>
 
-현재 버전은 **v0.88.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.88.0.md)에 있다. v0.88.0은 `/vault-session-start`의 "다시 해 볼 작업"에서 이미 끝난 작업과 사용자가 지금 모델로는 다시 하지 않겠다고 거절한 작업을 빼고, `/vault-session-end`가 그 거절을 모델 이름과 날짜로 적게 한다. `/vault-recall`은 질문에 맞는 문장을 먼저 고른 뒤 그 문장으로 답한다. 새 옵션 없이도 세 명령에 적용되며, 엔진 스크립트의 동작은 바뀌지 않는다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
+현재 버전은 **v0.88.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.88.0.md)에 있다. v0.88.0은 `/vault-session-start`의 "다시 해 볼 작업"에서 끝났다고 기록된 작업과 사용자가 지금 모델로는 다시 하지 않겠다고 거절한 작업을 빼고, `/vault-session-end`가 그 거절을 모델 이름과 날짜로 적게 한다. `/vault-recall`은 질문에 맞는 문장을 먼저 고른 뒤 그 문장으로 답한다. 새 옵션 없이도 세 명령에 적용되며, 엔진 스크립트의 동작은 바뀌지 않는다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
 
 git 볼트의 healthcheck 스탬프는 `engine=0.88.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
 

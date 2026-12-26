@@ -7613,4 +7613,4 @@ class V0880ReleaseMetadataTests(unittest.TestCase):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
         manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn("Release v0.88.0 leaves finished work", manifest["interface"]["longDescription"])
+        self.assertIn("Release v0.88.0 leaves work recorded as finished", manifest["interface"]["longDescription"])

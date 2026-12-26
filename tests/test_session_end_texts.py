@@ -131,25 +131,25 @@ class SessionEndTextTests(unittest.TestCase):
     def test_solved_or_declined_retry_is_not_offered_again(self):
         ends = [line for line in read(SESSION_END).splitlines() if '`재시도 거절: <지금 모델 이름>, <YYYY-MM-DD>`' in line]
         self.assertEqual(len(ends), 1)
-        for literal in ('**끝났으면** §3에서 빼고 §1에 적어라', '같은 모델로는 다시 제안하지 않게 하라',
-                        '답하지 않았거나 다른 일을 먼저 고른 것은 거절이 아니다'):
+        for literal in ('**끝났으면** §3에서 빼고 §1에 적어라. tasks 노트의 Blocked에도 있으면 그 줄을 Done으로 옮겨라.',
+                        '그 줄의 `모델 한계:` 바로 앞에', '같은 모델로는 다시 제안하지 않게 하라',
+                        '답하지 않았거나 다른 일을 먼저 고른 것은 거절이 아니다',
+                        '모델 이름을 모를 때, 이어 적을 때, tasks 노트의 Blocked에도 있을 때는 `모델 한계:`와 같은 방식으로 적어라.'):
             with self.subTest(literal=literal):
                 self.assertIn(literal, ends[0])
         starts = [line for line in read(SESSION_START).splitlines() if line.startswith('- **다시 해 볼 작업**:')]
         self.assertEqual(len(starts), 1)
         # Solved work and a declined retry leave the list before any notice or suggestion.
         order = [starts[0].index(literal) for literal in (
-            '① 읽은 내용에 그 작업이 끝났다는 기록', '끝났는지 분명하지 않으면 끝난 것으로 보지 마라',
+            '① 읽은 내용에 그 작업이 끝났다는 기록(handoff의 §1, 기준 커밋 이후의 변경 등)이 있으면 빼라. ', '끝났는지 분명하지 않으면 끝난 것으로 보지 마라',
             '② 지금 세션의 모델이 그 줄의 `모델 한계:`나 `재시도 거절:`에 이미 적혀 있으면 제안하지 말고 그 작업은 빼라',
             '지금 모델을 모를 때는 `재시도 거절:`에 `미확인`이 있으면 빼라', '③ ', '④ ')]
         self.assertEqual(order, sorted(order))
 
     def test_recall_picks_the_matching_sentences_before_it_answers(self):
         step = between(read(ROOT / 'commands/vault-recall.md'), '\n3. ', '\n4. ')
-        pick = step.index('먼저 골라라')
-        self.assertLess(step.index('답을 쓰기 전에 반환된 `context`에서'), pick)
-        self.assertLess(pick, step.index('고른 문장을 근거로 답하라'))
-        self.assertIn('서로 어긋나는 문장은 모두 골라라', step)
+        self.assertIn('답을 쓰기 전에 반환된 `context`에서 질문의 대상·조건·값에 맞는 문장을 출처 경로·행 번호와 함께 먼저 골라라. '
+                      '서로 어긋나는 문장은 모두 골라라. 그다음 고른 문장을 근거로 답하라.', ' '.join(step.split()))
 
 
 if __name__ == '__main__':
