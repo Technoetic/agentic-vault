@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 436" font-size="18" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Malgun Gothic', sans-serif">
+<!-- md-viz svg light -->
+  <title>agentic-vault 한 세션의 흐름: 시작 주입, 작업과 커밋 게이트, 종료 인계</title>
+  <desc>세션 시작 시 hooks/session_start.py가 hot.md와 handoff.md를 9,500자 상한 안에서 자동 주입한다. 작업 중 /vault-ingest로 20-knowledge/ 원자 노트와 위키링크를 쓰면 git pre-commit이 프런트매터와 따옴표를 검사해 누락 시 exit 1로 막는다. 종료 시 /vault-session-end가 handoff.md 기준 커밋과 log.md를 갱신하고 vault_healthcheck.py 치명 0건(exit 0)으로 다음 세션을 준비한다.</desc>
+  <rect width="640" height="436" rx="12" fill="#ffffff"/>
+
+  <!-- Row 1: Session Start -->
+  <rect x="16" y="16" width="608" height="116" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
+  <rect x="16" y="16" width="6" height="116" rx="3" fill="#0969da"/>
+  <text x="34" y="46" font-size="19" font-weight="700" fill="#0969da">1. 세션 시작</text>
+  <text x="34" y="78" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#1f2328">session_start.py</text>
+  <text x="34" y="108" fill="#59636e">자동 주입 (≤9,500자)</text>
+  <path d="M236 74 H258" fill="none" stroke="#0969da" stroke-width="2.5"/>
+  <polygon points="256,68 268,74 256,80" fill="#0969da"/>
+  <rect x="272" y="28" width="340" height="92" rx="8" fill="#ddf4ff" stroke="#0969da"/>
+  <text x="286" y="56" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="600" fill="#1f2328">hot.md · handoff.md</text>
+  <text x="286" y="84" fill="#1f2328">▶ NEXT: 보고서.md ingest</text>
+  <text x="286" y="110" fill="#59636e">직전 결정·할 일 즉시 복원</text>
+
+  <!-- Connector 1 -> 2 -->
+  <path d="M126 134 V150" fill="none" stroke="#59636e" stroke-width="2.5"/>
+  <polygon points="120,148 126,158 132,148" fill="#59636e"/>
+
+  <!-- Row 2: Work + Pre-commit Gate -->
+  <rect x="16" y="160" width="608" height="116" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
+  <rect x="16" y="160" width="6" height="116" rx="3" fill="#1a7f37"/>
+  <text x="34" y="190" font-size="19" font-weight="700" fill="#1a7f37">2. 작업 · 게이트</text>
+  <text x="34" y="222" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#1f2328">/vault-ingest</text>
+  <text x="34" y="252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#59636e">git pre-commit</text>
+  <path d="M236 218 H258" fill="none" stroke="#1a7f37" stroke-width="2.5"/>
+  <polygon points="256,212 268,218 256,224" fill="#1a7f37"/>
+  <rect x="272" y="172" width="340" height="92" rx="8" fill="#dafbe1" stroke="#1a7f37"/>
+  <text x="286" y="200" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="600" fill="#1f2328">20-knowledge/ + [[링크]]</text>
+  <text x="286" y="228" fill="#1f2328">프런트매터·따옴표 자동 검사</text>
+  <text x="286" y="254" fill="#cf222e">누락·오파싱 시 exit 1 차단</text>
+
+  <!-- Connector 2 -> 3 -->
+  <path d="M126 278 V294" fill="none" stroke="#59636e" stroke-width="2.5"/>
+  <polygon points="120,292 126,302 132,292" fill="#59636e"/>
+
+  <!-- Row 3: Session End + Healthcheck -->
+  <rect x="16" y="304" width="608" height="116" rx="10" fill="#f6f8fa" stroke="#d1d9e0"/>
+  <rect x="16" y="304" width="6" height="116" rx="3" fill="#f47230"/>
+  <text x="34" y="334" font-size="19" font-weight="700" fill="#9a6700">3. 세션 종료</text>
+  <text x="34" y="366" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#1f2328">/vault-session-end</text>
+  <text x="34" y="396" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#59636e">/vault-lint</text>
+  <path d="M236 362 H258" fill="none" stroke="#f47230" stroke-width="2.5"/>
+  <polygon points="256,356 268,362 256,368" fill="#f47230"/>
+  <rect x="272" y="316" width="340" height="92" rx="8" fill="#fff1e5" stroke="#f47230"/>
+  <text x="286" y="344" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="600" fill="#1f2328">handoff.md · log.md</text>
+  <text x="286" y="372" fill="#1f2328">기준 커밋(anchor) 고정</text>
+  <text x="286" y="398" fill="#1a7f37">healthcheck 치명 0건 (exit 0)</text>
+</svg>

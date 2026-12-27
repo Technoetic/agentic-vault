@@ -1,96 +1,64 @@
-<div align="center">
+# agentic-vault
 
-# <img src=".claude-plugin/icon.png" alt="" width="36" height="36" align="absmiddle"> agentic-vault
+[![Version](https://img.shields.io/badge/v0.89.0-10B981?style=for-the-badge)](docs/releases/v0.89.0.md)
+[![슬래시 명령 12종](https://img.shields.io/badge/Commands-12-F59E0B?style=for-the-badge)](commands/)
+[![Antigravity CLI 패키지](https://img.shields.io/badge/Antigravity_CLI-Package-0F172A?style=for-the-badge)](docs/antigravity.md)
+[![템플릿 15종과 행동 규칙 6종](https://img.shields.io/badge/Templates-15%2B6_rules-22C55E?style=for-the-badge)](assets/templates/)
+[![라이선스 MIT](https://img.shields.io/badge/License-MIT-A855F7?style=for-the-badge)](LICENSE)
+[![Python 3.10 이상, 표준 라이브러리만](https://img.shields.io/badge/Python_3.10+-stdlib_only-3776AB?style=for-the-badge&logo=python&logoColor=white)](#한계-정직성)
 
-### 옵시디언 볼트 = Claude Code · Codex · Antigravity CLI의 영구 기억 — 파일 기반 에이전틱 메모리
+옵시디언 볼트를 **Claude Code · Codex · Antigravity CLI**의 영구 기억으로 연결하는 파일 기반 에이전틱 메모리 엔진입니다. 작업을 마칠 때 결정과 다음 할 일을 평문 마크다운에 남기고, 새 세션에서는 직전 인계를 자동 주입해 결정의 근거를 노트 경로와 줄 번호로 찾습니다.
 
-작업을 마칠 때 결정과 다음 할 일을 마크다운에 남깁니다.<br/>
-새 세션에서는 인계를 다시 읽고, 결정의 근거를 노트 경로와 줄 번호로 찾습니다.
+<!-- md-viz:start:session-lifecycle -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/session-lifecycle-dark.svg">
+  <img src="docs/art/session-lifecycle.svg" width="640" alt="agentic-vault 한 세션의 흐름: 시작 주입, 작업과 커밋 게이트, 종료 인계. 세션 시작 시 hooks/session_start.py가 hot.md와 handoff.md를 9,500자 상한 안에서 자동 주입한다. 작업 중 /vault-ingest로 20-knowledge/ 원자 노트와 위키링크를 쓰면 git pre-commit이 프런트매터와 따옴표를 검사해 누락 시 exit 1로 막는다. 종료 시 /vault-session-end가 handoff.md 기준 커밋과 log.md를 갱신하고 vault_healthcheck.py 치명 0건(exit 0)으로 다음 세션을 준비한다">
+</picture>
+<!-- md-viz:end:session-lifecycle -->
 
-[첫 인계 실습](docs/first-handoff.md) · [설치](#-설치) · [사용](#-사용) · [문서 지도](#-문서-지도) · [보안 정책](SECURITY.md) · [문서 색인](docs/README.md) · [릴리스 노트](docs/releases/)
+[빠른 시작](#빠른-시작) · [무엇을 해주는가](#무엇을-해주는가) · [아키텍처](#아키텍처--엔진과-데이터의-분리) · [계층형 메모리](#계층형-메모리--전부-읽으면-터지고-안-읽으면-기억상실) · [설치](#-설치) · [사용](#사용) · [무결성 게이트](#무결성-게이트--fail-closed) · [문서 지도](#문서-지도) · [보안 정책](SECURITY.md) · [릴리스 노트](docs/releases/)
 
-</div>
+## 빠른 시작
 
-**먼저 체험하기** · 저장소 루트에서 Python 3.10 이상으로 `python -B scripts/first_handoff.py`를 실행하면 임시 폴더에 예제 볼트가 생깁니다. [10분 실습](docs/first-handoff.md)에서 새 터미널로 인계를 읽고, 글자 크기를 정한 근거가 어느 노트 몇 번째 줄에 있는지 확인해 보세요. 계정과 네트워크 연결 없이 진행할 수 있습니다.
+1. **10분 먼저 체험하기 (계정·네트워크 불필요):** 저장소 루트에서 Python 3.10 이상으로 아래 명령을 실행하면 임시 폴더에 예제 볼트가 생깁니다. [첫 인계 실습](docs/first-handoff.md)에서 새 터미널로 인계를 읽고 글자 크기를 정한 근거가 어느 노트 몇 번째 줄에 있는지 확인해 보세요.
 
-**내 작업에 쓰기** · 사용하는 도구의 설치 안내를 따라 설치한 뒤, 새 볼트로 쓸 빈 폴더에서 대화를 시작합니다. 아래 예시에서 `연구볼트`는 볼트 이름이고 `서가`는 인계를 주고받을 프로젝트 이름입니다.
+```sh
+python -B scripts/first_handoff.py
+```
 
-| 설치 안내 | 대화창에서 새 볼트 만들기 | 작업을 마칠 때 |
-|---|---|---|
+2. **사용하는 호스트에 설치하기:** [Claude Code](#방법-2--슬래시-명령-직접-입력) · [Codex](#codex-설치) · [Antigravity CLI](#antigravity-cli-설치) 안내를 따라 플러그인을 설치합니다.
+3. **빈 폴더에서 새 볼트 만들기:** 볼트로 쓸 폴더에서 대화를 열고 아래 표의 초기화 명령을 실행합니다(`연구볼트`는 볼트 이름, `서가`는 인계를 주고받을 프로젝트 이름).
+4. **작업을 마칠 때 인계 남기기:** 작업 중 `/vault-ingest`·`/vault-day`·`/vault-trace`로 기록하고, 마칠 때 `/vault-session-end`로 다음 세션의 인계(`handoff`·`hot`·`log`)와 로컬 git 커밋을 남깁니다.
+
+| 호스트 설치 안내 | 대화창에서 새 볼트 만들기 | 작업을 마칠 때 |
+|:---|:---|:---|
 | [Claude Code](#방법-2--슬래시-명령-직접-입력) | `/vault-init 연구볼트 서가` | `/vault-session-end` |
 | [Codex](#codex-설치) | `$agentic-vault:agentic-vault init 연구볼트 서가` | `$agentic-vault:agentic-vault session-end` |
 | [Antigravity](#antigravity-cli-설치) | `/vault-init 연구볼트 서가` | `/vault-session-end` |
 
-프로젝트를 생략하면 기본 설정에서 공통 상태인 `hot`만 복원합니다. Codex에서 자동 복원을 쓰려면 `/hooks`에서 훅을 검토하고 신뢰해야 합니다. [호스트별 차이](#-호스트별-동작-비교-claude-code--codex--antigravity)
+프로젝트를 생략하면 기본 설정에서 공통 상태인 `hot`만 복원합니다. Codex에서 자동 복원을 쓰려면 `/hooks`에서 훅을 검토하고 신뢰해야 합니다. [호스트별 차이](#호스트별-동작-비교-claude-code--codex--antigravity)
 
-<div align="center">
+### 원하는 작업별 바로가기
 
-[![Claude Code 플러그인](https://img.shields.io/badge/Claude_Code-Plugin-191919?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/Technoetic/agentic-vault)
-[![Codex 플러그인](https://img.shields.io/badge/Codex-Plugin-111827?style=for-the-badge)](docs/codex.md)
-[![Antigravity CLI 패키지](https://img.shields.io/badge/Antigravity_CLI-Package-0F172A?style=for-the-badge)](docs/antigravity.md)
-[![Version](https://img.shields.io/badge/v0.89.0-10B981?style=for-the-badge)](docs/releases/v0.89.0.md)
-[![라이선스 MIT](https://img.shields.io/badge/License-MIT-A855F7?style=for-the-badge)](LICENSE)
-[![지원 OS: Windows·macOS·Linux](https://img.shields.io/badge/Platform-Windows_·_macOS_·_Linux-0EA5E9?style=for-the-badge)](#-설치)
-[![Python 3.10 이상, 표준 라이브러리만](https://img.shields.io/badge/Python_3.10+-stdlib_only-3776AB?style=for-the-badge&logo=python&logoColor=white)](#%EF%B8%8F-한계-정직성)
+| 원하는 작업 | 사용할 기능 / 스킬 |
+|:---|:---|
+| 새 옵시디언 볼트 스캐폴딩 (말단 폴더 19개 · 규칙 6종 · git 훅) | [`/vault-init`](#슬래시-명령-12종) |
+| 직전 세션 인계 복원 및 4항목 브리핑 | [`/vault-session-start`](#슬래시-명령-12종) |
+| 소스 1건을 원자 노트와 위키링크로 분해 · 인박스 정제 | [`/vault-ingest`](#슬래시-명령-12종) · [`/vault-process-inbox`](#슬래시-명령-12종) |
+| 데일리 저널 작성 · 키워드 시계열 횡단 추적 | [`/vault-day`](#슬래시-명령-12종) · [`/vault-trace`](#슬래시-명령-12종) |
+| 노트 경로·줄 번호 근거로 예산 내 읽기 전용 검색 | [`/vault-recall`](#슬래시-명령-12종) |
+| 기억 주입 상태 진단 · fail-closed 무결성 검사 및 치유 | [`/vault-doctor`](#슬래시-명령-12종) · [`/vault-lint`](#슬래시-명령-12종) |
+| 세션 마감(인계·기준 커밋·교훈 루프·커밋) · 기존 볼트 엔진 업그레이드 | [`/vault-session-end`](#슬래시-명령-12종) · [`/vault-upgrade`](#슬래시-명령-12종) |
+| 출처·시간 대장·교훈 제안·검증 근거 등 보강 도구 실행 | [`/vault-harden`](#슬래시-명령-12종) · [선택해서 쓰는 도구](#선택해서-쓰는-도구) |
+| 스냅샷 백업 범위 미리보기 · 복구 | [`backup_vault.py --preview`](#볼트-정책-선언--vault-configjson) |
 
-[![슬래시 명령 12종](https://img.shields.io/badge/Commands-12-F59E0B?style=for-the-badge)](commands/)
-[![템플릿 15종과 행동 규칙 6종](https://img.shields.io/badge/Templates-15%2B6_rules-22C55E?style=for-the-badge)](assets/templates/)
-[![SessionStart 훅: 기억 자동 주입](https://img.shields.io/badge/SessionStart-기억_자동_주입-7C3AED?style=for-the-badge)](hooks/hooks.json)
-[![Healthcheck: 실패 시 차단(fail-closed)](https://img.shields.io/badge/Healthcheck-fail--closed-EF4444?style=for-the-badge)](skills/agentic-vault/scripts/vault_healthcheck.py)
-[![플러그인은 엔진, 볼트는 데이터](https://img.shields.io/badge/플러그인=엔진_·_볼트=데이터-EC4E20?style=for-the-badge)](#-6개-핵심-철학)
-
-<br/>
-
-<img src="docs/screenshots/hero-cast.svg" width="90%" alt="agentic-vault 세션 사이클 데모 — /vault-init으로 볼트를 만들고, SessionStart 훅이 직전 세션 인계를 자동 주입하고, /vault-session-end가 다음 세션의 나에게 편지를 남기는 터미널 시뮬레이션"/>
-
-</div>
+**핵심 원칙:** 기억의 원천은 모델도, 벡터 DB도 아닌 **사람이 읽을 수 있는 마크다운 파일**입니다. 플러그인을 지워도 볼트는 온전한 옵시디언 볼트로 남습니다.
 
 ---
 
-<div align="center">
+## 무엇을 해주는가
 
-## ⚡ 30초 안에 이해하기
-
-</div>
-
-```mermaid
----
-config:
-  flowchart:
-    wrappingWidth: 240
----
-flowchart TB
-    accTitle: agentic-vault 30초 개요
-    accDescr: /vault-init으로 볼트를 한 번 만든다. 세션마다 SessionStart 훅이 직전 인계를 주입하고, 작업한 뒤 /vault-session-end가 다음 세션이 읽을 인계를 남긴다. /vault-lint와 git pre-commit이 무결성을 지킨다.
-    U["👤 사용자"] -- "/vault-init 연구볼트" --> T["표준 트리 (말단 폴더 19개)<br/>+ vault-config.json<br/>+ 시스템 노트 · 행동 규칙 6종"]
-    subgraph CYCLE["🔄 매 세션 사이클"]
-        direction TB
-        H["🪝 SessionStart 훅<br/>handoff + hot 자동 주입<br/><i>시작 · clear · resume · compact</i>"]
-        W["작업<br/>/vault-ingest · /vault-day<br/>/vault-trace<br/><i>원자 노트 + 위키링크 + 로그</i>"]
-        E["/vault-session-end<br/>handoff · hot · log 갱신<br/><i>다음 세션의 나에게 편지</i>"]
-        H --> W --> E
-    end
-    T --> CYCLE
-    CYCLE --> L["🛡️ /vault-lint · git pre-commit<br/>fail-closed 무결성 게이트<br/><i>치명이면 exit 1 → 즉시 치유</i>"]
-
-    style H fill:#7C3AED,color:#fff
-    style E fill:#F59E0B,color:#000
-    style L fill:#EF4444,color:#fff
-```
-
-> [!IMPORTANT]
-> 기억의 원천은 모델도, 벡터 DB도 아니다 — **사람이 읽을 수 있는 마크다운 파일**이다.<br/>
-> 플러그인을 지워도 볼트는 온전한 옵시디언 볼트로 남는다.
-
----
-
-<div align="center">
-
-## 🎯 무엇을 해주는가
-
-</div>
-
-Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vault:agentic-vault session-start`, `$agentic-vault:agentic-vault recall <질의>`처럼 같은 절차를 공유 스킬로 호출한다. [Codex 설치·사용법](docs/codex.md)에 전체 대응표가 있다. Antigravity CLI용 스킬 13개는 공용 스킬 하나와 명령 12개로 구성되며, Antigravity CLI(`agy`)·App·IDE에서 `/vault-init`, `/vault-session-start`, `/vault-session-end`처럼 슬래시 명령이나 자연어로 호출한다([Antigravity CLI 안내](docs/antigravity.md)).
+Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vault:agentic-vault session-start`, `$agentic-vault:agentic-vault recall <질의>`처럼 같은 절차를 공유 스킬로 호출한다([Codex 설치·사용법](docs/codex.md)). Antigravity CLI용 스킬 13개는 공용 스킬 하나와 명령 12개로 구성되며, Antigravity CLI(`agy`)·App·IDE에서 `/vault-init`, `/vault-session-start`, `/vault-session-end`처럼 슬래시 명령이나 자연어로 호출한다([Antigravity CLI 안내](docs/antigravity.md)).
 
 기억 단계별 평가는 [단계별 기억 개입 평가](docs/memory-stage-evaluation.md)에, 재개 실험은 [인계 뒤 재개 평가](docs/handoff-resume.md)에, 한국어 검색·응답 관측은 [한국어 순서 질의 검색](docs/ko-order-recall.md)·[한국어 기억 응답 관측](docs/model-korean-memory.md)에, 선택형 출처 바인딩 정의는 [선택형 온톨로지 계약](docs/ontology-contracts.md)에 있다.
 
@@ -98,7 +66,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 
 | 입력 | 산출 |
 |:---|:---|
-| `/vault-init 연구볼트` | 표준 트리(말단 폴더 19개) + `vault-config.json` + 시스템 노트·템플릿 + 행동 계약(rules 6종 + CLAUDE.md 스텁 + AGENTS.md) |
+| `/vault-init 연구볼트` | 표준 트리(말단 폴더 19개) + `vault-config.json` + 시스템 노트·템플릿 15종 + 행동 계약(rules 6종 + CLAUDE.md 스텁 + AGENTS.md) |
 | `/vault-session-start` | handoff → hot → index 순서로 직전 상태 복원 + 4항목 브리핑(다시 해 볼 작업이 있으면 한 줄 추가) |
 | `/vault-ingest 보고서.md` | 소스 1건 → 원자 노트 분해 + 위키링크 + 기존 노트 갱신 + index 등록 + `[ingest]` 로그 |
 | `/vault-process-inbox` | `10-inbox/` 대기열 정제 → 영구 지식 병합 → 원본 `_processed/` 격리 |
@@ -109,40 +77,11 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 | `/vault-harden 작업` | 출처·공유 상태·시간 대장·교훈 델타·정제 품질·토큰 보정 등 보강 도구 한 가지를 명시적으로 실행 ([보강 도구 안내](docs/hardening.md)) |
 | `/vault-lint` | fail-closed 무결성 검사 → 치명 즉시 치유, 관리성은 사용자 확인 후 처리 |
 | `/vault-session-end` | handoff·hot·log 갱신 + **기준 커밋(anchor) 고정** + **교훈 루프**(반복 3회 → 스킬 승격 제안, 승격 후 **관찰 검증 → 확정/롤백 제안**, 기각 초안 전문 보존) + git 커밋(로컬) — **다음 세션 예약** |
-| `/vault-upgrade` | ⬆️ **기존 볼트**를 현재 엔진으로 — 누락된 lessons 대장(+기각 대장 섹션)·git 훅·anchor 멱등 설치 + **`.claude/rules/` 3층 계약 마이그레이션**(사용자 값 불변, 엔진 소유 rules만 스탬프 비교 교체) |
+| `/vault-upgrade` | **기존 볼트**를 현재 엔진으로 — 누락된 lessons 대장(+기각 대장 섹션)·git 훅·anchor 멱등 설치 + **`.claude/rules/` 3층 계약 마이그레이션**(사용자 값 불변, 엔진 소유 rules만 스탬프 비교 교체) |
 
-### 🌐 호스트별 동작 비교 (Claude Code · Codex · Antigravity)
+### 호스트별 동작 비교 (Claude Code · Codex · Antigravity)
 
 같은 볼트(`00-meta/vault-config.json`)와 같은 Python 엔진 스크립트를 쓰지만, **규칙 적재 파일 · 호출 문법 · 훅 이벤트 · 도구 권한**은 호스트마다 다르다.
-
-```mermaid
----
-config:
-  flowchart:
-    wrappingWidth: 240
----
-flowchart LR
-    accTitle: 세 호스트의 엔진 연결 비교
-    accDescr: Claude Code는 CLAUDE.md와 .claude/rules, Codex와 Antigravity는 생성 AGENTS.md를 읽고 각자의 명령 표기와 훅 이벤트로 같은 볼트와 Python 엔진에 연결한다.
-    subgraph HOSTS["호스트별 진입 · 규칙 · 훅"]
-        CC["🟣 Claude Code<br/>CLAUDE.md + .claude/rules/<br/>/vault-* · SessionStart(주입·검사·compact)<br/>PreCompact·SessionEnd + 선택 PreToolUse"]:::violet
-        CX["🩵 Codex<br/>생성 AGENTS.md<br/>$agentic-vault:agentic-vault<br/>/hooks 신뢰 후 SessionStart·체크포인트"]:::cyan
-        AG["🟠 Antigravity (agy · App · IDE)<br/>생성 AGENTS.md (≤24KB)<br/>/vault-* 스킬 13개 · 자연어<br/>SessionStart(동기 주입) · Stop(체크포인트)"]:::amber
-    end
-    ENG["⚙️ 공통 Python 3.10+ 엔진<br/>vault_healthcheck · session_start · recall · backup"]:::lime
-    VLT["💾 평문 옵시디언 볼트<br/>00-meta/vault-config.json · handoff · hot"]:::pink
-
-    CC --> ENG
-    CX --> ENG
-    AG --> ENG
-    ENG --> VLT
-
-    classDef violet fill:#2e1065,stroke:#c084fc,color:#f5f3ff,stroke-width:2px
-    classDef cyan fill:#083344,stroke:#00f5d4,color:#ccfbf1,stroke-width:2px
-    classDef amber fill:#451a03,stroke:#ffbb54,color:#fef3c7,stroke-width:2px
-    classDef lime fill:#1a2e05,stroke:#c8ff00,color:#ecfccb,stroke-width:2px
-    classDef pink fill:#500724,stroke:#ff2e93,color:#fce7f3,stroke-width:2px
-```
 
 | 구분 | Claude Code | Codex | Antigravity (`agy` · App · IDE) |
 |:---|:---|:---|:---|
@@ -157,20 +96,23 @@ flowchart LR
 
 필요할 때만 실행하는 도구도 있다. 도구 어댑터를 빼면 기본 세션 동작·설정을 바꾸지 않고 훅도 걸지 않는다. 어댑터는 승인받은 뒤에만 훅과 CLAUDE.md 조항을 넣는다.
 
+<details>
+<summary>선택형 도구 12종과 경계 규칙 펼치기</summary>
+
 | 영역 | 하는 일 | 안내 |
 |:---|:---|:---|
-| 🩺 기억 진단 | `/vault-doctor`가 기억 주입의 설정·파일·예산 상태와 다음 조치를 원문 없이 진단한다(읽기 전용) | [공통 엔진 사용법](docs/reliability.md) |
-| 📝 교훈 수정안 | 수정안을 기록·검토하고, 대상 파일의 해시를 확인한 뒤에만 적용한다 | [교훈 제안 도구](docs/lesson-proposals.md) |
-| 🧾 검증 근거·인계 | 검증 전에 산출물 스냅샷을 만들고 검증자 보고·근거 파일의 해시를 연결한다. 다음 세션에 파일이 바뀌었으면 이전 검증에서 가져온 보존 조건을 비운다 | [검증 근거·인계 CLI](docs/evidence.md) |
-| 🔗 연결 제안 | 관련 노트 후보·원문 해시·검토용 diff를 돌려준다(읽기 전용) | [연결 제안](docs/link-proposals.md) |
-| 🗂️ handoff 접기 | 오래된 handoff 절을 보관 노트로 바이트 그대로 옮기고 복원을 확인한다. 기본 문턱과 자동 실행은 없다 | [handoff 접기](docs/handoff-fold.md) |
-| 📏 용량 점검 | 노트 크기를 엔진의 읽기 상한과 비교하고 상한에 닿을 날을 추정한다(`vault_doctor.py --capacity`) | [용량](docs/capacity.md) |
-| 🤝 공유 작업 트리 커밋 | 해시를 선언한 파일만 커밋한다(`vault_commit.py`). 일반 `git commit`은 막지 못한다 | [동시 커밋](docs/concurrent-commits.md) |
-| 🧭 노트 수명주기 | 철회·대체된 노트를 인용하면 경고하고 의존 노트를 따라가며 감사한다(읽기 전용) | [노트 수명주기](docs/note-lifecycle.md) |
-| 🧹 지침 점검 | `AGENTS.md`·`CLAUDE.md` 공존, 문맥 비대, 깨진 경로, 낡은 스크립트 참조, 숨은 마크업을 찾는다 | [지침 점검](docs/instruction-hygiene.md) |
-| 🛂 정책 변화 감사 | 운영자의 `permissions.deny` 규칙 삭제·축소와 위험 설정·`.mcp.json` 변화를 보고한다 | [정책 변화](docs/policy-drift.md) |
-| 🧩 도구 어댑터 | Aside(AI 브라우저 CLI)·deny zone 가드·교훈 단서 훅. `/vault-init`이 하나씩 따로 묻고 승인받은 뒤에만 설치한다. `/vault-upgrade`는 Aside만 설치를 제안하고, 가드·교훈 단서 훅은 이미 설치된 낡은 스크립트만 승인받아 교체한다. `vault_adapters.py`가 설치 상태를 읽기 전용으로 보고한다 (PreToolUse 훅 3종은 Claude Code 전용, Antigravity 패키지 미포함) | [deny zone 가드](assets/adapters/deny-guard/guide.md) · [교훈 단서](assets/adapters/lesson-cues/guide.md) |
-| 🚫 외부 판단 없음 | 외부 판단 API는 없다. 직접 질문·파일 근거 질문은 호스트가 로컬 근거(회상·증거 바인딩)와 기존 규칙으로 답한다 | [철회와 전송 경계](docs/revocation-egress.md) |
+| 기억 진단 | `/vault-doctor`가 기억 주입의 설정·파일·예산 상태와 다음 조치를 원문 없이 진단한다(읽기 전용) | [공통 엔진 사용법](docs/reliability.md) |
+| 교훈 수정안 | 수정안을 기록·검토하고, 대상 파일의 해시를 확인한 뒤에만 적용한다 | [교훈 제안 도구](docs/lesson-proposals.md) |
+| 검증 근거·인계 | 검증 전에 산출물 스냅샷을 만들고 검증자 보고·근거 파일의 해시를 연결한다. 다음 세션에 파일이 바뀌었으면 이전 검증에서 가져온 보존 조건을 비운다 | [검증 근거·인계 CLI](docs/evidence.md) |
+| 연결 제안 | 관련 노트 후보·원문 해시·검토용 diff를 돌려준다(읽기 전용) | [연결 제안](docs/link-proposals.md) |
+| handoff 접기 | 오래된 handoff 절을 보관 노트로 바이트 그대로 옮기고 복원을 확인한다. 기본 문턱과 자동 실행은 없다 | [handoff 접기](docs/handoff-fold.md) |
+| 용량 점검 | 노트 크기를 엔진의 읽기 상한과 비교하고 상한에 닿을 날을 추정한다(`vault_doctor.py --capacity`) | [용량](docs/capacity.md) |
+| 공유 작업 트리 커밋 | 해시를 선언한 파일만 커밋한다(`vault_commit.py`). 일반 `git commit`은 막지 못한다 | [동시 커밋](docs/concurrent-commits.md) |
+| 노트 수명주기 | 철회·대체된 노트를 인용하면 경고하고 의존 노트를 따라가며 감사한다(읽기 전용) | [노트 수명주기](docs/note-lifecycle.md) |
+| 지침 점검 | `AGENTS.md`·`CLAUDE.md` 공존, 문맥 비대, 깨진 경로, 낡은 스크립트 참조, 숨은 마크업을 찾는다 | [지침 점검](docs/instruction-hygiene.md) |
+| 정책 변화 감사 | 운영자의 `permissions.deny` 규칙 삭제·축소와 위험 설정·`.mcp.json` 변화를 보고한다 | [정책 변화](docs/policy-drift.md) |
+| 도구 어댑터 | Aside(AI 브라우저 CLI)·deny zone 가드·교훈 단서 훅. `/vault-init`이 하나씩 따로 묻고 승인받은 뒤에만 설치한다. `/vault-upgrade`는 Aside만 설치를 제안하고, 가드·교훈 단서 훅은 이미 설치된 낡은 스크립트만 승인받아 교체한다. `vault_adapters.py`가 설치 상태를 읽기 전용으로 보고한다 (PreToolUse 훅 3종은 Claude Code 전용, Antigravity 패키지 미포함) | [deny zone 가드](assets/adapters/deny-guard/guide.md) · [교훈 단서](assets/adapters/lesson-cues/guide.md) |
+| 외부 판단 없음 | 외부 판단 API는 없다. 직접 질문·파일 근거 질문은 호스트가 로컬 근거(회상·증거 바인딩)와 기존 규칙으로 답한다 | [철회와 전송 경계](docs/revocation-egress.md) |
 
 검증 근거를 조회하면 상태가 `current`·`pending`·`stale` 가운데 하나로 나온다. `current`는 파일 연결이 현재라는 뜻이지 주장이 맞다는 보증이 아니다. Codex에서는 `$agentic-vault:agentic-vault evidence handoff ID`로 명시한 기록을 조회한다.
 
@@ -182,104 +124,41 @@ Aside 어댑터는 `aside` CLI가 있을 때만 제안된다. 승인하면 CLAUD
 
 파일 읽기와 외부 판단 전송에는 경계를 둔다. 하드링크는 읽기 전에 거부하고, 구조화된 비밀값과 순환·과대 입력은 보내기 전에 막는다. 이는 OS 샌드박스나 OWASP 준수 인증이 아니다.
 
+</details>
+
 ### 외부 판단 없음
 
-외부 판단 API는 없다. 직접 질문·선택한 텍스트·파일 근거 질문은 모두 호스트가
-로컬 근거(회상·증거 바인딩)와 기존 규칙으로 답한다. 파일 근거는 출처 바인딩·정책을
-유지하며 파일 자료를 인라인 입력으로 바꿔 경계를 우회하지 않는다. 현재 사실·환경 관측과
-글·코드·이미지 생성, 브라우저·파일·테스트 실행, 최종 종합은 호스트가 맡는다.
-근거가 부족하면 보류·미확인으로 표시하고, 외부 전송이나 모델 호출을 새로 만들지 않는다.
+외부 판단 API는 없다. 직접 질문·선택한 텍스트·파일 근거 질문은 모두 호스트가 로컬 근거(회상·증거 바인딩)와 기존 규칙으로 답한다. 파일 근거는 출처 바인딩·정책을 유지하며 파일 자료를 인라인 입력으로 바꿔 경계를 우회하지 않는다. 현재 사실·환경 관측과 글·코드·이미지 생성, 브라우저·파일·테스트 실행, 최종 종합은 호스트가 맡는다. 근거가 부족하면 보류·미확인으로 표시하고, 외부 전송이나 모델 호출을 새로 만들지 않는다.
 
 ---
 
-<div align="center">
+## 아키텍처 — 엔진과 데이터의 분리
 
-## 🏗️ 아키텍처 — 엔진과 데이터의 분리
+<!-- md-viz:start:architecture-layers -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/architecture-layers-dark.svg">
+  <img src="docs/art/architecture-layers.svg" width="640" alt="세 호스트가 같은 엔진으로 평문 볼트를 공유한다. 플러그인은 엔진, 볼트는 데이터 · 외부 판단 API 없음. Claude Code, Codex, Antigravity → 계약 · 훅 · Python 3.10+ 엔진: SessionStart, git 훅, 공통 엔진 → 평문 옵시디언 볼트: 00-meta/, 20-knowledge/, 50-projects/ → 선택 연동 · 읽기 전용 도구: MemoryHub, qmd, MCP 서버">
+</picture>
+<!-- md-viz:end:architecture-layers -->
 
-</div>
+기계가 검사하는 볼트 정책(deny zone·필수 프런트매터 키·Enum·로그 태그·SSOT 사실)은 `vault-config.json`에 선언된다. 노트 작성·교훈 판단·업그레이드 절차는 commands와 rules에 정의된다. `00-meta/vault-config.json`이 없으면 주입 훅은 **아무것도 하지 않고 조용히** 끝난다. 볼트 노트를 다루는 명령과 볼트 검사기는 볼트가 아니라는 안내 후 종료한다. 다만 `/vault-init`은 config가 없는 곳에 볼트를 만들고, `/vault-upgrade`는 `00-meta/`는 있지만 config가 없는 볼트(플러그인 없이 직접 만든 볼트)에 config 생성을 제안하며, 외부 판단 API는 없으므로 config가 필요 없는 직접 질문 경로도 없다.
+
+---
+
+## 계층형 메모리 — 전부 읽으면 터지고, 안 읽으면 기억상실
 
 ```mermaid
----
-config:
-  flowchart:
-    wrappingWidth: 240
----
-flowchart LR
-    accTitle: 엔진과 데이터의 분리
-    accDescr: 왼쪽 플러그인(엔진)은 명령·훅·검사기·백업·템플릿·스킬을 담고, 오른쪽 볼트(데이터)는 사용자가 소유한 평문 마크다운이다. 명령은 정책을 읽고 노트를 쓰며, 훅은 볼트를 감지했을 때만 handoff와 hot을 읽어 세션에 주입한다. 검사기는 볼트를 검사하고, 백업은 볼트의 독립 스냅샷을 만든다.
-    subgraph plugin["🔧 플러그인 = 엔진 (이 저장소)"]
-        CMD["commands/<br/><i>슬래시 명령 12종</i>"]
-        HOOK["hooks/<br/><i>SessionStart 자동 주입</i>"]
-        CKP["hooks/<br/><i>PreCompact · SessionEnd<br/>체크포인트</i>"]
-        HC["vault_healthcheck.py<br/><i>fail-closed 무결성</i>"]
-        BK["backup_vault.py<br/><i>검증 가능한<br/>세대별 스냅샷</i>"]
-        TPL["assets/templates/<br/><i>노트·시스템 템플릿 15종<br/>+ 엔진 rules 6종</i>"]
-        SK["SKILL.md<br/><i>작업 규율</i>"]
-    end
-
-    subgraph vault["💾 볼트 = 데이터<br/>(사용자 소유, 평문 마크다운)"]
-        HND["handoff.md<br/><i>세션 인계</i>"]
-        HOT["hot.md<br/><i>500단어 캐시</i>"]
-        IDX["index.md · log.md"]
-        KNW["20-knowledge/<br/><i>원자 노트<br/>+ 위키링크 그래프</i>"]
-        CFG["00-meta/vault-config.json<br/><i>볼트 감지 마커<br/>+ 정책 단일 출처</i>"]
-    end
-
-    HOOK -->|볼트 감지 시 주입| HND
-    HOOK --> HOT
-    CMD --> IDX
-    CMD --> KNW
-    CMD -->|정책 룩업| CFG
-    CKP -.->|최소 상태 기록| vault
-    HC -->|검사| vault
-    BK -.->|독립 스냅샷| vault
-    TPL -.->|vault-init 1회| vault
-
-    style CFG fill:#A855F7,color:#fff
-    style HOOK fill:#7C3AED,color:#fff
-    style CKP fill:#7C3AED,color:#fff
-    style HC fill:#EF4444,color:#fff
-    style HOT fill:#F59E0B,color:#000
-    style HND fill:#F59E0B,color:#000
-    style KNW fill:#0EA5E9,color:#fff
-```
-
-기계가 검사하는 볼트 정책(deny zone·필수 프런트매터 키·Enum·로그 태그·SSOT 사실)은 `vault-config.json`에 선언된다. 노트 작성·교훈 판단·업그레이드 절차는 commands와 rules에 정의된다.
-`00-meta/vault-config.json`이 없으면 주입 훅은 **아무것도 하지 않고 조용히** 끝난다. 볼트 노트를 다루는 명령과 볼트 검사기는 볼트가 아니라는 안내 후 종료한다. 다만 `/vault-init`은 config가 없는 곳에 볼트를 만들고, `/vault-upgrade`는 `00-meta/`는 있지만 config가 없는 볼트(플러그인 없이 직접 만든 볼트)에 config 생성을 제안하며, 외부 판단 API는 없으므로 config가 필요 없는 직접 질문 경로도 없다.
-
----
-
-<div align="center">
-
-## 🧠 계층형 메모리 — 전부 읽으면 터지고, 안 읽으면 기억상실
-
-</div>
-
-```mermaid
----
-config:
-  flowchart:
-    wrappingWidth: 240
----
 flowchart TB
-    accTitle: 계층형 메모리
-    accDescr: 위층부터 필요한 만큼만 읽는다. 상주 계약(rules 6종과 CLAUDE.md 스텁), hot 캐시, handoff 세션 인계, 볼트 전체 순서다.
-    L0[".claude/rules/ 6종 + CLAUDE.md<br/>· 생성 AGENTS.md (Codex · agy)<br/><i>상주 계약 (3층)</i><br/>엔진 규칙 + 볼트 고유"] --> L1["hot.md<br/><i>핫 캐시</i><br/>500 단어"]
-    L1 --> L2["handoff.md<br/><i>세션 캐시</i><br/>직전 세션 인계"]
-    L2 --> L3["볼트 전체<br/><i>장기 저장소</i><br/>grep · index 페이징"]
-
-    style L0 fill:#EF4444,color:#fff
-    style L1 fill:#F59E0B,color:#000
-    style L2 fill:#A855F7,color:#fff
-    style L3 fill:#0EA5E9,color:#fff
+    L0[".claude/rules/ 6종 + CLAUDE.md<br/>생성 AGENTS.md (Codex · agy)<br/>상주 계약 (3층)"] --> L1["hot.md<br/>핫 캐시 (500 단어 권고)"]
+    L1 --> L2["handoff.md<br/>직전 세션 인계"]
+    L2 --> L3["볼트 전체<br/>장기 저장소 (index · recall · grep)"]
 ```
 
-OS 메모리 계층처럼 읽는다: **자주 쓰는 것일수록 위층, 필요한 만큼만, 위층부터.**
-SessionStart 훅이 hot과 handoff 두 계층을 자동 주입하므로 대부분의 세션은 시작 즉시 직전 상태를 이어받는다.
+OS 메모리 계층처럼 읽는다: **자주 쓰는 것일수록 위층, 필요한 만큼만, 위층부터.** SessionStart 훅이 hot과 handoff 두 계층을 자동 주입하므로 대부분의 세션은 시작 즉시 직전 상태를 이어받는다.
 
 세션 컨텍스트에는 크기 제한이 필요하다. 그래서 healthcheck 섹션 11이 **토큰 예산**(`hot_max_tokens` / `handoff_max_tokens`)으로 비대화를 감시한다. SessionStart 훅은 주입할 때 각 섹션을 추정 예산 안으로 줄이며, 이 계산에는 헤더·생략 표시가 포함된다. 예산이 0이면 그 섹션을 주입하지 않는다. 바이트 읽기 상한과 볼트 내부 경로 검증도 적용한다.
 
-#### 예산은 두 겹이다 — 토큰 예산과 글자 상한
+### 예산은 두 겹이다 — 토큰 예산과 글자 상한
 
 토큰 수는 검사기의 **문자 종류별 추정치**로 센다. 실제 모델 토크나이저·청구 토큰과 같지는 않다. 500단어는 작성 권고다.
 
@@ -289,7 +168,12 @@ SessionStart 훅이 hot과 handoff 두 계층을 자동 주입하므로 대부�
 
 기본 템플릿의 예산은 hot 2,500토큰, handoff 4,000토큰이다. 같은 예산이라도 글자 종류에 따라 담기는 양이 네 배 넘게 차이 난다. 아래 막대는 추정치가 예산을 넘지 않는 최대 글자 수다. 실제 주입에서는 섹션 머리글 줄도 함께 계산되므로 본문에 쓸 수 있는 양은 조금 적다.
 
-<img src="docs/screenshots/readme/budget-chars.svg" width="100%" alt="같은 토큰 예산에 들어가는 최대 글자 수를 비교한 가로 막대 차트. hot 예산 2,500토큰에는 한글만 쓰면 1,818자, 영문·숫자·기호만 쓰면 8,336자가 들어가고, handoff 예산 4,000토큰에는 한글만 2,909자, 영문·숫자·기호만 13,336자가 들어간다. 점선은 엔진 출력 상한 9,500자다."/>
+<!-- md-viz:start:budget-chars -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/budget-chars-dark.svg">
+  <img src="docs/art/budget-chars.svg" width="640" alt="한글 노트는 같은 토큰 예산에 영문의 4분의 1만 들어간다. 추정 토큰 예산별 최대 글자 수 (단위: 자 · 엔진 출력 상한 9,500자). hot (2,500토큰): 한글만 1,818자, 영문·숫자·기호만 8,336자; handoff (4,000토큰): 한글만 2,909자, 영문·숫자·기호만 13,336자">
+</picture>
+<!-- md-viz:end:budget-chars -->
 
 **추정 토큰 예산은 비용 예산이고, 호스트 전송 상한(Claude Code 훅 출력 10,000자 — 엔진은 9,500자로 묶는다. Antigravity CLI에도 같은 9,500자 묶음을 `SessionStart` `injectSteps` 하나로 넣으며 그쪽 실제 상한은 확인하지 않았다)은 별도다.** 합친 출력이 넘치면 헤더 몫을 먼저 떼고 토큰 예산 비율로 섹션별 글자 상한을 나눠 줄·단어 경계(없으면 글자 위치)에서 자르며 두 헤더는 남긴다. 잘린 섹션 끝의 생략 표시에는 자리가 남으면 원문 경로, 생략된 제목(최대 5개), 주제 검색용 `/vault-recall` 안내가 붙고, 자리가 모자라면 짧은 표시만 남는다.
 
@@ -299,18 +183,24 @@ A = 9500 - 1 - 2(n-1), \qquad s_i = f_i + \left\lfloor \frac{\left(A - \sum_j f_
 
 $`n`$은 주입할 섹션 수, $`w_i`$는 섹션 $`i`$의 토큰 예산, $`f_i`$는 그 섹션의 헤더와 생략 표시가 들어갈 최소 몫이다(필요한 글자가 더 적으면 그만큼). 몫보다 적게 필요한 섹션은 필요한 만큼만 쓰고, 남는 자리는 나머지 섹션이 같은 식으로 다시 나눈다. 위 식은 세션 시작·clear·resume 때의 계산이다. compact 재주입 때는 고정 제약 블록을 먼저 넣고, 9,500에서 그 블록 길이와 구분 문자 2자를 뺀 값을 상한으로 삼아 남은 섹션을 같은 식으로 나눈다(블록이 쓴 토큰만큼 섹션 예산도 앞 섹션부터 줄인다).
 
-<img src="docs/screenshots/readme/cap-waterfall.svg" width="100%" alt="출력 상한 9,500자가 나뉘는 폭포 차트. 호스트 상한 10,000자에서 엔진 여유 500자를 빼면 엔진 상한 9,500자다. 영문 노트 두 개가 모두 넘치는 합성 볼트에서 handoff가 5,782자, hot이 3,637자, 구분 문자와 줄바꿈이 3자를 쓰고 78자가 남는다."/>
+<!-- md-viz:start:cap-waterfall -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/cap-waterfall-dark.svg">
+  <img src="docs/art/cap-waterfall.svg" width="640" alt="호스트 출력 상한 10,000자는 엔진 상한 9,500자로 나뉜다. 영문 노트 두 개가 모두 넘치는 합성 볼트 실측 (단위: UTF-16 자). 호스트 상한: 10,000자; 엔진 여유: −500자; 엔진 상한: 9,500자; handoff: −5,782자; hot: −3,637자; 구분·줄바꿈: −3자; 남는 자리: 78자">
+</picture>
+<!-- md-viz:end:cap-waterfall -->
 
-> [!NOTE]
-> 실제 훅으로 합성 볼트를 재 보면 영문 노트는 9,500자 출력 상한에 먼저 걸리고(합계 9,422자), 한글 노트는 토큰 예산에 먼저 걸린다(합계 7,668자 — handoff 4,706자, hot 2,959자). 한국어 볼트에서는 글자 상한보다 토큰 예산이 먼저 한계가 된다.
+**실측 참고:** 실제 훅으로 합성 볼트를 재 보면 영문 노트는 9,500자 출력 상한에 먼저 걸리고(합계 9,422자), 한글 노트는 토큰 예산에 먼저 걸린다(합계 7,668자 — handoff 4,706자, hot 2,959자). 한국어 볼트에서는 글자 상한보다 토큰 예산이 먼저 한계가 된다.
 
-⚠️ **이 계층이 낡는 것도 감시 대상이다.** handoff의 기준 커밋(anchor)은 session-end만 갱신하므로, git HEAD가 anchor보다 임계(기본 3커밋, `anchor_drift_threshold`) 이상 앞서면 **세션이 session-end 없이 닫혔다**는 신호다 — healthcheck 섹션 12가 이 거리를 재서 콘솔 요약에 띄운다. anchor가 아직 템플릿 값 `(없음)`인 handoff는 계약 위반이 아니다 — git을 쓰지 않는 볼트는 이 검사를 생략하고, git 볼트는 이 볼트 폴더를 바꾼 커밋이 `anchor_drift_threshold`개 이상 쌓였을 때만 "session-end 기록 없음"으로 알린다.
+**인계 노화 감시:** handoff의 기준 커밋(anchor)은 session-end만 갱신하므로, git HEAD가 anchor보다 임계(기본 3커밋, `anchor_drift_threshold`) 이상 앞서면 **세션이 session-end 없이 닫혔다**는 신호다 — healthcheck 섹션 12가 이 거리를 재서 콘솔 요약에 띄운다. anchor가 아직 템플릿 값 `(없음)`인 handoff는 계약 위반이 아니다 — git을 쓰지 않는 볼트는 이 검사를 생략하고, git 볼트는 이 볼트 폴더를 바꾼 커밋이 `anchor_drift_threshold`개 이상 쌓였을 때만 "session-end 기록 없음"으로 알린다.
+
+### 상주 계약 3층 분리와 교훈 루프
 
 상주 계약(L0)은 **소유권으로 3층 분리**된다:
 
 | 층 | 파일 | 소유 | 업그레이드 |
-|---|---|---|---|
-| 엔진 규칙 | `.claude/rules/vault-*.md` 6종 | 엔진 | `/vault-upgrade`가 `engine=` 스탬프 비교 후 **통째 교체** |
+|:---|:---|:---|:---|
+| 엔진 규칙 | `.claude/rules/vault-*.md` 6종 (`vault-*.md` 6종) | 엔진 | `/vault-upgrade`가 `engine=` 스탬프 비교 후 **통째 교체** |
 | 볼트 정체성·고유 규칙 | `CLAUDE.md` (스텁 + 사용자 추가분) | 사용자 | 건드리지 않음 |
 | 타 에이전트 계약 | `AGENTS.md` | 생성 산출물 | rules에서 재생성 |
 
@@ -324,73 +214,34 @@ $`n`$은 주입할 섹션 수, $`w_i`$는 섹션 $`i`$의 토큰 예산, $`f_i`$
 
 루프는 승격 **이후**까지 닫힌다: 승격된 조항은 `검증중` 상태로 관찰 기간(기본 3세션)을 거쳐 확정되고, 역효과가 관찰되면 롤백이 **제안**된다(승인은 역시 사람). 롤백돼도 대장 기록은 지워지지 않는다 — **조항은 가역, 대장은 영속.** 기각된 승격 초안도 전문이 기각 대장에 보존되어, 같은 초안을 다시 내는 대신 기각 사유를 해소한 개선 재제안만 허용된다.
 
+<details>
+<summary>한 세션의 시퀀스 흐름 보기 (Mermaid)</summary>
+
 ```mermaid
 sequenceDiagram
-    accTitle: 한 세션의 흐름
-    accDescr: 세션을 시작하면 훅이 볼트를 감지해 직전 인계를 주입하고, 작업은 볼트에 기록되며, /vault-session-end가 다음 세션이 읽을 인계를 남긴다.
     autonumber
-    participant User as 👤 사용자
-    participant LLM as 🤖 Claude
-    participant Vault as 💾 볼트 (평문 파일)
-    participant Hook as 🪝 SessionStart
+    participant User as 사용자
+    participant LLM as 호스트 에이전트
+    participant Vault as 볼트 (평문 파일)
+    participant Hook as SessionStart 훅
 
-    User->>LLM: claude 시작
+    User->>LLM: 세션 시작
     Hook->>Vault: vault-config.json 감지
-    rect rgba(124, 58, 237, 0.18)
-    Vault-->>LLM: 훅이 handoff + hot 주입<br/>(직전 세션의 기억)
-    end
+    Vault-->>LLM: handoff + hot 주입 (직전 세션의 기억)
     User->>LLM: 작업 요청
-    LLM->>Vault: 원자 노트 · 위키링크<br/>index 등록 · [태그] 로그
+    LLM->>Vault: 원자 노트 · 위키링크 · index 등록 · 로그
     User->>LLM: /vault-session-end
-    rect rgba(16, 185, 129, 0.18)
-    LLM->>Vault: handoff·hot·log 갱신<br/>다음 세션의 나에게 편지
-    end
-    Note over Vault: 세션은 죽어도<br/>기억은 파일로 남는다
+    LLM->>Vault: handoff · hot · log 갱신 (다음 세션 인계)
+    Note over Vault: 세션은 죽어도 기억은 파일로 남는다
 ```
 
+</details>
+
 ---
 
-<div align="center">
+## 6개 핵심 철학
 
-## 🧱 6개 핵심 철학
-
-</div>
-
-```mermaid
----
-config:
-  flowchart:
-    wrappingWidth: 240
----
-graph TB
-    accTitle: 6개 핵심 철학
-    accDescr: 에이전트의 기억은 모델이 아니라 파일에 있어야 하고 그 파일은 사람이 읽을 수 있어야 한다는 하나의 명제에서 여섯 기둥이 나온다.
-    subgraph philosophy["하나의 명제"]
-        H["에이전트의 기억은<br/>모델이 아니라<br/>파일에 있어야 하고,<br/>그 파일은 사람이<br/>읽을 수 있어야 한다"]
-    end
-
-    subgraph six["6 기둥"]
-        P1["1️⃣ 컨텍스트는 필멸<br/>평문은 영속"]
-        P2["2️⃣ 엔진과 데이터의<br/>엄격한 분리"]
-        P3["3️⃣ 지식은 저장이 아니라<br/>연결로 복리"]
-        P4["4️⃣ 기억은<br/>계층으로 읽는다"]
-        P5["5️⃣ 자율 지침은 부패<br/>코드 강제만 산다"]
-        P6["6️⃣ 볼트가 아니면<br/>침묵한다"]
-        P1 ~~~ P4
-        P2 ~~~ P5
-        P3 ~~~ P6
-    end
-
-    philosophy --> six
-
-    style H fill:#A855F7,color:#fff
-    style P1 fill:#0EA5E9,color:#fff
-    style P2 fill:#EC4E20,color:#fff
-    style P3 fill:#10B981,color:#fff
-    style P4 fill:#F59E0B,color:#000
-    style P5 fill:#EF4444,color:#fff
-    style P6 fill:#7C3AED,color:#fff
-```
+**하나의 명제:** 에이전트의 기억은 모델이 아니라 파일에 있어야 하고, 그 파일은 사람이 읽을 수 있어야 한다.
 
 | # | 철학 | 한 줄 |
 |:---:|:---|:---|
@@ -403,23 +254,110 @@ graph TB
 
 ---
 
-<div align="center">
+## 무엇이 들어 있나
 
-## 📦 무엇이 들어 있나
+<!-- md-viz:start:repo-kpi -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/repo-kpi-dark.svg">
+  <img src="docs/art/repo-kpi.svg" width="640" alt="외부 패키지 0개로 명령 12종과 엔진 스크립트 80개를 구동한다. 태그 v0.89.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용. 슬래시 명령: 12, Antigravity 스킬 13개; 템플릿 + 규칙: 15+6, .claude/rules/ 설치; 엔진 스크립트: 80, skills/.../scripts/; 시험 모듈: 221, tests/test_*.py; CI 매트릭스: 9, OS 3종 × Python 3종; 외부 패키지: 0, 표준 라이브러리만">
+</picture>
+<!-- md-viz:end:repo-kpi -->
 
-</div>
+<details>
+<summary>추적 파일 1,192개 영역별 구성 보기 (v0.89.0 기준)</summary>
 
-<details open>
-<summary><b>📊 숫자로 보는 구성</b> — 태그 v0.89.0의 파일에서 센 값</summary>
-<br/>
-
-<img src="docs/screenshots/readme/kpi.svg" width="100%" alt="구성 지표 카드 6장. 슬래시 명령 12개, 템플릿과 엔진 규칙 15+6, 엔진 스크립트 80개, 시험 모듈 221개, CI 조합 9가지(OS 3종 × Python 3종), 런타임 외부 패키지 0개(Python 3.10 이상 표준 라이브러리만)"/>
-
-<img src="docs/screenshots/readme/repo-donut.svg" width="100%" alt="저장소 추적 파일 1,192개 중 시험(tests) 379개, 문서(docs) 379개, Antigravity 생성 패키지(antigravity) 204개, 스킬·엔진 스크립트(skills) 86개, 저장소 도구(scripts) 70개, 템플릿·어댑터·훅(assets) 34개, 그 외 40개"/>
+<!-- md-viz:start:repo-composition -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/repo-composition-dark.svg">
+  <img src="docs/art/repo-composition.svg" width="640" alt="추적 파일 1,192개 중 시험과 문서가 64%를 차지한다. v0.89.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 379개 · 31.8%; 문서 · docs/: 379개 · 31.8%; 패키지 · antigravity/: 204개 · 17.1%; 스킬·엔진 · skills/: 86개 · 7.2%; 저장소 도구 · scripts/: 70개 · 5.9%; 템플릿·훅 · assets/: 34개 · 2.9%; 명령·훅·설정 (기타): 40개 · 3.4%">
+</picture>
+<!-- md-viz:end:repo-composition -->
 
 </details>
 
+<!-- md-viz:start:repo-tree -->
+<details><summary>저장소 2단계 요약 트리 (tree_gen.py 자동 생성)</summary>
+
+```text
+agentic-vault-2level/
+├── .agents/         ← Codex 로컬 마켓플레이스 설정
+│   └── plugins/
+├── .claude/         ← 기여자 안내 불러오기 (.claude/CLAUDE.md)
+│   └── CLAUDE.md
+├── .claude-plugin/  ← Claude Code 플러그인·마켓플레이스 manifest (v0.89.0)
+│   ├── icon.png
+│   ├── marketplace.json
+│   └── plugin.json
+├── .codex-plugin/   ← Codex 플러그인 manifest
+│   └── plugin.json
+├── .github/         ← CI(tests.yml · antigravity-verify.yml) 및 릴리스 워크플로
+│   ├── release/
+│   └── workflows/
+├── antigravity/     ← Antigravity CLI 생성 패키지 (직접 수정 금지)
+│   ├── assets/
+│   ├── docs/
+│   ├── hooks/
+│   ├── skills/
+│   ├── hooks.json
+│   ├── plugin.json
+│   └── README.md
+├── assets/          ← 노트·시스템 템플릿 15종, 엔진 rules 6종, 선택 어댑터, git 훅
+│   ├── adapters/
+│   ├── git-hooks/
+│   └── templates/
+├── ci/              ← CI 테스트 매니페스트·경계 접근 인벤토리·의존성 감사
+│   ├── boundary-access.tsv
+│   ├── requirements-audit.in
+│   ├── requirements-audit.txt
+│   └── test-manifest.json
+├── commands/        ← Claude Code 슬래시 명령 12종
+│   ├── vault-day.md
+│   ├── vault-doctor.md
+│   ├── vault-harden.md
+│   ├── vault-ingest.md
+│   ├── vault-init.md
+│   ├── vault-lint.md
+│   ├── vault-process-inbox.md
+│   ├── vault-recall.md
+│   ├── vault-session-end.md
+│   ├── vault-session-start.md
+│   ├── vault-trace.md
+│   └── vault-upgrade.md
+├── docs/            ← 사용자 안내, 릴리스 노트, 검증 기록, 시각화 자산
+│   ├── art/
+│   ├── plans/
+│   ├── releases/
+│   ├── screenshots/
+│   ├── security/
+│   ├── superpowers/
+│   └── verification/
+├── hooks/           ← SessionStart 자동 주입 및 체크포인트 훅
+│   ├── antigravity_hook.py
+│   ├── hooks.json
+│   ├── run_python_hook.sh
+│   ├── session_checkpoint.py
+│   └── session_start.py
+├── scripts/         ← 패키지 생성, 문서↔코드 대조, 오프라인 검증 도구
+├── skills/          ← 공유 작업 규율(SKILL.md)과 Python 엔진 스크립트 80개
+│   └── agentic-vault/
+├── tests/           ← 단위·통합·계약 회귀 시험 모듈 221개
+│   └── fixtures/
+├── .gitattributes
+├── .gitignore
+├── AGENTS.md        ← 이 저장소 기여자·에이전트 안내
+├── LICENSE          ← MIT 라이선스
+├── README.md        ← 한국어 기본 README
+├── requirements-dev.txt
+└── SECURITY.md      ← 지원 버전 및 비공개 취약점 제보 정책
 ```
+
+</details>
+<!-- md-viz:end:repo-tree -->
+
+<details>
+<summary>저장소 전체 상세 트리 (명령 12종 · 엔진 스크립트 · 템플릿 15종 · 행동 규칙 6종 · 어댑터)</summary>
+
+```text
 agentic-vault/
 ├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.89.0 · MIT)
 ├── .codex-plugin/plugin.json          ← Codex 플러그인 manifest · 공통 skills 사용
@@ -432,22 +370,22 @@ agentic-vault/
 │   ├── vault-harden.md                ← 출처·공유 상태·시간 대장·교훈·품질·보정
 │   ├── vault-init.md                  ← 볼트 스캐폴딩 (1회)
 │   ├── vault-session-start.md         ← 세션 복원 — handoff→hot→index 브리핑
-│   ├── vault-session-end.md           ← 세션 마감 — 인계 갱신 + git 커밋  🔥
+│   ├── vault-session-end.md           ← 세션 마감 — 인계 갱신 + git 커밋
 │   ├── vault-day.md                   ← 데일리 저널
 │   ├── vault-ingest.md                ← 소스 → 원자 노트 소화 (LLM Wiki 패턴)
 │   ├── vault-process-inbox.md         ← 인박스 정제 + _processed 격리
-│   ├── vault-lint.md                  ← 무결성 검증 + 자가 치유  🛡️
+│   ├── vault-lint.md                  ← 무결성 검증 + 자가 치유
 │   ├── vault-trace.md                 ← 키워드 시계열 횡단 추적
 │   ├── vault-recall.md                ← 출처·예산이 있는 읽기 전용 검색
 │   ├── vault-doctor.md                ← 기억 주입 상태의 읽기 전용 진단
-│   └── vault-upgrade.md               ← 기존 볼트를 현재 엔진으로 (멱등)  ⬆️
+│   └── vault-upgrade.md               ← 기존 볼트를 현재 엔진으로 (멱등)
 │
 ├── hooks/
 │   ├── antigravity_hook.py            ← Antigravity CLI 모드 공용 도우미 (훅 입력 읽기·볼트 찾기·처리기 하나만 동작)
 │   ├── hooks.json                     ← 훅 바인딩 (SessionStart 주입·비동기 검사, compact 재주입, PreCompact·SessionEnd 체크포인트)
 │   ├── run_python_hook.sh             ← 쓸 수 있는 Python 인터프리터를 골라 훅을 실행하는 런처
 │   ├── session_checkpoint.py          ← PreCompact·SessionEnd 때 모델 없이 최소 상태를 기록
-│   └── session_start.py               ← handoff·hot 자동 주입  🔥
+│   └── session_start.py               ← handoff·hot 자동 주입
 │
 ├── skills/agentic-vault/
 │   ├── SKILL.md                       ← 작업 규율 (중복 grep → 스키마 → 링크 → 기록)
@@ -457,7 +395,7 @@ agentic-vault/
 │   │   ├── linking-rules.md           ← 위키링크 규율 (고아 링크 철학 포함)
 │   │   └── memory-tiers.md            ← 계층형 메모리 + SSOT 룩업 설계
 │   └── scripts/                       ← 엔진 스크립트 80개 (아래는 주요 스크립트)
-│       ├── vault_healthcheck.py       ← fail-closed 무결성 검사기 (섹션 11: 주입 토큰 예산)  🛡️
+│       ├── vault_healthcheck.py       ← fail-closed 무결성 검사기 (섹션 11: 주입 토큰 예산)
 │       ├── backup_vault.py            ← 세대별 스냅샷 + SHA-256 검증 + 새 경로 복구
 │       ├── vault_recall.py            ← 예산·출처가 있는 어휘 검색
 │       ├── vault_retrieval.py         ← 시간·2단계 링크·BM25/RRF·선택형 외부 후보
@@ -510,7 +448,7 @@ agentic-vault/
 │   ├── guide.md                       ← 단서 형식·켜는 법·한계
 │   └── settings-hooks.json            ← 훅 조각
 │
-├── assets/git-hooks/                  ← git 무결성 게이트 (vault-init이 볼트에 설치)  🛡️
+├── assets/git-hooks/                  ← git 무결성 게이트 (vault-init이 볼트에 설치)
 │   ├── pre-commit                     ← 커밋 시점 fail-closed 검증 (프런트매터·YAML 위키링크)
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
@@ -523,9 +461,10 @@ agentic-vault/
 └── LICENSE                            ← MIT
 ```
 
+</details>
+
 <details>
-<summary><b>🌳 <code>/vault-init</code>이 만드는 볼트 트리</b> — 읽기 금지 구역 4곳 포함</summary>
-<br/>
+<summary>/vault-init이 만드는 볼트 트리 (말단 폴더 19개 · 읽기 금지 구역 4곳 포함)</summary>
 
 ```text
 my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 폴더 19개)
@@ -560,19 +499,9 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 ---
 
-<div align="center">
-
 ## 🚀 설치
 
-</div>
-
-<div align="center">
-
-<a href="#방법-1--claude에게-자연어로-부탁-가장-자연스러움"><img src="docs/screenshots/readme/badge-install-claude-code.svg" alt="Claude Code 설치: /plugin install"/></a>
-<a href="#codex-설치"><img src="docs/screenshots/readme/badge-install-codex.svg" alt="Codex 설치: codex plugin add"/></a>
-<a href="#antigravity-cli-설치"><img src="docs/screenshots/readme/badge-install-antigravity.svg" alt="Antigravity CLI 설치: agy plugin install"/></a>
-
-</div>
+[Claude Code](#방법-1--claude에게-자연어로-부탁-가장-자연스러움) · [Codex](#codex-설치) · [Antigravity CLI](#antigravity-cli-설치) · [요구사항](#요구사항)
 
 현재 버전은 **v0.89.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.89.0.md)에 있다. v0.89.0은 선택형 읽기 전용 모듈 5종(의존성 연쇄 개정 `vault_cascade.py`, 관계 채널 오염 감사·출처 권한 `vault_relation_guard.py`, 다축 비융합 오버레이·원인 소거·why-not·최소 뷰 `vault_overlay.py`, 망각·만료·표류·신뢰도 자문 `vault_metabolism.py`, 읽기 전용 SQLite 파생 쿼리·RFC 6902 dry-run 패치·온톨로지 린터·세대 비교 `vault_sql_query.py`)과 선택형 MCP 도구(`--enable-overlay-tools`)를 추가한다. 기존 볼트의 기본 명령·훅·회상·백업·healthcheck는 버전 표시와 MCP 잘못된 인자(`-32602`) 구조화 `bad_parameter` 오류 데이터를 빼고 v0.88.1과 같다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
 
@@ -599,8 +528,7 @@ Claude가 다음 2단계를 안내한다 (사용자가 직접 입력):
 /plugin install agentic-vault@agentic-vault
 ```
 
-> [!IMPORTANT]
-> `/plugin` 슬래시 명령은 대화 입력란에 **사용자가 직접 입력**한다. 터미널의 `claude plugin` 명령(`marketplace add`·`install`)으로도 등록·설치할 수 있지만 이 저장소에서는 시험하지 않았다. 설치한 뒤에는 Claude Code를 다시 시작해야 훅과 명령이 로드되며, SessionStart 훅은 그때부터 새로 시작하는 세션에 인계를 주입한다.
+**주의:** `/plugin` 슬래시 명령은 대화 입력란에 **사용자가 직접 입력**한다. 터미널의 `claude plugin` 명령(`marketplace add`·`install`)으로도 등록·설치할 수 있지만 이 저장소에서는 시험하지 않았다. 설치한 뒤에는 Claude Code를 다시 시작해야 훅과 명령이 로드되며, SessionStart 훅은 그때부터 새로 시작하는 세션에 인계를 주입한다.
 
 ### 방법 2 — 슬래시 명령 직접 입력
 
@@ -631,13 +559,11 @@ codex plugin add agentic-vault@agentic-vault-local
 
 Windows PowerShell에서 `codex.ps1` 실행 정책 오류가 나면 위 두 명령의 `codex`를 `codex.cmd`로 바꾼다. 볼트 디렉터리에서 새 Codex 세션을 열고 `$agentic-vault:agentic-vault session-start`로 시작한다. 자동 세션 훅은 `/hooks`에서 정의를 검토하고 신뢰해야 실행된다. [로컬 설치·기존 볼트 전환·명령 대응·검증 방법](docs/codex.md)을 참고한다.
 
-같은 이름의 로컬 소스나 이전 태그가 이미 등록돼 있으면 먼저 등록 소스를 교체한다.
-[기존 설치 갱신 절차](docs/codex.md#설치)에 `remove` → 새 태그 등록 → 플러그인 설치 순서를 설명한다.
+같은 이름의 로컬 소스나 이전 태그가 이미 등록돼 있으면 먼저 등록 소스를 교체한다. [기존 설치 갱신 절차](docs/codex.md#설치)에 `remove` → 새 태그 등록 → 플러그인 설치 순서를 설명한다.
 
 ### Antigravity CLI 설치
 
-<a href="docs/antigravity.md"><img src="docs/screenshots/readme/badge-agy-surfaces.svg" alt="Antigravity 지원 표면: CLI · App · IDE"/></a>
-<a href="docs/antigravity.md#훅-동작"><img src="docs/screenshots/readme/badge-agy-hooks.svg" alt="Antigravity 훅: SessionStart · Stop"/></a>
+지원 표면: CLI · App · IDE ([안내](docs/antigravity.md)) · 훅: `SessionStart` · `Stop` ([훅 동작](docs/antigravity.md#훅-동작))
 
 터미널에서 이 릴리스 태그의 패키지 폴더를 설치한다:
 
@@ -649,11 +575,15 @@ agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.89.0/anti
 - **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.89.0"`, 훅 묶음 `agentic-vault`, 스킬 13개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다. Windows에서 Antigravity·`agy` 프로세스가 열려 있으면 폴더 잠금으로 `Access is denied`가 날 수 있으므로 닫은 뒤 갱신한다).
 - **권한·상세 안내:** 볼트의 `settings-permissions.json`은 자동 이식되지 않으므로 민감 폴더(`.env`·`.obsidian/`)는 `/permissions`에서 `read_file` deny로 직접 막는다. 일반 사용자는 별도 API 키 없이 기존 Google 로그인 그대로 사용하면 되며, 훅 동작·직접 확인 절차·검증 상세는 [Antigravity CLI 안내](docs/antigravity.md)에 있다.
 
-<details open>
-<summary><b>📦 Antigravity 생성 패키지 구성 (<code>antigravity/</code> · 204파일)</b> — 태그 v0.89.0 기준</summary>
-<br/>
+<details>
+<summary>Antigravity 생성 패키지 구성 (antigravity/ · 204파일, 태그 v0.89.0 기준)</summary>
 
-<img src="docs/screenshots/readme/antigravity-package.svg" width="100%" alt="태그 v0.89.0의 Antigravity 생성 패키지 204파일 중 엔진 스크립트·리소스 81개, 연결 문서 사본 62개, 템플릿·어댑터·git 훅 34개, 스킬 본문 13개, 스킬 참조 분할 문서 7개, 훅 스크립트 4개, 패키지 루트 3파일"/>
+<!-- md-viz:start:antigravity-package -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/art/antigravity-package-dark.svg">
+  <img src="docs/art/antigravity-package.svg" width="640" alt="Antigravity 생성 패키지 204파일은 스크립트와 문서가 70%다. v0.89.0 기준 antigravity/ 구성 (단위: 파일). scripts/ (엔진): 81개; docs/ (연결 문서): 62개; assets/ (템플릿·훅): 34개; SKILL.md (스킬): 13개; references/ (참조): 7개; hooks/ (훅): 4개; 루트 (manifest 등): 3개">
+</picture>
+<!-- md-viz:end:antigravity-package -->
 
 </details>
 
@@ -665,44 +595,38 @@ Python 3.10+ (표준 라이브러리만 사용 — pip 설치 0개). Windows에�
 
 ---
 
-<div align="center">
-
-## 📡 사용
-
-</div>
+## 사용
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/readme/session-cycle.png">
-  <img src="docs/screenshots/readme/session-cycle.gif" width="100%" alt="세션 사이클 타임라인: 트랙 네 줄과 8칸. 주입은 첫 칸, 검사는 첫 칸과 마지막 칸, 작업은 둘째부터 여섯째 칸, 마감은 마지막 두 칸에 있다."/>
+  <img src="docs/screenshots/readme/session-cycle.gif" width="100%" alt="세션 사이클 타임라인: 트랙 네 줄과 8칸. 주입은 첫 칸, 검사는 첫 칸과 마지막 칸, 작업은 둘째부터 여섯째 칸, 마감은 마지막 두 칸에 있다.">
 </picture>
 
 | 트랙 | 색 | 언제 켜지나 |
 |:---|:---:|:---|
-| 🪝 주입 | 청록 | 세션 시작 — SessionStart 훅이 handoff·hot을 넣는다 |
-| 🛡️ 검사 | 분홍 | 세션 시작의 비동기 full 검사, 커밋할 때의 pre-commit staged 검사 |
-| ✍️ 작업 | 연두 | `/vault-ingest`·`/vault-day`·`/vault-trace`로 노트를 쓰는 동안 |
-| 📮 마감 | 주황 | `/vault-session-end`가 handoff·hot·log를 갱신하고 커밋한다 |
+| 주입 | 청록 | 세션 시작 — SessionStart 훅이 handoff·hot을 넣는다 |
+| 검사 | 분홍 | 세션 시작의 비동기 full 검사, 커밋할 때의 pre-commit staged 검사 |
+| 작업 | 연두 | `/vault-ingest`·`/vault-day`·`/vault-trace`로 노트를 쓰는 동안 |
+| 마감 | 주황 | `/vault-session-end`가 handoff·hot·log를 갱신하고 커밋한다 |
 
 명령은 입력란에 치고 <kbd>Enter</kbd>로 실행한다.
 
-> [!TIP]
-> Claude Code·Codex에서는 <kbd>Ctrl</kbd>+<kbd>C</kbd>를 두 번 눌러 세션을 그냥 닫아도 `SessionEnd` 훅이 모델 없이 최소 체크포인트를 남긴다. Antigravity(`agy`, 종료 <kbd>Ctrl</kbd>+<kbd>D</kbd>×2 또는 `/exit`)는 `SessionEnd`·`PreCompact`가 없는 대신 턴이 완전히 멈출 때(`fullyIdle`) `Stop` 훅이 체크포인트를 남긴다(압축 뒤 재주입은 없으므로 필요 시 `/vault-session-start`로 복원). 어느 호스트든 다음 세션이 읽을 인계는 `/vault-session-end`만 쓴다. `handoff_note`를 설정한 git 볼트에서는 기준 커밋(anchor) 뒤 커밋이 `anchor_drift_threshold`(기본 3)개 이상 쌓이면 healthcheck 섹션 12가 session-end 누락을 의심해 알려 준다.
+**체크포인트 안내:** Claude Code·Codex에서는 <kbd>Ctrl</kbd>+<kbd>C</kbd>를 두 번 눌러 세션을 그냥 닫아도 `SessionEnd` 훅이 모델 없이 최소 체크포인트를 남긴다. Antigravity(`agy`, 종료 <kbd>Ctrl</kbd>+<kbd>D</kbd>×2 또는 `/exit`)는 `SessionEnd`·`PreCompact`가 없는 대신 턴이 완전히 멈출 때(`fullyIdle`) `Stop` 훅이 체크포인트를 남긴다(압축 뒤 재주입은 없으므로 필요 시 `/vault-session-start`로 복원). 어느 호스트든 다음 세션이 읽을 인계는 `/vault-session-end`만 쓴다. `handoff_note`를 설정한 git 볼트에서는 기준 커밋(anchor) 뒤 커밋이 `anchor_drift_threshold`(기본 3)개 이상 쌓이면 healthcheck 섹션 12가 session-end 누락을 의심해 알려 준다.
 
 <details>
-<summary><b>🟠 Antigravity (<code>agy</code>) 2-훅 세션 사이클 타임라인</b> — Claude Code와의 차이 한눈에 보기</summary>
-<br/>
+<summary>Antigravity (agy) 2-훅 세션 사이클 타임라인 — Claude Code와의 차이</summary>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/readme/agy-session-cycle.png">
-  <img src="docs/screenshots/readme/agy-session-cycle.gif" width="100%" alt="Antigravity 2-훅 세션 사이클 타임라인: 트랙 네 줄과 8칸. 1칸 SessionStart 동기 주입, 2~6칸 스킬 13종과 AGENTS.md 작업, 6~7칸 /vault-session-end와 pre-commit, 3·5·8칸 턴 종료 Stop(fullyIdle) 체크포인트."/>
+  <img src="docs/screenshots/readme/agy-session-cycle.gif" width="100%" alt="Antigravity 2-훅 세션 사이클 타임라인: 트랙 네 줄과 8칸. 1칸 SessionStart 동기 주입, 2~6칸 스킬 13종과 AGENTS.md 작업, 6~7칸 /vault-session-end와 pre-commit, 3·5·8칸 턴 종료 Stop(fullyIdle) 체크포인트.">
 </picture>
 
 | 트랙 | 색 | Antigravity (`agy` · App · IDE) 동작 시점 |
 |:---|:---:|:---|
-| 🪝 `SessionStart` | 청록 | 세션 시작 1회 — `injectSteps`로 handoff·hot 동기 주입 (비동기 healthcheck·compact 재주입 없음) |
-| 🧩 스킬 13종 | 연두 | 생성 `AGENTS.md` 규칙 아래 `/vault-ingest`·`/vault-day`·`/vault-trace`·`/vault-lint` 실행 |
-| 📮 마감·게이트 | 주황 | `/vault-session-end`가 handoff·hot·log 갱신 후 `git pre-commit` staged 게이트 통과 |
-| 🛑 `Stop` 체크포인트 | 분홍 | 에이전트 턴 완전 종료(`fullyIdle=true`) 시 모델 없이 최소 메타 체크포인트 기록 |
+| `SessionStart` | 청록 | 세션 시작 1회 — `injectSteps`로 handoff·hot 동기 주입 (비동기 healthcheck·compact 재주입 없음) |
+| 스킬 13종 | 연두 | 생성 `AGENTS.md` 규칙 아래 `/vault-ingest`·`/vault-day`·`/vault-trace`·`/vault-lint` 실행 |
+| 마감·게이트 | 주황 | `/vault-session-end`가 handoff·hot·log 갱신 후 `git pre-commit` staged 게이트 통과 |
+| `Stop` 체크포인트 | 분홍 | 에이전트 턴 완전 종료(`fullyIdle=true`) 시 모델 없이 최소 메타 체크포인트 기록 |
 
 </details>
 
@@ -724,17 +648,9 @@ claude                 # 또는 agy (Antigravity CLI)
 
 ### 관련 노트 연결과 경험 평가
 
-관련 노트를 연결할 때는 [읽기 전용 연결 제안](docs/link-proposals.md) 도우미로
-후보·원문 해시·검토용 diff를 확인할 수 있다. 기본 검색을 기준으로 한 평가에는
-별도의 [경험 평가 자료(fixture)](tests/fixtures/recall_experience/README.md)가 있으며,
-정답 없음·변경된 사실·오염된 근거의 노출을 구분해 기록한다. 합성 평가 결과와
-실제 볼트의 답변 품질·공격 성공률은 별도로 평가한다.
+관련 노트를 연결할 때는 [읽기 전용 연결 제안](docs/link-proposals.md) 도우미로 후보·원문 해시·검토용 diff를 확인할 수 있다. 기본 검색을 기준으로 한 평가에는 별도의 [경험 평가 자료(fixture)](tests/fixtures/recall_experience/README.md)가 있으며, 정답 없음·변경된 사실·오염된 근거의 노출을 구분해 기록한다. 합성 평가 결과와 실제 볼트의 답변 품질·공격 성공률은 별도로 평가한다.
 
-추가 [기억 패턴 구현](docs/memory-patterns.md)은 시간 유효성·과거 조회, 최대 2단계
-위키링크 검색, BM25/RRF와 선택형 qmd 입력, 출처가 붙은 기억 단위와 중복/충돌 표시,
-교훈의 적용 가능성·성공·재발·역효과 관측을 제공한다. 무기억/기존/개선 조건을 같은
-예산으로 비교하고 연속 세션의 실제 상태 전제·사후 조건·출처 철회도 평가한다.
-기본 검색과 승인 절차 위에서 동작하며, 핵심 모듈은 표준 라이브러리만 요구한다.
+추가 [기억 패턴 구현](docs/memory-patterns.md)은 시간 유효성·과거 조회, 최대 2단계 위키링크 검색, BM25/RRF와 선택형 qmd 입력, 출처가 붙은 기억 단위와 중복/충돌 표시, 교훈의 적용 가능성·성공·재발·역효과 관측을 제공한다. 무기억/기존/개선 조건을 같은 예산으로 비교하고 연속 세션의 실제 상태 전제·사후 조건·출처 철회도 평가한다. 기본 검색과 승인 절차 위에서 동작하며, 핵심 모듈은 표준 라이브러리만 요구한다.
 
 ### 장기 기억 MCP 연동 (선택)
 
@@ -747,14 +663,14 @@ claude                 # 또는 agy (Antigravity CLI)
 
 ### 볼트 정책 선언 — vault-config.json
 
-**백업 전에 범위를 확인하려면** 저장소 루트에서 아래 명령의 `PATH`를 볼트 경로로 바꿔 실행한다. 스냅샷을 만들기 전에 포함·제외할 파일 수, 읽기 금지 구역에서 복사할 파일 수와 Git 이력 포함 여부를 확인할 수 있다. [백업과 복구 안내](docs/reliability.md#세대별-백업)
+**백업 전에 범위를 확인하려면** 저장소 루트에서 아래 명령의 `PATH`를 볼트 경로로 바꿔 실행한다. 스냅샷을 만들기 전에 포함·제외할 파일 수, 읽기 금지 구역에서 복사할 파일 수와 Git 이력 포함 여부를 확인할 수 있다([백업과 복구 안내](docs/reliability.md#세대별-백업)).
 
 ```sh
 python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 ```
 
 <details>
-<summary><b>📋 기본 템플릿 설정 키 24개 전체 — 클릭하여 펼치기</b></summary>
+<summary>📋 기본 템플릿 설정 키 24개 전체 — 클릭하여 펼치기</summary>
 
 | 키 | 설명 |
 |:---|:---|
@@ -810,23 +726,18 @@ python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 
 </details>
 
-> [!TIP]
-> `handoff_note`·`ssot_note`·`backup_target`을 비워두면 해당 기능만 조용히 꺼진다(우아한 성능 저하) — 최소 구성으로 시작해 필요할 때 켜면 된다.
+**최소 구성 팁:** `handoff_note`·`ssot_note`·`backup_target`을 비워두면 해당 기능만 조용히 꺼진다(우아한 성능 저하) — 최소 구성으로 시작해 필요할 때 켜면 된다.
 
 ---
 
-<div align="center">
+## 무결성 게이트 — fail-closed
 
-## 🧪 무결성 게이트 — fail-closed
-
-</div>
-
-`/vault-lint`와 SessionStart 훅이 실행하는 `vault_healthcheck.py`의 기본 **full 리포트 모드**는 신호를 무의미하게 만드는 "매번 실패"를 배제한다 — **치명만 exit 1, 관리성은 리포트만**.
+`/vault-lint`와 SessionStart 훅([`hooks/hooks.json`](hooks/hooks.json))이 실행하는 [`vault_healthcheck.py`](skills/agentic-vault/scripts/vault_healthcheck.py)의 기본 **full 리포트 모드**는 신호를 무의미하게 만드는 "매번 실패"를 배제한다 — **치명만 exit 1, 관리성은 리포트만**.
 
 | 등급 | 검사 항목 | 처리 |
 |:---:|:---|:---|
-| 🔴 **치명** (exit 1) | 프런트매터 붕괴 · 필수 키 누락 · Enum 위반 · **따옴표 없는 프런트매터 위키링크**(YAML 오파싱 = 메타데이터 계층 붕괴) · 로그 태그 누락·형식이 깨진 로그 줄 | `/vault-lint`가 **즉시 치유** |
-| 🟡 **관리성** (exit 0) | 데드링크 · 고아/준고아 노드 · 인덱스 미등록 · 프런트매터 과대 · rules 무결성 · **세션 주입 토큰 예산 초과**(§11) · 세션 종료 누락 의심 — 기준 커밋 뒤 커밋 누적(anchor drift, §12) · 읽기 실패 노트(§14) · 따라가지 않은 링크·정션 경로(§14b) · 로컬 분기·태그 밖 HEAD를 가진 연결 작업 트리(선택, §14c — `--worktree-heads`) · 한 노트 안 같은 번호의 결정·실수 제목(§14d) · 노화 문서(선택) · SSOT 사실 모순(선택) · 확장 경고(§15 — Markdown 확장 검사는 경고만 한다. 선택한 동기화 충돌·임시 파일 이름과 checkpoint 이후 바뀐 엔진 노트 포함) | 리포트 누적 → **사용자 확인 후** 스텁 생성·링크 교정·아카이브 |
+| **치명** (exit 1) | 프런트매터 붕괴 · 필수 키 누락 · Enum 위반 · **따옴표 없는 프런트매터 위키링크**(YAML 오파싱 = 메타데이터 계층 붕괴) · 로그 태그 누락·형식이 깨진 로그 줄 | `/vault-lint`가 **즉시 치유** |
+| **관리성** (exit 0) | 데드링크 · 고아/준고아 노드 · 인덱스 미등록 · 프런트매터 과대 · rules 무결성 · **세션 주입 토큰 예산 초과**(§11) · 세션 종료 누락 의심 — 기준 커밋 뒤 커밋 누적(anchor drift, §12) · 읽기 실패 노트(§14) · 따라가지 않은 링크·정션 경로(§14b) · 로컬 분기·태그 밖 HEAD를 가진 연결 작업 트리(선택, §14c — `--worktree-heads`) · 한 노트 안 같은 번호의 결정·실수 제목(§14d) · 노화 문서(선택) · SSOT 사실 모순(선택) · 확장 경고(§15 — Markdown 확장 검사는 경고만 한다. 선택한 동기화 충돌·임시 파일 이름과 checkpoint 이후 바뀐 엔진 노트 포함) | 리포트 누적 → **사용자 확인 후** 스텁 생성·링크 교정·아카이브 |
 
 명령줄에 준 `--vault` 경로가 없거나 폴더가 아니면 두 모드 모두 exit 2로 끝나고, `--vault` 없이 실행한 경로나 `00-meta/vault-config.json`이 없는 폴더는 full 모드에서 "볼트 아님"으로 exit 0이지만 `--require-vault`를 주면 그 경우도 exit 2다.
 
@@ -841,8 +752,7 @@ full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·�
 
 `vault_healthcheck.py --json-summary`를 주면 full 모드 표준 출력 마지막 줄에 건수만 담은 JSON 요약 한 줄을 더한다(경로와 노트 내용은 넣지 않는다).
 
-> [!NOTE]
-> 이 등급 설계는 실제 볼트 운영 감사에서 얻은 교훈이다: **검사기가 감시하던 영역은 전부 건강했고, 감시 밖 영역만 예외 없이 부패해 있었다.** 자율 지침은 부패한다 — 코드로 강제된 규율만 살아남는다.
+이 등급 설계는 실제 볼트 운영 감사에서 얻은 교훈이다: **검사기가 감시하던 영역은 전부 건강했고, 감시 밖 영역만 예외 없이 부패해 있었다.** 자율 지침은 부패한다 — 코드로 강제된 규율만 살아남는다.
 
 무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 `assets/git-hooks/`의 훅을 볼트의 `00-meta/scripts/git-hooks/`에 설치하고 `core.hooksPath`로 활성화한다. pre-commit은 스테이징된 노트의 프런트매터·필수 키·Enum·YAML 위키링크와 삭제·개명 백링크를 Git index 기준으로 검사하며, Python이나 설치된 검사기가 없거나 검사 중 오류가 나도 fail-closed로 차단한다. pre-push는 네트워크 원격(https·ssh·git 프로토콜·UNC 경로) push를 차단하되 같은 머신의 bare 미러처럼 절대 경로로 지정한 로컬 원격은 허용하고 상대 경로 원격은 막는다.
 
@@ -853,17 +763,12 @@ full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·�
 
 ---
 
-<div align="center">
-
-## 📚 문서 지도
-
-</div>
+## 문서 지도
 
 README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한계는 아래 안내에 있고, 버전마다 바뀐 내용은 [릴리스 노트](docs/releases/)와 [검증 기록](docs/verification/)에 있다.
 
 <details open>
-<summary><b>🚀 설치·운영</b></summary>
-<br/>
+<summary>설치·운영 안내 (8개 문서)</summary>
 
 | 안내 | 내용 |
 |:---|:---|
@@ -879,8 +784,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 </details>
 
 <details>
-<summary><b>🧰 기억·운영 도구</b></summary>
-<br/>
+<summary>기억·운영 도구 안내 (28개 문서)</summary>
 
 | 안내 | 내용 |
 |:---|:---|
@@ -916,8 +820,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 </details>
 
 <details>
-<summary><b>🧪 평가·실험</b></summary>
-<br/>
+<summary>평가·실험 안내 (25개 문서)</summary>
 
 | 안내 | 내용 |
 |:---|:---|
@@ -950,8 +853,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 </details>
 
 <details>
-<summary><b>📜 기록</b></summary>
-<br/>
+<summary>릴리스·검증 기록</summary>
 
 | 안내 | 내용 |
 |:---|:---|
@@ -964,11 +866,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 
 ---
 
-<div align="center">
-
-## ⚠️ 한계 (정직성)
-
-</div>
+## 한계 (정직성)
 
 | # | 한계 | 대응 |
 |:---:|:---|:---|
@@ -984,22 +882,6 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 
 ---
 
-<div align="center">
+## 라이선스
 
-## 📄 라이선스
-
-[![MIT 라이선스](https://img.shields.io/badge/License-MIT-A855F7?style=for-the-badge)](LICENSE)
-
-MIT License · Copyright (c) 2026 [전문준 (Technoetic)](https://github.com/Technoetic)
-
-<br/>
-
-**모델을 믿지 말고 파일을 믿어라.**
-
-<br/>
-
-[![Claude Code 플러그인 저장소](https://img.shields.io/badge/Open_in_Claude_Code-Plugin-191919?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/Technoetic/agentic-vault)
-[![Antigravity 패키지 설치](https://img.shields.io/badge/Antigravity_CLI-agy_plugin_install-0F172A?style=for-the-badge)](#antigravity-cli-설치)
-[![GitHub 별 수](https://img.shields.io/github/stars/Technoetic/agentic-vault?style=for-the-badge&color=F59E0B)](https://github.com/Technoetic/agentic-vault)
-
-</div>
+[MIT License](LICENSE) · Copyright (c) 2026 [전문준 (Technoetic)](https://github.com/Technoetic) — **모델을 믿지 말고 파일을 믿어라.**

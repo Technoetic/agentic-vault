@@ -93,6 +93,7 @@ point-in-time plans, designs and verification logs and may not match current beh
 | [plans/](plans/) | 구현 계획 |
 | [superpowers/](superpowers/) | 에이전트 작업용 구현 계획([plans/](superpowers/plans/))과 설계 명세([specs/](superpowers/specs/)) |
 | [screenshots/](screenshots/) | README 이미지 자산 |
+| [art/](art/) | README 시각화 SVG 자산 (`md-viz` 라이트·다크 쌍) |
 
 내부 작업 기록을 별도 폴더로 옮기는 작업은 링크와 테스트 참조가 넓어 아직 하지 않았다.
 Moving internal records into a separate folder is deferred because many links and tests

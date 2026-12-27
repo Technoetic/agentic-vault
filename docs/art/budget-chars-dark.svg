@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="341" viewBox="0 0 640 341" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
+<!-- md-viz bar dark -->
+<title>한글 노트는 같은 토큰 예산에 영문의 4분의 1만 들어간다</title>
+<desc>한글 노트는 같은 토큰 예산에 영문의 4분의 1만 들어간다. 추정 토큰 예산별 최대 글자 수 (단위: 자 · 엔진 출력 상한 9,500자). hot (2,500토큰): 한글만 1,818자, 영문·숫자·기호만 8,336자; handoff (4,000토큰): 한글만 2,909자, 영문·숫자·기호만 13,336자</desc>
+<rect x="0.75" y="0.75" width="638.5" height="339.5" rx="12" fill="#0d1117"/>
+<text x="20" y="39.52" font-size="24" fill="#f0f6fc" font-weight="600">한글 노트는 같은 토큰 예산에 영문의 4분의 1만</text>
+<text x="20" y="69.52" font-size="24" fill="#f0f6fc" font-weight="600">들어간다</text>
+<text x="20" y="94.64" font-size="18" fill="#9198a1">추정 토큰 예산별 최대 글자 수 (단위: 자 · 엔진 출력 상한 9,500자)</text>
+<rect x="20" y="118" width="14" height="14" fill="#4493f8" rx="3"/>
+<text x="41" y="132" font-size="18" fill="#9198a1">한글만</text>
+<rect x="120.16" y="118" width="14" height="14" fill="#767e89" rx="3"/>
+<text x="141.16" y="132" font-size="18" fill="#9198a1">영문·숫자·기호만</text>
+<text x="206.37" y="181" font-size="20" fill="#f0f6fc" text-anchor="end">hot (2,500토큰)</text>
+<path data-from="220.37" data-to="261.63" d="M220.37 151H257.63Q261.63 151 261.63 155V167Q261.63 171 257.63 171H220.37Z" fill="#4493f8"/>
+<text x="269.63" y="168" font-size="20" fill="#f0f6fc" font-weight="600">1,818자</text>
+<path data-from="220.37" data-to="409.57" d="M220.37 177H405.57Q409.57 177 409.57 181V193Q409.57 197 405.57 197H220.37Z" fill="#767e89"/>
+<text x="417.57" y="194" font-size="20" fill="#f0f6fc" font-weight="600">8,336자</text>
+<text x="206.37" y="244" font-size="20" fill="#f0f6fc" text-anchor="end">handoff (4,000토큰)</text>
+<path data-from="220.37" data-to="286.39" d="M220.37 214H282.39Q286.39 214 286.39 218V230Q286.39 234 282.39 234H220.37Z" fill="#4493f8"/>
+<text x="294.39" y="231" font-size="20" fill="#f0f6fc" font-weight="600">2,909자</text>
+<path data-from="220.37" data-to="523.06" d="M220.37 240H519.06Q523.06 240 523.06 244V256Q523.06 260 519.06 260H220.37Z" fill="#767e89"/>
+<text x="531.06" y="257" font-size="20" fill="#f0f6fc" font-weight="600">13,336자</text>
+<line x1="220.37" y1="147" x2="220.37" y2="268" stroke="#767e89" stroke-width="1.5"/>
+<text x="20" y="296.64" font-size="18" fill="#9198a1">출처: vault_healthcheck.py 문자 종류별 추정식 (hot 2,500 · handoff</text>
+<text x="20" y="320.64" font-size="18" fill="#9198a1">4,000 토큰)</text>
+</svg>
