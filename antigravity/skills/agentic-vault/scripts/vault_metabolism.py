@@ -60,6 +60,7 @@ _PROTECTED_TAGS = frozenset({
 _CENSORED_STATUSES = frozenset({
     "unknown", "unverified", "timeout", "truncated", "censored", "incomplete", "aborted",
 })
+_VERIFIED_STATUSES = frozenset({"verified", "confirmed"})
 _EXACT_OUTCOMES = frozenset({"success", "recurrence", "adverse"})
 
 
@@ -73,6 +74,7 @@ def _canonical(value: object) -> bytes:
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
+        allow_nan=False,
     ).encode("utf-8")
 
 
@@ -102,16 +104,37 @@ def _optional_iso_date(raw: str) -> date | None:
         return None
 
 
-def _extract_tags(fields: dict[str, str]) -> set[str]:
+def _extract_tags(fields: dict[str, str], raw_text: str = "") -> set[str]:
+    tags: set[str] = set()
     raw = fields.get("tags", "") or fields.get("tag", "")
-    if not raw:
-        return set()
-    cleaned = raw.strip().strip("[]")
-    return {
-        tok.strip(" \"'#").casefold()
-        for tok in re.split(r"[,;\s]+", cleaned)
-        if tok.strip(" \"'#")
-    }
+    if raw:
+        cleaned = raw.strip().strip("[]")
+        tags.update(
+            tok.strip(" \"'#").casefold()
+            for tok in re.split(r"[,;\s]+", cleaned)
+            if tok.strip(" \"'#")
+        )
+    if raw_text:
+        lines = raw_text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
+        if lines and re.fullmatch(r"---[ \t]*", lines[0]):
+            in_tags_list = False
+            for line in lines[1:]:
+                if re.fullmatch(r"(?:---|\.\.\.)[ \t]*", line):
+                    break
+                if re.match(r"^(?:tags|tag)\s*:\s*$", line, flags=re.IGNORECASE):
+                    in_tags_list = True
+                    continue
+                if in_tags_list:
+                    m_item = re.match(r"^[ \t]+-[ \t]+(.+)$", line)
+                    if m_item:
+                        val = m_item.group(1).strip().strip("\"'#").casefold()
+                        if val:
+                            tags.add(val)
+                        continue
+                    if line.strip() == "":
+                        continue
+                    in_tags_list = False
+    return tags
 
 
 def compute_activation(
@@ -223,7 +246,7 @@ def advise_vault(
             "path": rel_path,
             "stem": stem,
             "fields": fields,
-            "tags": _extract_tags(fields),
+            "tags": _extract_tags(fields, text),
         })
 
     archive_proposals: list[dict] = []
@@ -457,14 +480,14 @@ def assess_reliability(
         if (
             explicit_censored
             or outcome not in _EXACT_OUTCOMES
-            or ver in _CENSORED_STATUSES
+            or ver not in _VERIFIED_STATUSES
             or status_note in _CENSORED_STATUSES
         ):
             censored_count += 1
             if explicit_censored:
                 reason = status_note or "explicit_censored"
-            elif ver in _CENSORED_STATUSES:
-                reason = f"verification_{ver}"
+            elif ver not in _VERIFIED_STATUSES:
+                reason = f"verification_{ver or 'empty'}"
             elif status_note in _CENSORED_STATUSES:
                 reason = f"status_{status_note}"
             else:

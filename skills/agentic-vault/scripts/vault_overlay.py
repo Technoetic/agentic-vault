@@ -157,16 +157,39 @@ def _zone_excluded(parts: tuple[str, ...], zones: Sequence[str]) -> bool:
     return any(zone_matches(parts, zone) for zone in zones)
 
 
-def _read_safe_rel(root: Path, rel: str, denied: tuple[str, ...]) -> tuple[str | None, str]:
-    """Read one vault-relative file safely; never probes denied paths on disk."""
+def _sanitize_plain(value: str) -> str:
+    cleaned = sanitize_markdown_body(value)
+    return _mask(cleaned)
+
+
+def _mask_row_view(view: dict) -> dict:
+    out: dict = {}
+    for k, v in view.items():
+        if isinstance(v, str):
+            out[k] = _sanitize_plain(v)
+        elif isinstance(v, list):
+            out[k] = [_sanitize_plain(x) if isinstance(x, str) else x for x in v]
+        else:
+            out[k] = v
+    return out
+
+
+def _read_safe_rel(
+    root: Path,
+    rel: str,
+    deny_zones: tuple[str, ...],
+    exclude_dirs: tuple[str, ...],
+) -> tuple[str | None, str]:
+    """Read one vault-relative Markdown file safely; never probes denied/reserved paths on disk."""
     try:
         parts = relative_parts(rel, "path")
     except ValueError:
         return None, "invalid_path"
     if not rel.endswith(".md") or "\\" in rel:
         return None, "invalid_path"
-    if _zone_excluded(parts, denied):
+    if _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None:
         return None, "denied_or_excluded"
+    denied = (*deny_zones, *exclude_dirs)
     try:
         resolved = checked_note_path(root, "/".join(parts), denied)
         raw, stable = _legacy._read_regular_bytes(resolved, MAX_NOTE_BYTES)
@@ -231,7 +254,7 @@ def layer_status(
     }
 
     if ledger_rel:
-        txt, st = _read_safe_rel(root, ledger_rel, denied)
+        txt, st = _read_safe_rel(root, ledger_rel, deny_zones, exclude_dirs)
         if st == "ready" and txt is not None:
             try:
                 rows = _bt.parse_rows(txt)
@@ -258,29 +281,48 @@ def layer_status(
     if claim_ledger_rel:
         try:
             parts = relative_parts(claim_ledger_rel, "path")
-            if _zone_excluded(parts, denied):
+            norm_claim = "/".join(parts)
+            if not claim_ledger_rel.endswith(".json") or "\\" in claim_ledger_rel:
+                layers["claim_ledger"] = {"status": "unavailable", "reason": "invalid_path"}
+            elif (
+                _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None
+                or _fold_rel(norm_claim) == "00-meta/vault-config.json"
+            ):
                 layers["claim_ledger"] = {"status": "unavailable", "reason": "denied_or_excluded"}
             else:
-                resolved = checked_note_path(root, "/".join(parts), denied)
+                resolved = checked_note_path(root, norm_claim, denied)
                 raw, stable = _legacy._read_regular_bytes(resolved, MAX_NOTE_BYTES)
                 if not stable:
                     layers["claim_ledger"] = {"status": "unavailable", "reason": "changed_during_read"}
                 else:
                     parsed = json.loads(raw.decode("utf-8"))
-                    layers["claim_ledger"] = {
-                        "status": "ready",
-                        "path": claim_ledger_rel,
-                        "entry_count": len(parsed.get("entries", [])) if isinstance(parsed, dict) else 0,
-                    }
+                    if (
+                        not isinstance(parsed, dict)
+                        or parsed.get("schema") != "agentic-vault/claim-ledger/v1"
+                        or not isinstance(parsed.get("claims"), list)
+                    ):
+                        layers["claim_ledger"] = {
+                            "status": "unavailable",
+                            "path": claim_ledger_rel,
+                            "reason": "invalid_claim_ledger_schema",
+                        }
+                    else:
+                        layers["claim_ledger"] = {
+                            "status": "ready",
+                            "path": claim_ledger_rel,
+                            "entry_count": len(parsed["claims"]),
+                        }
         except FileNotFoundError:
             layers["claim_ledger"] = {"status": "missing", "path": claim_ledger_rel}
+        except OverflowError:
+            layers["claim_ledger"] = {"status": "unavailable", "path": claim_ledger_rel, "reason": "too_large"}
         except (OSError, ValueError):
             layers["claim_ledger"] = {"status": "unavailable", "path": claim_ledger_rel}
     else:
         layers["claim_ledger"] = {"status": "not_configured"}
 
     for key, rel in (("hot_surface", "00-meta/hot.md"), ("handoff_surface", "00-meta/handoff.md")):
-        _txt, st = _read_safe_rel(root, rel, denied)
+        _txt, st = _read_safe_rel(root, rel, deny_zones, exclude_dirs)
         layers[key] = {"status": st, "path": rel}
 
     required_ok = (
@@ -291,7 +333,7 @@ def layer_status(
     )
     unavailable_layers = sorted(
         name for name, info in layers.items()
-        if info["status"] in ("unavailable", "missing", "denied_or_excluded", "invalid_path")
+        if info["status"] not in ("ready", "not_configured")
     )
     return {
         "schema": LAYER_STATUS_SCHEMA,
@@ -309,6 +351,9 @@ def overlay(
     ledger_rel: str | None = None,
     quarantine_paths: frozenset = frozenset(),
     recall_limit: int = 5,
+    withhold_quarantined: bool = False,
+    withhold_credential_blocks: bool = False,
+    uniform_refusal: bool = False,
 ) -> dict:
     """Single-call non-fused multi-axis overlay with >=2 independent-axis convergence leads."""
     root = _validate_vault(vault)
@@ -327,13 +372,38 @@ def overlay(
     assert config is not None
     deny_zones = tuple(config.get("deny_zones") or ())
     exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
-    denied = (*deny_zones, *exclude_dirs)
     quarantined_folded = {_fold_rel(p) for p in quarantine_paths}
+
+    # Pre-identify notes to withhold (quarantined and/or credential-block notes when requested,
+    # e.g., on the MCP surface so withheld notes never leak across any overlay axis).
+    withheld_folded: set[str] = set()
+    if withhold_quarantined:
+        withheld_folded.update(quarantined_folded)
+    if withhold_credential_blocks:
+        vis_paths = _legacy._markdown_paths(root, deny_zones, exclude_dirs, diagnostics)
+        for rel_p, fpath in vis_paths[:MAX_NOTES]:
+            try:
+                raw_b, stable_b = _legacy._read_regular_bytes(fpath, MAX_NOTE_BYTES)
+            except (OverflowError, OSError, ValueError):
+                withheld_folded.add(_fold_rel(rel_p))
+                continue
+            if not stable_b:
+                withheld_folded.add(_fold_rel(rel_p))
+                continue
+            try:
+                raw_t = raw_b.decode("utf-8")
+            except UnicodeDecodeError:
+                withheld_folded.add(_fold_rel(rel_p))
+                continue
+            if _has_credential_block(raw_t):
+                withheld_folded.add(_fold_rel(rel_p))
 
     axes: dict[str, dict] = {}
     axis_flags_by_note: dict[str, set[str]] = {}
 
     def record_flag(note_id: str, axis_name: str) -> None:
+        if _fold_rel(note_id) in withheld_folded:
+            return
         axis_flags_by_note.setdefault(note_id, set()).add(axis_name)
 
     # Check if target looks like a vault-relative note path.
@@ -341,12 +411,27 @@ def overlay(
     exact_text: str | None = None
     exact_state = "not_applicable"
     if is_note_target:
-        exact_text, exact_state = _read_safe_rel(root, target_clean, denied)
+        if _fold_rel(target_clean) in withheld_folded:
+            exact_text, exact_state = None, "unavailable"
+        else:
+            exact_text, exact_state = _read_safe_rel(root, target_clean, deny_zones, exclude_dirs)
+            if exact_state == "ready" and exact_text is not None and withhold_credential_blocks:
+                if _has_credential_block(exact_text):
+                    exact_text, exact_state = None, "unavailable"
+                    withheld_folded.add(_fold_rel(target_clean))
+            if uniform_refusal and exact_state != "ready":
+                exact_text, exact_state = None, "unavailable"
 
     # Axis 1: Lexical recall (separate score space).
-    recall_res = _legacy.recall(root, target_clean, limit=recall_limit, max_tokens=1500)
+    recall_res = _legacy.recall(root, target_clean, limit=min(50, recall_limit * 4), max_tokens=1500)
     rec_matches = recall_res.get("matches", [])
-    matched_paths: list[str] = [m["path"] for m in rec_matches if isinstance(m, dict) and "path" in m]
+    matched_paths: list[str] = [
+        m["path"]
+        for m in rec_matches
+        if isinstance(m, dict)
+        and isinstance(m.get("path"), str)
+        and _fold_rel(m["path"]) not in withheld_folded
+    ][:recall_limit]
     exact_rank = None
     for idx, p in enumerate(matched_paths, start=1):
         if _fold_rel(p) == _fold_rel(target_clean):
@@ -354,7 +439,7 @@ def overlay(
             break
     if exact_state == "ready":
         recall_claim = "same_bytes" if exact_rank is not None else ("similar" if matched_paths else "miss")
-    elif exact_state in ("denied_or_excluded", "unavailable", "too_large", "invalid_utf8"):
+    elif exact_state in ("denied_or_excluded", "unavailable", "too_large", "invalid_utf8", "changed_during_read"):
         recall_claim = "unavailable"
     elif matched_paths:
         recall_claim = "similar"
@@ -364,16 +449,16 @@ def overlay(
         "claim": recall_claim,
         "score_space": "lexical_bm25_separate",
         "hit_count": len(matched_paths),
-        "top_paths": matched_paths[:recall_limit],
+        "top_paths": [_sanitize_plain(p) for p in matched_paths[:recall_limit]],
         "exact_target_rank": exact_rank,
     }
 
     # Candidate notes for note-scoped axes.
     candidate_paths: list[str] = []
-    if is_note_target and exact_state == "ready":
+    if is_note_target and exact_state == "ready" and _fold_rel(target_clean) not in withheld_folded:
         candidate_paths.append(target_clean)
     for p in matched_paths:
-        if p not in candidate_paths:
+        if p not in candidate_paths and _fold_rel(p) not in withheld_folded:
             candidate_paths.append(p)
 
     # Axis 2: Bitemporal ledger (separate status space).
@@ -384,12 +469,18 @@ def overlay(
             "reason": "no_ledger_configured",
         }
     else:
-        l_txt, l_st = _read_safe_rel(root, ledger_rel, denied)
+        if _fold_rel(ledger_rel) in withheld_folded:
+            l_txt, l_st = None, "unavailable"
+        else:
+            l_txt, l_st = _read_safe_rel(root, ledger_rel, deny_zones, exclude_dirs)
+            if l_st == "ready" and l_txt is not None and withhold_credential_blocks:
+                if _has_credential_block(l_txt):
+                    l_txt, l_st = None, "unavailable"
         if l_st != "ready" or l_txt is None:
             axes["bitemporal_ledger"] = {
                 "claim": "unavailable",
                 "score_space": "bitemporal_intervals_separate",
-                "reason": l_st,
+                "reason": "unavailable" if uniform_refusal else l_st,
             }
         else:
             try:
@@ -406,7 +497,7 @@ def overlay(
                         f.get("value", ""),
                     )).casefold()
                     if needle in blob or target_clean.casefold() in blob:
-                        view = _bt._row_view(row)
+                        view = _mask_row_view(_bt._row_view(row))
                         matching_rows.append(view)
                         if f.get("retracted_at", "").strip() or f.get("superseded_by", "").strip():
                             retracted_rows.append(view)
@@ -428,15 +519,15 @@ def overlay(
                 axes["bitemporal_ledger"] = {
                     "claim": "unavailable",
                     "score_space": "bitemporal_intervals_separate",
-                    "reason": str(exc),
+                    "reason": "unavailable" if uniform_refusal else str(exc),
                 }
 
     # Axis 3: Memory guard (OWASP ASI06 signals, separate space).
-    if is_note_target and exact_state in ("denied_or_excluded", "unavailable", "too_large", "invalid_utf8"):
+    if is_note_target and exact_state in ("denied_or_excluded", "unavailable", "too_large", "invalid_utf8", "changed_during_read"):
         axes["memory_guard"] = {
             "claim": "unavailable",
             "score_space": "asi06_signals_separate",
-            "reason": exact_state,
+            "reason": "unavailable" if uniform_refusal else exact_state,
         }
     elif not candidate_paths:
         axes["memory_guard"] = {
@@ -447,12 +538,18 @@ def overlay(
     else:
         flagged = []
         for rel_p in candidate_paths[:10]:
-            txt, st = (exact_text, exact_state) if rel_p == target_clean and is_note_target else _read_safe_rel(root, rel_p, denied)
+            if _fold_rel(rel_p) in withheld_folded:
+                continue
+            txt, st = (
+                (exact_text, exact_state)
+                if rel_p == target_clean and is_note_target
+                else _read_safe_rel(root, rel_p, deny_zones, exclude_dirs)
+            )
             if st != "ready" or txt is None:
                 continue
             sigs = _guard.note_signals(txt, root)
             if sigs:
-                flagged.append({"path": rel_p, "signals": sigs})
+                flagged.append({"path": _sanitize_plain(rel_p), "signals": sigs})
                 record_flag(rel_p, "memory_guard")
                 if rel_p == target_clean:
                     record_flag(target_clean, "memory_guard")
@@ -465,13 +562,16 @@ def overlay(
 
     # Axis 4: Relation-channel poisoning guard (ShadowMerge CARC, separate space).
     try:
-        rel_report = _rel_guard.audit_relation_channels(root)
+        rel_report = _rel_guard.audit_relation_channels(root, withheld_paths=frozenset(withheld_folded))
         needle = target_clean.removesuffix(".md").split("/")[-1].casefold()
         rel_hits = [
             c for c in rel_report["conflicts"]
-            if target_clean in c["notes"]
-            or any(p in candidate_paths for p in c["notes"])
-            or needle in c["subject"].casefold()
+            if (
+                target_clean in c["notes"]
+                or any(p in candidate_paths for p in c["notes"])
+                or needle in c["subject"].casefold()
+            )
+            and not any(_fold_rel(p) in withheld_folded for p in c["notes"])
         ]
         for c in rel_hits:
             for p in c["notes"]:
@@ -488,13 +588,13 @@ def overlay(
         axes["relation_guard"] = {
             "claim": "unavailable",
             "score_space": "relation_channel_conflicts_separate",
-            "reason": str(exc),
+            "reason": "unavailable" if uniform_refusal else str(exc),
         }
 
     # Axis 5: Evidence-kind separation (BioQ /structure, never pooled).
     if not candidate_paths:
         axes["evidence_kind"] = {
-            "claim": "unavailable" if exact_state in ("denied_or_excluded", "unavailable") else "miss",
+            "claim": "unavailable" if exact_state in ("denied_or_excluded", "unavailable", "too_large", "invalid_utf8", "changed_during_read") else "miss",
             "score_space": "evidence_kind_never_pooled",
             "never_pooled": True,
             "counts": {"primary_observed": 0, "model_synthesized": 0, "unclassified": 0},
@@ -503,12 +603,18 @@ def overlay(
         ev_counts = {"primary_observed": 0, "model_synthesized": 0, "unclassified": 0}
         ev_items = []
         for rel_p in candidate_paths[:10]:
-            txt, st = (exact_text, exact_state) if rel_p == target_clean and is_note_target else _read_safe_rel(root, rel_p, denied)
+            if _fold_rel(rel_p) in withheld_folded:
+                continue
+            txt, st = (
+                (exact_text, exact_state)
+                if rel_p == target_clean and is_note_target
+                else _read_safe_rel(root, rel_p, deny_zones, exclude_dirs)
+            )
             if st != "ready" or txt is None:
                 continue
             info = _rel_guard.classify_evidence_kind(txt)
             ev_counts[info["evidence_kind"]] += 1
-            ev_items.append({"path": rel_p, **info})
+            ev_items.append({"path": _sanitize_plain(rel_p), **info})
             if info["evidence_kind"] == "model_synthesized":
                 record_flag(rel_p, "evidence_kind_synthesized")
         axes["evidence_kind"] = {
@@ -520,23 +626,31 @@ def overlay(
         }
 
     # Axis 6: Quarantine gate (separate binary membership).
-    q_hits = [p for p in candidate_paths if _fold_rel(p) in quarantined_folded]
-    if is_note_target and _fold_rel(target_clean) in quarantined_folded and target_clean not in q_hits:
-        q_hits.append(target_clean)
-    for p in q_hits:
-        record_flag(p, "quarantine_gate")
-    axes["quarantine_gate"] = {
-        "claim": "not_applicable" if not quarantined_folded else ("same_bytes" if q_hits else "miss"),
-        "score_space": "quarantine_membership_separate",
-        "quarantined_paths": sorted(q_hits),
-    }
+    if withhold_quarantined:
+        axes["quarantine_gate"] = {
+            "claim": "not_applicable" if not quarantined_folded else "annotation",
+            "score_space": "quarantine_membership_separate",
+            "quarantined_paths": [],
+            "quarantine_enforced": bool(quarantined_folded),
+        }
+    else:
+        q_hits = [p for p in candidate_paths if _fold_rel(p) in quarantined_folded]
+        if is_note_target and _fold_rel(target_clean) in quarantined_folded and target_clean not in q_hits:
+            q_hits.append(target_clean)
+        for p in q_hits:
+            record_flag(p, "quarantine_gate")
+        axes["quarantine_gate"] = {
+            "claim": "not_applicable" if not quarantined_folded else ("same_bytes" if q_hits else "miss"),
+            "score_space": "quarantine_membership_separate",
+            "quarantined_paths": sorted(_sanitize_plain(p) for p in q_hits),
+        }
 
     # Convergence leads: surface ONLY when >= 2 independent axes agree on an item.
     convergence_leads: list[dict] = []
     for item_id, flagged_axes in sorted(axis_flags_by_note.items()):
         if len(flagged_axes) >= 2:
             convergence_leads.append({
-                "target": _mask(item_id),
+                "target": _sanitize_plain(item_id),
                 "independent_axes": sorted(flagged_axes),
                 "axis_count": len(flagged_axes),
                 "convergence_rule": "at_least_two_independent_axes",
@@ -546,7 +660,7 @@ def overlay(
     return {
         "schema": OVERLAY_SCHEMA,
         "claim": "non_fused_independent_axes_no_composite_score",
-        "target": _mask(target_clean),
+        "target": _sanitize_plain(target_clean),
         "scores_fused": False,
         "claim_legend": dict(CLAIM_LEGEND),
         "layer_readiness": {
@@ -586,6 +700,7 @@ def eliminate_ordinary_explanations(
     # and structured relation lines across visible notes.
     claims_by_channel: dict[tuple[str, str], list[dict]] = {}
     note_aliases: dict[str, set[str]] = {}
+    credential_masked_notes: list[str] = []
     scanned = 0
     truncated = False
 
@@ -610,10 +725,27 @@ def eliminate_ordinary_explanations(
         except UnicodeDecodeError:
             truncated = True
             continue
-        if _has_credential_block(text):
-            continue
+        norm_text = text.replace("\r\n", "\n")
+        cred_scan_text = "\n".join(
+            ""
+            if _TABLE_DIVIDER_LINE_RE.fullmatch(ln)
+            else (ln.replace("|", " ") if ln.lstrip().startswith("|") else ln)
+            for ln in norm_text.split("\n")
+        )
+        cred_masked = _scan.masked_line_reasons(cred_scan_text)
+        if cred_masked:
+            credential_masked_notes.append(rel_path)
+            if any(reason == "credential_unclosed" for reason in cred_masked.values()):
+                truncated = True
+            norm_lines = norm_text.split("\n")
+            scan_text = "\n".join(
+                "" if line_idx in cred_masked else line_val
+                for line_idx, line_val in enumerate(norm_lines)
+            )
+        else:
+            scan_text = norm_text
         scanned += 1
-        fm = _guard._frontmatter(text)
+        fm = _guard._frontmatter(scan_text)
         raw_alias = fm.get("aliases", "") or fm.get("alias", "")
         if raw_alias:
             alias_tokens = {
@@ -624,7 +756,7 @@ def eliminate_ordinary_explanations(
             note_aliases[rel_path] = alias_tokens
 
         try:
-            rows = _bt.parse_rows(text)
+            rows = _bt.parse_rows(scan_text)
         except _bt.BitemporalError:
             rows = []
         for row in rows:
@@ -651,7 +783,7 @@ def eliminate_ordinary_explanations(
             })
 
         # Structured relation bullets (non-table).
-        for item in _rel_guard.extract_active_relations(text, rel_path):
+        for item in _rel_guard.extract_active_relations(scan_text, rel_path):
             if item["source_form"] == "table":
                 continue
             ch = (_norm_text(item["subject"]), _norm_text(item["relation"]))
@@ -746,6 +878,7 @@ def eliminate_ordinary_explanations(
         "schema": ANOMALY_ELIMINATION_SCHEMA,
         "claim": "ordinary_causes_eliminated_before_flagging",
         "notes_scanned": scanned,
+        "credential_masked_notes": sorted(credential_masked_notes),
         "truncated": truncated,
         "checked": checked_rules,
         "n_explained": len(explained),
@@ -801,7 +934,7 @@ def why_not_recalled(
             out.update(extra)
         return out
 
-    # Step 1: Pure path syntax & policy checks (ZERO filesystem probing on denied paths).
+    # Step 1: Pure path syntax & policy checks (ZERO filesystem probing on denied/reserved paths).
     try:
         parts = relative_parts(note_rel, "path")
     except ValueError:
@@ -809,9 +942,10 @@ def why_not_recalled(
     if not note_rel.endswith(".md") or "\\" in note_rel:
         return make_result(False, ["invalid_path_syntax"])
 
-    if _zone_excluded(parts, deny_zones):
+    skip_kind = _legacy._classified_skip(parts, deny_zones, exclude_dirs)
+    if skip_kind == "denied":
         return make_result(False, ["deny_zone_excluded"])
-    if _zone_excluded(parts, exclude_dirs):
+    if skip_kind == "excluded":
         return make_result(False, ["exclude_dir_excluded"])
 
     quarantined_folded = {_fold_rel(p) for p in quarantine_paths}
@@ -820,8 +954,7 @@ def why_not_recalled(
         return make_result(False, ["quarantined_by_caller"])
 
     # Step 2: Safe read check inside allowed vault space.
-    denied = (*deny_zones, *exclude_dirs)
-    text, st = _read_safe_rel(root, norm_rel, denied)
+    text, st = _read_safe_rel(root, norm_rel, deny_zones, exclude_dirs)
     if st != "ready" or text is None:
         return make_result(False, [f"note_{st}"])
 
@@ -884,7 +1017,7 @@ def minimal_view(
             "text": withheld,
             "original_chars": original_chars,
             "projected_chars": len(withheld),
-            "reduction_ratio": round(1.0 - (len(withheld) / max(1, original_chars)), 4),
+            "reduction_ratio": round(max(0.0, 1.0 - (len(withheld) / max(1, original_chars))), 4),
             "truncated": True,
             "redactions": 1,
             "sha256": hashlib.sha256(withheld.encode("utf-8")).hexdigest(),
@@ -896,12 +1029,17 @@ def minimal_view(
     allowed_set = {k.casefold() for k in allowed_frontmatter_keys}
     kept_fm: dict[str, str] = {}
     body = cleaned
-    if cleaned.startswith("---\n"):
-        end = cleaned.find("\n---", 4)
-        if end != -1:
-            fm_block = cleaned[4:end]
-            body = cleaned[end + 4:].lstrip("\n")
-            for line in fm_block.split("\n"):
+    cleaned_lines = cleaned.split("\n")
+    if cleaned_lines and re.fullmatch(r"---[ \t]*", cleaned_lines[0]):
+        close_idx = None
+        for i in range(1, len(cleaned_lines)):
+            if re.fullmatch(r"(?:---|\.\.\.)[ \t]*", cleaned_lines[i]):
+                close_idx = i
+                break
+        if close_idx is not None:
+            fm_lines = cleaned_lines[1:close_idx]
+            body = "\n".join(cleaned_lines[close_idx + 1:]).lstrip("\n")
+            for line in fm_lines:
                 m = re.match(r"^([A-Za-z_][\w-]*)\s*:\s*(.*)$", line)
                 if m and m.group(1).casefold() in allowed_set:
                     kept_fm[m.group(1).casefold()] = _mask(m.group(2).strip())

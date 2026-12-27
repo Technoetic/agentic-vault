@@ -279,6 +279,9 @@ def cascade_revisions(
         queue.append((seed_k, 0, [display_path[seed_k]], seed_reasons[seed_k]))
 
     visited_depth: dict[str, int] = {seed_k: 0 for seed_k in seed_reasons}
+    propagated_reasons: dict[str, set[str]] = {
+        seed_k: set(rs) for seed_k, rs in seed_reasons.items()
+    }
     while queue:
         cur_k, depth, path_chain, reasons = queue.popleft()
         if depth >= max_depth:
@@ -305,9 +308,15 @@ def cascade_revisions(
                     set(existing["seed_reasons"]) | set(reasons)
                 )
             prev_d = visited_depth.get(dep_k)
+            prev_reasons = propagated_reasons.get(dep_k, set())
             if prev_d is None or hop < prev_d:
                 visited_depth[dep_k] = hop
-                queue.append((dep_k, hop, new_chain, reasons))
+                propagated_reasons[dep_k] = set(reasons)
+                queue.append((dep_k, hop, new_chain, set(reasons)))
+            elif hop == prev_d and not reasons.issubset(prev_reasons):
+                merged_reasons = prev_reasons | set(reasons)
+                propagated_reasons[dep_k] = merged_reasons
+                queue.append((dep_k, hop, new_chain, merged_reasons))
 
     # Inspect each reached dependent note for Type II latent conflicts & stale value citations.
     note_text_cache: dict[str, str | None] = {}
@@ -430,7 +439,7 @@ def cascade_revisions(
             "relation": _mask(r["relation"]),
             "old_value": _mask(r["old_value"]),
             "new_value": _mask(r["new_value"]) if r["new_value"] else None,
-            "retracted_at": r["retracted_at"],
+            "retracted_at": _mask(r["retracted_at"]) if r["retracted_at"] else None,
             "superseded_by": _mask(r["superseded_by"]) if r["superseded_by"] else None,
         }
         for r in revisions

@@ -1188,14 +1188,16 @@ class VaultMcpServer:
             "redactions": redactions,
         }
         text = context if context else "No matching notes in scope."
-        return _tool_result(text, structured, hygiene=self._hygiene)
+        return _tool_result(text, structured, hygiene=self._hygiene,
+                            tools_sha256=self._tools_sha256)
 
     def _tool_read_note(self, arguments: dict) -> dict:
         values = _validate_arguments(arguments, {
             "path": ("string", True, None, 1, MAX_PATH_CHARS),
         })
         note = self._read_note(values["path"])
-        return _tool_result(note["text"], note, hygiene=self._hygiene)
+        return _tool_result(note["text"], note, hygiene=self._hygiene,
+                            tools_sha256=self._tools_sha256)
 
     def _tool_list_notes(self, arguments: dict) -> dict:
         values = _validate_arguments(arguments, {
@@ -1221,7 +1223,7 @@ class VaultMcpServer:
                     "paths": [], "count": 0, "total_visible": 0,
                     "truncated": False,
                     "search_complete": bool(diagnostics.get("search_complete")),
-                }, hygiene=self._hygiene)
+                }, hygiene=self._hygiene, tools_sha256=self._tools_sha256)
         paths, diagnostics = self._visible_notes(config)
         if prefix_parts:
             folded_prefix = tuple(part.casefold() for part in prefix_parts)
@@ -1252,7 +1254,8 @@ class VaultMcpServer:
             "search_complete": bool(diagnostics.get("search_complete")),
         }
         text = "\n".join(shown) if shown else "(no notes)"
-        return _tool_result(text, structured, hygiene=self._hygiene)
+        return _tool_result(text, structured, hygiene=self._hygiene,
+                            tools_sha256=self._tools_sha256)
 
     def _tool_health(self, arguments: dict) -> dict:
         _validate_arguments(arguments, {})
@@ -1287,6 +1290,21 @@ class VaultMcpServer:
         return _tool_result(text, structured, hygiene=self._hygiene,
                             tools_sha256=self._tools_sha256)
 
+    @staticmethod
+    def _sanitize_structured(value):
+        if isinstance(value, str):
+            cleaned, _red = _clean_text(value, markdown=False)
+            return cleaned
+        if isinstance(value, list):
+            return [VaultMcpServer._sanitize_structured(item) for item in value]
+        if isinstance(value, dict):
+            return {
+                (VaultMcpServer._sanitize_structured(k) if isinstance(k, str) else k):
+                VaultMcpServer._sanitize_structured(v)
+                for k, v in value.items()
+            }
+        return value
+
     def _tool_overlay(self, arguments: dict) -> dict:
         values = _validate_arguments(arguments, {
             "target": ("string", True, None, 1, 512),
@@ -1302,14 +1320,17 @@ class VaultMcpServer:
                 ledger_rel=values["ledger"],
                 quarantine_paths=self._quarantine_paths,
                 recall_limit=values["limit"],
+                withhold_quarantined=True,
+                withhold_credential_blocks=True,
+                uniform_refusal=True,
             )
         except (_overlay.OverlayError, OSError, ValueError) as exc:
             code = str(exc) if isinstance(exc, _overlay.OverlayError) else "overlay_unavailable"
             raise _ToolError(f"overlay unavailable: {code}", status=code) from None
-        raw_text = json.dumps(report, ensure_ascii=False, indent=2)
-        cleaned, _red = _clean_text(raw_text, markdown=False)
-        text = cleaned[:MAX_TEXT_CHARS]
-        return _tool_result(text, report, hygiene=self._hygiene,
+        safe_report = self._sanitize_structured(report)
+        raw_text = json.dumps(safe_report, ensure_ascii=False, indent=2)
+        text, _trunc = _cap_text(raw_text, max_chars=MAX_TEXT_CHARS, max_bytes=MAX_TEXT_BYTES)
+        return _tool_result(text, safe_report, hygiene=self._hygiene,
                             tools_sha256=self._tools_sha256)
 
     def _tool_layer_status(self, arguments: dict) -> dict:
@@ -1328,12 +1349,23 @@ class VaultMcpServer:
         except (_overlay.OverlayError, OSError, ValueError) as exc:
             code = str(exc) if isinstance(exc, _overlay.OverlayError) else "status_unavailable"
             raise _ToolError(f"layer status unavailable: {code}", status=code) from None
-        text = (
-            f"ready: {str(report['ready']).lower()}\n"
-            f"http_equivalent_status: {report['http_equivalent_status']}\n"
-            f"unavailable_layers: {', '.join(report['unavailable_layers']) or 'none'}"
+        # Uniform refusal on caller-named paths: never reveal whether an unavailable
+        # ledger or claim_ledger was missing, non-JSON, or inside a closed deny zone.
+        layers_out = {}
+        for lname, linfo in report.get("layers", {}).items():
+            if lname in ("bitemporal_ledger", "claim_ledger") and linfo.get("status") not in ("ready", "not_configured"):
+                layers_out[lname] = {"status": "unavailable"}
+            else:
+                layers_out[lname] = linfo
+        report = {**report, "layers": layers_out}
+        safe_report = self._sanitize_structured(report)
+        raw_text = (
+            f"ready: {str(safe_report['ready']).lower()}\n"
+            f"http_equivalent_status: {safe_report['http_equivalent_status']}\n"
+            f"unavailable_layers: {', '.join(safe_report['unavailable_layers']) or 'none'}"
         )
-        return _tool_result(text, report, is_error=not report["ready"],
+        text, _trunc = _cap_text(raw_text, max_chars=MAX_TEXT_CHARS, max_bytes=MAX_TEXT_BYTES)
+        return _tool_result(text, safe_report, is_error=not safe_report["ready"],
                             hygiene=self._hygiene,
                             tools_sha256=self._tools_sha256)
 

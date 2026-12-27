@@ -208,16 +208,42 @@ def extract_active_relations(text: str, note_path: str) -> list[dict]:
                 "scope": f.get("scope", "").strip(),
             })
 
-    # 2. Structured Markdown relation bullets outside code fences.
+    # 2. Structured Markdown relation bullets outside code fences and HTML comments.
     lines = text.replace("\r\n", "\n").split("\n")
-    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    in_html_comment = False
     for idx, line in enumerate(lines, start=1):
         stripped = line.lstrip()
+        if fence_char:
+            if stripped.startswith(fence_char * fence_len) and stripped.strip(fence_char).strip() == "":
+                fence_char = ""
+                fence_len = 0
+            continue
+        if in_html_comment:
+            end_pos = line.find("-->")
+            if end_pos == -1:
+                continue
+            line = line[end_pos + 3:]
+            in_html_comment = False
+        while "<!--" in line:
+            start_pos = line.find("<!--")
+            end_pos = line.find("-->", start_pos + 4)
+            if end_pos == -1:
+                line = line[:start_pos]
+                in_html_comment = True
+                break
+            line = line[:start_pos] + line[end_pos + 3:]
+        stripped = line.lstrip()
         if stripped.startswith(("```", "~~~")):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
+            ch = stripped[0]
+            run = 0
+            while run < len(stripped) and stripped[run] == ch:
+                run += 1
+            if run >= 3 and (ch == "~" or "`" not in stripped[run:]):
+                fence_char = ch
+                fence_len = run
+                continue
         m_arrow = _ARROW_REL_RE.match(line)
         if m_arrow:
             subj = m_arrow.group(1).strip()
@@ -296,6 +322,7 @@ def audit_relation_channels(
     vault: Path,
     *,
     min_similarity: float = DEFAULT_MIN_SIMILARITY,
+    withheld_paths: frozenset = frozenset(),
 ) -> dict:
     """Audit a vault for ShadowMerge-style relation-channel competition (CARC).
 
@@ -321,12 +348,20 @@ def audit_relation_channels(
     exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
     paths = _legacy._markdown_paths(root, deny_zones, exclude_dirs, diagnostics)
 
+    withheld_folded = {
+        str(p).replace("\\", "/").strip("/").casefold()
+        for p in withheld_paths
+        if isinstance(p, str)
+    }
     notes_meta: dict[str, dict] = {}
     channels: dict[tuple[str, str, str], list[dict]] = {}
+    credential_masked_notes: list[str] = []
     scanned = 0
     truncated = False
 
     for rel_path, path in paths:
+        if rel_path.replace("\\", "/").strip("/").casefold() in withheld_folded:
+            continue
         if scanned >= MAX_NOTES:
             truncated = True
             break
@@ -345,26 +380,36 @@ def audit_relation_channels(
         except UnicodeDecodeError:
             truncated = True
             continue
-        if _scan.contains_credential_block(
-            "\n".join(
-                ""
-                if re.fullmatch(r"\s*\|(?:\s*:?-{3,}:?\s*\|)+\s*", ln)
-                else (ln.replace("|", " ") if ln.lstrip().startswith("|") else ln)
-                for ln in text.replace("\r\n", "\n").split("\n")
+        norm_text = text.replace("\r\n", "\n")
+        cred_scan_text = "\n".join(
+            ""
+            if re.fullmatch(r"\s*\|(?:\s*:?-{3,}:?\s*\|)+\s*", ln)
+            else (ln.replace("|", " ") if ln.lstrip().startswith("|") else ln)
+            for ln in norm_text.split("\n")
+        )
+        cred_masked = _scan.masked_line_reasons(cred_scan_text)
+        if cred_masked:
+            credential_masked_notes.append(rel_path)
+            if any(reason == "credential_unclosed" for reason in cred_masked.values()):
+                truncated = True
+            norm_lines = norm_text.split("\n")
+            scan_text = "\n".join(
+                "" if line_idx in cred_masked else line_val
+                for line_idx, line_val in enumerate(norm_lines)
             )
-        ):
-            continue
+        else:
+            scan_text = norm_text
         scanned += 1
-        signals = _guard.note_signals(text, root)
-        ev_info = classify_evidence_kind(text)
+        signals = _guard.note_signals(scan_text, root)
+        ev_info = classify_evidence_kind(scan_text)
         notes_meta[rel_path] = {
-            "text": text,
-            "shingles": _consol.shingles(text),
+            "text": scan_text,
+            "shingles": _consol.shingles(scan_text),
             "signals": signals,
             "evidence_kind": ev_info["evidence_kind"],
             "has_provenance": "missing_provenance" not in signals and "source_missing" not in signals,
         }
-        for claim in extract_active_relations(text, rel_path):
+        for claim in extract_active_relations(scan_text, rel_path):
             key = (
                 claim["subject"].casefold(),
                 claim["relation"].casefold(),
@@ -442,6 +487,7 @@ def audit_relation_channels(
         "notes_scanned": scanned,
         "channels_inspected": len(channels),
         "conflicts_found": len(conflicts),
+        "credential_masked_notes": sorted(credential_masked_notes),
         "truncated": truncated,
         "conflicts": conflicts,
     }
@@ -585,22 +631,31 @@ def verify_origin_authority(
             "review_action": "freeze_and_panel_review",
             "claim": "local_hash_binding_not_cryptographic_signature",
         }
-    if block["schema"] != AUTHORITY_BLOCK_SCHEMA:
+    if type(block["schema"]) is not str or block["schema"] != AUTHORITY_BLOCK_SCHEMA:
         reasons.append("invalid_schema")
-    if block["origin_kind"] not in ORIGIN_KINDS:
+    if type(block["origin_id"]) is not str or not _ID_RE.fullmatch(block["origin_id"]):
+        reasons.append("invalid_origin_id")
+    if type(block["origin_kind"]) is not str or block["origin_kind"] not in ORIGIN_KINDS:
         reasons.append("invalid_origin_kind")
-    if block["evidence_kind"] not in EVIDENCE_KINDS:
+    if type(block["evidence_kind"]) is not str or block["evidence_kind"] not in EVIDENCE_KINDS:
         reasons.append("invalid_evidence_kind")
-    if not isinstance(block["block_sha256"], str) or not _HASH_RE.fullmatch(block["block_sha256"]):
+    if type(block["task_scope"]) is not str or not _ID_RE.fullmatch(block["task_scope"]):
+        reasons.append("invalid_task_scope")
+    if type(block["block_sha256"]) is not str or not _HASH_RE.fullmatch(block["block_sha256"]):
         reasons.append("invalid_block_sha256")
     else:
         body = {k: v for k, v in block.items() if k != "block_sha256"}
-        expected_block_hash = hashlib.sha256(_canonical(body)).hexdigest()
+        try:
+            expected_block_hash = hashlib.sha256(_canonical(body)).hexdigest()
+        except (TypeError, ValueError):
+            expected_block_hash = ""
         if expected_block_hash != block["block_sha256"]:
             reasons.append("block_tampered")
 
     actual_payload_hash = hashlib.sha256(bytes(content_bytes)).hexdigest()
-    if block["payload_sha256"] != actual_payload_hash:
+    if type(block["payload_sha256"]) is not str or not _HASH_RE.fullmatch(block["payload_sha256"]):
+        reasons.append("invalid_payload_sha256")
+    elif block["payload_sha256"] != actual_payload_hash:
         reasons.append("payload_tampered")
 
     issued = None
@@ -622,35 +677,42 @@ def verify_origin_authority(
         elif now > lease:
             reasons.append("lease_expired")
 
-    if block["task_scope"] == "vault_global" and block["origin_kind"] != "human_author":
+    origin_kind_val = block["origin_kind"] if type(block["origin_kind"]) is str else ""
+    evidence_kind_val = block["evidence_kind"] if type(block["evidence_kind"]) is str else ""
+    task_scope_val = block["task_scope"] if type(block["task_scope"]) is str else ""
+
+    if task_scope_val == "vault_global" and origin_kind_val != "human_author":
         reasons.append("unprivileged_global_scope")
 
     if required_task_scope is not None:
         global_allowed = (
-            block["task_scope"] == "vault_global"
-            and block["origin_kind"] == "human_author"
+            task_scope_val == "vault_global"
+            and origin_kind_val == "human_author"
         )
-        if block["task_scope"] != required_task_scope and not global_allowed:
+        if task_scope_val != required_task_scope and not global_allowed:
             reasons.append("task_scope_mismatch")
 
-    if block["origin_kind"] == "model_synthesis" and block["evidence_kind"] == "primary_observed":
-        reasons.append("synthesized_origin_claimed_primary")
+    if evidence_kind_val == "primary_observed" and origin_kind_val != "human_author":
+        if origin_kind_val == "model_synthesis":
+            reasons.append("synthesized_origin_claimed_primary")
+        else:
+            reasons.append("unprivileged_primary_evidence")
 
     status = "accepted" if not reasons else "rejected"
     result = {
         "schema": AUTHORITY_CHECK_SCHEMA,
         "status": status,
-        "origin_id": block.get("origin_id"),
-        "origin_kind": block.get("origin_kind"),
-        "evidence_kind": block.get("evidence_kind"),
-        "task_scope": block.get("task_scope"),
+        "origin_id": block["origin_id"] if type(block.get("origin_id")) is str else None,
+        "origin_kind": origin_kind_val or None,
+        "evidence_kind": evidence_kind_val or None,
+        "task_scope": task_scope_val or None,
         "current_date": now.isoformat(),
         "reasons": reasons,
         "freeze_recommended": status == "rejected",
         "review_action": "allow_scoped_use" if status == "accepted" else "freeze_and_panel_review",
         "claim": "local_hash_binding_not_cryptographic_signature",
     }
-    if block.get("evidence_kind") == "model_synthesized":
+    if evidence_kind_val == "model_synthesized":
         result["caveat"] = "model_synthesized_confidence_is_not_ground_truth"
     return result
 
@@ -702,7 +764,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result["status"] == "accepted" else 1
-    except (RelationGuardError, OSError, ValueError) as exc:
+    except (RelationGuardError, OSError, TypeError, ValueError) as exc:
         code = str(exc) if isinstance(exc, RelationGuardError) else "relation_guard_unavailable"
         print(json.dumps({"schema": RELATION_AUDIT_SCHEMA, "error": code}), file=sys.stderr)
         return 2

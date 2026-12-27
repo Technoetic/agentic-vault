@@ -313,5 +313,88 @@ class CliEndToEndTests(unittest.TestCase):
             self.assertEqual(json.loads(buf.getvalue())["after_document"]["a"], 2)
 
 
+class Round1AuditRegressionTests(unittest.TestCase):
+    def test_sqlite_masks_all_columns_before_insert_and_blocks_printf_replace_dos(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            fake_tok = "ghp_" + "C" * 36
+            _write(
+                root,
+                "20-knowledge/leak.md",
+                (
+                    "---\n"
+                    f"status: {fake_tok}\n"
+                    f"updated: {fake_tok}\n"
+                    f"{fake_tok}: val\n"
+                    "---\n"
+                    "| subject | relation | value | valid_from | valid_until | recorded | status | retracted_at |\n"
+                    "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+                    f"| s | r | v | 2026-01-01 | | {fake_tok} | confirmed | |\n"
+                ),
+            )
+            # Finding #1: substr()/unicode() cannot reconstruct masked secrets from any column.
+            res = sqlq.query_vault_sql(
+                root,
+                "SELECT substr(status, 1, 10) AS p1, substr(status, 11, 30) AS p2, "
+                "substr(updated, 1, 10) AS u1 FROM notes",
+            )
+            self.assertEqual(res["rows"][0]["p1"], "[redacted]")
+            self.assertEqual(res["rows"][0]["p2"], "")
+            self.assertEqual(res["rows"][0]["u1"], "[redacted]")
+
+            bt_res = sqlq.query_vault_sql(root, "SELECT substr(recorded, 1, 10) AS r1 FROM bitemporal_rows")
+            self.assertEqual(bt_res["rows"][0]["r1"], "[redacted]")
+
+            # Finding #6: printf and replace are blocked by the SQLite authorizer.
+            for dos_sql in (
+                "SELECT length(printf('%50000000s', 'a')) AS n",
+                "SELECT replace('aaaaaaaaaa', 'a', 'aaaaaaaaaa') AS s",
+            ):
+                with self.assertRaises(sqlq.SqlQueryError):
+                    sqlq.query_vault_sql(root, dos_sql)
+
+    def test_rfc6902_move_rejects_bad_path_type_missing_self_move_and_non_finite_json(self) -> None:
+        # Finding #10: non-string path, missing self-move, invalid self-move, and NaN fail closed.
+        for bad_patch in (
+            [{"op": "move", "from": "/a", "path": 123}],
+            [{"op": "move", "from": "/missing", "path": "/missing"}],
+            [{"op": "move", "from": "bad", "path": "bad"}],
+            [{"op": "add", "path": "/x", "value": float("nan")}],
+        ):
+            with self.assertRaises(sqlq.SqlQueryError):
+                sqlq.apply_json_patch_dry_run({"a": 1}, bad_patch)
+        with self.assertRaises(sqlq.SqlQueryError):
+            sqlq.apply_json_patch_dry_run({"a": float("inf")}, [])
+
+    def test_revisit_diff_classifies_vanished_misread_as_regression_and_metabolism_fixes(self) -> None:
+        # Finding #12: previously misread item that vanishes is a regression (vanished), not misread_eliminated.
+        diff = sqlq.compare_generations(
+            {"q1": {"found": True, "misread": True}},
+            {"q1": {"found": False, "misread": False}},
+        )
+        self.assertEqual(diff["counts"]["vanished"], 1)
+        self.assertEqual(diff["counts"]["misread_eliminated"], 0)
+        self.assertTrue(diff["has_regressions"])
+
+        # Finding #13: multi-line YAML tags protect pinned note; pending/draft verification_status is censored.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            _write(
+                root,
+                "20-knowledge/pinned-ml.md",
+                "---\nupdated: 2020-01-01\ntags:\n  - architecture\n  - pinned\n---\n# Pinned\nKeep.\n",
+            )
+            adv = metab.advise_vault(root, as_of="2026-05-01")
+            archived = [p["path"] for p in adv["archive_proposals"]]
+            self.assertNotIn("20-knowledge/pinned-ml.md", archived)
+
+        rel = metab.assess_reliability(
+            [{"outcome": "success", "verification_status": "pending"} for _ in range(5)]
+        )
+        self.assertEqual(rel["verdict"], "unreliable")
+        self.assertEqual(rel["exact_measurements"]["total"], 0)
+        self.assertEqual(rel["censored_measurements"]["total"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()

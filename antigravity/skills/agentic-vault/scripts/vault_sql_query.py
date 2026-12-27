@@ -69,9 +69,8 @@ MAX_JSON_BYTES = 256 * 1024
 _WIKILINK_RE = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]")
 _ALLOWED_SQL_FUNCTIONS = frozenset({
     "lower", "upper", "length", "substr", "substring", "trim", "ltrim", "rtrim",
-    "replace", "coalesce", "ifnull", "nullif", "abs", "round", "min", "max",
-    "count", "sum", "avg", "total", "group_concat", "typeof", "instr", "like",
-    "glob", "unicode", "instr", "printf", "char",
+    "coalesce", "ifnull", "nullif", "abs", "round", "min", "max",
+    "count", "sum", "avg", "total", "typeof", "instr", "like", "glob", "unicode",
 })
 _REVISIT_CLASSES = (
     "stable_pass",
@@ -83,6 +82,8 @@ _REVISIT_CLASSES = (
     "misread_eliminated",
     "flagged",
 )
+SQLITE_MAX_LENGTH_BYTES = 65_536
+SQLITE_MAX_EXPR_DEPTH = 64
 
 
 class SqlQueryError(ValueError):
@@ -95,7 +96,12 @@ def _canonical(value: object) -> bytes:
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
+        allow_nan=False,
     ).encode("utf-8")
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise SqlQueryError("non_finite_json_constant")
 
 
 def _mask(text: str) -> str:
@@ -327,14 +333,17 @@ def query_vault_sql(
             sanitized = sanitize_markdown_body(text)
             fm = _guard._frontmatter(sanitized)
             ev_kind = _rel_guard.classify_evidence_kind(sanitized)["evidence_kind"]
+            safe_rel_path = _mask(rel_path)
             title = _mask(fm.get("title", "") or Path(rel_path).stem)
+            safe_updated = _mask(fm.get("updated", "")) if fm.get("updated", "") else None
+            safe_status = _mask(fm.get("status", "")) if fm.get("status", "") else None
             cur.execute(
                 "INSERT INTO notes VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    rel_path,
+                    safe_rel_path,
                     title,
-                    fm.get("updated", "") or None,
-                    fm.get("status", "") or None,
+                    safe_updated,
+                    safe_status,
                     ev_kind,
                     len(sanitized.splitlines()),
                     len(sanitized),
@@ -342,14 +351,14 @@ def query_vault_sql(
                 ),
             )
             for k, v in sorted(fm.items()):
-                cur.execute("INSERT INTO frontmatter VALUES (?, ?, ?)", (rel_path, k, _mask(v)))
+                cur.execute("INSERT INTO frontmatter VALUES (?, ?, ?)", (safe_rel_path, _mask(k), _mask(v)))
             for m in _WIKILINK_RE.finditer(sanitized):
-                cur.execute("INSERT INTO links VALUES (?, ?)", (rel_path, _mask(m.group(1).strip())))
+                cur.execute("INSERT INTO links VALUES (?, ?)", (safe_rel_path, _mask(m.group(1).strip())))
             for rel in _rel_guard.extract_active_relations(sanitized, rel_path):
                 cur.execute(
                     "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
-                        rel_path,
+                        safe_rel_path,
                         rel["line"],
                         _mask(rel["subject"]),
                         _mask(rel["relation"]),
@@ -367,18 +376,18 @@ def query_vault_sql(
                 cur.execute(
                     "INSERT INTO bitemporal_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
-                        rel_path,
+                        safe_rel_path,
                         row["line"],
                         _mask(f.get("subject", "")),
                         _mask(f.get("relation", "")),
                         _mask(f.get("value", "")),
-                        f.get("valid_from", "") or None,
-                        f.get("valid_until", "") or None,
-                        f.get("recorded", "") or None,
-                        f.get("retracted_at", "") or None,
-                        _mask(f.get("superseded_by", "")) or None,
-                        f.get("status", "") or None,
-                        _mask(f.get("scope", "")) or None,
+                        _mask(f.get("valid_from", "")) if f.get("valid_from", "") else None,
+                        _mask(f.get("valid_until", "")) if f.get("valid_until", "") else None,
+                        _mask(f.get("recorded", "")) if f.get("recorded", "") else None,
+                        _mask(f.get("retracted_at", "")) if f.get("retracted_at", "") else None,
+                        _mask(f.get("superseded_by", "")) if f.get("superseded_by", "") else None,
+                        _mask(f.get("status", "")) if f.get("status", "") else None,
+                        _mask(f.get("scope", "")) if f.get("scope", "") else None,
                     ),
                 )
 
@@ -388,6 +397,11 @@ def query_vault_sql(
             table_counts[tbl] = cur.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
 
         # Lock down connection before compiling or executing caller SQL.
+        if hasattr(conn, "setlimit"):
+            if hasattr(sqlite3, "SQLITE_LIMIT_LENGTH"):
+                conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, SQLITE_MAX_LENGTH_BYTES)
+            if hasattr(sqlite3, "SQLITE_LIMIT_EXPR_DEPTH"):
+                conn.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, SQLITE_MAX_EXPR_DEPTH)
         conn.set_authorizer(_readonly_authorizer)
         steps_left = [max_vm_steps]
 
@@ -533,7 +547,10 @@ def apply_json_patch_dry_run(
     if not isinstance(patch, list) or len(patch) > MAX_PATCH_OPS:
         raise SqlQueryError("invalid_patch_list")
     ts = deterministic_utc_timestamp(source_date_epoch)
-    before_bytes = _canonical(document)
+    try:
+        before_bytes = _canonical(document)
+    except ValueError as exc:
+        raise SqlQueryError("non_finite_json_constant") from exc
     if len(before_bytes) > MAX_JSON_BYTES:
         raise SqlQueryError("document_too_large")
     working = copy.deepcopy(document)
@@ -567,6 +584,8 @@ def apply_json_patch_dry_run(
             raise SqlQueryError("invalid_patch_op")
         op = op_obj["op"]
         path = op_obj["path"]
+        if type(op) is not str or type(path) is not str:
+            raise SqlQueryError("invalid_patch_op")
         if op == "add":
             if "value" not in op_obj:
                 raise SqlQueryError("missing_patch_value")
@@ -590,18 +609,21 @@ def apply_json_patch_dry_run(
                 else:
                     raise SqlQueryError("pointer_parent_not_container")
         elif op == "move":
-            if "from" not in op_obj or not isinstance(op_obj["from"], str):
+            if "from" not in op_obj or type(op_obj["from"]) is not str:
                 raise SqlQueryError("missing_patch_from")
             from_p = op_obj["from"]
-            # RFC 6902 §4.4: cannot move a location into a proper child of itself.
-            if path == from_p or (from_p == "" and path != "") or path.startswith(from_p + "/"):
-                if path != from_p:
-                    raise SqlQueryError("move_into_child_forbidden")
+            from_tokens = _decode_pointer_tokens(from_p)
+            path_tokens = _decode_pointer_tokens(path)
+            # RFC 6902 §4.4: source must exist, and cannot move into a proper child of itself.
+            resolve_json_pointer(working, from_p)
+            if len(path_tokens) > len(from_tokens) and path_tokens[:len(from_tokens)] == from_tokens:
+                raise SqlQueryError("move_into_child_forbidden")
+            if path_tokens == from_tokens:
                 continue
             working, val = _op_remove(working, from_p)
             working = _op_add(working, path, val)
         elif op == "copy":
-            if "from" not in op_obj or not isinstance(op_obj["from"], str):
+            if "from" not in op_obj or type(op_obj["from"]) is not str:
                 raise SqlQueryError("missing_patch_from")
             val = resolve_json_pointer(working, op_obj["from"])
             working = _op_add(working, path, val)
@@ -614,7 +636,10 @@ def apply_json_patch_dry_run(
         else:
             raise SqlQueryError("unsupported_patch_op")
 
-    after_bytes = _canonical(working)
+    try:
+        after_bytes = _canonical(working)
+    except ValueError as exc:
+        raise SqlQueryError("non_finite_json_constant") from exc
     if len(after_bytes) > MAX_JSON_BYTES:
         raise SqlQueryError("patched_document_too_large")
 
@@ -831,10 +856,10 @@ def compare_generations(
 
         if not b_mis and a_mis:
             buckets["misread_introduced"].append(item_id)
-        elif b_mis and not a_mis:
-            buckets["misread_eliminated"].append(item_id)
         elif b_found and not a_found:
             buckets["vanished"].append(item_id)
+        elif b_mis and not a_mis:
+            buckets["misread_eliminated"].append(item_id)
         elif not b_found and a_found:
             buckets["revealed"].append(item_id)
         elif b_found and a_found:
@@ -915,7 +940,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 limit=args.limit,
                 source_date_epoch=args.source_date_epoch,
             )
-            print(json.dumps(res, ensure_ascii=False, indent=2))
+            print(json.dumps(res, ensure_ascii=False, indent=2, allow_nan=False))
             return 0
         if args.command == "patch-dry-run":
             doc_raw = args.document.read_bytes()
@@ -923,28 +948,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             if len(doc_raw) > MAX_JSON_BYTES or len(patch_raw) > MAX_JSON_BYTES:
                 raise SqlQueryError("input_too_large")
             res = apply_json_patch_dry_run(
-                json.loads(doc_raw.decode("utf-8")),
-                json.loads(patch_raw.decode("utf-8")),
+                json.loads(doc_raw.decode("utf-8"), parse_constant=_reject_json_constant),
+                json.loads(patch_raw.decode("utf-8"), parse_constant=_reject_json_constant),
                 source_date_epoch=args.source_date_epoch,
             )
-            print(json.dumps(res, ensure_ascii=False, indent=2))
+            print(json.dumps(res, ensure_ascii=False, indent=2, allow_nan=False))
             return 0
         if args.command == "lint-ontology":
             raw = args.ontology.read_bytes()
             if len(raw) > MAX_JSON_BYTES:
                 raise SqlQueryError("input_too_large")
-            res = lint_ontology_pitfalls(json.loads(raw.decode("utf-8")))
-            print(json.dumps(res, ensure_ascii=False, indent=2))
+            res = lint_ontology_pitfalls(
+                json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2, allow_nan=False))
             return 1 if res["pitfall_count"] else 0
         b_raw = args.before.read_bytes()
         a_raw = args.after.read_bytes()
         if len(b_raw) > MAX_JSON_BYTES or len(a_raw) > MAX_JSON_BYTES:
             raise SqlQueryError("input_too_large")
         res = compare_generations(
-            json.loads(b_raw.decode("utf-8")),
-            json.loads(a_raw.decode("utf-8")),
+            json.loads(b_raw.decode("utf-8"), parse_constant=_reject_json_constant),
+            json.loads(a_raw.decode("utf-8"), parse_constant=_reject_json_constant),
         )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        print(json.dumps(res, ensure_ascii=False, indent=2, allow_nan=False))
         return 1 if res["has_regressions"] else 0
     except (SqlQueryError, OSError, ValueError) as exc:
         code = str(exc) if isinstance(exc, SqlQueryError) else "sql_query_unavailable"

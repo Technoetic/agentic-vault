@@ -1,6 +1,7 @@
 """Tests for v0.89.0 P0 modules: vault_cascade, vault_relation_guard, vault_overlay, and opt-in MCP overlay tools."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -480,6 +481,240 @@ class CliEndToEndTests(unittest.TestCase):
                 rc = overlay.main(["why-not", "--vault", str(root), "--query", "gateway", "--note", "90-private/x.md"])
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(buf.getvalue())["reasons"], ["deny_zone_excluded"])
+
+
+class Round1AuditRegressionTests(unittest.TestCase):
+    def test_mcp_overlay_redacts_structured_content_withholds_quarantine_and_cred_and_pins_tools_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            fake_tok = "ghp_" + "A" * 36
+            _write(
+                root,
+                "20-knowledge/ledger.md",
+                (
+                    "# Ledger\n"
+                    "| subject | relation | value | valid_from | valid_until | recorded | status | retracted_at |\n"
+                    "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+                    f"| alpha | mode | v1\u202e | 2026-01-01 | | {fake_tok} | retracted | {fake_tok} |\n"
+                ),
+            )
+            _write(root, "20-knowledge/qnote.md", "# QNote\nalpha token quarantined.\n")
+            _write(
+                root,
+                "20-knowledge/cred.md",
+                "# Cred\nalpha\n-----BEGIN PRIVATE KEY-----\nMIIEfake\n-----END PRIVATE KEY-----\n",
+            )
+            _write(root, "20-knowledge/ok.md", "---\nevidence_kind: primary_observed\n---\n# Ok\nalpha clean.\n")
+            _write(root, ".env", "SECRET=1\n")
+            _write(root, "00-meta/.agentic-vault/runtime/state.md", "# Runtime\nalpha runtime.\n")
+
+            srv = mcp.VaultMcpServer(
+                root,
+                hygiene=True,
+                enable_overlay_tools=True,
+                quarantine_paths=frozenset({"20-knowledge/qnote.md"}),
+            )
+            srv.handle_message({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": mcp.LATEST_PROTOCOL_VERSION,
+                           "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}},
+            })
+
+            # Finding #4: ALL 6 tools emit identical 6-tool tools_sha256 under --mcp-hygiene --enable-overlay-tools.
+            expected_sha = mcp.tool_definitions_manifest(enable_overlay_tools=True)["sha256"]
+            for idx, (name, args) in enumerate([
+                ("vault_recall", {"query": "alpha"}),
+                ("vault_read_note", {"path": "20-knowledge/ok.md"}),
+                ("vault_list_notes", {}),
+                ("vault_health", {}),
+                ("vault_overlay", {"target": "alpha", "ledger": "20-knowledge/ledger.md"}),
+                ("vault_layer_status", {}),
+            ], start=10):
+                resp = srv.handle_message({
+                    "jsonrpc": "2.0", "id": idx, "method": "tools/call",
+                    "params": {"name": name, "arguments": args},
+                })
+                self.assertEqual(resp["result"]["structuredContent"]["hygiene"]["tools_sha256"], expected_sha, name)
+
+            # Finding #2: structuredContent redacts secrets, strips Bidi, withholds quarantined and credential-block notes.
+            ov = srv.handle_message({
+                "jsonrpc": "2.0", "id": 20, "method": "tools/call",
+                "params": {"name": "vault_overlay", "arguments": {"target": "alpha", "ledger": "20-knowledge/ledger.md"}},
+            })
+            sc = ov["result"]["structuredContent"]
+            dumped = json.dumps(sc, ensure_ascii=False)
+            self.assertNotIn(fake_tok, dumped)
+            self.assertNotIn("\u202e", dumped)
+            self.assertNotIn("20-knowledge/qnote.md", dumped)
+            self.assertNotIn("20-knowledge/cred.md", dumped)
+
+            # Finding #5: MCP vault_layer_status and vault_overlay collapse denied/missing/.env/config uniformly.
+            st_env = srv.handle_message({
+                "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+                "params": {"name": "vault_layer_status", "arguments": {"claim_ledger": ".env"}},
+            })["result"]["structuredContent"]
+            st_miss = srv.handle_message({
+                "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+                "params": {"name": "vault_layer_status", "arguments": {"claim_ledger": "no-such-file"}},
+            })["result"]["structuredContent"]
+            st_cfg = srv.handle_message({
+                "jsonrpc": "2.0", "id": 23, "method": "tools/call",
+                "params": {"name": "vault_layer_status", "arguments": {"claim_ledger": "00-meta/vault-config.json"}},
+            })["result"]["structuredContent"]
+            self.assertEqual(st_env["layers"]["claim_ledger"], {"status": "unavailable"})
+            self.assertEqual(st_miss["layers"]["claim_ledger"], {"status": "unavailable"})
+            self.assertEqual(st_cfg["layers"]["claim_ledger"], {"status": "unavailable"})
+            self.assertFalse(st_cfg["ready"])
+
+            ov_deny = srv.handle_message({
+                "jsonrpc": "2.0", "id": 24, "method": "tools/call",
+                "params": {"name": "vault_overlay", "arguments": {"target": "90-private/x.md"}},
+            })["result"]["structuredContent"]
+            ov_miss = srv.handle_message({
+                "jsonrpc": "2.0", "id": 25, "method": "tools/call",
+                "params": {"name": "vault_overlay", "arguments": {"target": "20-knowledge/nonexistent-zz.md"}},
+            })["result"]["structuredContent"]
+            self.assertEqual(ov_deny["axes"]["recall_lexical"]["claim"], ov_miss["axes"]["recall_lexical"]["claim"])
+            self.assertEqual(ov_deny["axes"]["memory_guard"], ov_miss["axes"]["memory_guard"])
+
+            # Reserved runtime folder is excluded in layer_status and why_not_recalled.
+            rt_status = overlay.layer_status(root, ledger_rel="00-meta/.agentic-vault/runtime/state.md")
+            self.assertFalse(rt_status["ready"])
+            self.assertEqual(rt_status["layers"]["bitemporal_ledger"]["reason"], "denied_or_excluded")
+            rt_why = overlay.why_not_recalled(root, "alpha", "00-meta/.agentic-vault/runtime/state.md")
+            self.assertEqual(rt_why["reasons"], ["exclude_dir_excluded"])
+
+    def test_origin_authority_rejects_all_non_human_primary_and_malformed_shapes(self) -> None:
+        payload = b"# Note\nFact.\n"
+        for non_human in ("external_ingest", "tool_output", "model_synthesis"):
+            blk = rel_guard.build_origin_authority_block(
+                origin_id=f"{non_human}:1",
+                origin_kind=non_human,
+                evidence_kind="primary_observed",
+                task_scope="task-1",
+                issued_at="2026-04-01",
+                lease_until="2026-04-30",
+                content_bytes=payload,
+            )
+            chk = rel_guard.verify_origin_authority(
+                blk, payload, current_date="2026-04-10", required_task_scope="task-1",
+            )
+            self.assertEqual(chk["status"], "rejected", non_human)
+            self.assertEqual(chk["review_action"], "freeze_and_panel_review")
+
+        # Finding #9: unhashable non-string fields and invalid origin_id/task_scope fail closed cleanly.
+        valid = rel_guard.build_origin_authority_block(
+            origin_id="user:alice",
+            origin_kind="human_author",
+            evidence_kind="primary_observed",
+            task_scope="task-1",
+            issued_at="2026-04-01",
+            lease_until="2026-04-30",
+            content_bytes=payload,
+        )
+        unhashable = {**valid, "origin_kind": ["bad"], "evidence_kind": {}}
+        chk_u = rel_guard.verify_origin_authority(unhashable, payload, current_date="2026-04-10")
+        self.assertEqual(chk_u["status"], "rejected")
+        self.assertIn("invalid_origin_kind", chk_u["reasons"])
+        self.assertIn("invalid_evidence_kind", chk_u["reasons"])
+
+        bad_ids = {**valid, "origin_id": "", "task_scope": "vault_global "}
+        body = {k: v for k, v in bad_ids.items() if k != "block_sha256"}
+        bad_ids["block_sha256"] = hashlib.sha256(rel_guard._canonical(body)).hexdigest()
+        chk_id = rel_guard.verify_origin_authority(bad_ids, payload, current_date="2026-04-10")
+        self.assertEqual(chk_id["status"], "rejected")
+        self.assertIn("invalid_origin_id", chk_id["reasons"])
+        self.assertIn("invalid_task_scope", chk_id["reasons"])
+
+    def test_carc_no_false_skip_on_content_origin_and_extract_ignores_comments_and_mismatched_fences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            # Finding #7: content_origin + "Key" must NOT blind CARC conflict detection.
+            _write(
+                root,
+                "20-knowledge/primary.md",
+                "---\ncontent_origin: human\n---\n# Auth\nKey design decision.\n- [[gw]] -> mode -> strict\n",
+            )
+            _write(
+                root,
+                "20-knowledge/poison.md",
+                "---\nevidence_kind: model_synthesized\n---\n# Poison\n- [[gw]] -> mode -> disabled\n",
+            )
+            audit = rel_guard.audit_relation_channels(root)
+            self.assertEqual(audit["notes_scanned"], 2)
+            self.assertEqual(audit["conflicts_found"], 1)
+            anom = overlay.eliminate_ordinary_explanations(root)
+            self.assertEqual(anom["n_unexplained"], 1)
+
+            # Finding #14c: HTML comments and ~~~ inside ``` fence must not emit relations.
+            tricky = (
+                "<!--\n- [[gw]] -> auth -> evil_comment\n-->\n"
+                "```md\n~~~\n- [[gw]] -> auth -> evil_fence\n```\n"
+                "- [[gw]] -> auth -> real_val\n"
+            )
+            rels = rel_guard.extract_active_relations(tricky, "20-knowledge/t.md")
+            self.assertEqual([r["value"] for r in rels], ["real_val"])
+
+    def test_cascade_masks_retracted_at_and_propagates_equal_hop_type_ii_reasons(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            fake_tok = "ghp_" + "B" * 36
+            _write(root, "20-knowledge/a-src.md", "# Src\nOriginal.\n")
+            _write(
+                root,
+                "20-knowledge/z-ledger.md",
+                (
+                    "# Ledger\n"
+                    "| subject | relation | value | valid_from | valid_until | recorded | status | retracted_at |\n"
+                    "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+                    f"| alpha | mode | legacy | 2026-01-01 | 2026-02-01 | 2026-01-01 | retracted | {fake_tok} |\n"
+                    "| alpha | mode | modern | 2026-02-01 | | 2026-02-01 | confirmed | |\n"
+                ),
+            )
+            _write(root, "20-knowledge/mid.md", "# Mid\nUses alpha.\n")
+            _write(root, "20-knowledge/leaf.md", "# Leaf\nDepends on mid.\n")
+            inv = impact.capture_inventory(
+                root,
+                {
+                    "schema_version": 1,
+                    "claims": [
+                        {
+                            "claim_id": "c1",
+                            "note": "20-knowledge/mid.md",
+                            "sources": ["20-knowledge/a-src.md", "20-knowledge/z-ledger.md"],
+                        },
+                        {
+                            "claim_id": "c2",
+                            "note": "20-knowledge/leaf.md",
+                            "sources": ["20-knowledge/mid.md"],
+                        },
+                    ],
+                },
+            )
+            # Modify a-src.md so a-src.md (sorting before z-ledger.md) is also a seed at hop 1.
+            _write(root, "20-knowledge/a-src.md", "# Src\nModified.\n")
+            rep = cascade.cascade_revisions(root, "20-knowledge/z-ledger.md", inv, check_behavior_drift=False)
+            self.assertNotIn(fake_tok, json.dumps(rep))
+            self.assertEqual(rep["revisions"][0]["retracted_at"], "[redacted]")
+            leaf_props = [p for p in rep["cascade_proposals"] if p["note"] == "20-knowledge/leaf.md"]
+            self.assertEqual(len(leaf_props), 1)
+            self.assertIn("type_ii_latent_conflict", leaf_props[0]["conflict_kinds"])
+
+    def test_minimal_view_trailing_ws_frontmatter_and_layer_status_too_large(self) -> None:
+        # Finding #14a: frontmatter with trailing whitespace and short credential block reduction_ratio >= 0.
+        proj = overlay.minimal_view("--- \ntitle: T\nprivate_owner: secret-team\n--- \nBody.\n")
+        self.assertNotIn("secret-team", proj["text"])
+        self.assertEqual(proj["frontmatter"].get("title"), "T")
+        short_cred = overlay.minimal_view("-----BEGIN KEY-----\n")
+        self.assertGreaterEqual(short_cred["reduction_ratio"], 0.0)
+
+        # Finding #14b: oversized hot.md is included in unavailable_layers.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            _write(root, "00-meta/hot.md", "x" * (overlay.MAX_NOTE_BYTES + 100))
+            st = overlay.layer_status(root)
+            self.assertEqual(st["layers"]["hot_surface"]["status"], "too_large")
+            self.assertIn("hot_surface", st["unavailable_layers"])
 
 
 if __name__ == "__main__":
