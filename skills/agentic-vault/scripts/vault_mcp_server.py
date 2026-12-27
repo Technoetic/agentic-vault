@@ -64,7 +64,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 SERVER_NAME = "agentic-vault"
 # Keep in step with the plugin manifests at release time.
-SERVER_VERSION = "0.88.1"
+SERVER_VERSION = "0.89.0"
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 LATEST_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -379,14 +379,14 @@ def _visualize_value(value):
     return value
 
 
-def tool_definitions_manifest() -> dict:
+def tool_definitions_manifest(*, enable_overlay_tools: bool = False) -> dict:
     """Canonical hash of the tool definitions, for client-side pinning.
 
     A client that records this hash can detect a later server (or a
     man in the middle) silently changing tool names, descriptions or
     schemas between sessions.
     """
-    definitions = _tool_definitions()
+    definitions = _tool_definitions(enable_overlay_tools=enable_overlay_tools)
     canonical = json.dumps(
         definitions, ensure_ascii=False, sort_keys=True,
         separators=(",", ":")).encode("utf-8")
@@ -424,10 +424,10 @@ _DESCRIPTION_LINT = (
 )
 
 
-def audit_tool_definitions() -> list[str]:
+def audit_tool_definitions(*, enable_overlay_tools: bool = True) -> list[str]:
     """Self-audit: descriptions must carry no credential or local path."""
     findings = []
-    for tool in _tool_definitions():
+    for tool in _tool_definitions(enable_overlay_tools=enable_overlay_tools):
         text = tool.get("description", "") + " " + tool.get("title", "")
         text += " " + json.dumps(tool.get("inputSchema", {}),
                                  ensure_ascii=False)
@@ -451,7 +451,7 @@ def audit_tool_definitions() -> list[str]:
 
 
 def _tool_result(text: str, structured: dict, *, is_error: bool = False,
-                 hygiene: bool = False) -> dict:
+                 hygiene: bool = False, tools_sha256: str | None = None) -> dict:
     if hygiene:
         flags = _hygiene_flags(text)
         shown_text, shown = _visualize(text)
@@ -469,7 +469,7 @@ def _tool_result(text: str, structured: dict, *, is_error: bool = False,
                 "trust": "untrusted_data",
                 "flags": flags,
                 "visualized_characters": shown,
-                "tools_sha256": tool_definitions_manifest()["sha256"],
+                "tools_sha256": tools_sha256 or tool_definitions_manifest()["sha256"],
             },
         }
     else:
@@ -486,34 +486,82 @@ def _validate_arguments(arguments: dict, spec: dict) -> dict:
 
     spec maps a name to (kind, required, default, minimum, maximum); kind is
     "string" (length bounds), "integer" (value bounds), or "boolean". Shape violations
-    are protocol errors (INVALID_PARAMS); semantic refusals are tool errors.
+    are protocol errors (INVALID_PARAMS) with self-correcting bad_parameter data;
+    semantic refusals are tool errors.
     """
+    allowed_names = sorted(spec)
     for name in arguments:
         if name not in spec:
-            raise _RpcError(INVALID_PARAMS, "unknown argument")
+            safe_name = name[:64] if isinstance(name, str) else "<non-string>"
+            raise _RpcError(
+                INVALID_PARAMS,
+                "unknown argument",
+                data={
+                    "error_code": "bad_parameter",
+                    "parameter": safe_name,
+                    "why": "argument is not accepted by this tool",
+                    "allowed": allowed_names,
+                },
+            )
     values: dict = {}
     for name, (kind, required, default, minimum, maximum) in spec.items():
         if name not in arguments:
             if required:
-                raise _RpcError(INVALID_PARAMS, f"missing required argument: {name}")
+                raise _RpcError(
+                    INVALID_PARAMS,
+                    f"missing required argument: {name}",
+                    data={
+                        "error_code": "bad_parameter",
+                        "parameter": name,
+                        "why": "required argument is missing",
+                        "allowed": {"type": kind, "min": minimum, "max": maximum},
+                    },
+                )
             values[name] = default
             continue
         value = arguments[name]
         if kind == "string":
             if not isinstance(value, str) or not minimum <= len(value) <= maximum:
-                raise _RpcError(INVALID_PARAMS, f"invalid argument: {name}")
+                raise _RpcError(
+                    INVALID_PARAMS,
+                    f"invalid argument: {name}",
+                    data={
+                        "error_code": "bad_parameter",
+                        "parameter": name,
+                        "why": f"expected string with length in [{minimum}, {maximum}]",
+                        "allowed": {"type": "string", "minLength": minimum, "maxLength": maximum},
+                    },
+                )
         elif kind == "boolean":
             if type(value) is not bool:
-                raise _RpcError(INVALID_PARAMS, f"invalid argument: {name}")
+                raise _RpcError(
+                    INVALID_PARAMS,
+                    f"invalid argument: {name}",
+                    data={
+                        "error_code": "bad_parameter",
+                        "parameter": name,
+                        "why": "expected boolean",
+                        "allowed": [True, False],
+                    },
+                )
         else:
             if (not isinstance(value, int) or isinstance(value, bool)
                     or not minimum <= value <= maximum):
-                raise _RpcError(INVALID_PARAMS, f"invalid argument: {name}")
+                raise _RpcError(
+                    INVALID_PARAMS,
+                    f"invalid argument: {name}",
+                    data={
+                        "error_code": "bad_parameter",
+                        "parameter": name,
+                        "why": f"expected integer in [{minimum}, {maximum}]",
+                        "allowed": {"type": "integer", "minimum": minimum, "maximum": maximum},
+                    },
+                )
         values[name] = value
     return values
 
 
-def _tool_definitions() -> list[dict]:
+def _tool_definitions(*, enable_overlay_tools: bool = False) -> list[dict]:
     boundary = f"Read-only. {BOUNDARY_NOTICE}"
     annotations = {
         "readOnlyHint": True,
@@ -537,7 +585,7 @@ def _tool_definitions() -> list[dict]:
             "required": ["content_boundary"],
         }
 
-    return [
+    tools = [
         {
             "name": "vault_recall",
             "title": "Recall vault notes",
@@ -646,6 +694,68 @@ def _tool_definitions() -> list[dict]:
             "annotations": dict(annotations),
         },
     ]
+    if enable_overlay_tools:
+        tools.extend([
+            {
+                "name": "vault_overlay",
+                "title": "Multi-axis entity overlay",
+                "description": (
+                    "Inspect one vault note or entity across independent "
+                    "non-fused axes (recall, ledger, guard, relation channel, "
+                    "evidence kind, quarantine) with six-state claims and "
+                    "convergence leads. " + boundary
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target": {"type": "string", "minLength": 1,
+                                   "maxLength": 512},
+                        "ledger": {"type": "string", "minLength": 1,
+                                   "maxLength": MAX_PATH_CHARS},
+                        "limit": {"type": "integer", "minimum": 1,
+                                  "maximum": MAX_RECALL_LIMIT,
+                                  "default": DEFAULT_RECALL_LIMIT},
+                    },
+                    "required": ["target"],
+                    "additionalProperties": False,
+                },
+                "outputSchema": output_schema({
+                    "schema": {"type": "string"},
+                    "scores_fused": {"type": "boolean"},
+                    "axes": {"type": "object"},
+                    "convergence_leads": {"type": "array"},
+                }),
+                "annotations": dict(annotations),
+            },
+            {
+                "name": "vault_layer_status",
+                "title": "Vault layer readiness status",
+                "description": (
+                    "Report fail-closed readiness of vault layers (config, "
+                    "notes, optional ledgers, session surfaces) without "
+                    "conflating unavailable layers with empty results. "
+                    + boundary
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "ledger": {"type": "string", "minLength": 1,
+                                   "maxLength": MAX_PATH_CHARS},
+                        "claim_ledger": {"type": "string", "minLength": 1,
+                                         "maxLength": MAX_PATH_CHARS},
+                    },
+                    "additionalProperties": False,
+                },
+                "outputSchema": output_schema({
+                    "schema": {"type": "string"},
+                    "ready": {"type": "boolean"},
+                    "http_equivalent_status": {"type": "integer"},
+                    "layers": {"type": "object"},
+                }),
+                "annotations": dict(annotations),
+            },
+        ])
+    return tools
 
 
 def _fold_relpath(rel_path: str) -> str:
@@ -661,7 +771,8 @@ class VaultMcpServer:
     """One read-only MCP server bound to one vault directory."""
 
     def __init__(self, vault: Path, *, hygiene: bool = False,
-                 quarantine_paths: frozenset = frozenset()) -> None:
+                 quarantine_paths: frozenset = frozenset(),
+                 enable_overlay_tools: bool = False) -> None:
         if isinstance(vault, (str, bytes)) or not isinstance(vault, Path):
             raise ValueError("vault must be a Path")
         # Validate the caller-supplied root itself (a symlinked root is
@@ -671,6 +782,9 @@ class VaultMcpServer:
         if not self._vault.is_dir():
             raise ValueError("vault is not a directory")
         self._hygiene = hygiene
+        self._enable_overlay_tools = bool(enable_overlay_tools)
+        self._tools_sha256 = tool_definitions_manifest(
+            enable_overlay_tools=self._enable_overlay_tools)["sha256"]
         self._quarantine_paths = frozenset(
             _fold_relpath(item)
             for item in quarantine_paths)
@@ -839,7 +953,25 @@ class VaultMcpServer:
             return self._tool_list_notes(arguments)
         if name == "vault_health":
             return self._tool_health(arguments)
-        raise _RpcError(INVALID_PARAMS, "unknown tool")
+        if self._enable_overlay_tools:
+            if name == "vault_overlay":
+                return self._tool_overlay(arguments)
+            if name == "vault_layer_status":
+                return self._tool_layer_status(arguments)
+        allowed = [
+            tool["name"]
+            for tool in _tool_definitions(enable_overlay_tools=self._enable_overlay_tools)
+        ]
+        raise _RpcError(
+            INVALID_PARAMS,
+            "unknown tool",
+            data={
+                "error_code": "bad_parameter",
+                "parameter": "name",
+                "why": "tool name is not available on this server configuration",
+                "allowed": allowed,
+            },
+        )
 
     def _tool_recall(self, arguments: dict) -> dict:
         values = _validate_arguments(arguments, {
@@ -1056,14 +1188,16 @@ class VaultMcpServer:
             "redactions": redactions,
         }
         text = context if context else "No matching notes in scope."
-        return _tool_result(text, structured, hygiene=self._hygiene)
+        return _tool_result(text, structured, hygiene=self._hygiene,
+                            tools_sha256=self._tools_sha256)
 
     def _tool_read_note(self, arguments: dict) -> dict:
         values = _validate_arguments(arguments, {
             "path": ("string", True, None, 1, MAX_PATH_CHARS),
         })
         note = self._read_note(values["path"])
-        return _tool_result(note["text"], note, hygiene=self._hygiene)
+        return _tool_result(note["text"], note, hygiene=self._hygiene,
+                            tools_sha256=self._tools_sha256)
 
     def _tool_list_notes(self, arguments: dict) -> dict:
         values = _validate_arguments(arguments, {
@@ -1089,7 +1223,7 @@ class VaultMcpServer:
                     "paths": [], "count": 0, "total_visible": 0,
                     "truncated": False,
                     "search_complete": bool(diagnostics.get("search_complete")),
-                }, hygiene=self._hygiene)
+                }, hygiene=self._hygiene, tools_sha256=self._tools_sha256)
         paths, diagnostics = self._visible_notes(config)
         if prefix_parts:
             folded_prefix = tuple(part.casefold() for part in prefix_parts)
@@ -1120,7 +1254,8 @@ class VaultMcpServer:
             "search_complete": bool(diagnostics.get("search_complete")),
         }
         text = "\n".join(shown) if shown else "(no notes)"
-        return _tool_result(text, structured, hygiene=self._hygiene)
+        return _tool_result(text, structured, hygiene=self._hygiene,
+                            tools_sha256=self._tools_sha256)
 
     def _tool_health(self, arguments: dict) -> dict:
         _validate_arguments(arguments, {})
@@ -1152,7 +1287,93 @@ class VaultMcpServer:
             f"config_present: {str(structured['config_present']).lower()}\n"
             f"note_count: {structured['note_count']}"
         )
-        return _tool_result(text, structured, hygiene=self._hygiene)
+        return _tool_result(text, structured, hygiene=self._hygiene,
+                            tools_sha256=self._tools_sha256)
+
+    @staticmethod
+    def _sanitize_structured(value):
+        if isinstance(value, str):
+            cleaned, _red = _clean_text(value, markdown=False)
+            return cleaned
+        if isinstance(value, list):
+            return [VaultMcpServer._sanitize_structured(item) for item in value]
+        if isinstance(value, dict):
+            return {
+                (VaultMcpServer._sanitize_structured(k) if isinstance(k, str) else k):
+                VaultMcpServer._sanitize_structured(v)
+                for k, v in value.items()
+            }
+        return value
+
+    def _tool_overlay(self, arguments: dict) -> dict:
+        values = _validate_arguments(arguments, {
+            "target": ("string", True, None, 1, 512),
+            "ledger": ("string", False, None, 1, MAX_PATH_CHARS),
+            "limit": ("integer", False, DEFAULT_RECALL_LIMIT, 1, MAX_RECALL_LIMIT),
+        })
+        import vault_overlay as _overlay
+
+        try:
+            report = _overlay.overlay(
+                self._vault,
+                values["target"],
+                ledger_rel=values["ledger"],
+                quarantine_paths=self._quarantine_paths,
+                recall_limit=values["limit"],
+                withhold_quarantined=True,
+                withhold_credential_blocks=True,
+                uniform_refusal=True,
+            )
+        except (_overlay.OverlayError, OSError, ValueError) as exc:
+            code = str(exc) if isinstance(exc, _overlay.OverlayError) else "overlay_unavailable"
+            raise _ToolError(f"overlay unavailable: {code}", status=code) from None
+        safe_report = self._sanitize_structured(report)
+        raw_text = json.dumps(safe_report, ensure_ascii=False, indent=2)
+        text, _trunc = _cap_text(raw_text, max_chars=MAX_TEXT_CHARS, max_bytes=MAX_TEXT_BYTES)
+        return _tool_result(text, safe_report, hygiene=self._hygiene,
+                            tools_sha256=self._tools_sha256)
+
+    def _tool_layer_status(self, arguments: dict) -> dict:
+        values = _validate_arguments(arguments, {
+            "ledger": ("string", False, None, 1, MAX_PATH_CHARS),
+            "claim_ledger": ("string", False, None, 1, MAX_PATH_CHARS),
+        })
+        import vault_overlay as _overlay
+
+        try:
+            report = _overlay.layer_status(
+                self._vault,
+                ledger_rel=values["ledger"],
+                claim_ledger_rel=values["claim_ledger"],
+                quarantine_paths=self._quarantine_paths,
+                withhold_quarantined=True,
+                withhold_credential_blocks=True,
+            )
+        except (_overlay.OverlayError, OSError, ValueError) as exc:
+            code = str(exc) if isinstance(exc, _overlay.OverlayError) else "status_unavailable"
+            raise _ToolError(f"layer status unavailable: {code}", status=code) from None
+        # Uniform refusal on caller-named paths: never reveal whether an unavailable
+        # ledger or claim_ledger was missing, quarantined, credential-blocked, non-JSON,
+        # inside a linked worktree, or inside a closed deny zone.
+        layers_out = {}
+        for lname, linfo in report.get("layers", {}).items():
+            if lname in ("bitemporal_ledger", "claim_ledger") and linfo.get("status") not in ("ready", "not_configured"):
+                layers_out[lname] = {"status": "unavailable"}
+            elif lname in ("hot_surface", "handoff_surface") and linfo.get("status") != "ready":
+                layers_out[lname] = {"status": "unavailable"}
+            else:
+                layers_out[lname] = linfo
+        report = {**report, "layers": layers_out}
+        safe_report = self._sanitize_structured(report)
+        raw_text = (
+            f"ready: {str(safe_report['ready']).lower()}\n"
+            f"http_equivalent_status: {safe_report['http_equivalent_status']}\n"
+            f"unavailable_layers: {', '.join(safe_report['unavailable_layers']) or 'none'}"
+        )
+        text, _trunc = _cap_text(raw_text, max_chars=MAX_TEXT_CHARS, max_bytes=MAX_TEXT_BYTES)
+        return _tool_result(text, safe_report, is_error=not safe_report["ready"],
+                            hygiene=self._hygiene,
+                            tools_sha256=self._tools_sha256)
 
     # -- resources --------------------------------------------------------
 
@@ -1346,7 +1567,11 @@ class VaultMcpServer:
             cursor = params.get("cursor")
             if cursor not in (None, ""):
                 raise _RpcError(INVALID_PARAMS, "invalid cursor")
-            result = {"tools": _tool_definitions()}
+            result = {
+                "tools": _tool_definitions(
+                    enable_overlay_tools=self._enable_overlay_tools
+                )
+            }
             return self._modern_result(result, cacheable=True) \
                 if modern else result
         if method == "tools/call":
@@ -1363,7 +1588,8 @@ class VaultMcpServer:
                 if error.status:
                     structured["status"] = error.status
                 result = _tool_result(error.message, structured,
-                                      is_error=True, hygiene=self._hygiene)
+                                      is_error=True, hygiene=self._hygiene,
+                                      tools_sha256=self._tools_sha256)
             return self._modern_result(result, cacheable=False) \
                 if modern else result
         if method == "resources/list":
@@ -1724,6 +1950,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="quarantine proposal file from "
                              "vault_memory_guard.py; proposed paths are "
                              "excluded from listing, recall and reads")
+    parser.add_argument("--enable-overlay-tools", action="store_true",
+                        help="opt-in read-only vault_overlay and "
+                             "vault_layer_status MCP tools")
     parser.add_argument("--tools-manifest", action="store_true",
                         help="print the canonical tool-definitions "
                              "manifest and its SHA-256, then exit")
@@ -1738,8 +1967,11 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.tools_manifest:
-        print(json.dumps(tool_definitions_manifest(),
-                         ensure_ascii=False, indent=2))
+        print(json.dumps(
+            tool_definitions_manifest(
+                enable_overlay_tools=args.enable_overlay_tools
+            ),
+            ensure_ascii=False, indent=2))
         return 0
     if args.self_test:
         try:
@@ -1754,8 +1986,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         quarantine = (_load_quarantine_paths(args.quarantine_file)
                       if args.quarantine_file else frozenset())
-        server = VaultMcpServer(args.vault, hygiene=args.mcp_hygiene,
-                                quarantine_paths=quarantine)
+        server = VaultMcpServer(
+            args.vault,
+            hygiene=args.mcp_hygiene,
+            quarantine_paths=quarantine,
+            enable_overlay_tools=args.enable_overlay_tools,
+        )
     except (OSError, ValueError):
         print("vault unavailable: not a usable vault directory", file=sys.stderr)
         return 2

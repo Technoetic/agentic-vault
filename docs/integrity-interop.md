@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.88.1)
+# Transparency log, MCP server, claim ledger, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.89.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -325,6 +325,17 @@ In addition, `vault_doctor.py` classifies misplaced nested config keys
 `vault-config.json` (`cli_only_key` with `cli_flag`) without echoing values or
 changing exit codes, inspired by scoped configuration diagnostics in
 `meta-models/muse-inference`.
+
+## Opt-in cascading revisions, relation-channel guards, multi-axis overlay, metabolism, and sandboxed SQLite query (v0.89.0)
+
+Five additional Python 3.10+ standard-library-only read-only modules (zero
+vault mutations, zero model or network calls) plus opt-in MCP read tools:
+
+- **`vault_cascade.py`** (`analyze --vault V --ledger PATH --inventory JSON [--max-depth N] [--attenuation F] [--hot PATH] [--handoff PATH] [--no-behavior-drift]`, `evaluate`): bridges `vault_bitemporal.py` and `vault_impact.py` to propagate retracted, superseded, or proposed-invalidated rows across multi-hop dependency edges, detect Type II latent conflicts and `hot.md`/`handoff.md` behavior drift, and run a synthetic StateGraph-shaped evaluation keeping over- and under-invalidation separate.
+- **`vault_relation_guard.py`** (`relation-audit --vault V [--min-similarity F]`, `evidence-kinds --vault V`, `verify-authority --block JSON --note PATH --current-date YYYY-MM-DD [--task-scope SCOPE]`): audits ShadowMerge-style competing `(subject, relation)` channels across notes, validates SHA-256-bound PerMIT origin-authority/lease blocks (rejecting non-human `vault_global` or `primary_observed` claims), and keeps `primary_observed` strictly separated from `model_synthesized` notes.
+- **`vault_overlay.py`** (`status`, `overlay`, `anomalies`, `why-not`, `minimal-view`) and **`vault_mcp_server.py --enable-overlay-tools`**: queries six independent non-fused axes with six-state claims (`same_bytes`, `similar`, `annotation`, `miss`, `unavailable`, `not_applicable`) and `>=2`-axis convergence leads, exposes fail-closed layer readiness (`200`/`503`), eliminates ordinary causes before surfacing unexplained anomalies, explains missing recall candidates without probing denied paths, projects sanitized minimal views, and optionally exposes read-only `vault_overlay` and `vault_layer_status` MCP tools alongside structured `bad_parameter` details on `-32602` invalid argument errors.
+- **`vault_metabolism.py`** (`advise --vault V --as-of YYYY-MM-DD`, `detect-drift --outcomes JSON`, `assess-reliability --observations JSON`): computes read-only ACT-R/Ebbinghaus decay proposals and proactive expiry alerts, nonparametric CUSUM/Shiryaev-Roberts E-detector drift alarms, and reliability verdicts keeping censored/unverified observations strictly separated from exact counts.
+- **`vault_sql_query.py`** (`query --vault V --sql SQL [--limit N] [--source-date-epoch N]`, `patch-dry-run --document JSON --patch JSON [--source-date-epoch N]`, `lint-ontology --ontology JSON`, `revisit-diff --before JSON --after JSON`): executes single read-only `SELECT`/`WITH` queries over an ephemeral in-memory SQLite derived view guarded by `set_authorizer` and a VM step cap, previews atomic RFC 6902 JSON patches with optional `SOURCE_DATE_EPOCH` timestamps, lints six structural OOPS! ontology pitfalls, classifies before/after changes into eight generational revisit classes, and provides Korean char n-gram entity similarity.
 
 ## Boundaries
 
