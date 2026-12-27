@@ -117,14 +117,20 @@ class WorktreeHeadTests(unittest.TestCase):
         self.assertTrue(headings[position - 1].startswith("## 14b. "), headings)
 
     def test_without_the_flag_the_report_and_console_line_do_not_change(self) -> None:
+        # A random temporary directory can include "14c". Exercise that output
+        # path every time, while still checking for any unexpected mention.
+        self.report = self.root / "tmp14c" / "report.md"
+        self.report.parent.mkdir()
         before, before_report = self.check()
         self.detached_tree(self.root / "detached tree")
         after, after_report = self.check()
         self.assertEqual(after_report.encode("utf-8"), before_report.encode("utf-8"))
         self.assertEqual(after.stdout, before.stdout)
         self.assertEqual(after.returncode, before.returncode)
-        self.assertNotIn("14c", after_report)
-        self.assertNotIn("14c", after.stdout + after.stderr)
+        self.assertEqual(after.stderr, before.stderr)
+        for output in (after_report, after.stdout, after.stderr):
+            without_path = output.replace(str(self.report), "").replace(self.report.as_posix(), "")
+            self.assertNotIn("14c", without_path)
 
     def test_a_tree_on_a_branch_is_not_listed(self) -> None:
         tree = self.root / "branch tree"
