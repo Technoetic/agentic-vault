@@ -283,7 +283,7 @@ def layer_status(
     exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
     denied = (*deny_zones, *exclude_dirs, _RESERVED_RUNTIME_ZONE)
     wt_scope = WorktreeScope(root)
-    quarantined_folded = {_fold_rel(p) for p in quarantine_paths} if withhold_quarantined else set()
+    withheld = {_fold_rel(p) for p in quarantine_paths} if withhold_quarantined else set()
 
     layers["config"] = {
         "status": "ready",
@@ -293,9 +293,11 @@ def layer_status(
 
     paths = _legacy._markdown_paths(root, deny_zones, exclude_dirs, diagnostics)
     if withhold_credential_blocks:
-        visible_count = len(_screen_notes(paths, set(quarantined_folded), diagnostics))
+        # Keep the withheld set, including unreadable and over-budget notes,
+        # for the same named-layer decisions used in overlay().
+        visible_count = len(_screen_notes(paths, withheld, diagnostics))
     else:
-        visible_count = sum(_fold_rel(p) not in quarantined_folded for p, _ in paths)
+        visible_count = sum(_fold_rel(p) not in withheld for p, _ in paths)
     layers["markdown_notes"] = {
         "status": "ready",
         "visible_count": visible_count,
@@ -308,7 +310,7 @@ def layer_status(
             l_norm = "/".join(l_parts)
         except ValueError:
             l_norm = ""
-        if withhold_quarantined and l_norm and _fold_rel(l_norm) in quarantined_folded:
+        if l_norm and _fold_rel(l_norm) in withheld:
             layers["bitemporal_ledger"] = {
                 "status": "unavailable",
                 "path": ledger_rel,
@@ -316,7 +318,7 @@ def layer_status(
             }
         else:
             txt, st = _read_safe_rel(root, ledger_rel, deny_zones, exclude_dirs, scope=wt_scope)
-            if st == "ready" and txt is not None and withhold_credential_blocks and _has_credential_block(txt):
+            if st == "ready" and txt is not None and withhold_credential_blocks and _outside_screen(txt):
                 layers["bitemporal_ledger"] = {
                     "status": "unavailable",
                     "path": ledger_rel,
@@ -358,7 +360,7 @@ def layer_status(
                 or any(_fold_rel("/".join(v)) == "00-meta/vault-config.json" for v in wt_scope.views(parts))
             ):
                 layers["claim_ledger"] = {"status": "unavailable", "reason": "denied_or_excluded"}
-            elif withhold_quarantined and _fold_rel(norm_claim) in quarantined_folded:
+            elif _fold_rel(norm_claim) in withheld:
                 layers["claim_ledger"] = {"status": "unavailable", "reason": "withheld"}
             else:
                 resolved = checked_note_path(root, norm_claim, denied)
@@ -367,7 +369,7 @@ def layer_status(
                     layers["claim_ledger"] = {"status": "unavailable", "reason": "changed_during_read"}
                 else:
                     decoded = raw.decode("utf-8")
-                    if withhold_credential_blocks and _has_credential_block(decoded):
+                    if withhold_credential_blocks and _outside_screen(decoded):
                         layers["claim_ledger"] = {
                             "status": "unavailable",
                             "path": claim_ledger_rel,
@@ -401,11 +403,11 @@ def layer_status(
         layers["claim_ledger"] = {"status": "not_configured"}
 
     for key, rel in (("hot_surface", "00-meta/hot.md"), ("handoff_surface", "00-meta/handoff.md")):
-        if withhold_quarantined and _fold_rel(rel) in quarantined_folded:
+        if _fold_rel(rel) in withheld:
             layers[key] = {"status": "unavailable", "path": rel}
             continue
         txt_s, st = _read_safe_rel(root, rel, deny_zones, exclude_dirs, scope=wt_scope)
-        if st == "ready" and txt_s is not None and withhold_credential_blocks and _has_credential_block(txt_s):
+        if st == "ready" and txt_s is not None and withhold_credential_blocks and _outside_screen(txt_s):
             layers[key] = {"status": "unavailable", "path": rel}
         else:
             layers[key] = {"status": st, "path": rel}
@@ -529,7 +531,7 @@ def overlay(
             break
     if exact_state == "ready":
         recall_claim = "same_bytes" if exact_rank is not None else ("similar" if matched_paths else "miss")
-    elif exact_state in ("denied_or_excluded", "unavailable", "too_large", "invalid_utf8", "changed_during_read"):
+    elif is_note_target:
         recall_claim = "unavailable"
     elif matched_paths:
         recall_claim = "similar"
@@ -627,7 +629,7 @@ def overlay(
                 }
 
     # Axis 3: Memory guard (OWASP ASI06 signals, separate space).
-    if is_note_target and exact_state in ("denied_or_excluded", "unavailable", "too_large", "invalid_utf8", "changed_during_read"):
+    if is_note_target and exact_state != "ready":
         axes["memory_guard"] = {
             "claim": "unavailable",
             "score_space": "asi06_signals_separate",

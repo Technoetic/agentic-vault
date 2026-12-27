@@ -36,7 +36,7 @@ class SyntheticVault(unittest.TestCase):
         dest.write_text(text, encoding="utf-8", newline="\n")
         return dest
 
-    def tool(self, name, args, quarantine=()):
+    def call_tool(self, name, args, quarantine=()):
         server = mcp.VaultMcpServer(self.vault, enable_overlay_tools=True,
                                     quarantine_paths=frozenset(quarantine))
         server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -44,6 +44,10 @@ class SyntheticVault(unittest.TestCase):
                                           "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}})
         message = server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                                          "params": {"name": name, "arguments": args}})
+        return message
+
+    def tool(self, name, args, quarantine=()):
+        message = self.call_tool(name, args, quarantine)
         self.assertNotIn("error", message)
         self.assertFalse(message["result"].get("isError"), message)
         return message["result"]
@@ -164,6 +168,106 @@ class OverlayCoverage(SyntheticVault):
                 self.assertIn(reason,diagnostics["omissions"])
                 expected = "partial_matches" if report["matches"] else "not_enough_scope"
                 self.assertEqual(diagnostics["answer_state"],expected)
+
+    def test_clipped_query_keeps_inventory_for_supersession_and_graph(self):
+        self.write("old.md", '---\nvalid_from: 2024-01-01\nsuperseded_by: "[[new]]"\n---\nrollback [[detail]]')
+        self.write("new.md", "---\nvalid_from: 2025-01-01\n---\nrollback")
+        self.write("detail.md", "Connected evidence")
+        words = "rollback " + " ".join(f"p{i}" for i in range(31))
+        options = dict(as_of="2024-12-31", expand_links=1, include_blast_radius=True)
+        normal = recall.recall(self.vault, words, **options)
+        self.assertEqual({m["path"] for m in normal["matches"]}, {"old.md", "detail.md"})
+        for clipped in (words + " excess", words.ljust(1001)):
+            result = recall.recall(self.vault, clipped, **options)
+            self.assertEqual(result["matches"], normal["matches"])
+            diag = result["diagnostics"]
+            self.assertEqual(diag["answer_state"], "partial_matches")
+            self.assertEqual(diag["blast_radius"], normal["diagnostics"]["blast_radius"])
+            self.assertEqual(diag["omissions"], [
+                "query_character_limit" if len(clipped) > 1000 else "query_term_limit"])
+        mcp_options = {"expand_links": 1, "include_blast_radius": True}
+        def diagnostics(query):
+            args = {**mcp_options, "query": query}
+            return self.tool("vault_recall", args)["structuredContent"]["diagnostics"]
+        limited = diagnostics(words + " extra")
+        self.assertEqual(limited["answer_state"], "partial_matches")
+        self.assertEqual(limited["blast_radius"], diagnostics(words)["blast_radius"])
+
+    def test_mcp_rejects_overlong_query_before_reading(self):
+        self.write("a.md", "needle")
+        query = "needle".ljust(1000)
+        self.assertTrue(self.tool("vault_recall", {"query":query})["structuredContent"]["matches"])
+        error = self.call_tool("vault_recall", {"query":query+"x"})["error"]
+        self.assertEqual(error["code"], mcp.INVALID_PARAMS)
+        self.assertEqual(error["data"]["error_code"], "bad_parameter")
+        self.assertEqual(error["data"]["parameter"], "query")
+
+    def test_undecodable_bytes_are_never_a_complete_miss(self):
+        note = self.write("unknown.md", "")
+        note.write_bytes(b"\xff\xfe" + "관리자 승인".encode("utf-16-le"))
+        for backend in ("lexical", "auto", "bm25", "hybrid"):
+            result = recall.recall(self.vault, "관리자", backend=backend)
+            self.assertEqual(result["diagnostics"]["answer_state"], "not_enough_scope")
+            self.assertIn("invalid_utf8", result["diagnostics"]["omissions"])
+        self.assertEqual(self.lexical("관리자")["claim"], "unavailable")
+        note.write_bytes(b"needle \xff")
+        result = recall.recall(self.vault, "needle")
+        self.assertEqual(result["diagnostics"]["answer_state"], "partial_matches")
+        note.write_text("needle \ufffd", encoding="utf8")
+        self.assertTrue(recall.recall(self.vault, "needle")["diagnostics"]["search_complete"])
+
+    def test_unavailable_target_keeps_related_hits_without_a_success_claim(self):
+        self.write("related.md", "see missing.md")
+        for axis in (self.lexical("missing.md"),
+                     self.tool("vault_overlay", {"target":"missing.md"})["structuredContent"]["axes"]["recall_lexical"]):
+            self.assertEqual(axis["claim"], "unavailable")
+            self.assertEqual(axis["answer_state"], "partial_matches")
+            self.assertEqual(axis["top_paths"], ["related.md"])
+
+    def test_ledger_and_layer_screening_are_consistent(self):
+        cap = overlay.secret_filter.MAX_BODY_BYTES
+        ledger = RevisionScope.ledger
+        self.write("ledger.md", ledger.ljust(cap))
+        args = {"ledger":"ledger.md"}
+        ready = self.tool("vault_layer_status", args)["structuredContent"]
+        self.assertEqual(ready["layers"]["bitemporal_ledger"]["row_count"], 2)
+        self.write("ledger.md", ledger.ljust(cap+1))
+        self.write("00-meta/hot.md", "a"*(cap+1))
+        self.write("00-meta/handoff.md", "a"*(cap+1))
+        self.write("claims.json", json.dumps({
+            "schema": "agentic-vault/claim-ledger/v1", "claims": [],
+        }).ljust(cap+1))
+        status = self.call_tool("vault_layer_status", {**args, "claim_ledger":"claims.json"})["result"]
+        self.assertTrue(status["isError"])
+        layers = status["structuredContent"]["layers"]
+        for key in ("bitemporal_ledger","claim_ledger","hot_surface","handoff_surface"):
+            self.assertEqual(layers[key]["status"],"unavailable")
+            self.assertNotIn("row_count",layers[key])
+        view = self.tool("vault_overlay", {**args, "target":"owner"})["structuredContent"]
+        self.assertEqual(view["layer_readiness"]["http_equivalent_status"],503)
+        self.assertEqual(view["axes"]["bitemporal_ledger"]["claim"],"unavailable")
+        self.write("ledger.md", ledger)
+        with mock.patch.object(overlay,"MAX_NOTES",0):
+            report = self.call_tool("vault_layer_status",args)["result"]["structuredContent"]
+            self.assertFalse(report["ready"])
+            self.assertEqual(report["layers"]["bitemporal_ledger"], {"status":"unavailable"})
+
+    def test_evidence_kind_audit_tracks_uninspected_files(self):
+        self.write("example.md", "test")
+        guard = overlay._rel_guard
+        self.assertFalse(guard.audit_evidence_kinds(self.vault)["truncated"])
+        original = recall._read_regular_bytes
+        def checked(path, *args, **kwargs):
+            if path.name == "example.md":
+                raise PermissionError("fixture")
+            return original(path,*args,**kwargs)
+        with mock.patch.object(recall, "_read_regular_bytes", checked):
+            self.assertTrue(guard.audit_evidence_kinds(self.vault)["truncated"])
+        def partial(root, deny, exclude, diagnostics):
+            recall._omit(diagnostics,"scan_limit")
+            return []
+        with mock.patch.object(recall,"_markdown_paths",partial):
+            self.assertTrue(guard.audit_evidence_kinds(self.vault)["truncated"])
 
     def test_unreadable_utf8_is_partial_on_both_mcp_surfaces(self):
         self.write("invalid.md", "").write_bytes(b"\xff\xfe")
@@ -375,6 +479,62 @@ class RevisionScope(SyntheticVault):
         _, props = self.run_case({"history":self.archive},ledger)
         self.assertEqual(props["history"]["review_priority"], "context_review")
         self.assertEqual(props["history"]["historical_references"], [])
+
+    def test_first_replacement_bounds_history_even_when_it_was_later_retracted(self):
+        records = self.ledger.replace("2026-03-05 | | confirmed", "2026-03-05 | 2026-06-02 | confirmed")
+        records += "| gateway-api | owner | team-gamma | 2026-06-01 | | 2026-06-02 | | confirmed |\n"
+        records += "| gateway-api | owner | team-alpha | 2026-01-08 | | 2026-01-09 | 2026-03-05 | confirmed |\n"
+        records += "| gateway-api | owner | team-test | 2026-01-15 | | 2026-01-16 | | draft |\n"
+        records += "| unrelated | owner | team-test | 2026-01-10 | | 2026-01-12 | | confirmed |\n"
+        later = "As of 2026-04-01 gateway-api owner was team-alpha."
+        self.write("00-meta/hot.md",later)
+        result,props = self.run_case({
+            "stale": later,
+            "before": self.archive,
+            "boundary": later.replace("04-01","03-01"),
+            "during": later.replace("team-alpha","team-beta"),
+        }, records)
+        for key in ("stale","boundary"):
+            self.assertEqual(props[key]["historical_references"],[])
+            self.assertEqual(props[key]["review_priority"],"context_review")
+        for key in ("before","during"):
+            self.assertEqual(props[key]["review_priority"],"history")
+        self.assertTrue(result["behavior_drift"])
+        self.assertEqual(result["behavior_drift"][0]["active_replacement"],"team-gamma")
+
+    def test_inherited_date_cannot_hide_a_conflicting_explicit_date(self):
+        text = "Archived as of 2026-02-01. At that time the owner of gateway-api was team-alpha on 2026-05-08."
+        _,props = self.run_case({"english":text,
+             "korean":"2026-02-01 기준 기록입니다. 당시 gateway-api owner team-alpha (2026-05-08)."})
+        for name in props:
+            self.assertEqual(props[name]["review_priority"],"context_review")
+            self.assertEqual(props[name]["historical_references"],[])
+
+    def test_ledger_line_is_physical_after_multiline_comments(self):
+        ledger = "<!-- heading\ninternal\n-->\n" + self.ledger
+        _, props = self.run_case({"old":self.old},ledger)
+        self.assertEqual(props["old"]["cited_revisions"][0]["line"], 6)
+        # The trailing fields of a multiline inline comment remain part of the row.
+        amended = ledger.replace("team-alpha", "team-alpha<!-- detail\nhidden -->")
+        rows = cascade._bt.parse_rows(amended)
+        self.assertEqual([row["line"] for row in rows], [6,8])
+        for row in rows:
+            self.assertIn(row["fields"]["value"], amended.splitlines()[row["line"]-1])
+
+        leading = ledger.replace("| gateway-api | owner | team-alpha", " <!-- heading\n-->| gateway-api | owner | team-alpha")
+        self.assertEqual([row["line"] for row in cascade._bt.parse_rows(leading)], [7, 8])
+
+    def test_explicit_end_and_simultaneous_conflict_bound_history(self):
+        ended = self.ledger.replace("2026-01-01 | |", "2026-01-01 | 2026-02-01 |")
+        _, props = self.run_case({"boundary": self.archive,
+                                  "inside": self.archive.replace("02-01", "01-31")}, ended)
+        self.assertEqual(props["inside"]["review_priority"], "history")
+        self.assertEqual(props["boundary"]["review_priority"], "context_review")
+        conflicting = self.ledger + (
+            "| gateway-api | owner | team-gamma | 2026-01-01 | | 2026-01-03 | 2026-03-03 | confirmed |\n")
+        _, props = self.run_case({"ambiguous": self.archive}, conflicting)
+        self.assertEqual(props["ambiguous"]["review_priority"], "context_review")
+        self.assertFalse(props["ambiguous"]["historical_references"])
 
     def test_bounded_citations_keep_current_evidence_first(self):
         with mock.patch.object(cascade, "MAX_CITATIONS_PER_NOTE", 3):

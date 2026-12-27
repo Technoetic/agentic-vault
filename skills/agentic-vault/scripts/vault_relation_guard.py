@@ -527,17 +527,15 @@ def audit_evidence_kinds(vault: Path) -> dict:
         "unclassified": [],
     }
     scanned = 0
-    truncated = False
+    truncated = not diagnostics["search_complete"]
     for rel_path, path in paths:
         if scanned >= MAX_NOTES:
             truncated = True
             break
         try:
             raw, stable = _legacy._read_regular_bytes(path, MAX_NOTE_BYTES)
-        except OverflowError:
+        except (OverflowError, OSError, ValueError):
             truncated = True
-            continue
-        except (OSError, ValueError):
             continue
         if not stable:
             truncated = True

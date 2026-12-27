@@ -107,15 +107,21 @@ def _record_scope(diagnostics: dict, match_count: int) -> None:
         diagnostics["answer_state"] = "no_match_in_scope" if complete else "not_enough_scope"
 
 
-def _bounded_terms(query: str, diagnostics: dict) -> tuple[str, ...]:
-    """The visible corpus can be complete while part of a query went unchecked."""
+def _bounded_terms(query: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Keep query clipping separate from the completeness of the file inventory."""
     terms = _terms(query[:MAX_QUERY_CHARS])
+    reasons = []
     if len(query) > MAX_QUERY_CHARS:
-        _omit(diagnostics, "query_character_limit")
+        reasons.append("query_character_limit")
     if len(terms) > MAX_QUERY_TERMS:
-        _omit(diagnostics, "query_term_limit")
-    diagnostics["query_truncated"] = int(len(query) > MAX_QUERY_CHARS or len(terms) > MAX_QUERY_TERMS)
-    return terms[:MAX_QUERY_TERMS]
+        reasons.append("query_term_limit")
+    return terms[:MAX_QUERY_TERMS], tuple(reasons)
+
+
+def _record_query_limits(diagnostics: dict, reasons: tuple[str, ...]) -> None:
+    diagnostics["query_truncated"] = int(bool(reasons))
+    for reason in reasons:
+        _omit(diagnostics, reason)
 
 
 def _surface_scope(diagnostics: dict, visible_count: int, *, complete: bool = True) -> dict:
@@ -469,7 +475,12 @@ def _read_markdown(path: Path, diagnostics: dict, rel_path: str, *, raw_sink=Non
         if raw_sink is not None:
             raw_sink(content)
         # utf-8-sig: a BOM must not hide the frontmatter title (same as healthcheck).
-        return content.decode("utf-8-sig", errors="replace")
+        try:
+            return content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            # Keep readable fragments, but a replacement can hide a query term.
+            _omit(diagnostics, "invalid_utf8")
+            return content.decode("utf-8-sig", errors="replace")
     except OverflowError:
         diagnostics["omitted_total_byte_limit"] += 1
         _omit(diagnostics, "total_byte_limit")
@@ -765,7 +776,8 @@ def _legacy_recall(
         diagnostics["status"] = "invalid_query"
         diagnostics["search_complete"] = False
         return _empty_result(diagnostics)
-    query_terms = _bounded_terms(query, diagnostics)
+    query_terms, limits = _bounded_terms(query)
+    _record_query_limits(diagnostics, limits)
     diagnostics["query_terms_used"] = len(query_terms)
     phrase = _normalize(bounded_query)
     step_order = _korean_step_order(bounded_query.strip().removesuffix("?"))
@@ -903,8 +915,7 @@ def _legacy_recall(
 
 def _snippet_coverage(query: str, snippet: str) -> dict:
     """Report literal overlap only. Positions refer to distinct normalized query terms."""
-    words = _terms(query[:MAX_QUERY_CHARS])
-    terms = words[:MAX_QUERY_TERMS]
+    terms, limits = _bounded_terms(query)
     text = _normalize(snippet.replace("[redacted]", " "))
     matched, missing = [], []
     for pos, term in enumerate(terms, 1):
@@ -917,7 +928,7 @@ def _snippet_coverage(query: str, snippet: str) -> dict:
         "matched_count": len(matched),
         "matched_term_positions": matched,
         "missing_term_positions": missing,
-        "query_truncated": len(query) > MAX_QUERY_CHARS or len(words) > MAX_QUERY_TERMS,
+        "query_truncated": bool(limits),
     }
 
 

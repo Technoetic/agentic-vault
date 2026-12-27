@@ -134,7 +134,9 @@ def _references(body: str, revisions: list[dict]):
                              or (rev["scope"] and not _mentions(sentence, rev["scope"]))
                              or (rev["new_value"] and _mentions(sentence, rev["new_value"])))
                 dated = _TIME_CUE.search(sentence) or inherited or re.search(r"\d{4}-\d{2}-\d{2}", sentence)
-                marker = previous or inherited
+                # A separate date in the new sentence invalidates an inherited
+                # reference. It cannot establish the validity of this claim.
+                marker = None if inherited and re.search(r"\d{4}-\d{2}-\d{2}", sentence) else previous or inherited
                 as_of = None
                 if not ambiguous and not _CURRENT.search(sentence):
                     as_of = _historical_date(rev, marker)
@@ -179,6 +181,39 @@ def _note_reviews(body: str | None, revisions: list[dict]) -> tuple:
     return rank, citations, historical, total > MAX_CITATIONS_PER_NOTE
 
 
+def _fact_key(fields: dict) -> tuple[str, ...]:
+    return tuple(fields.get(k, "").strip().casefold()
+                 for k in ("subject", "relation", "scope", "polarity"))
+
+
+def _effective_ends(rows: list[dict]) -> dict:
+    """First effective change per value, including subsequently retracted rows."""
+    groups = {}
+    for row in rows:
+        fields = row["fields"]
+        status = fields.get("status", "").strip().casefold()
+        start = _bt._date(fields.get("valid_from"))
+        if not start or (status and status not in _bt._CONFIRMED):
+            continue
+        timeline = groups.setdefault(_fact_key(fields), {})
+        timeline.setdefault(start.isoformat(), set()).add(fields["value"].strip().casefold())
+
+    ends = {}
+    for key, timeline in groups.items():
+        # Adjacent confirmations of the same value share an end. A conflict
+        # at one effective start cannot prove any history at that start.
+        following = end = ""
+        following_values = set()
+        for start, values in sorted(timeline.items(), reverse=True):
+            if len(values) > 1:
+                end = start
+            elif values != following_values:
+                end = following
+            ends[key, start] = end
+            following, following_values = start, values
+    return ends
+
+
 def parse_revisions(ledger_text: str) -> dict:
     """Extract retracted, superseded, and proposed-invalidated facts.
 
@@ -193,7 +228,8 @@ def parse_revisions(ledger_text: str) -> dict:
     }
 
     by_line = {row["line"]: row["fields"] for row in rows}
-    active_by_key: dict[tuple[str, str, str, str], tuple[str, str, str]] = {}
+    effective_ends = _effective_ends(rows)
+    active_by_key: dict[tuple[str, ...], tuple[str, str, str]] = {}
     for row in rows:
         f = row["fields"]
         status = f.get("status", "").strip().casefold()
@@ -203,12 +239,7 @@ def parse_revisions(ledger_text: str) -> dict:
             continue
         if row["line"] in proposed_lines:
             continue
-        key = (
-            f.get("subject", "").strip().casefold(),
-            f.get("relation", "").strip().casefold(),
-            f.get("scope", "").strip().casefold(),
-            f.get("polarity", "").strip().casefold(),
-        )
+        key = _fact_key(f)
         rec = f.get("recorded", "").strip()
         val = f.get("value", "").strip()
         prev = active_by_key.get(key)
@@ -229,12 +260,7 @@ def parse_revisions(ledger_text: str) -> dict:
             kind = "explicit_superseded"
         else:
             kind = "proposed_invalidation"
-        key = (
-            f.get("subject", "").strip().casefold(),
-            f.get("relation", "").strip().casefold(),
-            f.get("scope", "").strip().casefold(),
-            f.get("polarity", "").strip().casefold(),
-        )
+        key = _fact_key(f)
         replacement = None
         next_valid_from = ""
         if proposed is not None:
@@ -245,12 +271,18 @@ def parse_revisions(ledger_text: str) -> dict:
             if cand != f.get("value", "").strip():
                 replacement = cand
                 next_valid_from = active_by_key[key][2]
+        # The replacement shown to the reviewer can be newer than the first
+        # change. Use the earliest effective bound, irrespective of row order.
+        start = f.get("valid_from", "").strip()
+        cutoff = effective_ends.get((key, start))
+        if cutoff and (not next_valid_from or (_bt._date(next_valid_from) and cutoff < next_valid_from)):
+            next_valid_from = cutoff
         revisions.append({
             "line": row["line"],
             "revision_kind": kind,
             "subject": f.get("subject", "").strip(),
             "relation": f.get("relation", "").strip(),
-            "valid_from": f.get("valid_from", "").strip(),
+            "valid_from": start,
             "valid_until": f.get("valid_until", "").strip(),
             "next_valid_from": next_valid_from,
             "scope": f.get("scope", "").strip(),
