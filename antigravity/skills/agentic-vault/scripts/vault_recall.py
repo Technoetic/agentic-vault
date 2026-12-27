@@ -12,7 +12,7 @@ import stat
 import sys
 import unicodedata
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from vault_healthcheck import HealthcheckError, estimate_tokens, validate_config
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
@@ -105,6 +105,32 @@ def _record_scope(diagnostics: dict, match_count: int) -> None:
         diagnostics["answer_state"] = "matches" if complete else "partial_matches"
     else:
         diagnostics["answer_state"] = "no_match_in_scope" if complete else "not_enough_scope"
+
+
+def _bounded_terms(query: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Keep query clipping separate from the completeness of the file inventory."""
+    terms = _terms(query[:MAX_QUERY_CHARS])
+    reasons = []
+    if len(query) > MAX_QUERY_CHARS:
+        reasons.append("query_character_limit")
+    if len(terms) > MAX_QUERY_TERMS:
+        reasons.append("query_term_limit")
+    return terms[:MAX_QUERY_TERMS], tuple(reasons)
+
+
+def _record_query_limits(diagnostics: dict, reasons: tuple[str, ...]) -> None:
+    diagnostics["query_truncated"] = int(bool(reasons))
+    for reason in reasons:
+        _omit(diagnostics, reason)
+
+
+def _surface_scope(diagnostics: dict, visible_count: int, *, complete: bool = True) -> dict:
+    """Recompute scope after policy filtering, without exporting samples or file counts."""
+    scope = {"search_complete": complete and diagnostics.get("status") == "ok"
+             and bool(diagnostics.get("search_complete"))}
+    _record_scope(scope, visible_count)
+    scope.pop("omitted_paths_sample")
+    return scope
 
 
 def _sample_omitted(diagnostics: dict, paths) -> None:
@@ -449,7 +475,12 @@ def _read_markdown(path: Path, diagnostics: dict, rel_path: str, *, raw_sink=Non
         if raw_sink is not None:
             raw_sink(content)
         # utf-8-sig: a BOM must not hide the frontmatter title (same as healthcheck).
-        return content.decode("utf-8-sig", errors="replace")
+        try:
+            return content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            # Keep readable fragments, but a replacement can hide a query term.
+            _omit(diagnostics, "invalid_utf8")
+            return content.decode("utf-8-sig", errors="replace")
     except OverflowError:
         diagnostics["omitted_total_byte_limit"] += 1
         _omit(diagnostics, "total_byte_limit")
@@ -697,7 +728,11 @@ def _build_miss_diagnostics(
     scored.sort(key=lambda item: (item[0], item[1], item[2]["path"]))
     near_keys = [item[2] for item in scored[:MAX_NEAR_KEYS]]
     not_answered = ["zero_hits_does_not_prove_fact_absence"]
-    if not diagnostics["search_complete"]:
+    clipped = diagnostics.get("query_truncated")
+    if clipped:
+        not_answered.append("query_truncated")
+    other_limits = set(diagnostics.get("omissions", ())) - {"query_character_limit", "query_term_limit"}
+    if not diagnostics["search_complete"] and (not clipped or other_limits):
         not_answered.append("omitted_files_not_searched")
     if diagnostics["skipped_denied"] + diagnostics["skipped_excluded"] > 0:
         not_answered.append("denied_and_excluded_zones_not_searched")
@@ -718,6 +753,9 @@ def _build_miss_diagnostics(
 def _legacy_recall(
     vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     raw_snippets: bool = False, miss_diagnostics: bool = False,
+    include_path: Callable[[str], bool] | None = None,
+    include_text: Callable[[str, str], bool] | None = None,
+    explain_path: str | None = None,
 ) -> dict:
     """Return bounded lexical context, attributed source matches, and diagnostics."""
     diagnostics = _diagnostics()
@@ -743,9 +781,8 @@ def _legacy_recall(
         diagnostics["status"] = "invalid_query"
         diagnostics["search_complete"] = False
         return _empty_result(diagnostics)
-    if len(query) > MAX_QUERY_CHARS:
-        diagnostics["query_truncated"] = 1
-    query_terms = _terms(bounded_query)[:MAX_QUERY_TERMS]
+    query_terms, limits = _bounded_terms(query)
+    _record_query_limits(diagnostics, limits)
     diagnostics["query_terms_used"] = len(query_terms)
     phrase = _normalize(bounded_query)
     step_order = _korean_step_order(bounded_query.strip().removesuffix("?"))
@@ -776,6 +813,9 @@ def _legacy_recall(
     exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
     priority = _priority_rules(config)
     candidates = _read_order(_markdown_paths(safe_vault, deny_zones, exclude_dirs, diagnostics), priority)
+    if include_path is not None:
+        # A withheld path must not consume a ranking slot or the read budget.
+        candidates = [(rel, path) for rel, path in candidates if include_path(rel)]
     omitted = [rel_path for rel_path, _ in candidates[MAX_FILES:]]
     if len(candidates) > MAX_FILES:
         diagnostics["omitted_file_limit"] = len(candidates) - MAX_FILES
@@ -813,6 +853,9 @@ def _legacy_recall(
         if text is None:
             omitted.append(rel_path)
             continue
+        if include_text is not None and not include_text(rel_path, text):
+            _omit(diagnostics, "visibility_changed")
+            continue
         if revocations.enabled:
             try:
                 text = revocations.filter_text(rel_path, raw_source[0].decode("utf-8")).removeprefix("\ufeff")
@@ -829,6 +872,8 @@ def _legacy_recall(
                     revoked_excluded += 1
             else:
                 eligible_meta.append((rel_path, _near_key_title(text, Path(rel_path).stem)))
+        if explain_path is not None and rel_path == explain_path:
+            diagnostics["explained_path_read"] = rel_path.casefold() not in revoked_paths
         match = _rank_document(rel_path, text, phrase, query_terms)
         if match is not None:
             if step_order and (proof := _order_evidence(text, step_order)):
@@ -863,6 +908,9 @@ def _legacy_recall(
             diagnostics["status"] = "revocation_changed_or_unavailable"
             diagnostics["search_complete"] = False
             return _empty_result(diagnostics)
+    if explain_path is not None:
+        diagnostics["explained_rank"] = next(
+            (rank for rank, match in enumerate(ranked, 1) if match["path"] == explain_path), None)
     _sample_omitted(diagnostics, omitted)
     _record_scope(diagnostics, len(matches))
     if miss_diagnostics:
@@ -873,6 +921,55 @@ def _legacy_recall(
     if raw_snippets:
         diagnostics["raw_snippets"] = True
     return {"context": context, "matches": matches, "diagnostics": diagnostics}
+
+
+def _snippet_coverage(query: str, snippet: str) -> dict:
+    """Report literal overlap only. Positions refer to distinct normalized query terms."""
+    terms, limits = _bounded_terms(query)
+    text = _normalize(snippet.replace("[redacted]", " "))
+    matched, missing = [], []
+    for pos, term in enumerate(terms, 1):
+        # Same normalized substring comparison as lexical ranking, including
+        # Korean particles. No semantic inference, aliases or document-wide hits.
+        (matched if term in text else missing).append(pos)
+    return {
+        "basis": "visible_normalized_terms_only",
+        "term_count": len(terms),
+        "matched_count": len(matched),
+        "matched_term_positions": matched,
+        "missing_term_positions": missing,
+        "query_truncated": bool(limits),
+    }
+
+
+def _annotate_snippet_coverage(matches: list[dict], query: str) -> None:
+    for match in matches:
+        if not match.get("skeleton"):
+            match["snippet_coverage"] = _snippet_coverage(query, match["snippet"])
+
+
+def _print_context_coverage(result: dict, query: str) -> None:
+    # Text output can omit a match or shorten its snippet. Do not count source
+    # labels, appended dependency descriptions or the retained JSON-only suffix.
+    labels = {f"[Source: {m['path']}:{m['line']}]": m["snippet"]
+              for m in result["matches"] if not m.get("skeleton")}
+    for idx, block in enumerate(result["context"].split("\n\n"), 1):
+        label, _, content = block.partition("\n")
+        if label not in labels:
+            continue
+        prefix = content.partition("\n")[0]
+        if prefix.endswith("..."):
+            prefix = prefix[:-3]
+        original = labels[label]
+        if not original.startswith(prefix):
+            if not prefix.startswith(original):
+                continue
+            prefix = original
+        info = _snippet_coverage(query, prefix)
+        missing = ",".join(map(str, info["missing_term_positions"])) or "-"
+        cap = " (query capped)" if info["query_truncated"] else ""
+        print(f"snippet {idx}: {info['matched_count']}/{info['term_count']} literal terms{cap}, "
+              f"missing positions: {missing}", file=sys.stderr)
 
 
 def recall(
@@ -886,9 +983,13 @@ def recall(
     abstain_margin=None, abstain_floor=None,
     lineage_tags: bool = False, lineage_gate: bool = False, lineage_approve=(),
     include_blast_radius: bool = False, corroboration_boost: bool = False,
-    skeletonize_siblings: bool = False,
+    skeletonize_siblings: bool = False, snippet_coverage: bool = False,
 ) -> dict:
     """Preserve legacy output by default; advanced options add source review data."""
+    if type(snippet_coverage) is not bool:
+        diagnostics = _diagnostics()
+        diagnostics.update(status="invalid_options", search_complete=False)
+        return _empty_result(diagnostics)
     if (
         as_of is None and expand_links == 0 and not isinstance(expand_links, bool)
         and backend == "lexical" and external_candidates is None and excluded_sources == ()
@@ -902,30 +1003,34 @@ def recall(
         and include_blast_radius is False and corroboration_boost is False
         and skeletonize_siblings is False
     ):
-        return _legacy_recall(
+        result = _legacy_recall(
             vault, query, limit, max_tokens,
             raw_snippets=raw_snippets, miss_diagnostics=miss_diagnostics,
         )
-    return _advanced_retrieval.retrieve(
-        vault, query, limit, max_tokens, as_of=as_of, expand_links=expand_links,
-        backend=backend, external_candidates=external_candidates,
-        excluded_sources=excluded_sources, expand_query=expand_query, query_mapping=query_mapping,
-        lexical_ngrams=lexical_ngrams, exclude_withdrawn=exclude_withdrawn,
-        exclude_superseded=exclude_superseded, raw_snippets=raw_snippets,
-        miss_diagnostics=miss_diagnostics,
-        separate_channel_scores=separate_channel_scores,
-        include_null_control=include_null_control,
-        origin_occupancy=origin_occupancy,
-        max_untrusted_results=max_untrusted_results,
-        abstain_margin=abstain_margin,
-        abstain_floor=abstain_floor,
-        lineage_tags=lineage_tags,
-        lineage_gate=lineage_gate,
-        lineage_approve=lineage_approve,
-        include_blast_radius=include_blast_radius,
-        corroboration_boost=corroboration_boost,
-        skeletonize_siblings=skeletonize_siblings,
-    )
+    else:
+        result = _advanced_retrieval.retrieve(
+            vault, query, limit, max_tokens, as_of=as_of, expand_links=expand_links,
+            backend=backend, external_candidates=external_candidates,
+            excluded_sources=excluded_sources, expand_query=expand_query, query_mapping=query_mapping,
+            lexical_ngrams=lexical_ngrams, exclude_withdrawn=exclude_withdrawn,
+            exclude_superseded=exclude_superseded, raw_snippets=raw_snippets,
+            miss_diagnostics=miss_diagnostics,
+            separate_channel_scores=separate_channel_scores,
+            include_null_control=include_null_control,
+            origin_occupancy=origin_occupancy,
+            max_untrusted_results=max_untrusted_results,
+            abstain_margin=abstain_margin,
+            abstain_floor=abstain_floor,
+            lineage_tags=lineage_tags,
+            lineage_gate=lineage_gate,
+            lineage_approve=lineage_approve,
+            include_blast_radius=include_blast_radius,
+            corroboration_boost=corroboration_boost,
+            skeletonize_siblings=skeletonize_siblings,
+        )
+    if snippet_coverage and result["diagnostics"]["status"] == "ok":
+        _annotate_snippet_coverage(result["matches"], query)
+    return result
 
 
 # Eager module binding also works when an importlib host removes SCRIPT_DIR
@@ -956,6 +1061,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="opt-in exclusion of notes with frontmatter status: superseded")
     parser.add_argument("--raw-snippets", action="store_true",
                         help="opt-out control: disable hidden-markup and invisible-Unicode sanitization in recalled snippets")
+    parser.add_argument("--snippet-coverage", action="store_true",
+                        help="report normalized term positions in visible snippets, without inferring support")
     parser.add_argument("--miss-diagnostics", action="store_true",
                         help="opt-in bounded near_keys/why/not_answered diagnostics on zero-hit queries")
     parser.add_argument("--channel-scores", action="store_true",
@@ -1004,6 +1111,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         exclude_superseded=args.exclude_superseded,
         raw_snippets=args.raw_snippets,
         miss_diagnostics=args.miss_diagnostics,
+        snippet_coverage=args.snippet_coverage,
         separate_channel_scores=args.channel_scores,
         include_null_control=args.null_control,
         origin_occupancy=args.origin_occupancy,
@@ -1022,6 +1130,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         if result["context"]:
             print(result["context"])
+            if args.snippet_coverage:
+                _print_context_coverage(result, args.query)
         diagnostics = result["diagnostics"]
         if diagnostics.get("lexical_ngram_channel", {}).get("status") == "ignored_lexical_backend":
             print("recall note: --lexical-ngrams is ignored by the lexical backend; use --backend bm25 or hybrid",

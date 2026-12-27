@@ -64,7 +64,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 SERVER_NAME = "agentic-vault"
 # Keep in step with the plugin manifests at release time.
-SERVER_VERSION = "0.89.0"
+SERVER_VERSION = "0.90.0"
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 LATEST_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -607,6 +607,8 @@ def _tool_definitions(*, enable_overlay_tools: bool = False) -> list[dict]:
                                              "default": False},
                     "corroboration_boost": {"type": "boolean",
                                             "default": False},
+                    "snippet_coverage": {"type": "boolean", "default": False,
+                                         "description": "Visible snippet term positions only, no support verdict."},
                     "skeletonize_siblings": {"type": "boolean",
                                              "default": False},
                 },
@@ -846,10 +848,13 @@ class VaultMcpServer:
             try:
                 metadata = (self._vault / rel_path).lstat()
             except OSError:
+                diagnostics["search_complete"] = False
                 continue
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                diagnostics["search_complete"] = False
                 continue
             if metadata.st_size > _legacy.MAX_FILE_BYTES:
+                diagnostics["search_complete"] = False
                 continue
             if total_read + metadata.st_size > MAX_VISIBLE_TOTAL_BYTES:
                 diagnostics["search_complete"] = False
@@ -862,13 +867,19 @@ class VaultMcpServer:
                 with (self._vault / rel_path).open("rb") as stream:
                     raw = stream.read(_legacy.MAX_FILE_BYTES + 1)
                 if len(raw) > _legacy.MAX_FILE_BYTES:
+                    diagnostics["search_complete"] = False
                     continue
-                raw.decode("utf-8")
+                text = raw.decode("utf-8")
+                if withheld_sink is not None and _scan.contains_credential_block(text):
+                    withheld_sink.add(rel_path)
+                    continue
             except UnicodeDecodeError:
+                diagnostics["search_complete"] = False
                 if withheld_sink is not None:
                     withheld_sink.add(rel_path)
                 continue
             except OSError:
+                diagnostics["search_complete"] = False
                 continue
             readable.append(rel_path)
         return readable, diagnostics
@@ -980,6 +991,7 @@ class VaultMcpServer:
             "expand_links": ("integer", False, 0, 0, 2),
             "include_blast_radius": ("boolean", False, False, 0, 1),
             "corroboration_boost": ("boolean", False, False, 0, 1),
+            "snippet_coverage": ("boolean", False, False, 0, 1),
             "skeletonize_siblings": ("boolean", False, False, 0, 1),
         })
         config, _status = self._load_config()
@@ -1121,6 +1133,9 @@ class VaultMcpServer:
             if values["skeletonize_siblings"]:
                 entry["skeleton"] = bool(match.get("skeleton", False))
             matches.append(entry)
+        if values["snippet_coverage"]:
+            # Derive overlap only from post-policy, post-redaction output.
+            _legacy._annotate_snippet_coverage(matches, values["query"])
         raw_context = result["context"]
         if dropped:
             parts_ctx = []
@@ -1142,9 +1157,10 @@ class VaultMcpServer:
         redactions += count
         diag_out: dict = {
             "status": status,
-            "search_complete": bool(diagnostics.get("search_complete")) and vis_complete,
-            "scope_state": diagnostics.get("scope_state"),
-            "answer_state": diagnostics.get("answer_state"),
+            **_legacy._surface_scope(
+                diagnostics, len(matches),
+                complete=vis_complete and not dropped,
+            ),
             "files_read": diagnostics.get("files_read"),
             "match_count": len(matches),
         }
@@ -1187,7 +1203,15 @@ class VaultMcpServer:
             "diagnostics": diag_out,
             "redactions": redactions,
         }
-        text = context if context else "No matching notes in scope."
+        if not diag_out["search_complete"]:
+            text = "Search incomplete. " + ("Partial results follow.\n" + context if context
+                                            else "No visible match in the checked portion.")
+        elif context:
+            text = context
+        elif matches:
+            text = "Matching notes are listed in structuredContent."
+        else:
+            text = "No matching notes in scope."
         return _tool_result(text, structured, hygiene=self._hygiene,
                             tools_sha256=self._tools_sha256)
 

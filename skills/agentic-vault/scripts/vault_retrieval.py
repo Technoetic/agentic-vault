@@ -1280,11 +1280,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     if external_candidates is not None:
         diagnostics["external_provider_status"] = "candidates_only_unverified"
     bounded_query = query[:_legacy.MAX_QUERY_CHARS]
-    original_terms = _legacy._terms(bounded_query)[:_legacy.MAX_QUERY_TERMS]
+    original_terms, query_limits = _legacy._bounded_terms(query)
     query_terms = original_terms
     phrase = _legacy._normalize(bounded_query)
     diagnostics["query_terms_used"] = len(query_terms)
-    diagnostics["query_truncated"] = int(len(query) > _legacy.MAX_QUERY_CHARS)
     alias_directories = {}
     if expand_query:
         bind_mark, bind_listing = _query_expansion.directory_sinks(alias_directories)
@@ -1863,6 +1862,9 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     # Only here, past every freshness check: a failed run names no path. A note
     # dropped by the temporal filter was read and is no omission.
     _legacy._sample_omitted(diagnostics, [*(rel for rel in candidate_paths if rel not in documents), *dropped])
+    # Query limits affect the answer, never filename uniqueness, expansion or
+    # historical resolution. Apply them after the inventory has served its users.
+    _legacy._record_query_limits(diagnostics, query_limits)
     _legacy._record_scope(diagnostics, len(returned))
     if abstention_gate is not None and abstention_gate["decision"] == "abstain" and selected:
         diagnostics["answer_state"] = "abstained"

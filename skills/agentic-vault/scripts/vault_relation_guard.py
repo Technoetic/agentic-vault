@@ -180,15 +180,28 @@ def classify_evidence_kind(text: str) -> dict:
 
 
 def extract_active_relations(text: str, note_path: str) -> list[dict]:
-    """Extract active (non-retracted) relation claims from tables and relation bullets."""
+    """Return active claims, propagating BitemporalError on an incomplete table parse."""
+    return _active_relations(text, note_path, _bt.parse_rows(text))
+
+
+def scan_relations(text: str, note_path: str) -> tuple[list[dict], list[dict], bool]:
+    """Return active claims, all table rows and table completeness in one pass.
+
+    Only callers that can report a partial scan may retain independent bullets
+    after a parser limit or an ambiguous table. Never accept a prefix of rows.
+    """
+    try:
+        rows = _bt.parse_rows(text)
+    except _bt.BitemporalError:
+        return _active_relations(text, note_path, []), [], False
+    return _active_relations(text, note_path, rows), rows, True
+
+
+def _active_relations(text: str, note_path: str, rows: list[dict]) -> list[dict]:
     relations: list[dict] = []
     default_subject = Path(note_path).stem
 
     # 1. Fact tables via vault_bitemporal (skip retracted/superseded/rejected rows).
-    try:
-        rows = _bt.parse_rows(text)
-    except _bt.BitemporalError:
-        rows = []
     for row in rows:
         f = row["fields"]
         status = f.get("status", "").strip().casefold()
@@ -293,8 +306,10 @@ def extract_active_relations(text: str, note_path: str) -> list[dict]:
 def check_consolidation_pair(left_text: str, right_text: str, *, left_path: str = "left.md", right_path: str = "right.md") -> list[str]:
     """Detect relation-channel conflicts and evidence-kind mixing on a candidate merge pair."""
     flags: list[str] = []
-    left_rels = extract_active_relations(left_text, left_path)
-    right_rels = extract_active_relations(right_text, right_path)
+    left_rels, _, left_complete = scan_relations(left_text, left_path)
+    right_rels, _, right_complete = scan_relations(right_text, right_path)
+    if not (left_complete and right_complete):
+        flags.append("relation_scan_incomplete")
     left_map: dict[tuple[str, str, str], set[str]] = {}
     for item in left_rels:
         key = (
@@ -365,7 +380,7 @@ def audit_relation_channels(
     channels: dict[tuple[str, str, str], list[dict]] = {}
     credential_masked_notes: list[str] = []
     scanned = 0
-    truncated = False
+    truncated = not diagnostics["search_complete"]
 
     for rel_path, path in paths:
         if _fold_rel(rel_path) in withheld_folded:
@@ -379,6 +394,7 @@ def audit_relation_channels(
             truncated = True
             continue
         except (OSError, ValueError):
+            truncated = True
             continue
         if not stable:
             truncated = True
@@ -407,6 +423,10 @@ def audit_relation_channels(
             )
         else:
             scan_text = norm_text
+        if len(scan_text) > secret_filter.MAX_BODY_BYTES:
+            # A prefix-only credential inspection cannot vouch for the rest of the note.
+            truncated = True
+            continue
         scanned += 1
         signals = _guard.note_signals(scan_text, root)
         ev_info = classify_evidence_kind(scan_text)
@@ -417,7 +437,10 @@ def audit_relation_channels(
             "evidence_kind": ev_info["evidence_kind"],
             "has_provenance": "missing_provenance" not in signals and "source_missing" not in signals,
         }
-        for claim in extract_active_relations(scan_text, rel_path):
+        relations, _, complete = scan_relations(scan_text, rel_path)
+        if not complete:
+            truncated = True
+        for claim in relations:
             key = (
                 claim["subject"].casefold(),
                 claim["relation"].casefold(),
@@ -522,17 +545,15 @@ def audit_evidence_kinds(vault: Path) -> dict:
         "unclassified": [],
     }
     scanned = 0
-    truncated = False
+    truncated = not diagnostics["search_complete"]
     for rel_path, path in paths:
         if scanned >= MAX_NOTES:
             truncated = True
             break
         try:
             raw, stable = _legacy._read_regular_bytes(path, MAX_NOTE_BYTES)
-        except OverflowError:
+        except (OverflowError, OSError, ValueError):
             truncated = True
-            continue
-        except (OSError, ValueError):
             continue
         if not stable:
             truncated = True

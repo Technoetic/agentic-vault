@@ -131,9 +131,18 @@ def parse_rows(text: str) -> list[dict]:
         raise BitemporalError("invalid_text")
     if len(text.encode("utf-8")) > MAX_BYTES:
         raise BitemporalError("input_byte_limit")
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-    lines = ["" if line.startswith(("    ", "\t")) else line
-             for line in text.replace("\r\n", "\n").split("\n")]
+    # A comment can span physical lines inside one logical table row. NUL
+    # is forbidden above, so it can count those breaks without changing cells.
+    text = re.sub(r"<!--.*?-->", lambda m: "\x00" * m[0].count("\n"), text, flags=re.S)
+    lines, line_numbers = [], []
+    physical = 1
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        # Count breaks before the first table delimiter, including comments
+        # preceded by indentation. Later breaks belong to the row itself.
+        line_numbers.append(physical + raw.partition("|")[0].count("\x00"))
+        physical += 1 + raw.count("\x00")
+        line = raw.replace("\x00", "")
+        lines.append("" if line.startswith(("    ", "\t")) else line)
     rows: list[dict] = []
     tables = 0
     index = 0
@@ -183,7 +192,7 @@ def parse_rows(text: str) -> list[dict]:
             fields = {field: cells[pos]
                       for pos, field in enumerate(columns) if field}
             if all(fields.get(field, "").strip() for field in _IDENTITY):
-                rows.append({"line": index + 1, "fields": fields})
+                rows.append({"line": line_numbers[index], "fields": fields})
                 if len(rows) > MAX_ROWS:
                     raise BitemporalError("row_limit")
             index += 1

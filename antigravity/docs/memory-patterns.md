@@ -50,6 +50,14 @@ BM25는 어휘 검색이며, `hybrid`는 어휘 점수/BM25/명시적 외부 후
 읽지 못한 범위 진단(`omitted_paths_sample`·`scope_state`·`answer_state`)은
 [검색 읽기 범위](recall-scope.md)를 본다. 설정이 없으면 읽기·순위는 그대로다.
 
+## 발췌문에서 빠진 검색어 확인
+
+`python skills/agentic-vault/scripts/vault_recall.py --vault PATH --query "출고 승인 취소" --backend auto --snippet-coverage --format json`
+
+‘출고 승인’만 보이는 발췌문에서는 `matched_term_positions`가 `[1, 2]`, `missing_term_positions`가 `[3]`이다. 다른 문단에 ‘취소’가 있어도 이 발췌문에서는 3번째가 빠졌다. 단어는 유니코드 NFKC와 대소문자 정규화를 적용한 뒤 처음 등장한 순서로 중복을 제거해 1부터 센다. 부분 문자열을 확인하므로 ‘취소는 금지한다’에도 ‘취소’가 있다. 일치한 개수가 업무를 허용한다는 뜻은 아니다. 금지 문구는 `assess_support`에 명시한 차단 조건으로 확인한다.
+
+기본 검색 순위는 그대로다. JSON은 각 `matches[].snippet`을 기준으로 하며, 텍스트 출력은 화면에 남은 발췌문만 계산해 표준 오류에 요약한다. `snippet_coverage`에는 검색어 원문을 넣지 않는다. MCP도 `snippet_coverage: true`로 켜며 필터를 통과한 발췌문만 대조한다. 본문이 생략된 형제 노트 요약은 제외한다. 1,000자나 서로 다른 32단어를 넘겨 질의가 잘렸다면 `query_truncated`를 확인한다.
+
 ## 명령의 자동 검색
 
 세 호스트의 `/vault-recall` 절차는 `--backend auto`를 사용한다. 직접 실행할 때는
@@ -110,7 +118,7 @@ python scripts/evaluate_recall.py --fixture tests/fixtures/recall_hard --compare
 **측정(2026-10-17, Windows 11·Python 3.12.10에서 직접 실행, 소스 `46ed685`).** `recall_hard`
 fixture 64질의(한국어 32·영어 32, 정답 있음 56·정답 없음 8)에서 같은 옵션의 개선 조건을 채널
 없이/있이 비교했다. p값은 정답 있는 56질의를 짝지은 `paired_randomization`(시드 1707, 10,000회,
-양측)이다. 상세는 [검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.89.0/docs/verification/hangul2-bigram-20261017.md)에 있다.
+양측)이다. 상세는 [검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.90.0/docs/verification/hangul2-bigram-20261017.md)에 있다.
 
 - CI와 같은 옵션(`--expand-query`·질의 매핑, top 3·5, 백엔드 미지정=lexical): 64/64질의에서 채널이
   무시됐고 지표가 같았다(recall@k 1.0000, nDCG@5 0.9803, p=1.0).

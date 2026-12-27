@@ -188,21 +188,25 @@ def audit_vault(vault: Path) -> dict:
         root, deny_zones, exclude_dirs, diagnostics)
     findings = []
     scanned = 0
-    truncated = False
+    truncated = not diagnostics["search_complete"]
     for rel_path, path in paths:
         if scanned >= MAX_NOTES:
             truncated = True
             break
         try:
-            raw = path.read_bytes()
-        except OSError:
+            raw, stable = _legacy._read_regular_bytes(path, MAX_NOTE_BYTES)
+        except (OverflowError, OSError, ValueError):
+            truncated = True
             continue
-        if len(raw) > MAX_NOTE_BYTES:
+        if not stable:
             truncated = True
             continue
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
+            truncated = True
+            continue
+        if len(text) > secret_filter.MAX_BODY_BYTES:
             truncated = True
             continue
         scanned += 1
