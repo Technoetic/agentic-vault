@@ -698,12 +698,20 @@ class CrossTagContractCompatTests(unittest.TestCase):
         self.assertGreater(report["checked"]["cli_flags"], 100)
         self.assertGreater(report["checked"]["schemas"], 40)
         self.assertGreaterEqual(report["checked"]["mcp_tools"], 4)
-        # Verify real vault_mcp_server.py resolves readOnlyHint=True for all 4 tools.
+        # Verify real vault_mcp_server.py resolves readOnlyHint=True for all 4 baseline tools
+        # plus the v0.89.0 opt-in read-only overlay tools.
         mcp_src = (ROOT / "skills" / "agentic-vault" / "scripts" / "vault_mcp_server.py").read_text(encoding="utf-8")
         mcp_tools = verify_contract_compat.extract_mcp_tools_from_source(mcp_src)
         self.assertEqual(
             mcp_tools,
-            {"vault_recall": True, "vault_read_note": True, "vault_list_notes": True, "vault_health": True},
+            {
+                "vault_recall": True,
+                "vault_read_note": True,
+                "vault_list_notes": True,
+                "vault_health": True,
+                "vault_overlay": True,
+                "vault_layer_status": True,
+            },
         )
 
     def test_removed_flag_schema_and_command_fail_closed_unless_allowlisted(self) -> None:

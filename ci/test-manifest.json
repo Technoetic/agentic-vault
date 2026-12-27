@@ -149,6 +149,8 @@
     "test_v0840_verifier_mutations_derived_audit",
     "test_v0841_release_automation",
     "test_v0850_config_explain_parity_skips",
+    "test_v0890_cascade_guard_overlay",
+    "test_v0890_metabolism_sql_patch",
     "test_vault_adapters",
     "test_vault_assembly",
     "test_vault_bundle",
