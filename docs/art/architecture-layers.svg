@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="662" viewBox="0 0 640 662" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
+<!-- md-viz layers light -->
+<title>세 호스트가 같은 엔진으로 평문 볼트를 공유한다</title>
+<desc>세 호스트가 같은 엔진으로 평문 볼트를 공유한다. 플러그인은 엔진, 볼트는 데이터 · 외부 판단 API 없음. Claude Code: rules 6종; Codex: AGENTS.md; Antigravity: 스킬 13개; SessionStart: 자동 주입 훅; git 훅: pre-commit; 공통 엔진: 검사·검색·백업; 00-meta/: config·hot·log; 20-knowledge/: 원자 노트; 50-projects/: handoff·격리; MemoryHub: 선택 회상; qmd: 선택 검색; MCP 서버: 읽기 전용</desc>
+<rect x="0.75" y="0.75" width="638.5" height="660.5" rx="12" fill="#ffffff"/>
+<text x="20" y="39.52" font-size="24" fill="#1f2328" font-weight="600">세 호스트가 같은 엔진으로 평문 볼트를 공유한다</text>
+<text x="20" y="64.64" font-size="18" fill="#59636e">플러그인은 엔진, 볼트는 데이터 · 외부 판단 API 없음</text>
+<rect x="20" y="85" width="190.67" height="72" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="115.33" y="114.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">Claude Code</text>
+<text x="115.33" y="138.64" font-size="18" fill="#59636e" text-anchor="middle">rules 6종</text>
+<rect x="224.67" y="85" width="190.67" height="72" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="320" y="114.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">Codex</text>
+<text x="320" y="138.64" font-size="18" fill="#59636e" text-anchor="middle">AGENTS.md</text>
+<rect x="429.33" y="85" width="190.67" height="72" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="524.67" y="114.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">Antigravity</text>
+<text x="524.67" y="138.64" font-size="18" fill="#59636e" text-anchor="middle">스킬 13개</text>
+<path d="M115.33 160L115.33 185" fill="none" stroke="#59636e" stroke-width="2" stroke-linejoin="round"/><path d="M109.33 179H121.33L115.33 187Z" fill="#59636e"/>
+<path d="M320 160L320 185" fill="none" stroke="#59636e" stroke-width="2" stroke-linejoin="round"/><path d="M314 179H326L320 187Z" fill="#59636e"/>
+<path d="M524.67 160L524.67 185" fill="none" stroke="#59636e" stroke-width="2" stroke-linejoin="round"/><path d="M518.67 179H530.67L524.67 187Z" fill="#59636e"/>
+<rect x="20" y="191" width="600" height="127" fill="#ddf4ff" rx="12" stroke="#0969da" stroke-width="1.5"/>
+<text x="320" y="220.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">계약 · 훅 · Python 3.10+ 엔진</text>
+<rect x="34" y="232" width="181.33" height="72" fill="#ffffff" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="124.67" y="261.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">SessionStart</text>
+<text x="124.67" y="285.64" font-size="18" fill="#59636e" text-anchor="middle">자동 주입 훅</text>
+<rect x="229.33" y="232" width="181.33" height="72" fill="#ffffff" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="320" y="261.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">git 훅</text>
+<text x="320" y="285.64" font-size="18" fill="#59636e" text-anchor="middle">pre-commit</text>
+<rect x="424.67" y="232" width="181.33" height="72" fill="#ffffff" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="515.33" y="261.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">공통 엔진</text>
+<text x="515.33" y="285.64" font-size="18" fill="#59636e" text-anchor="middle">검사·검색·백업</text>
+<path d="M124.67 321L124.67 346" fill="none" stroke="#59636e" stroke-width="2" stroke-linejoin="round"/><path d="M118.67 340H130.67L124.67 348Z" fill="#59636e"/>
+<path d="M320 321L320 346" fill="none" stroke="#59636e" stroke-width="2" stroke-linejoin="round"/><path d="M314 340H326L320 348Z" fill="#59636e"/>
+<path d="M515.33 321L515.33 346" fill="none" stroke="#59636e" stroke-width="2" stroke-linejoin="round"/><path d="M509.33 340H521.33L515.33 348Z" fill="#59636e"/>
+<rect x="20" y="352" width="600" height="127" fill="#ffffff" rx="12" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="320" y="381.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">평문 옵시디언 볼트</text>
+<rect x="34" y="393" width="181.33" height="72" fill="#ffffff" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="124.67" y="422.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'Apple SD Gothic Neo', 'Malgun Gothic', monospace" xml:space="preserve">00-meta/</text>
+<text x="124.67" y="446.64" font-size="18" fill="#59636e" text-anchor="middle">config·hot·log</text>
+<rect x="229.33" y="393" width="181.33" height="72" fill="#ffffff" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="320" y="422.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'Apple SD Gothic Neo', 'Malgun Gothic', monospace" xml:space="preserve">20-knowledge/</text>
+<text x="320" y="446.64" font-size="18" fill="#59636e" text-anchor="middle">원자 노트</text>
+<rect x="424.67" y="393" width="181.33" height="72" fill="#ffffff" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="515.33" y="422.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', 'Apple SD Gothic Neo', 'Malgun Gothic', monospace" xml:space="preserve">50-projects/</text>
+<text x="515.33" y="446.64" font-size="18" fill="#59636e" text-anchor="middle">handoff·격리</text>
+<path d="M124.67 482L124.67 507" fill="none" stroke="#59636e" stroke-width="2" stroke-linejoin="round"/><path d="M118.67 501H130.67L124.67 509Z" fill="#59636e"/>
+<path d="M320 482L320 507" fill="none" stroke="#59636e" stroke-width="2" stroke-linejoin="round"/><path d="M314 501H326L320 509Z" fill="#59636e"/>
+<path d="M515.33 482L515.33 507" fill="none" stroke="#59636e" stroke-width="2" stroke-linejoin="round"/><path d="M509.33 501H521.33L515.33 509Z" fill="#59636e"/>
+<rect x="20" y="513" width="600" height="127" fill="#ffffff" rx="12" stroke="#d1d9e0" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="320" y="542.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">선택 연동 · 읽기 전용 도구</text>
+<rect x="34" y="554" width="181.33" height="72" fill="#ffffff" rx="10" stroke="#d1d9e0" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="124.67" y="583.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">MemoryHub</text>
+<text x="124.67" y="607.64" font-size="18" fill="#59636e" text-anchor="middle">선택 회상</text>
+<rect x="229.33" y="554" width="181.33" height="72" fill="#ffffff" rx="10" stroke="#d1d9e0" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="320" y="583.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">qmd</text>
+<text x="320" y="607.64" font-size="18" fill="#59636e" text-anchor="middle">선택 검색</text>
+<rect x="424.67" y="554" width="181.33" height="72" fill="#ffffff" rx="10" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="515.33" y="583.6" font-size="20" fill="#1f2328" text-anchor="middle" font-weight="600">MCP 서버</text>
+<text x="515.33" y="607.64" font-size="18" fill="#59636e" text-anchor="middle">읽기 전용</text>
+</svg>
