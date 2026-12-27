@@ -19,6 +19,7 @@ import vault_mcp_server as mcp
 import vault_overlay as overlay
 import vault_recall as recall
 import vault_recall_support as support
+import vault_sql_query as sql
 
 
 class SyntheticVault(unittest.TestCase):
@@ -295,6 +296,121 @@ class OverlayCoverage(SyntheticVault):
         self.assertFalse(axes["memory_guard"]["inspection_complete"])
         self.assertTrue(axes["evidence_kind"]["inspection_complete"])
         self.assertFalse(axes["relation_guard"]["inspection_complete"])
+
+
+class PartialEvidence(SyntheticVault):
+    header = "| subject | relation | value |\n|---|---|---|\n"
+
+    def facts(self, n):
+        return self.header + "| endpoint | owner | first |\n" + "".join(
+            f"| service{i} | owner | next |\n" for i in range(1, n))
+
+    def sql(self):
+        return sql.query_vault_sql(self.vault, "SELECT COUNT(*) AS total FROM bitemporal_rows")
+
+    def test_relation_reader_limits_are_not_completed_misses(self):
+        guard = overlay._rel_guard
+        self.write("right.md", self.header + "| endpoint | owner | second |\n")
+        for readable in (self.facts(256), (self.facts(1) + "\n") * 8):
+            with self.subTest(size=len(readable)):
+                self.write("left.md", readable)
+                audit = guard.audit_relation_channels(self.vault)
+                self.assertFalse(audit["truncated"])
+                self.assertEqual(audit["conflicts_found"], 1)
+                self.assertFalse(self.sql()["index_truncated"])
+                self.assertFalse(overlay.eliminate_ordinary_explanations(self.vault)["truncated"])
+        duplicate = "| subject | relation | value | subject |\n|---|---|---|---|\n| a | r | v | b |"
+        for invalid in (self.facts(257), (self.facts(1) + "\n") * 9, duplicate):
+            with self.subTest(size=len(invalid)):
+                self.write("left.md", invalid)
+                self.assertTrue(guard.audit_relation_channels(self.vault)["truncated"])
+                self.assertTrue(overlay.eliminate_ordinary_explanations(self.vault)["truncated"])
+                self.assertTrue(self.sql()["index_truncated"])
+                for left, right in [(invalid, self.facts(1)), (self.facts(1), invalid)]:
+                    self.assertIn("relation_scan_incomplete", guard.check_consolidation_pair(left, right))
+                with self.assertRaises(cascade._bt.BitemporalError):
+                    guard.extract_active_relations(invalid, "left.md")
+                direct = overlay.overlay(self.vault, "endpoint")
+                public = self.tool("vault_overlay", {"target": "endpoint"})["structuredContent"]
+                for diag in (direct, public):
+                    axis = diag["axes"]["relation_guard"]
+                    self.assertFalse(axis["inspection_complete"])
+                    self.assertEqual(axis["claim"], "unavailable")
+
+    def test_unreadable_table_keeps_structured_bullets_with_partial_label(self):
+        self.write("left.md", self.facts(257) + "\n- [[service]] -> owner -> blue\n")
+        self.write("right.md", "- [[service]] -> owner -> green\n")
+        report = overlay.overlay(self.vault, "service")["axes"]["relation_guard"]
+        self.assertFalse(report["inspection_complete"])
+        self.assertEqual(report["claim"], "annotation")
+        self.assertEqual(report["conflict_count"], 1)
+        query = sql.query_vault_sql(self.vault, "SELECT * FROM relations")
+        self.assertTrue(query["index_truncated"])
+        self.assertEqual(query["row_count"], 2)
+
+    def test_unfinished_directory_walk_and_unreadable_note_are_partial(self):
+        self.write("one.md", self.facts(1))
+        def interrupted(root, deny, exclude, diagnostics):
+            recall._omit(diagnostics, "directory_entry_limit")
+            return []
+        original = recall._read_regular_bytes
+        def unreadable(path, *args, **kwargs):
+            if path.name == "one.md":
+                raise PermissionError("fixture")
+            return original(path, *args, **kwargs)
+        for name, impl in (("_markdown_paths", interrupted), ("_read_regular_bytes", unreadable)):
+            with self.subTest(name=name), mock.patch.object(recall, name, impl):
+                self.assertTrue(overlay.eliminate_ordinary_explanations(self.vault)["truncated"])
+                self.assertTrue(self.sql()["index_truncated"])
+
+    def test_miss_reasons_distinguish_query_and_file_limits(self):
+        self.write("one.md", "baseline")
+        query = " ".join(f"word{i}" for i in range(33))
+        for backend in ("lexical", "bm25", "hybrid", "auto"):
+            def reasons(q):
+                result = recall.recall(self.vault, q, backend=backend, miss_diagnostics=True)
+                return result["diagnostics"]["miss_diagnostics"]["not_answered"]
+            with self.subTest(backend=backend):
+                for q in (query, "Z"*1001):
+                    markers = reasons(q)
+                    self.assertIn("query_truncated", markers)
+                    self.assertNotIn("omitted_files_not_searched", markers)
+                with mock.patch.object(recall, "MAX_FILE_BYTES", 2):
+                    markers = reasons(query)
+                    self.assertIn("query_truncated", markers)
+                    self.assertIn("omitted_files_not_searched", markers)
+                    self.assertNotIn("query_truncated", reasons("unique"))
+
+    def test_why_not_uses_real_rank_and_respects_quarantine(self):
+        self.write("a.md", "needle")
+        self.write("b.md", "needle")
+        def why(name, held=frozenset()):
+            return overlay.why_not_recalled(self.vault, "needle", name,
+                                            limit=1, max_tokens=100, quarantine_paths=held)
+        first = why("a.md")
+        self.assertTrue(first["recalled"])
+        second = why("b.md")
+        self.assertEqual(second["reasons"], ["below_top_k_rank"])
+        self.assertEqual(second["observed_wide_rank"], 2)
+        self.assertEqual(why("b.md", frozenset(["a.md"]))["rank"], 1)
+        for i in range(51):
+            self.write(f"c{i:02d}.md", "needle")
+        last = why("c50.md")
+        self.assertEqual(last["observed_wide_rank"], 53)
+        self.assertEqual(last["reasons"], ["below_top_k_rank"])
+
+    def test_why_not_cannot_certify_no_overlap_after_a_limit(self):
+        self.write("a.md", "unrelated")
+        self.write("b.md", "needle")
+        many = " ".join([*(f"rare{i}" for i in range(32)), "needle"])
+        def why(q):
+            return overlay.why_not_recalled(self.vault, q, "b.md", limit=1)["reasons"]
+        self.assertIn("search_incomplete", why(many))
+        self.assertNotIn("zero_lexical_overlap", why(many))
+        with mock.patch.object(recall, "MAX_FILES", 1):
+            self.assertIn("search_incomplete", why("needle"))
+            self.assertNotIn("zero_lexical_overlap", why("needle"))
+        self.assertEqual(why("other"), ["zero_lexical_overlap"])
 
 
 class SnippetCoverage(SyntheticVault):

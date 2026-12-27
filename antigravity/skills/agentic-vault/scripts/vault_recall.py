@@ -728,7 +728,11 @@ def _build_miss_diagnostics(
     scored.sort(key=lambda item: (item[0], item[1], item[2]["path"]))
     near_keys = [item[2] for item in scored[:MAX_NEAR_KEYS]]
     not_answered = ["zero_hits_does_not_prove_fact_absence"]
-    if not diagnostics["search_complete"]:
+    clipped = diagnostics.get("query_truncated")
+    if clipped:
+        not_answered.append("query_truncated")
+    other_limits = set(diagnostics.get("omissions", ())) - {"query_character_limit", "query_term_limit"}
+    if not diagnostics["search_complete"] and (not clipped or other_limits):
         not_answered.append("omitted_files_not_searched")
     if diagnostics["skipped_denied"] + diagnostics["skipped_excluded"] > 0:
         not_answered.append("denied_and_excluded_zones_not_searched")
@@ -751,6 +755,7 @@ def _legacy_recall(
     raw_snippets: bool = False, miss_diagnostics: bool = False,
     include_path: Callable[[str], bool] | None = None,
     include_text: Callable[[str, str], bool] | None = None,
+    explain_path: str | None = None,
 ) -> dict:
     """Return bounded lexical context, attributed source matches, and diagnostics."""
     diagnostics = _diagnostics()
@@ -867,6 +872,8 @@ def _legacy_recall(
                     revoked_excluded += 1
             else:
                 eligible_meta.append((rel_path, _near_key_title(text, Path(rel_path).stem)))
+        if explain_path is not None and rel_path == explain_path:
+            diagnostics["explained_path_read"] = rel_path.casefold() not in revoked_paths
         match = _rank_document(rel_path, text, phrase, query_terms)
         if match is not None:
             if step_order and (proof := _order_evidence(text, step_order)):
@@ -901,6 +908,9 @@ def _legacy_recall(
             diagnostics["status"] = "revocation_changed_or_unavailable"
             diagnostics["search_complete"] = False
             return _empty_result(diagnostics)
+    if explain_path is not None:
+        diagnostics["explained_rank"] = next(
+            (rank for rank, match in enumerate(ranked, 1) if match["path"] == explain_path), None)
     _sample_omitted(diagnostics, omitted)
     _record_scope(diagnostics, len(matches))
     if miss_diagnostics:

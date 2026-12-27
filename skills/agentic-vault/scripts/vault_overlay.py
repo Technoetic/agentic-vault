@@ -822,7 +822,7 @@ def eliminate_ordinary_explanations(
     note_aliases: dict[str, set[str]] = {}
     credential_masked_notes: list[str] = []
     scanned = 0
-    truncated = False
+    truncated = not diagnostics["search_complete"]
 
     for rel_path, path in paths:
         if scanned >= MAX_NOTES:
@@ -836,6 +836,7 @@ def eliminate_ordinary_explanations(
             truncated = True
             continue
         except (OSError, ValueError):
+            truncated = True
             continue
         if not stable:
             truncated = True
@@ -875,10 +876,9 @@ def eliminate_ordinary_explanations(
             }
             note_aliases[rel_path] = alias_tokens
 
-        try:
-            rows = _bt.parse_rows(scan_text)
-        except _bt.BitemporalError:
-            rows = []
+        relations, rows, complete = _rel_guard.scan_relations(scan_text, rel_path)
+        if not complete:
+            truncated = True
         for row in rows:
             f = row["fields"]
             subj = f.get("subject", "").strip()
@@ -903,7 +903,7 @@ def eliminate_ordinary_explanations(
             })
 
         # Structured relation bullets (non-table).
-        for item in _rel_guard.extract_active_relations(scan_text, rel_path):
+        for item in relations:
             if item["source_form"] == "table":
                 continue
             ch = (_norm_text(item["subject"]), _norm_text(item["relation"]))
@@ -999,7 +999,7 @@ def eliminate_ordinary_explanations(
         "claim": "ordinary_causes_eliminated_before_flagging",
         "notes_scanned": scanned,
         "credential_masked_notes": sorted(credential_masked_notes),
-        "truncated": truncated,
+        "truncated": truncated or (ledger_rel is not None and not scanned),
         "checked": checked_rules,
         "n_explained": len(explained),
         "n_unexplained": len(unexplained),
@@ -1078,37 +1078,31 @@ def why_not_recalled(
     if st != "ready" or text is None:
         return make_result(False, [f"note_{st}"])
 
-    # Step 3: Run actual recall with caller parameters.
-    actual = _legacy.recall(root, query, limit=limit, max_tokens=max_tokens)
-    actual_paths = [m["path"] for m in actual.get("matches", []) if isinstance(m, dict) and "path" in m]
-    for rank, p in enumerate(actual_paths, start=1):
-        if _fold_rel(p) == _fold_rel(norm_rel):
-            return make_result(True, ["recalled_present"], {"rank": rank})
+    # Ranking is computed before the result cap. The token budget controls
+    # context rendering only. Inspect one rank in that same policy-filtered
+    # search, without a second query or exposing unrelated candidates.
+    actual = _legacy._legacy_recall(
+        root, query, limit=limit, max_tokens=max_tokens,
+        include_path=lambda path: _fold_rel(path) not in quarantined_folded,
+        explain_path=norm_rel,
+    )
+    diag = actual["diagnostics"]
+    complete = diag["status"] == "ok" and diag["search_complete"]
+    rank = diag.get("explained_rank")
+    if rank is not None and rank <= limit:
+        return make_result(True, ["recalled_present"], {"rank": rank, "search_complete": complete})
 
     reasons: list[str] = []
     if _has_credential_block(text):
         reasons.append("credential_block_present")
-
-    # Compare against unconstrained top_k & large budget to separate zero-overlap,
-    # rank cut, and token-budget cut.
-    wide = _legacy.recall(root, query, limit=200, max_tokens=500_000)
-    wide_paths = [m["path"] for m in wide.get("matches", []) if isinstance(m, dict) and "path" in m]
-    wide_rank = None
-    for idx, p in enumerate(wide_paths, start=1):
-        if _fold_rel(p) == _fold_rel(norm_rel):
-            wide_rank = idx
-            break
-
-    extra: dict = {"limit": limit, "max_tokens": max_tokens}
-    if wide_rank is None:
-        reasons.append("zero_lexical_overlap")
-    elif wide_rank > limit:
+    extra = {"limit": limit, "max_tokens": max_tokens, "search_complete": complete}
+    if rank is not None:
         reasons.append("below_top_k_rank")
-        extra["observed_wide_rank"] = wide_rank
-    else:
-        reasons.append("token_budget_cut")
-        extra["observed_wide_rank"] = wide_rank
-
+        extra["observed_wide_rank"] = rank
+    if not complete:
+        reasons.append("search_incomplete")
+    elif rank is None:
+        reasons.append("zero_lexical_overlap" if diag.get("explained_path_read") else "note_not_searched")
     return make_result(False, reasons, extra)
 
 

@@ -45,7 +45,6 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import secret_filter
-import vault_bitemporal as _bt
 import vault_credential_scan as _scan
 from vault_hidden_text import sanitize_markdown_body
 import vault_memory_guard as _guard
@@ -297,7 +296,7 @@ def query_vault_sql(
 
         vault_hasher = hashlib.sha256()
         scanned = 0
-        truncated_index = False
+        truncated_index = not diagnostics["search_complete"]
         for rel_path, path in sorted(paths, key=lambda x: x[0]):
             if scanned >= MAX_NOTES:
                 truncated_index = True
@@ -308,6 +307,7 @@ def query_vault_sql(
                 truncated_index = True
                 continue
             except (OSError, ValueError):
+                truncated_index = True
                 continue
             if not stable:
                 truncated_index = True
@@ -357,7 +357,10 @@ def query_vault_sql(
                 cur.execute("INSERT INTO frontmatter VALUES (?, ?, ?)", (safe_rel_path, _mask(k), _mask(v)))
             for m in _WIKILINK_RE.finditer(sanitized):
                 cur.execute("INSERT INTO links VALUES (?, ?)", (safe_rel_path, _mask(m.group(1).strip())))
-            for rel in _rel_guard.extract_active_relations(sanitized, rel_path):
+            relations, bt_rows, complete = _rel_guard.scan_relations(sanitized, rel_path)
+            if not complete:
+                truncated_index = True
+            for rel in relations:
                 cur.execute(
                     "INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
@@ -370,10 +373,6 @@ def query_vault_sql(
                         rel["source_form"],
                     ),
                 )
-            try:
-                bt_rows = _bt.parse_rows(sanitized)
-            except _bt.BitemporalError:
-                bt_rows = []
             for row in bt_rows:
                 f = row["fields"]
                 cur.execute(
