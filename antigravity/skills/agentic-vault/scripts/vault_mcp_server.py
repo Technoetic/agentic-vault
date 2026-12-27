@@ -1345,15 +1345,21 @@ class VaultMcpServer:
                 self._vault,
                 ledger_rel=values["ledger"],
                 claim_ledger_rel=values["claim_ledger"],
+                quarantine_paths=self._quarantine_paths,
+                withhold_quarantined=True,
+                withhold_credential_blocks=True,
             )
         except (_overlay.OverlayError, OSError, ValueError) as exc:
             code = str(exc) if isinstance(exc, _overlay.OverlayError) else "status_unavailable"
             raise _ToolError(f"layer status unavailable: {code}", status=code) from None
         # Uniform refusal on caller-named paths: never reveal whether an unavailable
-        # ledger or claim_ledger was missing, non-JSON, or inside a closed deny zone.
+        # ledger or claim_ledger was missing, quarantined, credential-blocked, non-JSON,
+        # inside a linked worktree, or inside a closed deny zone.
         layers_out = {}
         for lname, linfo in report.get("layers", {}).items():
             if lname in ("bitemporal_ledger", "claim_ledger") and linfo.get("status") not in ("ready", "not_configured"):
+                layers_out[lname] = {"status": "unavailable"}
+            elif lname in ("hot_surface", "handoff_surface") and linfo.get("status") != "ready":
                 layers_out[lname] = {"status": "unavailable"}
             else:
                 layers_out[lname] = linfo

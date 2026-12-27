@@ -326,6 +326,10 @@ def query_vault_sql(
                 )
             ):
                 continue
+            safe_rel_path = _mask(rel_path)
+            if safe_rel_path != rel_path:
+                truncated_index = True
+                continue
             scanned += 1
             note_sha = hashlib.sha256(raw).hexdigest()
             vault_hasher.update(f"{rel_path}:{note_sha}\n".encode("utf-8"))
@@ -333,7 +337,6 @@ def query_vault_sql(
             sanitized = sanitize_markdown_body(text)
             fm = _guard._frontmatter(sanitized)
             ev_kind = _rel_guard.classify_evidence_kind(sanitized)["evidence_kind"]
-            safe_rel_path = _mask(rel_path)
             title = _mask(fm.get("title", "") or Path(rel_path).stem)
             safe_updated = _mask(fm.get("updated", "")) if fm.get("updated", "") else None
             safe_status = _mask(fm.get("status", "")) if fm.get("status", "") else None
@@ -579,6 +582,17 @@ def apply_json_patch_dry_run(
             return target, parent.pop(idx)
         raise SqlQueryError("pointer_parent_not_container")
 
+    cur_size = len(before_bytes)
+
+    def _checked_size(obj: Any) -> int:
+        try:
+            size = len(_canonical(obj))
+        except ValueError as exc:
+            raise SqlQueryError("non_finite_json_constant") from exc
+        if size > MAX_JSON_BYTES:
+            raise SqlQueryError("patched_document_too_large")
+        return size
+
     for step_idx, op_obj in enumerate(patch):
         if not isinstance(op_obj, dict) or "op" not in op_obj or "path" not in op_obj:
             raise SqlQueryError("invalid_patch_op")
@@ -589,12 +603,18 @@ def apply_json_patch_dry_run(
         if op == "add":
             if "value" not in op_obj:
                 raise SqlQueryError("missing_patch_value")
+            val_size = _checked_size(op_obj["value"])
+            if cur_size + val_size > MAX_JSON_BYTES * 2:
+                raise SqlQueryError("patched_document_too_large")
             working = _op_add(working, path, op_obj["value"])
+            cur_size = _checked_size(working)
         elif op == "remove":
             working, _removed = _op_remove(working, path)
+            cur_size = _checked_size(working)
         elif op == "replace":
             if "value" not in op_obj:
                 raise SqlQueryError("missing_patch_value")
+            _checked_size(op_obj["value"])
             if path == "":
                 working = copy.deepcopy(op_obj["value"])
             else:
@@ -608,6 +628,7 @@ def apply_json_patch_dry_run(
                     parent[idx] = copy.deepcopy(op_obj["value"])
                 else:
                     raise SqlQueryError("pointer_parent_not_container")
+            cur_size = _checked_size(working)
         elif op == "move":
             if "from" not in op_obj or type(op_obj["from"]) is not str:
                 raise SqlQueryError("missing_patch_from")
@@ -622,11 +643,17 @@ def apply_json_patch_dry_run(
                 continue
             working, val = _op_remove(working, from_p)
             working = _op_add(working, path, val)
+            cur_size = _checked_size(working)
         elif op == "copy":
             if "from" not in op_obj or type(op_obj["from"]) is not str:
                 raise SqlQueryError("missing_patch_from")
             val = resolve_json_pointer(working, op_obj["from"])
+            val_size = _checked_size(val)
+            # Fail before copy.deepcopy when appending the copied subtree would exceed MAX_JSON_BYTES.
+            if path != "" and cur_size + val_size > MAX_JSON_BYTES:
+                raise SqlQueryError("patched_document_too_large")
             working = _op_add(working, path, val)
+            cur_size = _checked_size(working)
         elif op == "test":
             if "value" not in op_obj:
                 raise SqlQueryError("missing_patch_value")
@@ -973,7 +1000,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(json.dumps(res, ensure_ascii=False, indent=2, allow_nan=False))
         return 1 if res["has_regressions"] else 0
-    except (SqlQueryError, OSError, ValueError) as exc:
+    except (SqlQueryError, sqlite3.DatabaseError, OSError, TypeError, ValueError) as exc:
         code = str(exc) if isinstance(exc, SqlQueryError) else "sql_query_unavailable"
         print(json.dumps({"schema": SQL_QUERY_SCHEMA, "error": code}), file=sys.stderr)
         return 2

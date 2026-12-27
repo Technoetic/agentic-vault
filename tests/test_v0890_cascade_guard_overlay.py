@@ -717,5 +717,194 @@ class Round1AuditRegressionTests(unittest.TestCase):
             self.assertIn("hot_surface", st["unavailable_layers"])
 
 
+class Round2AuditRegressionTests(unittest.TestCase):
+    def test_mcp_layer_status_and_overlay_withhold_quarantined_and_cred_ledgers_uniformly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            _write(
+                root,
+                "20-knowledge/qledger.md",
+                (
+                    "| subject | relation | value | valid_from | valid_until | recorded | status |\n"
+                    "| --- | --- | --- | --- | --- | --- | --- |\n"
+                    "| alpha | mode | v1 | 2026-01-01 | | 2026-01-01 | confirmed |\n"
+                ),
+            )
+            _write(
+                root,
+                "20-knowledge/credledger.md",
+                (
+                    "-----BEGIN PRIVATE KEY-----\nMIIEfake\n-----END PRIVATE KEY-----\n"
+                    "| subject | relation | value | valid_from | valid_until | recorded | status |\n"
+                    "| --- | --- | --- | --- | --- | --- | --- |\n"
+                    "| alpha | mode | v2 | 2026-01-01 | | 2026-01-01 | confirmed |\n"
+                ),
+            )
+            _write(
+                root,
+                "20-knowledge/qclaims.json",
+                json.dumps({"schema": "agentic-vault/claim-ledger/v1", "claims": [{"id": "c1"}]}),
+            )
+            _write(root, "00-meta/hot.md", "# Hot\nQuarantined hot.\n")
+            _write(root, "20-knowledge/ok.md", "# Ok\nalpha clean.\n")
+
+            srv = mcp.VaultMcpServer(
+                root,
+                hygiene=True,
+                enable_overlay_tools=True,
+                quarantine_paths=frozenset({
+                    "20-knowledge/qledger.md",
+                    "20-knowledge/qclaims.json",
+                    "00-meta/hot.md",
+                }),
+            )
+            srv.handle_message({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": mcp.LATEST_PROTOCOL_VERSION,
+                           "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}},
+            })
+
+            for idx, args in enumerate([
+                {"ledger": "20-knowledge/qledger.md"},
+                {"ledger": "20-knowledge/credledger.md"},
+                {"ledger": "20-knowledge/missing-ledger.md"},
+                {"ledger": "90-private/secret.md"},
+            ], start=10):
+                st = srv.handle_message({
+                    "jsonrpc": "2.0", "id": idx, "method": "tools/call",
+                    "params": {"name": "vault_layer_status", "arguments": args},
+                })["result"]["structuredContent"]
+                self.assertFalse(st["ready"], args)
+                self.assertEqual(st["http_equivalent_status"], 503, args)
+                self.assertEqual(st["layers"]["bitemporal_ledger"], {"status": "unavailable"}, args)
+                self.assertEqual(st["layers"]["hot_surface"], {"status": "unavailable"}, args)
+
+                ov = srv.handle_message({
+                    "jsonrpc": "2.0", "id": idx + 10, "method": "tools/call",
+                    "params": {"name": "vault_overlay", "arguments": {"target": "alpha", **args}},
+                })["result"]["structuredContent"]
+                self.assertFalse(ov["layer_readiness"]["ready"], args)
+                self.assertEqual(ov["layer_readiness"]["http_equivalent_status"], 503, args)
+                self.assertIn("bitemporal_ledger", ov["layer_readiness"]["unavailable_layers"])
+
+            st_qc = srv.handle_message({
+                "jsonrpc": "2.0", "id": 30, "method": "tools/call",
+                "params": {"name": "vault_layer_status", "arguments": {"claim_ledger": "20-knowledge/qclaims.json"}},
+            })["result"]["structuredContent"]
+            self.assertFalse(st_qc["ready"])
+            self.assertEqual(st_qc["layers"]["claim_ledger"], {"status": "unavailable"})
+
+    def test_linked_worktree_and_runtime_inside_worktree_refused_by_overlay_and_layer_status(self) -> None:
+        import shutil
+        import subprocess
+        git_bin = shutil.which("git")
+        if not git_bin:
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            _write(root, "20-knowledge/note.md", "# Note\nVisible.\n")
+            from tests._git_env import git_environment
+            env = git_environment()
+            git_base = [
+                git_bin, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main",
+            ]
+            subprocess.run([*git_base, "init", "-q"], cwd=root, env=env, check=True)
+            subprocess.run([*git_base, "add", "."], cwd=root, env=env, check=True)
+            subprocess.run([*git_base, "commit", "-q", "-m", "init"], cwd=root, env=env, check=True)
+            subprocess.run([*git_base, "worktree", "add", "-q", "-b", "wt-branch", "wt-reg"], cwd=root, env=env, check=True)
+            _write(
+                root,
+                "wt-reg/00-meta/.agentic-vault/runtime/state.md",
+                (
+                    "| subject | relation | value | valid_from | valid_until | recorded | status |\n"
+                    "| --- | --- | --- | --- | --- | --- | --- |\n"
+                    "| rt-secret | key | runtime-data | 2026-01-01 | | 2026-01-01 | confirmed |\n"
+                ),
+            )
+            _write(
+                root,
+                "wt-reg/00-meta/.agentic-vault/runtime/claims.json",
+                json.dumps({"schema": "agentic-vault/claim-ledger/v1", "claims": [{"id": "r1"}]}),
+            )
+
+            srv = mcp.VaultMcpServer(root, enable_overlay_tools=True)
+            srv.handle_message({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": mcp.LATEST_PROTOCOL_VERSION,
+                           "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}},
+            })
+            st = srv.handle_message({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "vault_layer_status",
+                    "arguments": {
+                        "ledger": "wt-reg/00-meta/.agentic-vault/runtime/state.md",
+                        "claim_ledger": "wt-reg/00-meta/.agentic-vault/runtime/claims.json",
+                    },
+                },
+            })["result"]["structuredContent"]
+            self.assertFalse(st["ready"])
+            self.assertEqual(st["layers"]["bitemporal_ledger"], {"status": "unavailable"})
+            self.assertEqual(st["layers"]["claim_ledger"], {"status": "unavailable"})
+
+            ov = srv.handle_message({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {
+                    "name": "vault_overlay",
+                    "arguments": {
+                        "target": "rt-secret",
+                        "ledger": "wt-reg/00-meta/.agentic-vault/runtime/state.md",
+                    },
+                },
+            })["result"]["structuredContent"]
+            self.assertNotIn("runtime-data", json.dumps(ov))
+            self.assertEqual(ov["axes"]["bitemporal_ledger"]["claim"], "unavailable")
+
+            why = overlay.why_not_recalled(root, "visible", "wt-reg/20-knowledge/note.md")
+            self.assertEqual(why["reasons"], ["exclude_dir_excluded"])
+
+    def test_cascade_unequal_hop_and_relation_guard_unicode_nfc_nfd_withholding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            # R2 Finding 5: unequal-hop propagation (a-src -> m -> child at hop 1..2; ledger -> x -> m -> child at hop 1..3).
+            _write(root, "20-knowledge/a-src.md", "# Src\nOriginal.\n")
+            _write(
+                root,
+                "20-knowledge/ledger.md",
+                (
+                    "| subject | relation | value | valid_from | valid_until | recorded | status | retracted_at |\n"
+                    "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+                    "| alpha | mode | v1 | 2026-01-01 | | 2026-01-01 | retracted | 2026-02-01 |\n"
+                ),
+            )
+            _write(root, "20-knowledge/x.md", "# X\nHop1.\n")
+            _write(root, "20-knowledge/m.md", "# M\nMid.\n")
+            _write(root, "20-knowledge/child.md", "# Child\nLeaf.\n")
+            inv = impact.capture_inventory(
+                root,
+                {
+                    "schema_version": 1,
+                    "claims": [
+                        {"claim_id": "cx", "note": "20-knowledge/x.md", "sources": ["20-knowledge/ledger.md"]},
+                        {"claim_id": "cm", "note": "20-knowledge/m.md", "sources": ["20-knowledge/a-src.md", "20-knowledge/x.md"]},
+                        {"claim_id": "cc", "note": "20-knowledge/child.md", "sources": ["20-knowledge/m.md"]},
+                    ],
+                },
+            )
+            _write(root, "20-knowledge/a-src.md", "# Src\nChanged.\n")
+            rep = cascade.cascade_revisions(root, "20-knowledge/ledger.md", inv, check_behavior_drift=False)
+            child = [p for p in rep["cascade_proposals"] if p["note"] == "20-knowledge/child.md"][0]
+            self.assertIn("type_ii_latent_conflict", child["conflict_kinds"])
+
+            # R2 Finding 7: NFC withheld_paths skips NFD note on disk cleanly.
+            _write(root, "20-knowledge/cafe\u0301.md", "-----BEGIN PRIVATE KEY-----\nunclosed\n")
+            audit = rel_guard.audit_relation_channels(
+                root, withheld_paths=frozenset({"20-knowledge/caf\u00e9.md"})
+            )
+            self.assertFalse(audit["truncated"])
+            self.assertEqual(audit["credential_masked_notes"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

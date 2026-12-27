@@ -36,6 +36,7 @@ import vault_bitemporal as _bt
 import vault_consolidation as _consol
 import vault_credential_scan as _scan
 import vault_memory_guard as _guard
+from vault_paths import fold_path_part
 import vault_recall as _legacy
 
 
@@ -348,10 +349,17 @@ def audit_relation_channels(
     exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
     paths = _legacy._markdown_paths(root, deny_zones, exclude_dirs, diagnostics)
 
+    def _fold_rel(rel: str) -> str:
+        return "/".join(
+            fold_path_part(seg)
+            for seg in str(rel).replace("\\", "/").split("/")
+            if seg
+        )
+
     withheld_folded = {
-        str(p).replace("\\", "/").strip("/").casefold()
+        _fold_rel(p)
         for p in withheld_paths
-        if isinstance(p, str)
+        if isinstance(p, str) and p.strip()
     }
     notes_meta: dict[str, dict] = {}
     channels: dict[tuple[str, str, str], list[dict]] = {}
@@ -360,7 +368,7 @@ def audit_relation_channels(
     truncated = False
 
     for rel_path, path in paths:
-        if rel_path.replace("\\", "/").strip("/").casefold() in withheld_folded:
+        if _fold_rel(rel_path) in withheld_folded:
             continue
         if scanned >= MAX_NOTES:
             truncated = True

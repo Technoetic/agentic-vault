@@ -313,7 +313,7 @@ def cascade_revisions(
                 visited_depth[dep_k] = hop
                 propagated_reasons[dep_k] = set(reasons)
                 queue.append((dep_k, hop, new_chain, set(reasons)))
-            elif hop == prev_d and not reasons.issubset(prev_reasons):
+            elif hop <= max_depth and not reasons.issubset(prev_reasons):
                 merged_reasons = prev_reasons | set(reasons)
                 propagated_reasons[dep_k] = merged_reasons
                 queue.append((dep_k, hop, new_chain, merged_reasons))

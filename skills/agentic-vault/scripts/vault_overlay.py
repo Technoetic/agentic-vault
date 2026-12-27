@@ -48,7 +48,7 @@ import vault_memory_guard as _guard
 from vault_paths import fold_path_part, relative_parts, zone_matches
 import vault_recall as _legacy
 import vault_relation_guard as _rel_guard
-from vault_worktrees import checked_note_path
+from vault_worktrees import WorktreeScope, checked_note_path
 
 
 OVERLAY_SCHEMA = "agentic-vault/entity-overlay/v1"
@@ -56,6 +56,7 @@ LAYER_STATUS_SCHEMA = "agentic-vault/layer-status/v1"
 ANOMALY_ELIMINATION_SCHEMA = "agentic-vault/ordinary-explanation-audit/v1"
 WHY_NOT_SCHEMA = "agentic-vault/why-not-recall/v1"
 MINIMAL_VIEW_SCHEMA = "agentic-vault/minimal-view/v1"
+_RESERVED_RUNTIME_ZONE = "00-meta/.agentic-vault/runtime"
 
 MAX_NOTES = 5_000
 MAX_NOTE_BYTES = 256 * 1024
@@ -179,8 +180,10 @@ def _read_safe_rel(
     rel: str,
     deny_zones: tuple[str, ...],
     exclude_dirs: tuple[str, ...],
+    *,
+    scope: WorktreeScope | None = None,
 ) -> tuple[str | None, str]:
-    """Read one vault-relative Markdown file safely; never probes denied/reserved paths on disk."""
+    """Read one vault-relative Markdown file safely; never probes denied/reserved/worktree paths."""
     try:
         parts = relative_parts(rel, "path")
     except ValueError:
@@ -189,7 +192,10 @@ def _read_safe_rel(
         return None, "invalid_path"
     if _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None:
         return None, "denied_or_excluded"
-    denied = (*deny_zones, *exclude_dirs)
+    wt_scope = scope if scope is not None else WorktreeScope(root)
+    if wt_scope.inside(parts):
+        return None, "denied_or_excluded"
+    denied = (*deny_zones, *exclude_dirs, _RESERVED_RUNTIME_ZONE)
     try:
         resolved = checked_note_path(root, "/".join(parts), denied)
         raw, stable = _legacy._read_regular_bytes(resolved, MAX_NOTE_BYTES)
@@ -212,6 +218,9 @@ def layer_status(
     *,
     ledger_rel: str | None = None,
     claim_ledger_rel: str | None = None,
+    quarantine_paths: frozenset = frozenset(),
+    withhold_quarantined: bool = False,
+    withhold_credential_blocks: bool = False,
 ) -> dict:
     """Fail-closed readiness map for vault layers (BioQ ``/status`` & AstroQ ``/ready``)."""
     root = _validate_vault(vault)
@@ -239,7 +248,10 @@ def layer_status(
 
     deny_zones = tuple(config.get("deny_zones") or ())
     exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
-    denied = (*deny_zones, *exclude_dirs)
+    denied = (*deny_zones, *exclude_dirs, _RESERVED_RUNTIME_ZONE)
+    wt_scope = WorktreeScope(root)
+    quarantined_folded = {_fold_rel(p) for p in quarantine_paths} if withhold_quarantined else set()
+
     layers["config"] = {
         "status": "ready",
         "deny_zone_count": len(deny_zones),
@@ -247,34 +259,69 @@ def layer_status(
     }
 
     paths = _legacy._markdown_paths(root, deny_zones, exclude_dirs, diagnostics)
+    visible_count = 0
+    for rel_p, fpath in paths:
+        if withhold_quarantined and _fold_rel(rel_p) in quarantined_folded:
+            continue
+        if withhold_credential_blocks:
+            try:
+                raw_b, stable_b = _legacy._read_regular_bytes(fpath, MAX_NOTE_BYTES)
+            except (OverflowError, OSError, ValueError):
+                continue
+            if not stable_b:
+                continue
+            try:
+                if _has_credential_block(raw_b.decode("utf-8")):
+                    continue
+            except UnicodeDecodeError:
+                continue
+        visible_count += 1
     layers["markdown_notes"] = {
         "status": "ready",
-        "visible_count": len(paths),
+        "visible_count": visible_count,
         "search_complete": bool(diagnostics.get("search_complete", True)),
     }
 
     if ledger_rel:
-        txt, st = _read_safe_rel(root, ledger_rel, deny_zones, exclude_dirs)
-        if st == "ready" and txt is not None:
-            try:
-                rows = _bt.parse_rows(txt)
-                layers["bitemporal_ledger"] = {
-                    "status": "ready",
-                    "path": ledger_rel,
-                    "row_count": len(rows),
-                }
-            except _bt.BitemporalError as exc:
+        try:
+            l_parts = relative_parts(ledger_rel, "path")
+            l_norm = "/".join(l_parts)
+        except ValueError:
+            l_norm = ""
+        if withhold_quarantined and l_norm and _fold_rel(l_norm) in quarantined_folded:
+            layers["bitemporal_ledger"] = {
+                "status": "unavailable",
+                "path": ledger_rel,
+                "reason": "withheld",
+            }
+        else:
+            txt, st = _read_safe_rel(root, ledger_rel, deny_zones, exclude_dirs, scope=wt_scope)
+            if st == "ready" and txt is not None and withhold_credential_blocks and _has_credential_block(txt):
                 layers["bitemporal_ledger"] = {
                     "status": "unavailable",
                     "path": ledger_rel,
-                    "reason": str(exc),
+                    "reason": "withheld",
                 }
-        else:
-            layers["bitemporal_ledger"] = {
-                "status": "unavailable" if st != "missing" else "missing",
-                "path": ledger_rel,
-                "reason": st,
-            }
+            elif st == "ready" and txt is not None:
+                try:
+                    rows = _bt.parse_rows(txt)
+                    layers["bitemporal_ledger"] = {
+                        "status": "ready",
+                        "path": ledger_rel,
+                        "row_count": len(rows),
+                    }
+                except _bt.BitemporalError as exc:
+                    layers["bitemporal_ledger"] = {
+                        "status": "unavailable",
+                        "path": ledger_rel,
+                        "reason": str(exc),
+                    }
+            else:
+                layers["bitemporal_ledger"] = {
+                    "status": "unavailable" if st != "missing" else "missing",
+                    "path": ledger_rel,
+                    "reason": st,
+                }
     else:
         layers["bitemporal_ledger"] = {"status": "not_configured"}
 
@@ -286,32 +333,44 @@ def layer_status(
                 layers["claim_ledger"] = {"status": "unavailable", "reason": "invalid_path"}
             elif (
                 _legacy._classified_skip(parts, deny_zones, exclude_dirs) is not None
+                or wt_scope.inside(parts)
                 or _fold_rel(norm_claim) == "00-meta/vault-config.json"
+                or any(_fold_rel("/".join(v)) == "00-meta/vault-config.json" for v in wt_scope.views(parts))
             ):
                 layers["claim_ledger"] = {"status": "unavailable", "reason": "denied_or_excluded"}
+            elif withhold_quarantined and _fold_rel(norm_claim) in quarantined_folded:
+                layers["claim_ledger"] = {"status": "unavailable", "reason": "withheld"}
             else:
                 resolved = checked_note_path(root, norm_claim, denied)
                 raw, stable = _legacy._read_regular_bytes(resolved, MAX_NOTE_BYTES)
                 if not stable:
                     layers["claim_ledger"] = {"status": "unavailable", "reason": "changed_during_read"}
                 else:
-                    parsed = json.loads(raw.decode("utf-8"))
-                    if (
-                        not isinstance(parsed, dict)
-                        or parsed.get("schema") != "agentic-vault/claim-ledger/v1"
-                        or not isinstance(parsed.get("claims"), list)
-                    ):
+                    decoded = raw.decode("utf-8")
+                    if withhold_credential_blocks and _has_credential_block(decoded):
                         layers["claim_ledger"] = {
                             "status": "unavailable",
                             "path": claim_ledger_rel,
-                            "reason": "invalid_claim_ledger_schema",
+                            "reason": "withheld",
                         }
                     else:
-                        layers["claim_ledger"] = {
-                            "status": "ready",
-                            "path": claim_ledger_rel,
-                            "entry_count": len(parsed["claims"]),
-                        }
+                        parsed = json.loads(decoded)
+                        if (
+                            not isinstance(parsed, dict)
+                            or parsed.get("schema") != "agentic-vault/claim-ledger/v1"
+                            or not isinstance(parsed.get("claims"), list)
+                        ):
+                            layers["claim_ledger"] = {
+                                "status": "unavailable",
+                                "path": claim_ledger_rel,
+                                "reason": "invalid_claim_ledger_schema",
+                            }
+                        else:
+                            layers["claim_ledger"] = {
+                                "status": "ready",
+                                "path": claim_ledger_rel,
+                                "entry_count": len(parsed["claims"]),
+                            }
         except FileNotFoundError:
             layers["claim_ledger"] = {"status": "missing", "path": claim_ledger_rel}
         except OverflowError:
@@ -322,8 +381,14 @@ def layer_status(
         layers["claim_ledger"] = {"status": "not_configured"}
 
     for key, rel in (("hot_surface", "00-meta/hot.md"), ("handoff_surface", "00-meta/handoff.md")):
-        _txt, st = _read_safe_rel(root, rel, deny_zones, exclude_dirs)
-        layers[key] = {"status": st, "path": rel}
+        if withhold_quarantined and _fold_rel(rel) in quarantined_folded:
+            layers[key] = {"status": "unavailable", "path": rel}
+            continue
+        txt_s, st = _read_safe_rel(root, rel, deny_zones, exclude_dirs, scope=wt_scope)
+        if st == "ready" and txt_s is not None and withhold_credential_blocks and _has_credential_block(txt_s):
+            layers[key] = {"status": "unavailable", "path": rel}
+        else:
+            layers[key] = {"status": st, "path": rel}
 
     required_ok = (
         layers["config"]["status"] == "ready"
@@ -363,7 +428,13 @@ def overlay(
         raise OverlayError("invalid_recall_limit")
 
     target_clean = target.strip()
-    status_map = layer_status(root, ledger_rel=ledger_rel)
+    status_map = layer_status(
+        root,
+        ledger_rel=ledger_rel,
+        quarantine_paths=quarantine_paths,
+        withhold_quarantined=withhold_quarantined,
+        withhold_credential_blocks=withhold_credential_blocks,
+    )
     if status_map["layers"]["config"]["status"] != "ready":
         raise OverlayError("config_unavailable")
 
@@ -945,7 +1016,7 @@ def why_not_recalled(
     skip_kind = _legacy._classified_skip(parts, deny_zones, exclude_dirs)
     if skip_kind == "denied":
         return make_result(False, ["deny_zone_excluded"])
-    if skip_kind == "excluded":
+    if skip_kind == "excluded" or WorktreeScope(root).inside(parts):
         return make_result(False, ["exclude_dir_excluded"])
 
     quarantined_folded = {_fold_rel(p) for p in quarantine_paths}

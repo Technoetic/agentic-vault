@@ -396,5 +396,46 @@ class Round1AuditRegressionTests(unittest.TestCase):
         self.assertEqual(rel["censored_measurements"]["total"], 5)
 
 
+class Round2AuditRegressionTests(unittest.TestCase):
+    def test_rfc6902_copy_amplification_fails_fast_and_sensitive_paths_do_not_crash_sqlite(self) -> None:
+        # R2 Finding 3: 30 self-doubling copy ops fail immediately under MAX_JSON_BYTES without OOM.
+        doc = {"seed": "x" * 1024}
+        bomb = [{"op": "copy", "from": "", "path": f"/k{i}"} for i in range(30)]
+        with self.assertRaises(sqlq.SqlQueryError) as ctx:
+            sqlq.apply_json_patch_dry_run(doc, bomb)
+        self.assertEqual(str(ctx.exception), "patched_document_too_large")
+
+        # R2 Finding 4: two visible notes with secret-shaped paths do not crash SQLite with IntegrityError.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            tok1 = "ghp_" + "D" * 36
+            tok2 = "ghp_" + "E" * 36
+            _write(root, f"20-knowledge/note-{tok1}.md", "# One\nBody.\n")
+            _write(root, f"20-knowledge/note-{tok2}.md", "# Two\nBody.\n")
+            _write(root, "20-knowledge/clean.md", "# Clean\nBody.\n")
+            res = sqlq.query_vault_sql(root, "SELECT path FROM notes ORDER BY path")
+            self.assertTrue(res["index_truncated"])
+            self.assertEqual(res["rows"], [{"path": "20-knowledge/clean.md"}])
+
+    def test_zero_indent_yaml_tags_and_pending_status_note_censored(self) -> None:
+        # R2 Finding 6: zero-indent YAML tags protect pinned note; status='pending'/'draft' is censored.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _make_base_vault(tmp)
+            _write(
+                root,
+                "20-knowledge/zero-indent.md",
+                "---\nupdated: 2020-01-01\ntags:\n- pinned # keep\n---\n# ZeroIndent\nBody.\n",
+            )
+            adv = metab.advise_vault(root, as_of="2026-05-01")
+            self.assertNotIn("20-knowledge/zero-indent.md", [p["path"] for p in adv["archive_proposals"]])
+
+        rel = metab.assess_reliability(
+            [{"outcome": "success", "status": "pending"} for _ in range(5)]
+        )
+        self.assertEqual(rel["verdict"], "unreliable")
+        self.assertEqual(rel["exact_measurements"]["total"], 0)
+        self.assertEqual(rel["censored_measurements"]["total"], 5)
+
+
 if __name__ == "__main__":
     unittest.main()

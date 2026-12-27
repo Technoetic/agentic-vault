@@ -61,6 +61,7 @@ _CENSORED_STATUSES = frozenset({
     "unknown", "unverified", "timeout", "truncated", "censored", "incomplete", "aborted",
 })
 _VERIFIED_STATUSES = frozenset({"verified", "confirmed"})
+_COMPLETE_STATUS_NOTES = frozenset({"", "ok", "complete", "completed", "verified", "confirmed", "exact"})
 _EXACT_OUTCOMES = frozenset({"success", "recurrence", "adverse"})
 
 
@@ -125,9 +126,10 @@ def _extract_tags(fields: dict[str, str], raw_text: str = "") -> set[str]:
                     in_tags_list = True
                     continue
                 if in_tags_list:
-                    m_item = re.match(r"^[ \t]+-[ \t]+(.+)$", line)
+                    m_item = re.match(r"^[ \t]*-[ \t]+(.+)$", line)
                     if m_item:
-                        val = m_item.group(1).strip().strip("\"'#").casefold()
+                        raw_item = re.sub(r"[ \t]+#.*$", "", m_item.group(1))
+                        val = raw_item.strip().strip("\"'#").casefold()
                         if val:
                             tags.add(val)
                         continue
@@ -481,14 +483,14 @@ def assess_reliability(
             explicit_censored
             or outcome not in _EXACT_OUTCOMES
             or ver not in _VERIFIED_STATUSES
-            or status_note in _CENSORED_STATUSES
+            or status_note not in _COMPLETE_STATUS_NOTES
         ):
             censored_count += 1
             if explicit_censored:
                 reason = status_note or "explicit_censored"
             elif ver not in _VERIFIED_STATUSES:
                 reason = f"verification_{ver or 'empty'}"
-            elif status_note in _CENSORED_STATUSES:
+            elif status_note not in _COMPLETE_STATUS_NOTES:
                 reason = f"status_{status_note}"
             else:
                 reason = f"outcome_{outcome or 'empty'}"
