@@ -1280,11 +1280,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     if external_candidates is not None:
         diagnostics["external_provider_status"] = "candidates_only_unverified"
     bounded_query = query[:_legacy.MAX_QUERY_CHARS]
-    original_terms = _legacy._terms(bounded_query)[:_legacy.MAX_QUERY_TERMS]
+    original_terms = _legacy._bounded_terms(query, diagnostics)
     query_terms = original_terms
     phrase = _legacy._normalize(bounded_query)
     diagnostics["query_terms_used"] = len(query_terms)
-    diagnostics["query_truncated"] = int(len(query) > _legacy.MAX_QUERY_CHARS)
     alias_directories = {}
     if expand_query:
         bind_mark, bind_listing = _query_expansion.directory_sinks(alias_directories)

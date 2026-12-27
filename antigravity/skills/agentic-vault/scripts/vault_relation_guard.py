@@ -365,7 +365,7 @@ def audit_relation_channels(
     channels: dict[tuple[str, str, str], list[dict]] = {}
     credential_masked_notes: list[str] = []
     scanned = 0
-    truncated = False
+    truncated = not diagnostics["search_complete"]
 
     for rel_path, path in paths:
         if _fold_rel(rel_path) in withheld_folded:
@@ -379,6 +379,7 @@ def audit_relation_channels(
             truncated = True
             continue
         except (OSError, ValueError):
+            truncated = True
             continue
         if not stable:
             truncated = True
@@ -407,6 +408,10 @@ def audit_relation_channels(
             )
         else:
             scan_text = norm_text
+        if len(scan_text) > secret_filter.MAX_BODY_BYTES:
+            # A prefix-only credential inspection cannot vouch for the rest of the note.
+            truncated = True
+            continue
         scanned += 1
         signals = _guard.note_signals(scan_text, root)
         ev_info = classify_evidence_kind(scan_text)

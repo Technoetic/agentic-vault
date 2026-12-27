@@ -29,6 +29,7 @@ from collections import deque
 import hashlib
 import json
 import math
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -47,6 +48,7 @@ DEFAULT_MAX_DEPTH = 8
 DEFAULT_ATTENUATION = 0.7
 MAX_PROPOSALS = 512
 MAX_DRIFT_ITEMS = 128
+MAX_CITATIONS_PER_NOTE = 32
 _MIN_VALUE_SCAN_LEN = 3
 
 
@@ -70,11 +72,111 @@ def _mask(text: str) -> str:
         return "[redacted]"
 
 
-def _safe_match_token(body_folded: str, token: str) -> bool:
-    needle = token.strip().casefold()
-    if len(needle) < _MIN_VALUE_SCAN_LEN:
+_REVIEW_RANK = {"current_value": 0, "context_review": 1, "history": 2, "dependency_only": 3}
+_AS_OF = re.compile(r"\bas\s+of\s+(\d{4}-\d{2}-\d{2})(?![\d-])|(?<![\d-])(\d{4}-\d{2}-\d{2})\s*기준")
+_TIME_CUE = re.compile(r"\b(?:archived|historical|formerly|previously|was|were|past|as\s+of)\b|기준|당시|과거|이전")
+_AMBIGUOUS = re.compile(r"\b(?:not|never|isn['’]t|except|instead|if|unless)\b|아니|아님|제외|금지|미정|[?？]")
+_CURRENT = re.compile(r"\b(?:current|currently|now|today)\b|현재|지금")
+_SENTENCE = re.compile(r"(?<=[.!?。！？])\s+")
+
+
+def _mentions(sentence: str, token: str) -> bool:
+    """Match whole identifiers. A Korean particle may follow a Hangul word."""
+    value = token.strip().casefold()
+    if not value or value not in sentence:
         return False
-    return needle in body_folded
+    left = r"(?<![\w-])" if value[0].isalnum() else ""
+    right = r"(?![\w-])" if value[-1].isalnum() else ""
+    if "가" <= value[-1] <= "힣":
+        right = r"(?=$|[^\w-]|[은는이가을를과와의]|에서|으로|입니다|이었다|이다)"
+    return bool(re.search(left + re.escape(value) + right, sentence))
+
+
+def _date_marker(sentence: str) -> str | None:
+    markers = list(_AS_OF.finditer(sentence))
+    if len(markers) == 1 and len(re.findall(r"\d{4}-\d{2}-\d{2}", sentence)) == 1:
+        return markers[0][1] or markers[0][2]
+    return None
+
+
+def _historical_date(rev: dict, marker: str | None) -> str | None:
+    """Use effective dates only. Recording/retraction dates are a separate clock."""
+    as_of = _bt._date(marker)
+    lower = _bt._date(rev["valid_from"])
+    if not lower or not as_of or as_of < lower:
+        return None
+    upper_bounds = [_bt._date(raw) for raw in (rev["valid_until"], rev["next_valid_from"]) if raw]
+    if upper_bounds and all(end and as_of < end for end in upper_bounds):
+        return as_of.isoformat()
+    return None
+
+
+def _references(body: str, revisions: list[dict]):
+    """Yield sentence-local review evidence. Never return note text or assume entailment."""
+    candidates = [rev for rev in revisions
+                  if rev["old_value"] and rev["old_value"].casefold() in body]
+    if not candidates:
+        return
+    for number, line in enumerate(body.splitlines(), 1):
+        previous = None
+        for sentence in _SENTENCE.split(line):
+            inherited = previous if sentence.startswith(("at that time ", "당시 ")) else None
+            previous = _date_marker(sentence) if _TIME_CUE.search(sentence) else None
+            for rev in candidates:
+                if not _mentions(sentence, rev["old_value"]):
+                    continue
+                subject = _mentions(sentence, rev["subject"])
+                local = subject and _mentions(sentence, rev["relation"])
+                if (len(rev["old_value"]) < _MIN_VALUE_SCAN_LEN and not local
+                        or len(rev["old_value"]) < 5 and not subject):
+                    continue
+                ambiguous = (not local or _AMBIGUOUS.search(sentence)
+                             or (rev["scope"] and not _mentions(sentence, rev["scope"]))
+                             or (rev["new_value"] and _mentions(sentence, rev["new_value"])))
+                dated = _TIME_CUE.search(sentence) or inherited or re.search(r"\d{4}-\d{2}-\d{2}", sentence)
+                marker = previous or inherited
+                as_of = None
+                if not ambiguous and not _CURRENT.search(sentence):
+                    as_of = _historical_date(rev, marker)
+                if as_of:
+                    priority = "history"
+                elif dated or ambiguous:
+                    priority = "context_review"
+                else:
+                    priority = "current_value"
+                yield priority, number, rev, as_of
+
+
+def _note_reviews(body: str | None, revisions: list[dict]) -> tuple:
+    """Keep a bounded set, even if the relevant current sentence comes last."""
+    if body is None:
+        return "context_review", [], [], False
+    groups = {key: [] for key in _REVIEW_RANK}
+    total = 0
+    for priority, line, rev, as_of in _references(body, revisions):
+        total += 1
+        if len(groups[priority]) < MAX_CITATIONS_PER_NOTE:
+            groups[priority].append((line, rev, as_of))
+        if len(groups["current_value"]) == MAX_CITATIONS_PER_NOTE and total > MAX_CITATIONS_PER_NOTE:
+            break
+    citations, historical = [], []
+    for priority, rows in groups.items():
+        for line, rev, as_of in rows:
+            if len(citations) + len(historical) >= MAX_CITATIONS_PER_NOTE:
+                break
+            item = {
+                "line": rev["line"], "note_line": line, "review_priority": priority,
+                "revision_kind": rev["revision_kind"],
+                "subject": _mask(rev["subject"]), "relation": _mask(rev["relation"]),
+                "old_value": _mask(rev["old_value"]),
+                "new_value": _mask(rev["new_value"]) if rev["new_value"] else None,
+            }
+            if as_of:
+                historical.append({**item, "as_of": as_of})
+            else:
+                citations.append(item)
+    rank = next((key for key, rows in groups.items() if rows), "dependency_only")
+    return rank, citations, historical, total > MAX_CITATIONS_PER_NOTE
 
 
 def parse_revisions(ledger_text: str) -> dict:
@@ -90,7 +192,8 @@ def parse_revisions(ledger_text: str) -> dict:
         item["old_line"]: item for item in inv_report["proposals"]
     }
 
-    active_by_key: dict[tuple[str, str, str, str], tuple[str, str]] = {}
+    by_line = {row["line"]: row["fields"] for row in rows}
+    active_by_key: dict[tuple[str, str, str, str], tuple[str, str, str]] = {}
     for row in rows:
         f = row["fields"]
         status = f.get("status", "").strip().casefold()
@@ -110,7 +213,7 @@ def parse_revisions(ledger_text: str) -> dict:
         val = f.get("value", "").strip()
         prev = active_by_key.get(key)
         if prev is None or rec >= prev[0]:
-            active_by_key[key] = (rec, val)
+            active_by_key[key] = (rec, val, f.get("valid_from", "").strip())
 
     revisions: list[dict] = []
     for row in rows:
@@ -133,17 +236,24 @@ def parse_revisions(ledger_text: str) -> dict:
             f.get("polarity", "").strip().casefold(),
         )
         replacement = None
+        next_valid_from = ""
         if proposed is not None:
             replacement = proposed["new_value"]
+            next_valid_from = by_line[proposed["new_line"]].get("valid_from", "").strip()
         elif key in active_by_key:
             cand = active_by_key[key][1]
             if cand != f.get("value", "").strip():
                 replacement = cand
+                next_valid_from = active_by_key[key][2]
         revisions.append({
             "line": row["line"],
             "revision_kind": kind,
             "subject": f.get("subject", "").strip(),
             "relation": f.get("relation", "").strip(),
+            "valid_from": f.get("valid_from", "").strip(),
+            "valid_until": f.get("valid_until", "").strip(),
+            "next_valid_from": next_valid_from,
+            "scope": f.get("scope", "").strip(),
             "old_value": f.get("value", "").strip(),
             "new_value": replacement,
             "retracted_at": retracted_at or (
@@ -340,25 +450,8 @@ def cascade_revisions(
         c_state = claim_status_by_id.get(cid, {})
         note_state = c_state.get("note_status", "unknown")
         folded_body = get_note_folded(note_p)
-        cited_revisions: list[dict] = []
-        if folded_body is not None:
-            for rev in revisions:
-                old_hit = _safe_match_token(folded_body, rev["old_value"])
-                subj_hit = _safe_match_token(folded_body, rev["subject"])
-                new_hit = (
-                    _safe_match_token(folded_body, rev["new_value"])
-                    if rev["new_value"]
-                    else False
-                )
-                if old_hit and (subj_hit or len(rev["old_value"]) >= 5) and not new_hit:
-                    cited_revisions.append({
-                        "line": rev["line"],
-                        "revision_kind": rev["revision_kind"],
-                        "subject": _mask(rev["subject"]),
-                        "relation": _mask(rev["relation"]),
-                        "old_value": _mask(rev["old_value"]),
-                        "new_value": _mask(rev["new_value"]) if rev["new_value"] else None,
-                    })
+        priority, cited_revisions, historical, capped = _note_reviews(folded_body, revisions)
+        truncated |= capped
 
         conflict_kinds: list[str] = []
         if cited_revisions:
@@ -378,6 +471,8 @@ def cascade_revisions(
             "causal_path": entry["causal_path"],
             "note_byte_state": note_state,
             "conflict_kinds": conflict_kinds,
+            "review_priority": priority,
+            "historical_references": historical,
             "cited_revisions": cited_revisions,
             "proposed_action": "review_and_reverify_dependent_note",
             "undo": "no state changed; review proposals are advisory only",
@@ -409,27 +504,25 @@ def cascade_revisions(
                 })
                 continue
             behavior_surfaces_checked.append(norm_rel)
-            folded = body.casefold()
-            for rev in revisions:
+            eligible = [r for r in revisions if r["new_value"]]
+            for priority, line, rev, _ in _references(body.casefold(), eligible):
+                if priority == "history":
+                    continue
                 if len(behavior_drift) >= MAX_DRIFT_ITEMS:
                     truncated = True
                     break
-                if not rev["new_value"]:
-                    continue
-                if (
-                    _safe_match_token(folded, rev["old_value"])
-                    and not _safe_match_token(folded, rev["new_value"])
-                ):
-                    behavior_drift.append({
-                        "surface": surface_name,
-                        "path": norm_rel,
-                        "ledger_line": rev["line"],
-                        "subject": _mask(rev["subject"]),
-                        "relation": _mask(rev["relation"]),
-                        "stale_value": _mask(rev["old_value"]),
-                        "active_replacement": _mask(rev["new_value"]),
-                        "proposed_action": "review_and_update_behavior_surface",
-                    })
+                behavior_drift.append({
+                    "surface": surface_name,
+                    "path": norm_rel,
+                    "note_line": line,
+                    "review_priority": priority,
+                    "ledger_line": rev["line"],
+                    "subject": _mask(rev["subject"]),
+                    "relation": _mask(rev["relation"]),
+                    "stale_value": _mask(rev["old_value"]),
+                    "active_replacement": _mask(rev["new_value"]),
+                    "proposed_action": "review_and_update_behavior_surface",
+                })
 
     revisions_public = [
         {
@@ -457,6 +550,8 @@ def cascade_revisions(
         "revisions": revisions_public,
         "affected_notes": sorted({p["note"] for p in cascade_proposals}),
         "cascade_proposals": cascade_proposals,
+        "review_order": [p["claim_id"] for p in sorted(
+            cascade_proposals, key=lambda p: _REVIEW_RANK[p["review_priority"]])],
         "behavior_surfaces_checked": behavior_surfaces_checked,
         "behavior_surfaces_skipped": behavior_surfaces_skipped,
         "behavior_drift": behavior_drift,
