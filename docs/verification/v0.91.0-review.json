@@ -3,8 +3,8 @@
   "version": "0.91.0",
   "reviewer": "Independent Codex reviewer of the v0.91.0 release candidate",
   "reviewer_wrote_the_change": false,
-  "reviewed_commit": "943d34e66b183fb45231eba77a72bf15fb017f59",
-  "reviewed_tree": "e6cdfbbf606ea7378dbc5c0691efd88165f694eb",
+  "reviewed_commit": "7242daad6c973a4ef3c37e850b1d2fd6d967f778",
+  "reviewed_tree": "2fde48d239ac202bdac56a50d0461118ab5daedf",
   "verdict": "PASS",
   "rounds": [
     {
@@ -13,70 +13,55 @@
       "verdict": "PASS",
       "reviewed_at_utc": "2026-12-28T15:57:50Z",
       "summary": "Reviewed the v0.90.0 delta and release contracts on the exact candidate. Citation tests and all nine synthetic pairs passed. Package, compatibility, metadata and parity checks passed. One minor finding concerns a line suggestion that exceeds the ledger span limit. The unchanged Windows checkpoint test passed with explicit process PATH ordering after inherited-PATH timeouts. No open major or blocking finding remains. Hosted checks remain required."
+    },
+    {
+      "round": 2,
+      "commit": "7242daad6c973a4ef3c37e850b1d2fd6d967f778",
+      "verdict": "PASS",
+      "reviewed_at_utc": "2026-12-28T16:03:00Z",
+      "summary": "A trial build after the first review exposed a missing checker digest in the release note. Commit 7242daad6c973a4ef3c37e850b1d2fd6d967f778 added the computed digest. This was the only release change after round 1. The original note failed the focused claim check and the corrected note passed with the v0.91.0 tag and actual certificate. Verified the prior review bytes and independently recomputed both trees with only the review record excluded. No runtime or test changes. The one advisory line-range finding from round 1 remains minor and open. No blocking or major findings remain. Hosted checks are still required."
     }
   ],
   "not_run": [
-    "Focused checks ran on Windows with Python 3.12.10. The reviewer did not run the full suite or the hosted matrix. The author reported 5,536 cases across 223 modules with 56 allowed skips and two event timeouts in one Windows hook test in the parallel run. The author reported 25 of 25 tests passed for the two affected modules in series. These author results were not independently reproduced as full runs.",
-    "One existing ledger symlink test was skipped because symlink creation was unavailable. No POSIX, macOS, long-path, other Python runtime or live plugin installation checks were performed.",
-    "The review used only public source and temporary synthetic inputs. No real vault, live service, credentials, external reference validation, semantic accuracy study or production corpus was used.",
-    "The record was prepared outside the checkout. The committed-record gate, release build, hosted CI, publication and public asset verification remain separate release steps."
+    "Round 2 reviewed only the release-note correction and its connected checks. Round 1 covered the unchanged runtime, generated package, release metadata, tests and synthetic behavior. Those tests were not duplicated except for the affected release metadata test. The first-round limitations below still apply.",
+    "Round 2 used a temporary certificate-only input to evaluate the two applicable release claims. It did not attest to archive, CI or publication claims. The release recipe supplied the intended tag. No tag was created or fetched. The hosted trial and final release workflow are still required.",
+    "Round 1. Focused checks ran on Windows with Python 3.12.10. The reviewer did not run the full suite or the hosted matrix. The author reported 5,536 cases across 223 modules with 56 allowed skips and two event timeouts in one Windows hook test in the parallel run. The author reported 25 of 25 tests passed for the two affected modules in series. These author results were not independently reproduced as full runs.",
+    "Round 1. One existing ledger symlink test was skipped because symlink creation was unavailable. No POSIX, macOS, long-path, other Python runtime or live plugin installation checks were performed.",
+    "Round 1. The review used only public source and temporary synthetic inputs. No real vault, live service, credentials, external reference validation, semantic accuracy study or production corpus was used.",
+    "Round 1. The record was prepared outside the checkout. The committed-record gate, release build, hosted CI, publication and public asset verification remain separate release steps."
   ],
   "report": {
     "schema": "agentic-vault/security-audit-report/v1",
     "verdict": "PASS",
     "version": "0.91.0",
-    "reviewed_commit": "943d34e66b183fb45231eba77a72bf15fb017f59",
-    "reviewed_tree": "e6cdfbbf606ea7378dbc5c0691efd88165f694eb",
-    "reviewed_at_utc": "2026-12-28T15:57:50Z",
+    "reviewed_commit": "7242daad6c973a4ef3c37e850b1d2fd6d967f778",
+    "reviewed_tree": "2fde48d239ac202bdac56a50d0461118ab5daedf",
+    "reviewed_at_utc": "2026-12-28T16:03:00Z",
     "base_commit": "4119be62f57e1bf45ed4d5751c55a8eb33699d55",
-    "round": 1,
+    "round": 2,
     "claims_checked": {
       "forward_checked": true,
       "reverse_checked": true
     },
     "coverage": {
       "read_clean": [
-        "AGENTS.md",
-        "docs/releasing.md",
-        "docs/security-audit-protocol.md",
-        "scripts/release_receipt.py (record rules and tree binding)",
-        "scripts/verify_doc_code_parity.py (audit report validation and parity output)",
-        ".claude-plugin/marketplace.json (version)",
-        ".claude-plugin/plugin.json (version)",
-        ".codex-plugin/plugin.json (version and description delta)",
-        "antigravity/plugin.json (version)",
-        "README.md (release delta, installation, feature links and projected counts)",
-        "SECURITY.md (support, scope and snapshot limitations)",
-        "docs/README.md (current and prior release links)",
-        "docs/antigravity.md (install refs)",
-        "docs/codex.md (new release section and version edits)",
-        "docs/integrity-interop.md (ledger and citation contracts, instructions, example and limits)",
-        "docs/release-integrity.md (version and verification commands)",
         "docs/releases/v0.91.0.md",
-        "docs/verification/v0.91.0.md",
-        "docs/art/ (six changed SVGs, paired labels and projected totals)",
-        "skills/agentic-vault/SKILL.md (explicit opt-in and preservation of human review authority)",
-        "skills/agentic-vault/scripts/vault_claim_ledger.py",
-        "skills/agentic-vault/scripts/vault_citation_review.py (validation, capture, source selection, strict policy, context comparison, roles, ordering and CLI, excluding the oversized line suggestion in finding 1)",
-        "skills/agentic-vault/scripts/vault_paths.py (component, zone and link guards)",
-        "skills/agentic-vault/scripts/vault_worktrees.py (named source handling)",
-        "skills/agentic-vault/scripts/vault_healthcheck.py (stamp and engine version)",
-        "skills/agentic-vault/scripts/vault_install_state.py (default version)",
-        "skills/agentic-vault/scripts/vault_mcp_server.py (version and absence of automatic invocation)",
-        "antigravity/ (fresh-build byte and mode parity, install refs, optional helper and synthetic CLI behavior)",
-        "ci/test-manifest.json (registration)",
-        "scripts/evaluate_citation_review.py",
-        "tests/test_v0910_citation_review.py",
-        "tests/test_release_metadata.py (version and contract assertions)",
-        "tests/test_antigravity_texts.py (opt-in paragraph checks)",
-        "tests/test_task_workflow_release.py (version assertions)",
-        "tests/test_hardening_integration.py (unchanged checkpoint event path and assertions)",
-        "hooks/hooks.json (checkpoint event commands)",
-        "hooks/run_python_hook.sh (interpreter selection)"
+        "docs/verification/v0.91.0-review.json (original round 1 record bytes, recorded commit, tree and scope)",
+        ".claude-plugin/plugin.json (release version)",
+        ".github/release/recipe.cjs (version, checks and trial recipe)",
+        ".github/release/release.cjs (readRelease, version consistency, title, body and trial ordering)",
+        "scripts/verify_release_claims.py (certificate, tag and release note claims)",
+        "scripts/release_receipt.py (record exclusion and review validation carried from round 1 and checked against the corrected tree)",
+        "skills/agentic-vault/scripts/vault_warning_policy.py (checker inputs and certificate replay)",
+        "Seven certificate-bound Git blobs and generated counterparts (byte comparison and independent checker digest)",
+        "tests/test_release_metadata.py (v0.91.0 release-note test execution)",
+        "docs/integrity-interop.md (citation section destination)",
+        "docs/verification/v0.91.0.md (release-note link destination)",
+        "Release delta against the first reviewed tree, with the prior review excluded"
       ],
       "not_read": [
-        "Generated copies and SVGs were checked mechanically. Generated prose and dark-theme geometry were not reread line by line.",
-        "Unchanged portions of the repository outside the named surfaces, historic release material, full legacy test bodies and unrelated engine paths were not audited."
+        "Unchanged runtime, test and documentation bodies covered in round 1 were not reread in full in round 2. This includes the citation engine, CLI, ledger checks, evaluation and unchanged generated package prose.",
+        "Earlier exclusions remain as recorded in the round 1 review. Only the relevant checker logic and bytes were rechecked in the certificate bundle."
       ],
       "out_of_scope": [
         "Host internals, external infrastructure and publication permissions are outside this local source review.",
@@ -113,69 +98,46 @@
     ],
     "verification_commands_and_results": [
       {
-        "command": "git rev-parse HEAD HEAD^{tree} v0.90.0^{} and git status --short --untracked-files=no",
-        "result": "The commit, tree and base matched the IDs in this report. No tracked modifications or review record were present."
+        "command": "git rev-parse HEAD HEAD^{tree} HEAD^ HEAD^^ and git diff --name-only between consecutive commits",
+        "result": "The raw candidate tree is 4d6b061c075248072c7b884ba50c184c9d9bddd6. The first follow-up commit added only the prior review. The next changed only the release note. The original record SHA-256 matched the round 1 output. The release tree has 1,217 files with the review included."
       },
       {
-        "command": "git diff --check v0.90.0 HEAD and git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD",
-        "result": "Both passed. The delta covers 53 paths. The seven certificate-bound files, hooks, the hook integration test, assets, commands and workflows were unchanged."
+        "command": "git ls-tree -z and git hash-object -t tree --stdin on the three affected directory levels, omitting only docs/verification/v0.91.0-review.json",
+        "result": "Read-only reconstruction returned e6cdfbbf606ea7378dbc5c0691efd88165f694eb for the record-only commit and 2fde48d239ac202bdac56a50d0461118ab5daedf for the corrected candidate. The first matches the original reviewed tree. The old review correctly fails to cover the new tree."
       },
       {
-        "command": "python -m unittest tests.test_v0910_citation_review tests.test_v0790_claim_ledger -v",
-        "result": "47 tests ran. All 20 new tests and 26 existing ledger tests passed. One existing symlink test was skipped."
+        "command": "git diff --check 943d34e66b183fb45231eba77a72bf15fb017f59 HEAD and git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD",
+        "result": "Both checks passed. The checkout had no tracked differences."
       },
       {
-        "command": "python scripts/evaluate_citation_review.py",
-        "result": "All 18 synthetic cases passed. The nine pairs produced 0/9 missed changes, 0/9 false alerts and zero reason mismatches."
+        "command": "Node readRelease(recipe) from .github/release/release.cjs and .github/release/recipe.cjs",
+        "result": "The release recipe accepted all version markers, the title and the body. The intended release tag is v0.91.0. Both HTTPS links target existing content in this tree."
       },
       {
-        "command": "python -m unittest tests.test_release_metadata tests.test_readme_truth tests.test_antigravity_texts tests.test_task_workflow_release",
-        "result": "387 tests passed."
+        "command": "python skills/agentic-vault/scripts/vault_warning_policy.py --certificate and an independent SHA-256 calculation from the seven named Git blobs",
+        "result": "All seven checker files match v0.90.0 and their generated copies. The checker is 5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f. The harmless replay produced zero false positives across 21 cases."
       },
       {
-        "command": "python -m unittest tests.test_hardening_integration.HardeningHookIntegrationTests.test_checkpoint_manifest_executes_both_native_events_silently -v",
-        "result": "Both event subtests exceeded the three-second limit on the inherited Windows PATH in the virtual environment and with py -3.12. The same test passed for both events with the Git usr/bin directory and the system Python 3.12 directory first on the process PATH in the virtual environment. The test, hooks and timeouts were unchanged. These observations do not establish a single cause."
+        "command": "verify_release_claims.build_numbers_index and evaluate_claims using the actual certificate and intended tag on both release-note revisions",
+        "result": "The certificate claim passed for both inputs. The note claim failed on the previous text because the digest was absent. The corrected note passed with zero relative links, the tag and the actual digest. Its committed content SHA-256 is c5ef9d937675ed4f0bd7b81b4c0392f097b2d102e3de1255ebfd98e58ea0ce1d."
       },
       {
-        "command": "python scripts/build_antigravity_package.py check",
-        "result": "The fresh build matched all 205 package files. The 120 copied file modes compared also matched."
-      },
-      {
-        "command": "python scripts/run_unittest_parallel.py --manifest ci/test-manifest.json --check-manifest --json",
-        "result": "The manifest check passed. An independent tree count found 223 test modules."
+        "command": "python -m unittest tests.test_release_metadata.V0910ReleaseMetadataTests -v",
+        "result": "The affected version-specific metadata test passed."
       },
       {
         "command": "python scripts/verify_doc_code_parity.py --check-doc-links --check-code-catalog",
-        "result": "Passed for 27 core CLI scripts, 105 invocations, 76 security paths and 1,051 links in 84 documents. The diagnostic catalog matched. The new optional CLI is outside the core list. Its arguments, defaults, examples and output were checked separately."
-      },
-      {
-        "command": "python scripts/verify_boundary_inventory.py --repo . --tsv ci/boundary-access.tsv",
-        "result": "Verified 86 files with zero network hits. No hook, command or MCP tool invokes citation review."
-      },
-      {
-        "command": "python scripts/verify_contract_compat.py --repo . --base-ref v0.90.0",
-        "result": "Verified 255 flags, 116 schemas and six MCP tools with no reported regressions."
-      },
-      {
-        "command": "python scripts/generate_protocol_vectors.py --check",
-        "result": "The bytes matched and there were zero live check failures."
-      },
-      {
-        "command": "python skills/agentic-vault/scripts/vault_warning_policy.py --certificate",
-        "result": "The checker digest was 5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f."
-      },
-      {
-        "command": "Independent Python checks of the Git tree, changed Python files and SVG XML",
-        "result": "The four manifests agree. Changed Python files parsed with the 3.10 grammar and compiled in memory on Python 3.12. All five generated Python copies matched their sources. The six SVGs matched the projected release counts of 1,216 candidate files plus the review record, including 81 engine scripts and 223 test modules."
-      },
-      {
-        "command": "Independent temporary-vault CLI checks of capture and compare --baseline",
-        "result": "Ten subprocess runs covered the example in docs/integrity-interop.md, the generated package, BOM and stdin inputs, a heading edit, a scope edit, a stale line, strict source policy and a duplicate baseline key. Exit codes, redaction, file bytes and modification times matched expectations."
-      },
-      {
-        "command": "Independent Python API checks with temporary notes and an open-event observer",
-        "result": "30 malformed citation fields and 53 malformed snapshot fields were rejected or flagged. Denied, removed and hard-linked notes produced zero Markdown file opens. The allowed source produced one open. A 250,001-line matched source triggered review_line_limit. An added citation with no prior anchor underwent the ordinary ledger check without a context search. Raw line-width boundary checks produced the minor finding recorded below."
+        "result": "Passed for 27 core scripts, 105 invocations, 76 security paths and 1,051 links in 84 documents. The diagnostic catalog matched."
       }
-    ]
+    ],
+    "scope": "The release includes runtime changes reviewed in round 1. Only explanatory release text changed in round 2. The single new sentence states the existing certificate digest and unchanged file set. It changes no behavior, installation procedure, permission, option, limit or guarantee.",
+    "prior_review": {
+      "round": 1,
+      "record_commit": "63b67e9a22840610ed64ddb25b59cf57c79e925b",
+      "reviewed_commit": "943d34e66b183fb45231eba77a72bf15fb017f59",
+      "reviewed_tree": "e6cdfbbf606ea7378dbc5c0691efd88165f694eb",
+      "record_sha256": "cfe662456c262c83841955865e55abd7616a72e59cd9489afb923090d835f5a0",
+      "carry_over": "The Git delta excluding the stored review consists solely of docs/releases/v0.91.0.md. The earlier runtime, package, compatibility and synthetic checks and the minor finding therefore carry over unchanged. The earlier review missed the release-note digest requirement. The trial failure occurred after that review and was independently reproduced and checked here."
+    }
   }
 }
