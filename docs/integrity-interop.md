@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.90.0)
+# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.91.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -208,6 +208,124 @@ deterministically confirmed; it never means the claim follows semantically
 from the source. That judgment stays outside the engine.
 `scripts/evaluate_claim_ledger.py` is a deterministic synthetic fixture with
 a clean and a flawed ledger scored against exact expected metrics.
+
+## Citation context review
+
+A sentence such as “The trial lasted 10 days.” can remain in a file after an
+editor changes *which* trial it describes. Run this optional local check to
+compare a reviewed ledger with a later revision. It reads the sources selected
+by the **current** ledger only. It does not edit notes or call a model.
+
+### Try it on a reviewed example
+
+In a configured test vault `V`, use a note named `notes/trial.md` with these contents.
+
+```markdown
+## Pilot
+The trial lasted 10 days.
+```
+
+Save this annotated ledger as `claims.json` outside the vault.
+
+```json
+{
+  "schema": "agentic-vault/citation-review-input/v1",
+  "claims": [{
+    "id": "duration",
+    "text": "The pilot ran for ten days.",
+    "scope": "pilot",
+    "citations": [{
+      "source": "notes/trial.md",
+      "span": "The trial lasted 10 days.",
+      "span_sha256": "08f3f4f2cd9af4e6a8588c7492980e7c8211947e5390f8115ed41e218b171b08",
+      "role": "direct"
+    }]
+  }]
+}
+```
+
+Run from the repository root. Choose a fresh output path for each capture.
+Keep the resulting UTF-8 file outside the vault. Use it only after exit 0.
+In Windows PowerShell 5.1 replace `> baseline.json` with
+`| Set-Content -LiteralPath baseline.json -Encoding utf8`.
+
+```sh
+python skills/agentic-vault/scripts/vault_citation_review.py capture --vault V --ledger claims.json > baseline.json
+python skills/agentic-vault/scripts/vault_citation_review.py compare --vault V --ledger claims.json --baseline baseline.json
+```
+
+1. The first comparison exits 0 with `review_claim_count` equal to 0.
+2. Change just the heading in the test note to `## Rollout`. Repeat the second
+   command. It exits 1 with `link_valid` true, `context_changed` and one claim to review.
+3. Restore the heading and change only `scope` to `rollout` in the ledger.
+   Comparison reports `scope_changed` on the claim. No source defect is implied.
+
+### How to read the results
+
+- The unchanged `agentic-vault/claim-ledger/v1` format also works. The annotated
+  input above adds optional claim `scope` (nonblank, up to 500 characters) and
+  per-citation `role` (`direct`, `indirect`, `method`, `mention`, `background`, or the default
+  `unclassified`). Evidence use is separate from the existing `source_role`
+  for provenance. Roles are caller declarations. The existing `check` and
+  `measure` commands still take only the original format.
+- Capture requires a nonempty, valid ledger with distinct claim IDs and at least
+  one valid citation per claim. Within each claim, a citation is identified by
+  the declared source path, normalized span digest and selector kind (text or
+  lines). Duplicate identities are rejected. Reordering does not change identity.
+  A changed identity appears as a removal and an addition. Renaming a claim
+  also produces a removal and an addition.
+- Text must match exactly after NFC and whitespace normalization. Repeated
+  text at capture needs an explicit, one-based inclusive line range with a
+  unique local context and nonblank boundaries. Context uses the Markdown ATX
+  heading stack, common fenced-code boundaries and up to 48 normalized
+  characters on each side inside the paragraph. This is a bounded heuristic.
+  Setext headings, distant qualifiers and changes of meaning can escape it.
+- In the `agentic-vault/citation-review/v1` report, inspect `claims` for changes
+  to the statement or scope as well as citation problems. Citation indices are
+  zero-based. `matched_lines` are one-based. A unique matching anchor may move
+  without a warning. A stale line selector still requires review even when the
+  old context is found elsewhere (`line_target_changed`). Ambiguous matches
+  produce no suggestion. No location is applied automatically.
+- `role_counts` counts current citations. For `source_review_order`, only
+  citations with findings contribute. Each distinct claim counts once per
+  declared path, at the strongest affected prior or current role. Sort by
+  direct count, affected claim count and other count, all descending, then
+  by path digest. The middle tier includes indirect, method and unclassified.
+  The `mention` tier includes mentions and background. `single_direct` marks
+  a source with exactly one affected claim whose strongest role is direct.
+  A claim-only edit appears in `claims` without
+  inflating the source totals. `semantic_support_verified` is always false.
+- Keep the `agentic-vault/citation-snapshot/v1` baseline trusted. Its checksum
+  detects accidental changes. It cannot authenticate who reviewed the material.
+  Claim IDs, labels, positions and digests are visible. Paths, claims and quotes
+  are omitted, but predictable inputs may be guessed. Avoid sensitive IDs and
+  keep reports private. The original source restrictions apply. Either command
+  may set `--require-distilled-sources`. A strict capture stays strict on compare.
+- A file argument can be `-` for stdin once. Exit 2 indicates invalid input,
+  failed capture or a limit that prevents review. The ledger is limited to
+  1 MiB and the baseline to 4 MiB. In addition to ledger limits, review indexes
+  up to 250,000 lines, considers at most 64 locations per anchor and budgets
+  134,217,728 characters for context searches. Recheck after any error.
+
+Run `python scripts/evaluate_citation_review.py` in a source checkout to
+measure missed changes and false alerts separately on nine synthetic pairs.
+The `by_edit` field reports both denominators per type of edit.
+These counts describe the fixtures only.
+
+### Design references
+
+- The [W3C TextQuoteSelector](https://www.w3.org/TR/annotation-model/#text-quote-selector) informed the exact match with bounded prefix and suffix.
+- The [Hypothesis client](https://github.com/hypothesis/client) distinguishes positions and quotes. Here a position is a suggestion after an exact context match.
+- [FacilityAudit-Agent](https://arxiv.org/abs/2610.32135) distinguishes levels of attribution. Here callers label direct evidence separately from a mention.
+- [Structural Scaffolds for Citation Intent Classification in Scientific Publications](https://arxiv.org/abs/1904.01608) motivated keeping the purpose of a citation separate from its location.
+- The [SciCite project](https://github.com/allenai/scicite) illustrates context and intent labels. The local format uses its own declared roles without training or inference.
+- [DarkMatterFM-Registry](https://arxiv.org/abs/2611.08583) inspired ordering by distinct affected claims instead of repeated citation counts.
+- The [DarkMatterFM ranking implementation](https://github.com/ioanazelko/darkmatterfm-registry) informed the strongest contribution per source and claim.
+- [Auditing AI peer reviewers](https://arxiv.org/abs/2611.17052) inspired paired controls for missed changes and false alerts in citation review.
+- [Skepthical Benchmark](https://github.com/inigozubeldia/skepthical-benchmark) inspired changing one condition per pair and checking the reason for each alert.
+
+The implementation and fixtures are local. None of these sources supplies a
+runtime dependency, training corpus or hosted service.
 
 ## Memory guard audit and quarantine proposals (`vault_memory_guard.py`)
 
