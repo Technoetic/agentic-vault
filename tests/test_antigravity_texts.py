@@ -4,7 +4,8 @@ The shared skill, `/vault-session-start`, `/vault-lint` and the AGENTS stub carr
 v0.48.0 specification (section 3.6), and `skills/agentic-vault/references/antigravity.md` says how the generated
 Antigravity package is installed and used and what was not checked. Reverting the published v0.48.0 replacements
 gives back the published v0.47.0 skill and stub byte for byte. The current skill additionally permits the explicit
-v0.49.0 task-workflow routing section and the documented removal of webapp-principles and Jarvis.
+v0.49.0 task-workflow routing section, the documented removal of webapp-principles and Jarvis, and the
+exact opt-in citation review paragraph added in v0.91.0.
 
 No Python function in the repository builds a vault's AGENTS.md: the agent follows `/vault-upgrade` step 1-1 (and
 `/vault-init` step 4-3). `build_vault_agents_md` below follows that text, and the size test bounds the result.
@@ -190,6 +191,16 @@ def build_vault_agents_md(vault_name: str) -> str:
     return "\n\n".join(parts) + "\n"
 
 
+CITATION_GUIDE = (
+    "사용자가 [인용 문맥 비교](../../docs/integrity-interop.md#citation-context-review)를 요청하면\n"
+    "`scripts/vault_citation_review.py capture --vault PATH --ledger LEDGER`로 검토 기준을 출력한다.\n"
+    "기존 기준이 있으면 `compare --vault PATH --ledger LEDGER --baseline SNAPSHOT`으로\n"
+    "주장·범위·문맥 변화와 출처별 검토 순서를 확인한다. 변경된 주장을 스스로 승인하거나\n"
+    "기준 기록을 덮어쓰지 않는다. 근거 역할은 사용자가 표시한 값만 쓴다.\n\n"
+)
+CITATION_FOLLOWING = "[생성 기억 시험](../../docs/generated-memory-lifecycle.md)"
+
+
 class SkillTextTests(unittest.TestCase):
     """The six replacements in skills/agentic-vault/SKILL.md, each in its place."""
 
@@ -285,7 +296,14 @@ class SkillTextTests(unittest.TestCase):
             expected = _replace_once(self, expected, row + "\n", "")
         expected = _replace_once(self, expected, _section(historical, "### Jev-first 작업 선택"),
                                  _section(self.text, "### 외부 판단 없음"))
+        # Insert the exact v0.91.0 paragraph in the expected text, preserving every other byte.
+        expected = _replace_once(self, expected, CITATION_FOLLOWING, CITATION_GUIDE + CITATION_FOLLOWING)
         self.assertEqual(_replace_once(self, self.text, route, ""), expected)
+
+    def test_citation_review_is_an_explicit_opt_in_before_the_development_check(self) -> None:
+        # This assertion still runs on shallow checkouts without the historical release tags.
+        self.assertEqual(self.text.count(CITATION_GUIDE), 1)
+        self.assertIn(CITATION_GUIDE + CITATION_FOLLOWING, self.text)
 
     def test_task_workflow_routes_are_opt_in_and_data_only(self) -> None:
         # Current instruction checks run even without release history, and target only the new routing section.

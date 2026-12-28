@@ -36,6 +36,12 @@
 연결한다. 기존 직접 영향 검사와 호출자가 명시한 의존관계만 사용한다. 재검토 신호는
 주장의 참·거짓 판정이나 수정·재캡처 권한이 아니다.
 
+사용자가 [인용 문맥 비교](../../../docs/integrity-interop.md#citation-context-review)를 요청하면
+`scripts/vault_citation_review.py capture --vault PATH --ledger LEDGER`로 검토 기준을 출력한다.
+기존 기준이 있으면 `compare --vault PATH --ledger LEDGER --baseline SNAPSHOT`으로
+주장·범위·문맥 변화와 출처별 검토 순서를 확인한다. 변경된 주장을 스스로 승인하거나
+기준 기록을 덮어쓰지 않는다. 근거 역할은 사용자가 표시한 값만 쓴다.
+
 [생성 기억 시험](../../../docs/generated-memory-lifecycle.md)은 체크아웃 전용 개발 평가다.
 기본 세션·회상·실제 볼트에 연결하거나 모델·네트워크를 자동 호출하지 않는다.
 

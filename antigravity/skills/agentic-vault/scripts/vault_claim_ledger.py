@@ -707,9 +707,10 @@ class _SafeArgumentParser(argparse.ArgumentParser):
         self.exit(2, "error: invalid claim ledger arguments\n")
 
 
-def _read_ledger_argument(value: str) -> dict:
+def _read_argument_bytes(value: str, ceiling: int) -> bytes:
+    """Bounded file or stdin input shared by the ledger and citation review."""
     if value == "-":
-        raw = sys.stdin.buffer.read(MAX_LEDGER_BYTES + 1)
+        raw = sys.stdin.buffer.read(ceiling + 1)
     else:
         try:
             metadata = Path(value).lstat()
@@ -721,10 +722,14 @@ def _read_ledger_argument(value: str) -> dict:
             flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
             flags |= getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
             with os.fdopen(os.open(value, flags), "rb") as handle:
-                raw = handle.read(MAX_LEDGER_BYTES + 1)
+                raw = handle.read(ceiling + 1)
         except OSError:
             _reject("ledger_unreadable")
-    return load_ledger_bytes(raw)
+    return raw
+
+
+def _read_ledger_argument(value: str) -> dict:
+    return load_ledger_bytes(_read_argument_bytes(value, MAX_LEDGER_BYTES))
 
 
 def main(argv=None) -> int:
