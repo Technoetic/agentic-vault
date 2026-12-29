@@ -171,6 +171,104 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.cite["span"], {"start_line": 2, "end_line": 4})
         self.assertNotIn("matched_lines", self.place(snap, "## Live\nvalue here"))
 
+    def ledger_errors(self, line):
+        # Independently check the proposed selector with the public v1 ledger.
+        cite = deepcopy(self.cite)
+        cite.pop("role")
+        cite["span"] = {"start_line": line[0], "end_line": line[1]}
+        data = {"schema": links.LEDGER_SCHEMA, "claims": [
+            {"id": self.row["id"], "text": self.row["text"], "citations": [cite]}]}
+        return links.check_claim_ledger(data, self.vault)["citations"][0]["errors"]
+
+    def test_replacement_uses_raw_ledger_span_limit(self):
+        # Unicode, whitespace, and the inter-line LF count toward the raw
+        # limit; the normalized digest is identical at both lengths.
+        for multiline in (False, True):
+            original = "알려진\n텍스트" if multiline else "알려진 텍스트"
+            old_lines = (2, 3) if multiline else (2, 2)
+            new_lines = (4, 5) if multiline else (4, 4)
+            for size in (4000, 4001):
+                with self.subTest(multiline=multiline, size=size):
+                    self.cite.update(citation(original, line=old_lines))
+                    self.note.write_text("# Lab\n" + original, encoding="utf-8")
+                    snap = self.capture()
+                    expanded = original[:-3] + " " * (size - len(original)) + original[-3:]
+                    self.assertEqual(len(expanded), size)
+                    self.assertEqual(links.span_sha256(expanded), self.cite["span_sha256"])
+                    body = "# Lab\nother\n\n" + expanded
+                    row = self.place(snap, body)
+                    self.assertEqual(self.ledger_errors(old_lines), ["span_sha256_mismatch"])
+                    self.assertFalse(row["link_valid"])
+                    self.assertEqual(row["context"], "line_target_changed")
+                    self.assertEqual(row["issues"], ["span_sha256_mismatch", "line_target_changed"])
+                    if size == 4000:
+                        self.assertEqual(row["matched_lines"], list(new_lines))
+                        self.assertEqual(self.ledger_errors(new_lines), [])
+                    else:
+                        self.assertNotIn("matched_lines", row)
+                        self.assertEqual(self.ledger_errors(new_lines), ["span_too_large"])
+                    self.assertEqual(self.cite["span"], {"start_line": old_lines[0],
+                                                         "end_line": old_lines[1]})
+                    self.assertEqual(self.note.read_text(encoding="utf-8"), body)
+
+    def test_oversize_replacement_preserves_out_of_bounds_and_ambiguity(self):
+        self.cite.update(citation("known text", line=(2, 4)))
+        self.note.write_text("# Lab\nknown\n\ntext", encoding="utf-8")
+        snap = self.capture()
+        expanded = "known" + " " * 3992 + "text"
+        row = self.place(snap, "# Lab\n" + expanded)
+        self.assertEqual(row["issues"], ["span_line_range_out_of_bounds", "line_target_changed"])
+        self.assertNotIn("matched_lines", row)
+        self.assertEqual(self.ledger_errors((2, 2)), ["span_too_large"])
+        self.cite.update(citation("known text", line=(2, 2)))
+        self.note.write_text("# Lab\nknown text", encoding="utf-8")
+        snap = self.capture()
+        row = self.place(snap, "# Lab\nknown text\n# Lab\n" + expanded)
+        self.assertEqual(row["context"], "ambiguous")
+        self.assertNotIn("matched_lines", row)
+        # A valid but contextually wrong current selector also stays flagged.
+        row = self.place(snap, "# Other\nknown text\n# Lab\n" + expanded)
+        self.assertTrue(row["link_valid"])
+        self.assertEqual(row["issues"], ["line_target_changed"])
+        self.assertNotIn("matched_lines", row)
+        # An already oversize current selector is still unavailable even
+        # when another matching range could otherwise be suggested.
+        row = self.place(snap, "# Lab\n" + expanded + "\n# Lab\nknown text")
+        self.assertEqual(row["issues"], ["span_too_large", "unavailable"])
+        self.assertNotIn("matched_lines", row)
+
+    def test_text_selector_retains_normalized_match_in_long_line(self):
+        self.cite.update(citation("known text"))
+        self.note.write_text("# Lab\nknown text", encoding="utf-8")
+        snap = self.capture()
+        row = self.place(snap, "# Lab\n\nknown" + " " * 3992 + "text")
+        self.assertTrue(row["link_valid"])
+        self.assertEqual(row["issues"], [])
+        self.assertEqual(row["matched_lines"], [3, 3])
+
+    def test_replacement_cli_and_generated_package_match(self):
+        self.cite.update(citation("known text", line=(2, 2)))
+        self.note.write_text("# Lab\nknown text", encoding="utf-8")
+        baseline = self.vault / "saved.json"
+        baseline.write_text(json.dumps(self.capture()), encoding="utf-8")
+        scripts = (ENGINE, ROOT / "antigravity/skills/agentic-vault/scripts")
+        for size in (4000, 4001):
+            self.note.write_text("# Lab\n\nknown" + " " * (size - 9) + "text", encoding="utf-8")
+            results = []
+            for engine in scripts:
+                proc = subprocess.run(
+                    [sys.executable, "-B", str(engine / "vault_citation_review.py"),
+                     "compare", "--vault", str(self.vault), "--ledger", "-",
+                     "--baseline", str(baseline)],
+                    input=json.dumps(self.data).encode(), capture_output=True)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertEqual(proc.stderr, b"")
+                row = json.loads(proc.stdout)["claims"][0]["citations"][0]
+                self.assertEqual(row["issues"], ["span_not_found", "span_sha256_mismatch", "line_target_changed"])
+                self.assertEqual(row.get("matched_lines"), [3, 3] if size == 4000 else None)
+                results.append(proc.stdout)
+            self.assertEqual(*results)
+
     def test_ambiguous_line_needs_a_unique_context(self):
         self.cite.update(citation("same", line=(2, 2)))
         self.note.write_text("# A\nsame\n# B\nsame", encoding="utf-8")

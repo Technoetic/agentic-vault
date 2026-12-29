@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.91.0)
+# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.91.1)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -284,8 +284,12 @@ python skills/agentic-vault/scripts/vault_citation_review.py compare --vault V -
   to the statement or scope as well as citation problems. Citation indices are
   zero-based. `matched_lines` are one-based. A unique matching anchor may move
   without a warning. A stale line selector still requires review even when the
-  old context is found elsewhere (`line_target_changed`). Ambiguous matches
-  produce no suggestion. No location is applied automatically.
+  old context is found elsewhere (`line_target_changed`). A replacement line
+  selector must also pass the ordinary ledger check: ranges over 4,000 raw
+  characters (including inter-line newlines) are withheld from `matched_lines`,
+  without removing the original findings. Text selectors keep their existing
+  normalized-match behavior. Ambiguous matches produce no suggestion. No
+  location is applied automatically.
 - `role_counts` counts current citations. For `source_review_order`, only
   citations with findings contribute. Each distinct claim counts once per
   declared path, at the strongest affected prior or current role. Sort by
