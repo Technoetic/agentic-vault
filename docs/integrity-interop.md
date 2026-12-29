@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.91.1)
+# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.92.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -506,3 +506,95 @@ Enable `--snippet-coverage` on the recall CLI or pass `snippet_coverage: true` t
 - Fixture figures are measured on deterministic synthetic inputs. They do
   not show performance on a real vault or against a real attack, and no
   figure from a cited paper is reproduced here.
+
+## Reviewing tables and overlapping candidates
+
+Run the two checks together or separately. Both are optional. The command
+prints a dry-run report and makes no edits.
+
+```console
+python skills/agentic-vault/scripts/vault_consolidation.py propose --vault /path/to/vault --bindings inputs/rows.json --candidate-graph
+```
+
+### Checking a quantity against a key
+
+These two rows have a total of 30 kg. Exchanging their quantities keeps the
+total and the set of numbers intact. Reordering the entire rows preserves
+which quantity belongs to each bin.
+
+```text
+| bin | quantity | as of |
+| --- | ---: | --- |
+| A | 10 kg | 2026-02-01 |
+| B | 20 kg | 2026-02-01 |
+```
+
+Use a vault-relative JSON file such as `inputs/rows.json`.
+
+```json
+{"schema_version":1,"pairs":[
+  {"paths":["a.md","b.md"],"key_column":"bin","quantity_column":"quantity","keys":["A","B"]}
+]}
+```
+
+Pass the same object as `bindings=` to `propose` or `propose_vault`. Paths
+select two different notes already in the scan. The file grants no extra
+access. Each pair appears at most once in either direction. All pairs
+share a budget of 64 keys. A label or selected key is printable, has no
+outer whitespace or pipe, and contains 1 to 128 characters. JSON inputs
+are bounded at 64 KiB, including the internal serialization checks.
+
+Each side must have one simple Markdown body table with both named columns.
+Use outer pipes, a divider of at least three dashes per column and up to
+32 distinct, nonempty headers. A blank line ends the rows. Avoid fences,
+escaped pipes, embedded formatting and multiline values. Table data is
+compared literally after NFC normalization and removal of cell padding.
+Units are optional letters (ASCII or Hangul syllables), %, ° or µ.
+Write signed or unsigned decimal numbers with digits before the decimal
+point. Only whitespace between a number and its unit is ignored. No rounding,
+case conversion or unit conversion is performed. Header and row order may
+change. Every other field on a selected row, including dates, must match by
+column name. Each checked note is limited to 256 KiB.
+
+The existing line probe compares a digest per selected key. The
+`binding_review` report lists the pair, status and zero-based row indices
+in the order of `keys`. A changed row can report `quantity_changed`,
+`unit_changed` and `context_changed` together. `spacing_only` records
+an otherwise identical quantity. Missing or duplicate keys, unsupported
+formats and ambiguous tables require review. During a vault scan a change
+by the hidden-text sanitizer also requires review. Diagnostic rows omit
+raw cell data. Existing proposal previews still contain excerpts.
+
+A named pair with `needs_review` that otherwise reaches the threshold is
+blocked with `binding_needs_review`. The check never promotes a pair or
+clears another risk flag. A declared pair can have a binding report even
+when the similarity filter never scored it. `complete` covers only the
+declared rows. Invalid manifests, unknown paths and changed input files
+fail closed. The report digest covers the added fields.
+
+### Reading overlapping pairs
+
+Supply `candidate_graph=True` in Python or `--candidate-graph` at the CLI.
+For emitted pairs A–B and B–C with no emitted A–C, `candidate_graph.chains`
+names B as `via` and lists A and C in `ends`. The endpoint comparison is
+`not_compared` when no score was computed, `below_threshold` when the
+score was too low, or `blocked` when a risk flag excluded the pair.
+A complete triangle creates no entry. The report uses only emitted
+proposals and never scores an extra pair, chooses a winner or combines
+notes. Similarity scores are not probabilities.
+
+Check `input_truncated` for incomplete scans or candidate, proposal and
+block limits. At the exact LSH budget boundary the report conservatively
+sets this flag. `chains_truncated` means more than 128 paths were found.
+The first 128 are ordered by middle path and then the sorted endpoints.
+An empty list may reflect filtering or limits.
+
+### Design sources for the two checks
+
+- [Leveraging Data Recasting to Enhance Tabular Reasoning](https://arxiv.org/abs/2211.12641) inspired the control that swaps quantities while keeping the same set of numbers.
+- [csv-diff](https://github.com/simonw/csv-diff/blob/26903b74eefcd65be761810f51b0e55c033bde66/csv_diff/__init__.py#L55-L107) compares fields by key. The local check reports ambiguous selected keys before building a comparison.
+- [The Nway paper](https://arxiv.org/abs/1705.10711) separates the presence of a counterpart from the choice among candidates. A local path does not establish a match.
+- [The Nway implementation](https://github.com/JohannesBuchner/nway/blob/f1eacd5213f1f9796ee1491ef460354907786ef4/nwaylib/__init__.py#L482-L512) illustrates separate candidate assessments. Here the endpoint status describes an actual comparison without estimating a probability.
+- [Globally optimal and scalable N-way matching of astronomy catalogs](https://arxiv.org/abs/2207.11125) motivated inspecting overlapping pairs together. No global assignment or one-to-one constraint is imposed.
+- [Splink](https://github.com/moj-analytical-services/splink/blob/0f7d6296c8d6678675f9d25cabd5d194476159b8/splink/internals/graph_metrics.py#L175-L229) identifies bridge edges. Our local check shows paths of length two even when an alternate path exists.
+- [NetworkX](https://github.com/networkx/networkx/blob/9c6ac3b5dd13c16cd1ee488c15f81e5e1f8aa535/networkx/algorithms/components/biconnected.py#L264-L282) defines articulation points by disconnection. A shared candidate here need not be an articulation point.

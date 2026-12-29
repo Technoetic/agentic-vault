@@ -4,12 +4,13 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timedelta, timezone
 import heapq
+import re
 import sys
 from pathlib import Path
 from vault_evidence import EvidenceError, decode, encode, digest, stable_read, stamp
 from vault_healthcheck import HealthcheckError
 from vault_memory import _bounded_input, MAX_JSON_BYTES
-from vault_impact import inventory_schema, check_inventory, policy
+from vault_impact import HASH, inventory_schema, check_inventory, policy
 
 ERRORS = (EvidenceError, HealthcheckError, OSError, ValueError, TypeError, KeyError,
           RecursionError, OverflowError)
@@ -105,6 +106,88 @@ def _parse_reference_time(reference_time):
     if parsed.tzinfo is None:
         raise EvidenceError('invalid_arguments')
     return parsed.astimezone(timezone.utc)
+
+
+_SOURCE_INSTANT = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+    r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
+def _source_time(value):
+    if not isinstance(value, str) or not _SOURCE_INSTANT.fullmatch(value) or value.endswith("-00:00"):
+        raise EvidenceError("invalid_source_time")
+    # Python 3.10 accepts only 3 or 6 fractional digits.
+    value = re.sub(r"\.([0-9]+)", lambda m: "." + m[1].ljust(6, "0"), value)
+    return _parse_reference_time(value)
+
+
+def _source_checks(spec, raw, inv, observed, now):
+    """Sidecar times are caller observations, never a live check or edit authority."""
+    if (not isinstance(spec, dict) or set(spec) != {"schema_version", "sources"}
+            or type(spec["schema_version"]) is not int or spec["schema_version"] != 1
+            or not isinstance(spec["sources"], list) or not spec["sources"]):
+        raise EvidenceError("invalid_source_checks")
+    allowed = {s["path"] for claim in inv["claims"] for s in claim["sources"]}
+    fields = {"path", "source_at", "last_success_at", "last_attempt_at", "status", "sha256"}
+    seen = set()
+    rows = []
+    for item in spec["sources"]:
+        if not isinstance(item, dict) or set(item) != fields:
+            raise EvidenceError("invalid_source_check")
+        path, status = item["path"], item["status"]
+        if (not isinstance(path, str) or path not in allowed or path in seen
+                or status not in ("ok", "rate_limited", "timeout", "failed")):
+            raise EvidenceError("invalid_source_check")
+        seen.add(path)
+        attempt = _source_time(item["last_attempt_at"])
+        success = None if item["last_success_at"] is None else _source_time(item["last_success_at"])
+        source = None if item["source_at"] is None else _source_time(item["source_at"])
+        sha = item["sha256"]
+        if ((status == "ok" and success != attempt)
+                or (success is None and (sha is not None or source is not None))
+                or (success is not None and success > attempt)
+                or (sha is not None and (not isinstance(sha, str) or not HASH.fullmatch(sha)))):
+            raise EvidenceError("invalid_source_check")
+        entry = observed[path]
+        mtime = (datetime.fromtimestamp(entry[2][3] / 1_000_000_000, tz=timezone.utc)
+                 if entry[0] == "read" else None)
+        matches = None if mtime is None or sha is None else sha == entry[1]["sha256"]
+        reasons = []
+        if status != "ok":
+            reasons.append("last_attempt_failed")
+        if mtime is None:
+            reasons.append("file_unavailable")
+        if sha is None:
+            reasons.append("unbound")
+        elif matches is False:
+            reasons.append("file_changed")
+        if source is None:
+            reasons.append("source_time_unknown")
+        if ((source is not None and source > success) or attempt > now
+                or (mtime is not None and mtime > now)):
+            reasons.append("clock_skew")
+        rows.append({
+            "path": path,
+            "last_attempt_status": status,
+            "last_attempt_at": attempt.isoformat(),
+            "last_success_at": success.isoformat() if success else None,
+            "source_at": source.isoformat() if source else None,
+            "source_age_hours": (round((now - source).total_seconds() / 3600, 3)
+                                 if source and source <= now else None),
+            "file_mtime_utc": mtime.isoformat() if mtime else None,
+            "file_matches_last_success": matches,
+            "state": "unknown" if reasons else "matched_observation",
+            "reasons": reasons,
+        })
+    return {
+        "schema": "agentic-vault/source-checks/v1",
+        "authority": "caller_supplied",
+        "observed_at": now.isoformat(),
+        "manifest_sha256": digest(raw),
+        "unreported": sorted(allowed - seen),
+        "sources": sorted(rows, key=lambda row: row["path"]),
+    }
 
 
 def _build_freshness(observed, now_utc):
@@ -247,14 +330,17 @@ def _select_checks(spec, parents, order, results, affected):
 def plan_review(
     vault: Path, inventory: dict, graph: dict, *,
     include_freshness: bool = False, since_days: int | None = None, recheck=None,
-    reference_time: str | None = None,
+    reference_time: str | None = None, source_checks: dict | None = None,
 ) -> dict:
     try:
         if type(include_freshness) is not bool:
             raise EvidenceError('invalid_arguments')
         if since_days is not None and (type(since_days) is not int or not 1 <= since_days <= MAX_SINCE_DAYS):
             raise EvidenceError('invalid_arguments')
-        now_utc = _parse_reference_time(reference_time) if (include_freshness or since_days is not None) else None
+        if source_checks is not None:
+            source_bytes, source_spec = snapshot(source_checks)
+        timed = include_freshness or since_days is not None or source_checks is not None
+        now_utc = _parse_reference_time(reference_time) if timed else None
         inv_bytes, inv=snapshot(inventory); graph_bytes, dag=snapshot(graph)
         inventory_schema(inv)
         ids={c['claim_id'] for c in inv['claims']}
@@ -302,6 +388,8 @@ def plan_review(
             result['recheck'] = _select_checks(spec, parents, order, results, affected)
             if result['recheck']['mode'] == 'full':
                 result['status'] = 'review_required'
+        if source_checks is not None:
+            result['source_checks'] = _source_checks(source_spec, source_bytes, inv, observed, now_utc)
         if include_freshness:
             result['freshness'] = _build_freshness(observed, now_utc)
         if since_days is not None:
@@ -315,6 +403,8 @@ def plan_review(
         if observed!=observed2 or first.config_info!=second.config_info or first.config_mark!=second.config_mark:
             raise EvidenceError('observations_changed')
         first.fresh(); second.fresh()
+        if source_checks is not None and encode(source_checks) != source_bytes:
+            raise EvidenceError('caller_input_changed')
         if recheck is not None and encode(recheck) != spec_bytes:
             raise EvidenceError('caller_input_changed')
         if encode(inventory)!=inv_bytes or encode(graph)!=graph_bytes:
@@ -336,6 +426,8 @@ def main(argv=None):
         parser.add_argument('--inventory',required=True)
         parser.add_argument('--graph',required=True)
         parser.add_argument('--recheck', help='JSON with coverage, claim mapping and failure history')
+        parser.add_argument('--source-checks',
+                            help='vault-relative JSON of source timestamps and last fetch outcomes')
         parser.add_argument('--freshness',action='store_true',
                             help='emit opt-in per-layer mtime/age_hours freshness table')
         parser.add_argument('--since-days',type=int,default=None,
@@ -344,7 +436,7 @@ def main(argv=None):
         for flag in ('--vault','--inventory','--graph'):
             if '--help' not in tokens and '-h' not in tokens and sum(t==flag or t.startswith(flag+'=') for t in tokens)!=1:
                 raise EvidenceError('invalid_arguments')
-        for opt_flag in ('--freshness', '--since-days', '--recheck'):
+        for opt_flag in ('--freshness', '--since-days', '--recheck', '--source-checks'):
             if sum(t==opt_flag or t.startswith(opt_flag+'=') for t in tokens) > 1:
                 raise EvidenceError('invalid_arguments')
         args=parser.parse_args(tokens)
@@ -355,6 +447,8 @@ def main(argv=None):
         inputs = [args.inventory, args.graph]
         if args.recheck is not None:
             inputs.append(args.recheck)
+        if args.source_checks is not None:
+            inputs.append(args.source_checks)
         for name in inputs:
             path=p.path(name,'.json'); canonical=path.relative_to(p.root).as_posix().casefold()
             info,mark,data=stable_read(lambda:p.path(name,'.json'),MAX_JSON_BYTES,contents=True)
@@ -362,10 +456,13 @@ def main(argv=None):
             names.add(canonical); identities.add(mark[:2]); captures.append((name,info,mark)); objects.append(decode(data))
         if args.recheck is not None and not isinstance(objects[2], dict):
             raise EvidenceError('invalid_recheck')
+        if args.source_checks is not None and not isinstance(objects[-1], dict):
+            raise EvidenceError('invalid_source_checks')
         result=plan_review(
             args.vault, *objects[:2], recheck=objects[2] if args.recheck is not None else None,
             include_freshness=bool(args.freshness),
             since_days=args.since_days,
+            source_checks=objects[-1] if args.source_checks is not None else None,
         )
         for name,info,mark in captures:
             latest,newmark,_=stable_read(lambda:p.path(name,'.json'),MAX_JSON_BYTES)
