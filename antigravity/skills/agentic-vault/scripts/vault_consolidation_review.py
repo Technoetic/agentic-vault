@@ -35,32 +35,46 @@ def _cells(line):
     return [cell.strip(" \t") for cell in line[1:-1].split("|")]
 
 
+def _names_both(line, key_name, quantity_name):
+    # Identify a possible header before enforcing width and outer pipes.
+    # A second table outside our grammar must not disappear as unrelated text.
+    if "|" not in line or key_name not in line or quantity_name not in line:
+        return False
+    pending = {key_name, quantity_name}
+    for match in re.finditer(r"[^|]+", line):
+        pending.discard(match[0].strip(" \t"))
+        if not pending:
+            return True
+    return False
+
+
 def _table(text, key_name, quantity_name, keys):
     """One named, simple pipe table. Never silently choose among duplicates."""
     _require(isinstance(text, str) and len(text) <= MAX_TEXT_BYTES
              and len(text.encode("utf-8")) <= MAX_TEXT_BYTES)
-    lines = unicodedata.normalize("NFC", _body(text)).split("\n")
+    lines = iter(unicodedata.normalize("NFC", _body(text)).split("\n"))
     header = None
     selected = {}
-    for pos, line in enumerate(lines):
+    for line in lines:
         # This intentionally small grammar has no nested Markdown, fenced blocks,
         # escaped pipes or continuation rows. Ambiguity requires a human.
         if line.lstrip().startswith(("```", "~~~")):
             return {}, "unsupported_table"
-        cells = _cells(line)
-        if key_name not in cells or quantity_name not in cells:
+        if not _names_both(line, key_name, quantity_name):
             continue
         if header is not None:
             return {}, "ambiguous_table"
-        header = cells
-        divider = _cells(lines[pos + 1]) if pos + 1 < len(lines) else []
-        if (len(set(header)) != len(header) or not all(header)
+        header = _cells(line)
+        divider = _cells(next(lines, ""))
+        if (not header or len(set(header)) != len(header) or not all(header)
                 or any(len(h) > 128 or not h.isprintable() for h in header)
                 or len(header) != len(divider) or not all(map(_DIVIDER.fullmatch, divider))
                 or "\\" in line or "`" in line):
             return {}, "invalid_table"
         key_idx, qty_idx = header.index(key_name), header.index(quantity_name)
-        for row_line in lines[pos + 2:]:
+        # Consume each row once. A key and a context cell may themselves
+        # contain both header labels without starting another table.
+        for row_line in lines:
             if not row_line.strip():
                 break
             row = _cells(row_line)

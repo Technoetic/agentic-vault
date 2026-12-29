@@ -546,9 +546,12 @@ are bounded at 64 KiB, including the internal serialization checks.
 
 Each side must have one simple Markdown body table with both named columns.
 Use outer pipes, a divider of at least three dashes per column and up to
-32 distinct, nonempty headers. A blank line ends the rows. Avoid fences,
-escaped pipes, embedded formatting and multiline values. Table data is
-compared literally after NFC normalization and removal of cell padding.
+32 distinct, nonempty headers. A blank line ends the rows. A second header
+with both column names requires review, even if it has too many columns
+or lacks outer pipes. Values in data rows may equal the column names.
+Avoid fences, escaped pipes, embedded formatting and multiline values.
+Table data is compared literally after NFC normalization and removal of
+cell padding.
 Units are optional letters (ASCII or Hangul syllables), %, ° or µ.
 Write signed or unsigned decimal numbers with digits before the decimal
 point. Only whitespace between a number and its unit is ignored. No rounding,
@@ -569,8 +572,11 @@ A named pair with `needs_review` that otherwise reaches the threshold is
 blocked with `binding_needs_review`. The check never promotes a pair or
 clears another risk flag. A declared pair can have a binding report even
 when the similarity filter never scored it. `complete` covers only the
-declared rows. Invalid manifests, unknown paths and changed input files
-fail closed. The report digest covers the added fields.
+declared rows. Invalid manifests and unknown paths are rejected. The CLI
+rechecks the bindings JSON and vault configuration before returning.
+Note hashes describe the bytes read during a single scan. A note can
+change while another note is being read. Compare both current file hashes
+with the proposal before acting. The report digest covers the added fields.
 
 ### Reading overlapping pairs
 

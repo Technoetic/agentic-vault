@@ -111,6 +111,47 @@ class BindingTests(unittest.TestCase):
                 self.assertFalse(report["proposals"])
                 self.assertIn(reason, report["binding_review"]["pairs"][0]["reasons"])
 
+    def test_named_table_width_cannot_hide_a_second_table(self):
+        def wide(width, names=("구역", "기준 수량")):
+            def row(fields):
+                return "| " + " | ".join(fields) + " |\n"
+
+            extra = width - 2
+            return (row([f"field-{i}" for i in range(extra)] + list(names))
+                    + row(["---"] * width)
+                    + "".join(row(["x"] * extra + [key, f"{value}개"])
+                              for key, value in zip(KEYS, reversed(VALUES))))
+
+        # Place both selectors at the far end, past the row parser's cap.
+        for width in (32, 33, 128):
+            other = wide(width)
+            with self.subTest(width=width):
+                lone = checked(other, other)["binding_review"]["pairs"][0]
+                self.assertEqual(lone["status"], "complete" if width == 32 else "needs_review")
+                for first, last in ((table(), other), (other, table())):
+                    both = first + "\n" + last
+                    result = checked(both, both)
+                    self.assertFalse(result["proposals"])
+                    self.assertEqual(result["binding_review"]["pairs"][0]["status"], "needs_review")
+        unrelated = table() + "\n" + wide(33, ("보관 구역", "기준 수량 합계"))
+        self.assertEqual(checked(unrelated, unrelated)["binding_review"]["pairs"][0]["status"],
+                         "complete")
+        no_edges = table() + "\n구역 | 기준 수량\n--- | ---\n가온 | 40개\n"
+        self.assertEqual(checked(no_edges, no_edges)["binding_review"]["pairs"][0]["status"],
+                         "needs_review")
+
+    def test_selected_row_may_contain_both_column_names(self):
+        source = ("| 구역 | 기준 수량 | 설명 |\n| --- | --- | --- |\n"
+                  "| 구역 | 10개 | 기준 수량 |\n| 가온 | 20개 | 일반 |\n")
+        opts = bindings(keys=["구역"])
+        for candidate, expected in ((source, []),
+                                    (source.replace("10개", "20개"), ["quantity_changed"]),
+                                    (source.replace("수량 |\n| 가온", "수량 확인 |\n| 가온"), ["context_changed"])):
+            result = consolidation.propose(sample(candidate, source), bindings=opts)
+            pair = result["binding_review"]["pairs"][0]
+            self.assertEqual(pair["status"], "needs_review" if expected else "complete")
+            self.assertEqual(pair["rows"][0]["changes"], expected)
+
     def test_bindings_are_explicit_and_never_clear_existing_blocks(self):
         text = table().replace("10개", "11개")
         scoped = bindings(keys=["마루"])
