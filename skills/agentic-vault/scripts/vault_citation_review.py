@@ -326,7 +326,11 @@ def _compare_location(work, cite, old, errors):
     if old["kind"] == "lines":
         span = cite["span"]
         if errors or lines != [span["start_line"], span["end_line"]]:
-            return "line_target_changed", lines
+            # A normalized match is not necessarily a valid raw line span.
+            # Reuse the ledger check after uniqueness is established; never
+            # discard competing matches or replace the original link errors.
+            candidate = dict(cite, span={"start_line": lines[0], "end_line": lines[1]})
+            return "line_target_changed", None if work.check(candidate) else lines
     return ("unchanged" if lines == [old["start_line"], old["end_line"]] else "moved"), lines
 
 

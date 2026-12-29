@@ -1,0 +1,155 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.91.1",
+  "reviewer": "Independent Codex review agent, separate from patch and release author",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "6238e846242f203d48c894c53f4c9a5f8c992de5",
+  "reviewed_tree": "71847373bee32a92fc586ebe770b6b3a447ab2d8",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "6238e846242f203d48c894c53f4c9a5f8c992de5",
+      "verdict": "PASS",
+      "summary": "Reproduced the prior 4,001-character invalid suggestion on the parent and confirmed that this candidate omits it while preserving the original issues. Reviewed uniqueness and ledger validation order, source policy, changed metadata, release notes and generated package parity. Independently ran 498 focused tests, 48 line-selector and 48 text-selector boundary cases, seven additional adversarial cases and 24 CLI processes across the source and generated package; all passed. Contract, code/document parity, protocol, manifest, inventory, synthetic evaluation and local trial checks passed. No open blocking, major or minor finding in the reviewed delta."
+    }
+  ],
+  "not_run": [
+    "The reviewer did not rerun the entire 223-module regression suite. The author separately reported 5,541 total, 5,447 passed, 94 permitted skips, no failed, unexpected-skip or zero-coverage modules, exit 0 for this tree; reviewer inspected that report but did not independently reproduce all of it.",
+    "No hosted Windows/macOS/Python matrix, long Windows TEMP-path suite, or hosted CI was run by the reviewer.",
+    "No installed Claude Code, Codex, or Antigravity host session, live API, actual user vault, external service or model was accessed.",
+    "Local trial used the pre-review commit and was explicitly unchecked for the review record; no official PR Trial Build, merged/master checks, tag, publication, or public download verification is claimed."
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "reviewed_commit": "6238e846242f203d48c894c53f4c9a5f8c992de5",
+    "reviewed_tree": "71847373bee32a92fc586ebe770b6b3a447ab2d8",
+    "base_commit": "afcba2d733f6b74399d48490ee6c98305048d358",
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        "skills/agentic-vault/scripts/vault_citation_review.py",
+        "skills/agentic-vault/scripts/vault_claim_ledger.py",
+        "antigravity/skills/agentic-vault/scripts/vault_citation_review.py",
+        "antigravity/skills/agentic-vault/scripts/vault_claim_ledger.py",
+        "skills/agentic-vault/scripts/vault_healthcheck.py",
+        "skills/agentic-vault/scripts/vault_install_state.py",
+        "skills/agentic-vault/scripts/vault_mcp_server.py",
+        "tests/test_v0910_citation_review.py",
+        "tests/test_release_metadata.py",
+        "tests/test_task_workflow_release.py",
+        ".claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
+        ".codex-plugin/plugin.json",
+        "antigravity/plugin.json",
+        "README.md",
+        "SECURITY.md",
+        "docs/codex.md",
+        "docs/README.md",
+        "docs/antigravity.md",
+        "docs/integrity-interop.md",
+        "docs/release-integrity.md",
+        "docs/releases/v0.91.1.md",
+        "docs/verification/v0.91.1.md",
+        "docs/releasing.md",
+        "docs/security-audit-protocol.md",
+        "AGENTS.md"
+      ],
+      "not_read": [
+        "Full bodies of unrelated engine modules, tests and historical release documents outside the consulted paths and release delta.",
+        "Every generated document's full prose was not manually reread; generated package bytes and Git modes were checked mechanically."
+      ],
+      "out_of_scope": [
+        "Provider/host internals, actual user vault data, semantic entailment accuracy, live integrations and production telemetry.",
+        "GitHub hosted checks, final publication, signed/distributed asset readback and platform-specific installation; these are separate release gates."
+      ]
+    },
+    "findings": [
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A vault editor moves a previously captured line selector to a unique matching heading and expands the internal whitespace so the normalized digest stays the same but the physical line span is 4,001 characters.",
+        "guard": "vault_citation_review._compare_location and vault_claim_ledger._check_citation",
+        "trust_boundary": "Read-only citation review output presents an advisory replacement line range to a caller; it must satisfy the ordinary ledger span contract.",
+        "broken_goal": "The proposed matched_lines range must not be ineligible for the same ledger checker that rejects raw spans exceeding MAX_SPAN_CHARS.",
+        "observed_result": "Independent parent control returned matched_lines [3,3] for the 4,001-character span. Candidate omitted matched_lines; after removing that key from the parent result the two rows were identical. Candidate 4,000-character controls produced the proper range and ordinary ledger accepted; over-limit controls were rejected.",
+        "refutation_attempted": true,
+        "refutation_summary": "Parent reproduction confirms defect. Candidate determines unique context before revalidation, copies the citation with only the replacement span and uses the same cached source and strict policy through _check_citation. Existing original errors and ambiguity remain before candidate checks. Extra controls found no surviving bypass.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_citation_review.py",
+          "skills/agentic-vault/scripts/vault_claim_ledger.py",
+          "antigravity/skills/agentic-vault/scripts/vault_citation_review.py",
+          "antigravity/skills/agentic-vault/scripts/vault_claim_ledger.py",
+          "skills/agentic-vault/scripts/vault_mcp_server.py",
+          "tests/test_v0910_citation_review.py"
+        ]
+      }
+    ],
+    "checks": [
+      {
+        "command": "git rev-parse HEAD HEAD^{tree} HEAD^; git diff --check HEAD^ HEAD; git status --short",
+        "result": "Exact commit/tree/parent verified, no whitespace errors or working-tree changes."
+      },
+      {
+        "command": "python -m unittest tests.test_v0910_citation_review tests.test_v0790_claim_ledger tests.test_v0790_mcp_server tests.test_antigravity_package tests.test_release_metadata tests.test_task_workflow_release tests.test_readme_truth -q",
+        "result": "498 tests, 498 passed, no skip or failure, Python 3.12.16 on Linux."
+      },
+      {
+        "command": "Reviewer-authored synthetic boundary and policy harness, separate from the candidate repository",
+        "result": "48 line selector and 48 text selector cases, 7 additional cases; NFC/NFD, spaces, tabs, NBSP, LF/CRLF, blank lines, 3999/4000/4001/4002 lengths, stale bounds, old valid wrong context, competing anchors, invalid original, deny and strict source policies. Ordinary v1 ledger check independently confirmed candidate length. Inputs and note bytes unmodified. 24 CLI compare processes (source and generated) returned identical results. All assertions passed."
+      },
+      {
+        "command": "Parent source reproduction of 4,001-character moved citation with same normalized digest, candidate comparison",
+        "result": "Old matched_lines [3,3] reproduced; candidate omits it and preserves all other row fields."
+      },
+      {
+        "command": "python scripts/evaluate_citation_review.py",
+        "result": "9 paired controls, 18 synthetic cases: zero false alerts, zero missed reviews, zero unexpected reasons."
+      },
+      {
+        "command": "python scripts/build_antigravity_package.py check",
+        "result": "205 generated files identical; 120 copied-file Git modes checked."
+      },
+      {
+        "command": "python scripts/verify_doc_code_parity.py --check-doc-links --check-code-catalog",
+        "result": "PASS: 27 scripts, 105 invocations, 76 security-claim paths, 84 docs, 1054 links; no undocumented flags, phantom flags, broken or escaping targets/anchors, or code-catalog drift. Enumeration reports 19 of 58 engine CLI scripts and 8 of 56 tool CLI scripts compared; not all enumerated scripts were covered."
+      },
+      {
+        "command": "python scripts/verify_contract_compat.py --json",
+        "result": "VERIFIED against v0.91.0: 13 Antigravity skills, 255 CLI flags, 32 CLI scripts, 12 commands, 6 MCP tools and 116 schemas; no regression."
+      },
+      {
+        "command": "python scripts/generate_protocol_vectors.py --check --json",
+        "result": "VERIFIED, byte-identical vectors; includes claim ledger span and MCP tool manifest hygiene."
+      },
+      {
+        "command": "python scripts/run_unittest_parallel.py --manifest ci/test-manifest.json --check-manifest --json",
+        "result": "223 discovered/required modules; no omitted, duplicate, stale, or overlapping entries."
+      },
+      {
+        "command": "python scripts/verify_boundary_inventory.py --check --json",
+        "result": "VERIFIED, 86 files scanned, counts match, 0 network hits."
+      },
+      {
+        "command": "Compare Git blobs of seven warning checker files and call vault_warning_policy.checker_sha256()",
+        "result": "All seven files match parent exactly and checker SHA remains 5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f."
+      },
+      {
+        "command": "Read four plugin/marketplace manifest versions; inspect Git delta, release note and figure counts",
+        "result": "All 0.91.1; healthcheck/install state/MCP source changes are version-only outside citation review; only new release and verification documents added under historical trees. 1219 tracked files before adding this review record; 1220 after, docs count 402. HTTPS links and citation-context-review anchor checked against candidate source."
+      },
+      {
+        "command": "python scripts/release_receipt.py build --version 0.91.1 --out <EMPTY_DIR>",
+        "result": "Trial only, offline VERIFIED, ZIP rebuild L1/L2, warning certificate and claim checks passed. Review status unchecked, no publication or final review claim."
+      },
+      {
+        "command": "node --test .github/release/release.test.cjs",
+        "result": "35 tests passed, no failure or skip."
+      }
+    ]
+  }
+}
