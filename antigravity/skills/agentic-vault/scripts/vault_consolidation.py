@@ -32,6 +32,11 @@ from pathlib import Path
 from typing import Sequence
 
 import vault_recall as _legacy
+from vault_evidence import EvidenceError, decode, stable_read
+from vault_healthcheck import HealthcheckError
+from vault_impact import policy
+from vault_memory import MAX_JSON_BYTES
+import vault_consolidation_review as _review
 from vault_hidden_text import sanitize_markdown_body
 from vault_mcp_server import _clean_text
 
@@ -207,7 +212,8 @@ def _canonical(value) -> bytes:
 
 def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
             error_budget: float = DEFAULT_ERROR_BUDGET,
-            blocking: str = "rare-shingle") -> dict:
+            blocking: str = "rare-shingle", bindings: dict | None = None,
+            candidate_graph: bool = False) -> dict:
     """Hash-bound dry-run merge proposals for [{path, text}] notes.
 
     Every proposed pair passed exact Jaccard >= threshold after
@@ -221,6 +227,17 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
         raise ConsolidationError("invalid_error_budget")
     if blocking not in ("rare-shingle", "minhash-lsh"):
         raise ConsolidationError("invalid_blocking")
+    if type(candidate_graph) is not bool:
+        raise ConsolidationError("invalid_candidate_graph")
+    checks = {}
+    outcomes = {}
+    try:
+        if bindings is not None or candidate_graph:
+            indices = _review.note_index(notes)
+        if bindings is not None:
+            checks, binding_report = _review.check_bindings(notes, indices, bindings)
+    except (EvidenceError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        raise ConsolidationError("invalid_bindings") from None
     shingle_sets = [shingles(note["text"]) for note in notes]
     if blocking == "minhash-lsh":
         candidates = _lsh_candidate_pairs(
@@ -245,8 +262,15 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
     for left, right in sorted(candidates):
         scores = pair_scores(shingle_sets[left], shingle_sets[right])
         if scores["jaccard"] < threshold:
+            if candidate_graph:
+                outcomes[left, right] = "below_threshold"
             continue
         flags = _risk_flags(notes[left]["text"], notes[right]["text"])
+        binding = checks.get((left, right))
+        if binding and binding["status"] != "complete":
+            flags.append("binding_needs_review")
+        if candidate_graph and flags:
+            outcomes[left, right] = "blocked"
         entry = {
             "pair": [notes[left]["path"], notes[right]["path"]],
             "jaccard": round(scores["jaccard"], 6),
@@ -333,6 +357,14 @@ def propose(notes: list[dict], *, threshold: float = DEFAULT_THRESHOLD,
                     "clearing those fields",
         },
     }
+    if bindings is not None:
+        report["binding_review"] = binding_report
+    if candidate_graph:
+        # LSH may have stopped inside a band at the exact budget boundary.
+        limited = blocking == "minhash-lsh" and len(candidates) >= MAX_CANDIDATE_PAIRS
+        report["candidate_graph"] = _review.candidate_graph(
+            proposals, indices, outcomes,
+            incomplete=limited or candidates_truncated or blocked_truncated or proposals_truncated)
     report["proposal_sha256"] = hashlib.sha256(
         _canonical(report)).hexdigest()
     return report
@@ -411,7 +443,8 @@ def evaluate_thresholds(
 
 def propose_vault(vault: Path, *, threshold: float = DEFAULT_THRESHOLD,
                   error_budget: float = DEFAULT_ERROR_BUDGET,
-                  blocking: str = "rare-shingle") -> dict:
+                  blocking: str = "rare-shingle", bindings: dict | None = None,
+                  candidate_graph: bool = False) -> dict:
     """Read-only proposals over one vault directory."""
     if isinstance(vault, (str, bytes)) or not isinstance(vault, Path):
         raise ConsolidationError("invalid_vault")
@@ -449,12 +482,17 @@ def propose_vault(vault: Path, *, threshold: float = DEFAULT_THRESHOLD,
         except UnicodeDecodeError:
             truncated = True
             continue
-        notes.append({"path": rel_path,
-                      "text": sanitize_markdown_body(text),
-                      "raw_sha256": hashlib.sha256(raw).hexdigest()})
+        clean = sanitize_markdown_body(text)
+        note = {"path": rel_path, "text": clean, "raw_sha256": hashlib.sha256(raw).hexdigest()}
+        if bindings is not None and clean != text:
+            note["_binding_sanitized"] = True
+        notes.append(note)
     report = propose(notes, threshold=threshold,
-                     error_budget=error_budget, blocking=blocking)
+                     error_budget=error_budget, blocking=blocking,
+                     bindings=bindings, candidate_graph=candidate_graph)
     report["truncated"] = truncated or bool(diagnostics.get("omitted"))
+    if candidate_graph and report["truncated"]:
+        report["candidate_graph"]["input_truncated"] = True
     report["proposal_sha256"] = hashlib.sha256(_canonical(
         {key: value for key, value in report.items()
          if key != "proposal_sha256"})).hexdigest()
@@ -467,7 +505,7 @@ def _parser() -> argparse.ArgumentParser:
                     "(dry-run only; nothing is merged or rewritten).")
     commands = parser.add_subparsers(dest="command", required=True)
     propose_cmd = commands.add_parser(
-        "propose", help="hash-bound dry-run merge proposals (JSON)")
+        "propose", help="hash-bound dry-run merge proposals (JSON)", allow_abbrev=False)
     propose_cmd.add_argument("--vault", type=Path, required=True)
     propose_cmd.add_argument("--threshold", type=float,
                              default=DEFAULT_THRESHOLD)
@@ -476,6 +514,9 @@ def _parser() -> argparse.ArgumentParser:
     propose_cmd.add_argument(
         "--blocking", choices=("rare-shingle", "minhash-lsh"),
         default="rare-shingle")
+    propose_cmd.add_argument("--bindings", help="vault-relative JSON selecting table rows to check")
+    propose_cmd.add_argument("--candidate-graph", action="store_true",
+                             help="report overlapping proposals and endpoint comparison status")
     commands.add_parser(
         "evaluate",
         help="false-merge rate per threshold on the synthetic fixture")
@@ -483,17 +524,51 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    # Preserve pre-existing prefixes (especially --b for --blocking). Only
+    # exact new flags may activate a diagnostic or request a JSON read.
+    if tokens[:1] == ["propose"]:
+        for i, token in enumerate(tokens):
+            option, sep, value = token.partition("=")
+            if option.startswith("--") and len(option) > 2:
+                for old in ("--vault", "--threshold", "--error-budget", "--blocking", "--help"):
+                    if old.startswith(option):
+                        tokens[i] = old + sep + value
+                        break
+    args = _parser().parse_args(tokens)
     try:
+        for option in ("--bindings", "--candidate-graph"):
+            if sum(t == option or t.startswith(option + "=") for t in tokens) > 1:
+                raise ConsolidationError("duplicate_option")
         if args.command == "evaluate":
             report = evaluate_thresholds()
         else:
+            spec = None
+            if args.bindings is not None:
+                guard = policy(args.vault)
+
+                def resolve():
+                    return guard.path(args.bindings, ".json")
+
+                info, mark, data = stable_read(resolve, MAX_JSON_BYTES, contents=True)
+                spec = decode(data)
+                if not isinstance(spec, dict):
+                    raise EvidenceError("invalid_bindings")
             report = propose_vault(
                 args.vault, threshold=args.threshold,
-                error_budget=args.error_budget, blocking=args.blocking)
-    except (ConsolidationError, OSError) as error:
-        code = str(error) if isinstance(error, ConsolidationError) \
-            else "io_error"
+                error_budget=args.error_budget, blocking=args.blocking,
+                bindings=spec, candidate_graph=args.candidate_graph)
+            if args.bindings is not None:
+                if stable_read(resolve, MAX_JSON_BYTES)[:2] != (info, mark):
+                    raise EvidenceError("input_changed")
+                guard.fresh()
+    except (EvidenceError, HealthcheckError, ValueError, OSError, RecursionError, OverflowError) as error:
+        if isinstance(error, ConsolidationError):
+            code = str(error)
+        elif isinstance(error, OSError):
+            code = "io_error"
+        else:
+            code = "invalid_bindings"
         print(json.dumps({"schema": PROPOSAL_SCHEMA, "error": code},
                          ensure_ascii=False, sort_keys=True))
         return 2

@@ -75,3 +75,58 @@ Each case supplies the directly changed roots and the checks that actually faile
 A missed failure, unreplayable case, incomplete mapping or unavailable source forces `mode: full` with every required check and exit 1. Malformed inputs or an invalid coverage graph produce no usable selection and exit 2. A valid subset is advisory. An omitted real-world dependency can still cause an omission. Keep the full release checks.
 
 The new replay method draws on [MoAI-ADK v4 past-failure selection tests](https://github.com/modu-ai/moai-adk/blob/ca7aea3bce3c5bdbdd45b8e9c63cd351919ad9f3/tests/check_affected_selection_replay.rs#L201-L243). The earlier v0.21.0 diagnostics drew on the Go generation.
+
+## Source observations
+
+A copied file can have a recent modification time while its contents
+describe an older observation. Add a separate JSON input when you know
+the observation times. The normal `--freshness` table continues to
+describe local files.
+
+```console
+python skills/agentic-vault/scripts/vault_review_plan.py --vault /path/to/vault --inventory inventory.json --graph graph.json --source-checks sources.json --freshness
+```
+
+In this example `b.md` must already be an inventory source. Replace `null`
+in `sha256` with the 64 lowercase hexadecimal digits of the file digest
+recorded on the successful fetch when that digest is available.
+
+```json
+{"schema_version":1,"sources":[{
+  "path":"b.md",
+  "source_at":"2026-02-01T00:00:00Z",
+  "last_success_at":"2026-02-07T00:00:00Z",
+  "last_attempt_at":"2026-02-08T00:00:00Z",
+  "status":"rate_limited",
+  "sha256":null
+}]}
+```
+
+The equivalent keyword is `source_checks=` for `plan_review`. A collector
+supplies these observations and retains the previous success across a
+failure. The planner never contacts an upstream service or saves state.
+Supply 1 to 128 distinct source paths from the inventory within the usual
+64 KiB bounds. Each record requires all six fields. Paths omitted from
+this subset appear under `unreported`. Use ISO timestamps with seconds,
+an optional 1–6 digit fraction and a known UTC offset or `Z`.
+
+- `source_at` is the time represented by the source, or `null` if unknown.
+- `last_success_at` must equal `last_attempt_at` when `status` is `ok`.
+  For `rate_limited`, `timeout` or `failed`, keep the previous success
+  time, source time and digest. When no success is known all three must
+  be `null`. A success cannot be later than the last attempt.
+- `source_checks.sources` reports UTC instants, source age in hours,
+  file time, a digest comparison and reasons. A failed attempt gives
+  `unknown` even if the old bytes still match. So do clock anomalies,
+  a missing source time, unavailable or changed files, or an absent
+  digest. A future observation has no age. `matched_observation` means
+  only that supplied metadata agrees with local bytes and time checks.
+  It gives no guarantee of current upstream data or genuine timestamps.
+
+The result includes a digest of the canonical input. These diagnostics
+leave review order, actions and exit status alone for valid, bounded plans.
+An unchanged local plan can be `current` with an `unknown` source observation.
+Malformed, unsafe, aliased, oversized or changing inputs yield exit 2.
+The combined report must fit the existing output limit.
+
+- [The dbt freshness implementation](https://github.com/dbt-labs/dbt/blob/b0c589603a98a6966d301aa50fc751b074e0938a/crates/dbt-freshness/src/freshness.rs#L59-L88) distinguishes data load time from snapshot time. The local report also preserves the last successful observation after a failed attempt.

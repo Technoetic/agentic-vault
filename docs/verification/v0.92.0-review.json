@@ -1,0 +1,193 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.92.0",
+  "reviewer": "Independent Codex release reviewer, separate from implementation and release author",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "0cc01dfe0cfc54570369d5603c3c73bc5282043e",
+  "reviewed_tree": "37aa96fdd4c66f18d0ff11a1cfd0c3a1b81fcd74",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "bc222d8ba041b4e84044ba56e3813edc1f71c3f7",
+      "verdict": "FAIL",
+      "summary": "The table selector can miss another named table when its header exceeds 32 columns or lacks outer pipes, allowing a swapped-quantity pair to be proposed. A data row containing the two column labels also caused a false ambiguity. The input-change guarantee needs to distinguish JSON rechecks from one-pass Markdown snapshots. Reproduced both parsing defects in the source and generated CLIs. Of 417 targeted tests, 416 passed and one existing symlink test skipped. Graph, source-observation, package and compatibility checks passed. One major and two minor findings remain open."
+    },
+    {
+      "round": 2,
+      "commit": "0cc01dfe0cfc54570369d5603c3c73bc5282043e",
+      "verdict": "PASS",
+      "summary": "Commit 0cc01dfe detects both labels before enforcing table width and outer pipes, consumes the named table's data rows once, and documents one-pass Markdown hashes separately from the JSON and configuration rechecks. All three round 1 findings are resolved. All 35 focused tests passed. Independent checks included 588 table controls and 32 source and generated CLI runs. One minor conservative alert remains for data in a separate glossary. No blocking or major finding remains."
+    }
+  ],
+  "not_run": [
+    "Round 2 inspected the six changed files since round 1, exercised the corrected parser through both packages and rechecked adjacent contracts. Round 1 covered the unchanged release delta on bc222d8ba041b4e84044ba56e3813edc1f71c3f7, including the graph oracle, source observations, default comparisons, release metadata and certificate files. Those independent round 1 matrices were not repeated in full.",
+    "Neither round independently ran the complete local suite, stateful or long-path matrices, other interpreters or operating systems, or hosted CI. Both focused runs used Windows with Python 3.12.10.",
+    "Round 1 skipped tests.test_vault_review_plan.ReviewPlanTests.test_blocked_root_does_not_read_denied_bytes because this runtime could not create a symbolic link. Round 2 did not rerun that module and had no skipped tests.",
+    "Neither round accessed actual vaults, installed hosts, live APIs, external services, models or third-party references. All test data was synthetic.",
+    "No final review commit, official Trial Build, release merge, tag, publication or asset readback was performed by the reviewer. The independent review record was checked in memory against the candidate tree."
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "reviewed_commit": "0cc01dfe0cfc54570369d5603c3c73bc5282043e",
+    "reviewed_tree": "37aa96fdd4c66f18d0ff11a1cfd0c3a1b81fcd74",
+    "base_commit": "16d17c85499e60f0ea05ac7844bdb03d7ea73f32",
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        "docs/integrity-interop.md",
+        "antigravity/docs/integrity-interop.md",
+        "docs/verification/v0.92.0.md",
+        "tests/test_v0920_review_diagnostics.py",
+        "Named-table width, outer-pipe refusal, selected-row consumption and snapshot behavior in the source and generated consolidation CLIs",
+        "Generated package byte and mode parity for this candidate",
+        "Independent record format, prior verdicts, and candidate tree identity"
+      ],
+      "not_read": [
+        "The entire unchanged release delta was not reread in round 2. Round 1 inspected the original implementation, graph and source checks, input boundaries, manifests, version stamps, release docs, figure counts and certificate files, as noted in not_run.",
+        "Unrelated code, full bodies of adjacent modules, historical tests and documents outside the reviewed functions and release changes. Generated files outside the correction were checked mechanically."
+      ],
+      "out_of_scope": [
+        "Real user data, installed hosts, operating-system enforcement, upstream behavior, semantic accuracy and external reference claims.",
+        "Hosted matrix execution, release authorization, publication, installation and published asset verification are separate gates."
+      ]
+    },
+    "findings": [
+      {
+        "severity": "major",
+        "status": "fixed",
+        "adversary_and_input": "An editor supplies two notes with the same introductory text and matching simple bin/quantity table, then a blank line and a second named table with those columns and 31 additional fields. The second table swaps 10 kg and 20 kg between selected keys A and B in one note.",
+        "guard": "skills/agentic-vault/scripts/vault_consolidation_review.py, _cells and _table (lines 31-59), followed by _compare and vault_consolidation.propose.",
+        "trust_boundary": "Read-only proposal integrity. Ambiguous or unsupported table inputs should require human review before the named pair can be proposed.",
+        "broken_goal": "The documented one-table check must not silently select one of two matching tables or certify a quantity assignment when the remaining named table is unsupported.",
+        "observed_result": "Round 1 on bc222d8b. The source and generated CLIs reported complete, no changes and one proposal at Jaccard 0.945946 for 33 columns. At 32 columns the same construction reported ambiguous_table and blocked the pair. Width 34 also emitted a proposal. In-memory variants reproduced complete for the wide table first or for a second table without outer pipes.",
+        "refutation_attempted": true,
+        "refutation_summary": "The guide limits supported tables to 32 columns and requires outer pipes, but explicitly says ambiguous and unsupported cases require review. The only table being oversized causes review. When another matching table is present, _cells returns an empty list for the unsupported header and _table skips it. The numeric multiset is unchanged, so existing risk flags do not catch the swap. Unrelated additional tables were accepted as expected. Detect candidate headers before discarding unsupported shapes and retain the bounded parser. Round 2 verification. 0cc01dfe adds _names_both before the bounded row parser. Both CLIs refused the same 33-column example at Jaccard 0.945946 and also refused 2, 32, 34 and 128 columns for duplicate tables. Reversed order, omitted outer pipes and a second unsupported table on just one side all required review. The single-table width limit still holds.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_consolidation_review.py",
+          "skills/agentic-vault/scripts/vault_consolidation.py",
+          "skills/agentic-vault/scripts/vault_relation_probes.py",
+          "antigravity/skills/agentic-vault/scripts/vault_consolidation_review.py",
+          "antigravity/skills/agentic-vault/scripts/vault_consolidation.py",
+          "tests/test_v0920_review_diagnostics.py",
+          "docs/integrity-interop.md",
+          "antigravity/docs/integrity-interop.md"
+        ],
+        "fixed_in": "0cc01dfe0cfc54570369d5603c3c73bc5282043e"
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "Two identical supported tables have header bin, quantity, meaning, selected keys bin and B, and data rows (bin, 10 kg, quantity) and (B, 20 kg, mass).",
+        "guard": "skills/agentic-vault/scripts/vault_consolidation_review.py, _table (lines 45-83).",
+        "trust_boundary": "Read-only table comparison accuracy and preservation of eligible proposals for matching selected rows.",
+        "broken_goal": "A unique, unchanged selected row may contain the two column labels as ordinary data without defining a second table.",
+        "observed_result": "Round 1 on bc222d8b. Both CLIs returned needs_review with ambiguous_table, no comparison rows and one blocked pair. Changing the context cell in both notes to quantity label restored complete and one proposal.",
+        "refutation_attempted": true,
+        "refutation_summary": "The labels are printable, the dimensions and quantities are valid, and there is only one divider. The outer header loop revisits rows already consumed by its inner loop and tests label membership before checking for another divider. A real second table correctly required review. Distinguish parsed data rows from candidate headers. Round 2 verification. 0cc01dfe uses one iterator for the named header, divider and accepted row block. Both CLIs now return complete and one proposal on the original case. Changing only the selected context or swapping the quantities gives the corresponding change reason and blocks the pair.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_consolidation_review.py",
+          "skills/agentic-vault/scripts/vault_consolidation.py",
+          "skills/agentic-vault/scripts/vault_relation_probes.py",
+          "antigravity/skills/agentic-vault/scripts/vault_consolidation_review.py",
+          "antigravity/skills/agentic-vault/scripts/vault_consolidation.py",
+          "tests/test_v0920_review_diagnostics.py",
+          "docs/integrity-interop.md",
+          "antigravity/docs/integrity-interop.md"
+        ],
+        "fixed_in": "0cc01dfe0cfc54570369d5603c3c73bc5282043e"
+      },
+      {
+        "severity": "minor",
+        "status": "fixed",
+        "adversary_and_input": "A second writer updates the quantities in the first selected note while the scanner is reading the second note. The bindings JSON stays unchanged.",
+        "guard": "docs/integrity-interop.md, Checking a quantity against a key, lines 569-573. vault_consolidation.main rechecks the JSON and policy. propose_vault scans each Markdown file once.",
+        "trust_boundary": "Accuracy of the public input-stability guarantee for local read-only reports.",
+        "broken_goal": "The statement that changed input files fail closed lacks the distinction between the rechecked bindings file and a point-in-time Markdown snapshot.",
+        "observed_result": "Round 1 on bc222d8b. A synthetic writer swapped the first note's quantities during the second note read. Exit 0 returned complete with one proposal and the earlier SHA. An immediate rescan required review for both keys. Changing the bindings JSON at the same point produced exit 2.",
+        "refutation_attempted": true,
+        "refutation_summary": "The original proposal correctly identified the bytes read. It grants no write authority. Its digest does not recheck later edits to the file. The planner separately repeats its source observations and rejected a changed modification time. Narrow the docs to the JSON and configuration rechecks and explain that the Markdown hashes describe the scanned versions. Round 2 verification. 0cc01dfe narrows the guide to the bindings JSON and configuration checks. It explains the single Markdown scan and the need to compare both note hashes before acting. Separate simulated JSON and configuration edits returned exit 2. An edit to an earlier note left the scanned hash in the original proposal, and the next scan detected both changed quantities.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_consolidation.py",
+          "antigravity/skills/agentic-vault/scripts/vault_consolidation.py",
+          "skills/agentic-vault/scripts/vault_recall.py",
+          "skills/agentic-vault/scripts/vault_review_plan.py",
+          "antigravity/skills/agentic-vault/scripts/vault_review_plan.py",
+          "skills/agentic-vault/scripts/vault_evidence.py",
+          "docs/integrity-interop.md",
+          "antigravity/docs/integrity-interop.md",
+          "docs/review-planning.md"
+        ],
+        "fixed_in": "0cc01dfe0cfc54570369d5603c3c73bc5282043e"
+      },
+      {
+        "severity": "minor",
+        "status": "open",
+        "adversary_and_input": "A note editor includes a separate field/measure glossary with a data row whose two values are bin and quantity. An otherwise valid named bin/quantity table follows or precedes it after a blank line. Both notes are identical.",
+        "guard": "skills/agentic-vault/scripts/vault_consolidation_review.py, _names_both and _table. Rows of the selected table are consumed once. Lines of unrelated tables are still examined individually as possible headers.",
+        "trust_boundary": "Accuracy of the advisory table report for notes containing additional unrelated tables.",
+        "broken_goal": "A literal data row in a different table can be treated as a header, producing an unnecessary review for a unique matching table.",
+        "observed_result": "Both packages reported invalid_table when the glossary appeared first and ambiguous_table when it appeared last. Both blocked the identical pair. Changing only the glossary value quantity to weight restored complete and one proposal in both orders.",
+        "refutation_attempted": true,
+        "refutation_summary": "The candidate fixed the original data-row case inside the named table. A separate table with different headers is outside that selected block. Ordinary unrelated tables passed 96 controls. Only the extra literal label pair triggered this conservative alert. The effect is additional human review with no incorrect proposal, writes or extra reads.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_consolidation_review.py",
+          "skills/agentic-vault/scripts/vault_consolidation.py",
+          "skills/agentic-vault/scripts/vault_relation_probes.py",
+          "antigravity/skills/agentic-vault/scripts/vault_consolidation_review.py",
+          "antigravity/skills/agentic-vault/scripts/vault_consolidation.py",
+          "tests/test_v0920_review_diagnostics.py",
+          "docs/integrity-interop.md",
+          "antigravity/docs/integrity-interop.md"
+        ]
+      }
+    ],
+    "checks": [
+      {
+        "command": "git rev-parse HEAD HEAD^{tree} HEAD^ v0.91.1^{commit}, git diff --check v0.91.1 HEAD and git status --short",
+        "result": "Confirmed corrected candidate, tree, round 1 parent and release base. Six changed files since round 1. No whitespace errors or repository edits."
+      },
+      {
+        "command": "python -B -X utf8 -m unittest tests.test_v0920_review_diagnostics tests.test_v0820_consolidation_mcp_bitemporal.ConsolidationTests tests.test_v0820_consolidation_mcp_bitemporal.ReviewRegressionTests tests.test_release_metadata.V0920ReleaseMetadataTests tests.test_antigravity_package.CommittedPackageSyncTests -v",
+        "result": "35 passed with no failures or skips on Windows, Python 3.12.10. This includes all 24 current diagnostics tests and both new parser regressions."
+      },
+      {
+        "command": "Independent in-memory table matrix over widths 2, 3, 31, 32, 33, 34, 128 and 512",
+        "result": "588 controls passed. 96 single tables, 384 two-table combinations varying order, edge pipes, selector positions and blank separators, 96 unrelated header controls, and 12 data rows containing both labels. Additional cases covered missing keys, duplicate rows, malformed dividers and trailing text."
+      },
+      {
+        "command": "Independent CLI reconstruction of the original table findings, quantity and context controls, and unrelated glossary cases",
+        "result": "32 CLI processes across 16 cases, with one run per package for each case. The shared and generated CLIs agreed on all expected corrected cases and on the separate minor false alert. Checked proposal digests, risk flags, input file bytes and modification times. No engine writes observed."
+      },
+      {
+        "command": "Instrument the one-pass Markdown scan in a temporary vault and simulate a concurrent editor",
+        "result": "The documented snapshot distinction is accurate. Changing the JSON or configuration returned exit 2. Changing a previously scanned note retained the earlier hash, and rescanning flagged the new assignment. Denied or absent selectors added no Markdown reads."
+      },
+      {
+        "command": "python -B -X utf8 scripts/build_antigravity_package.py check and git ls-tree HEAD for both parser copies",
+        "result": "206 files identical, 121 copied-file modes checked. The two parser files have the same committed blob and mode."
+      },
+      {
+        "command": "python -B -X utf8 scripts/verify_doc_code_parity.py --check-doc-links --check-code-catalog",
+        "result": "PASS for 27 core scripts, 106 invocations, 76 security-claim paths, 84 docs and 1,061 links. No catalog drift. Enumeration covered 19 of 58 engine CLIs and 8 of 56 tools. Consolidation is outside the core list and was checked directly against its docs and tests."
+      },
+      {
+        "command": "python -B -X utf8 scripts/verify_boundary_inventory.py --check --json",
+        "result": "VERIFIED. 87 files scanned, counts matched and zero network hits."
+      },
+      {
+        "command": "python -B -X utf8 scripts/verify_contract_compat.py --base-ref v0.91.1 --json",
+        "result": "VERIFIED. No regressions in 13 Antigravity skills, 255 flags, 32 CLI scripts, 12 commands, 6 MCP tools and 116 schemas."
+      },
+      {
+        "command": "Round 1 evidence on bc222d8ba041b4e84044ba56e3813edc1f71c3f7 for unchanged surfaces",
+        "result": "416 passed and one Windows symlink skip in the 417-test run. The 70-graph oracle, 56 capped proposal runs, six baseline plan comparisons, 48 source status/digest/time combinations, 72 default consolidation comparisons, protocol vectors, test manifest, certificate, and release metadata checks passed in that round."
+      }
+    ],
+    "reviewed_at_utc": "2026-12-29T17:58:47Z"
+  }
+}

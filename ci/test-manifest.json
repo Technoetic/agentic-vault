@@ -153,6 +153,7 @@
     "test_v0890_metabolism_sql_patch",
     "test_v0900_search_and_revision",
     "test_v0910_citation_review",
+    "test_v0920_review_diagnostics",
     "test_vault_adapters",
     "test_vault_assembly",
     "test_vault_bundle",
