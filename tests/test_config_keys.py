@@ -150,8 +150,8 @@ def section_zero(report: str) -> list[str]:
 
 
 class KnownKeyTests(unittest.TestCase):
-    def test_known_keys_are_the_45_engine_keys(self) -> None:
-        self.assertEqual(len(DEFAULT_KEYS | OPTIONAL_KEYS), 45)
+    def test_known_keys_are_the_46_engine_keys(self) -> None:
+        self.assertEqual(len(DEFAULT_KEYS | OPTIONAL_KEYS), 46)
         self.assertIsInstance(vault_healthcheck.KNOWN_CONFIG_KEYS, frozenset)
         self.assertEqual(vault_healthcheck.KNOWN_CONFIG_KEYS, DEFAULT_KEYS | OPTIONAL_KEYS)
         self.assertEqual(set(vault_healthcheck.DEFAULT_CONFIG), DEFAULT_KEYS)
@@ -202,7 +202,7 @@ class KnownKeyTests(unittest.TestCase):
 
         optional = sorted(vault_healthcheck.KNOWN_CONFIG_KEYS
                           - set(vault_healthcheck.DEFAULT_CONFIG))
-        self.assertEqual(len(optional), 20)
+        self.assertEqual(len(optional), 21)
         for name in optional:
             with self.subTest(name=name):
                 self.assertTrue(name in constants or f"`{name}`" in commands,
