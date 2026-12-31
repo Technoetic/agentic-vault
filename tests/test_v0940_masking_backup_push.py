@@ -637,7 +637,7 @@ class LongLinkTests(unittest.TestCase):
         parts = ["d" * 50] * (room // 51)
         parts.append("e" * (room - 51 * len(parts)))
         if not parts[-1]:
-            parts[-2:] = ["d" * 24, "e" * 24]
+            parts[-2:] = ["d" * 25, "e" * 25]
         vault = self.base.joinpath(*parts)
         self.assertEqual(len(str(vault)), length)
         for folder in ("00-meta", "20-knowledge/folder"):
