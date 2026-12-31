@@ -96,7 +96,8 @@ def stated_numbers() -> tuple[tuple[str, str, object], ...]:
     return (
         ("lines of the frontmatter", r"\| `frontmatter_max_lines` \|[^|\n]* 기본 (\d+)줄 \|", new["frontmatter_max_lines"]),
         ("lines of a rule file", r"\| `rules_max_lines` \|[^|\n]* 기본 (\d+)줄 \|", new["rules_max_lines"]),
-        ("hot budget, table", r"\| `hot_max_tokens` \|[^|\n]* 기본 ([\d,]+) \|", f"{new['hot_max_tokens']:,}"),
+        ("hot budget, table", r"\| `hot_max_tokens` \|[^|\n]* 기본 템플릿 ([\d,]+)\(", f"{new['hot_max_tokens']:,}"),
+        ("hot budget without the key", r"\| `hot_max_tokens` \|[^|\n]*\(키가 없으면 ([\d,]+)\) \|", f"{health.DEFAULT_CONFIG['hot_max_tokens']:,}"),
         ("handoff budget, table", r"\| `handoff_max_tokens` \|[^|\n]* 기본 ([\d,]+) \|", f"{new['handoff_max_tokens']:,}"),
         ("hot budget, text", r"기본 템플릿의 예산은 hot ([\d,]+)토큰", f"{new['hot_max_tokens']:,}"),
         ("handoff budget, text", r"기본 템플릿의 예산은 hot [\d,]+토큰, handoff ([\d,]+)토큰", f"{new['handoff_max_tokens']:,}"),
@@ -266,7 +267,7 @@ class LogLineTests(TemporaryFolder):
     def test_what_the_check_says_about_log_lines(self) -> None:
         self.assertIn("날짜로 시작하지 않는 줄, 들여 쓴 줄, `log_tag_epoch`보다 앞선 날짜의 항목은 검사하지 않고 "
                       "아무 말 없이 지나간다.", README)
-        self.assertIn("로그 항목의 태그 누락, 틀린 날짜 형식, 달력에 없는 날짜 |", README)
+        self.assertIn("로그 항목의 태그 누락, `log_tags`에 없는 태그, 틀린 날짜 형식, 달력에 없는 날짜 |", README)
         silent = ("- broken line", "- 12-30 | me | no year", "  - 2026-02-03 | me | indented",
                   "- 2025-12-30 09:00 | me | older than the first day of the tags")
         vault = make_vault(self.base / "silent", {"00-meta/log.md": note("Log", "\n".join(silent))})
@@ -276,7 +277,8 @@ class LogLineTests(TemporaryFolder):
             with self.subTest(silent=line):
                 self.assertNotIn(line.strip(), text)
         for number, line in enumerate(("- 2026-02-03 09:00 | me | no tag", "- 2026/02/03 09:00 | me | [build] other form",
-                                       "- 2026-02-30 09:00 | me | [build] no such day")):
+                                       "- 2026-02-30 09:00 | me | [build] no such day",
+                                       "- 2026-02-03 09:00 | me | [other] unknown tag")):
             with self.subTest(fatal=line):
                 vault = make_vault(self.base / f"fatal{number}", {"00-meta/log.md": note("Log", line)})
                 code, text = self.check(vault)
