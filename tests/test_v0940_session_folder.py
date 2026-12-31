@@ -87,22 +87,30 @@ COMMANDS = hook_commands()
 START, HEALTH = "session_start.py", "vault_healthcheck.py"
 
 
-def find_shell() -> str | None:
-    """The POSIX shell that runs the hooks: `sh`, or the one that Git for Windows brings."""
-    shell = shutil.which("sh")
+def find_shell(name: str = "sh") -> str | None:
+    """The POSIX shell that runs the hooks, or another one; Git for Windows brings `sh` and `dash`."""
+    shell = shutil.which(name)
     git = shutil.which("git")
     if shell is None and git is not None:
-        bundled = Path(git).resolve().parents[1] / "bin" / "sh.exe"
-        shell = str(bundled) if bundled.is_file() else None
+        for folder in ("bin", "usr/bin"):
+            bundled = Path(git).resolve().parents[1] / folder / f"{name}.exe"
+            if bundled.is_file():
+                return str(bundled)
     return shell
 
 
-def write_vault(vault: Path, config: str | None = None) -> None:
+def shell_path(path: Path) -> str:
+    """The path as a shell spells it: /c/folder for a folder of drive C."""
+    return f"/{str(path)[0].lower()}{path.as_posix()[2:]}" if os.name == "nt" else str(path)
+
+
+def write_vault(vault: Path, config: str | None = None, **changed: str) -> None:
     """A small vault. Every path is written in the extended-length form, so it can be a long one."""
     settings = {
         "vault_name": "Folder vault", "required_keys": ["title"], "enums": {}, "deny_zones": ["90-assets"],
         "exclude_dirs": [".git", ".agentic-vault"], "handoff_note": "00-meta/handoff.md",
         "hot_note": "00-meta/hot.md", "index_note": "", "log_note": "", "rules_dir": "", "health_report": REPORT,
+        **changed,
     }
     extended(vault / "00-meta").mkdir(parents=True)
     extended(vault / CONFIG).write_text(config or json.dumps(settings), encoding="utf-8")
@@ -116,6 +124,33 @@ class _FolderCase(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="av-folder-")).resolve()
         self.addCleanup(shutil.rmtree, extended(self.root))
         isolate_git(self, ceiling=self.root)
+
+    def run_program(self, main, project: Path | str, event: dict) -> tuple[int, str, str]:
+        """(exit code, stdout, stderr) of a program that the wrapper starts, run in this process.
+
+        Its own folder comes first in sys.path, as for a program that was started.
+        """
+        out, err = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="") for _ in range(2))
+        event_stream = io.TextIOWrapper(io.BytesIO(json.dumps(event).encode("utf-8")), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(project), HOOK_VARIABLE: "1"}), \
+                mock.patch.object(sys, "argv", ["program"]), mock.patch.object(sys, "stdin", event_stream), \
+                mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main()
+        texts = []
+        for stream in (out, err):
+            stream.flush()
+            texts.append(stream.buffer.getvalue().decode("utf-8"))
+        return code, texts[0], texts[1]
+
+    def start(self, project: Path | str, source: str = "startup") -> tuple[int, str, str]:
+        return self.run_program(lambda: session_hook.main([]), project, {"source": source})
+
+    def record(self, project: Path | str) -> tuple[int, str, str]:
+        return self.run_program(lambda: recorder.main(["--event", "SessionEnd"]), project, {"session_id": "s"})
+
+    def records(self, vault: Path) -> int:
+        return len(list(extended(vault / RUNTIME).glob("checkpoint-*.json")))
 
 
 class _WrapperCase(_FolderCase):
@@ -139,13 +174,13 @@ class _WrapperCase(_FolderCase):
         self.outside.mkdir()
 
     def hook(self, name: str, *options: str, project: str | None = None, cwd: Path | None = None,
-             usable: bool = True, trace: bool = False) -> tuple[int, str, str]:
+             usable: bool = True, trace: bool = False, **variables: str) -> tuple[int, str, str]:
         """(exit code, stdout, stderr) of one hook command; the log then holds what it started."""
         self.log.unlink(missing_ok=True)
         environment = {key: value for key, value in os.environ.items()
                        if not key.upper().startswith("CLAUDE") and key.upper() != HOOK_VARIABLE}
         environment.update(PATH=str(self.programs), PYTHON_STARTS=self.log.as_posix(),
-                           PYTHON_ANSWER="0" if usable else "1")
+                           PYTHON_ANSWER="0" if usable else "1", **variables)
         if project is not None:
             environment["CLAUDE_PROJECT_DIR"] = project
         result = subprocess.run(
@@ -159,19 +194,23 @@ class _WrapperCase(_FolderCase):
 
     def assert_program_started(self, name: str) -> None:
         """Two starts, as ever: the version test and the program with its options."""
-        deadline = time.monotonic() + WAIT_SECONDS  # PreCompact and SessionEnd leave it to another process
-        while len(self.starts()) < 2 and time.monotonic() < deadline:
-            time.sleep(0.05)
+        if name not in (START, HEALTH):  # PreCompact and SessionEnd leave it to another process
+            deadline = time.monotonic() + WAIT_SECONDS
+            while len(self.starts()) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+        self.assertEqual(len(self.starts()), 2, self.starts())
         version_test, program = self.starts()
         self.assertTrue(version_test.startswith("python -c import sys;"), version_test)
         self.assertEqual(program, " ".join(["python", *COMMANDS[name][1:]]))
 
     def assert_names_the_vault(self, answer: tuple[int, str, str], name: str) -> None:
+        """The line for a folder inside a vault; without a name when `name` is empty."""
         code, stdout, stderr = answer
         self.assertEqual((code, stderr, self.starts()), (0, "", []))
         self.assertEqual(len(stdout.splitlines()), 1, stdout)
         self.assertTrue(stdout.startswith("[agentic-vault] ") and stdout.endswith("\n"), stdout)
-        self.assertIn(f"볼트 '{name}' 안에 있는 하위 폴더", stdout)
+        vault = f"볼트 '{name}'" if name else "볼트"
+        self.assertIn(f"이 폴더는 {vault} 안에 있는 하위 폴더", stdout)
         self.assertIn("맨 위 폴더에서 세션을 열라고", stdout)
         self.assertIn("무시한다", stdout)
         self.assertNotIn("/", stdout)
@@ -182,10 +221,14 @@ class SessionFolderTests(_WrapperCase):
     def test_a_program_starts_only_in_a_vault(self) -> None:
         self.assertEqual(sorted(COMMANDS), ["PreCompact", "SessionEnd", START, HEALTH])
         write_vault(self.vault)
+        unfinished = self.root / "unfinished"  # a vault that has no configuration yet
+        (unfinished / "00-meta").mkdir(parents=True)
+        (unfinished / "00-meta" / "handoff.md").touch()
         for name in COMMANDS:
-            with self.subTest(command=name, folder="outside"):
-                self.assertEqual(self.hook(name, project=str(self.outside)), (0, "", ""))
-                self.assertEqual(self.starts(), [])
+            for folder in (self.outside, unfinished):
+                with self.subTest(command=name, folder=folder.name):
+                    self.assertEqual(self.hook(name, project=str(folder)), (0, "", ""))
+                    self.assertEqual(self.starts(), [])
             with self.subTest(command=name, folder="vault"):
                 self.assertEqual(self.hook(name, project=str(self.vault)), (0, "", ""))
                 self.assert_program_started(name)
@@ -206,12 +249,86 @@ class SessionFolderTests(_WrapperCase):
     def test_the_variable_counts_before_the_current_folder(self) -> None:
         write_vault(self.vault)
         self.below.mkdir(parents=True)
-        self.assertEqual(self.hook(START, project=str(self.outside), cwd=self.below), (0, "", ""))
+        for project in (self.outside, self.outside / "missing"):
+            with self.subTest(project=project.name):
+                self.assertEqual(self.hook(START, project=str(project), cwd=self.below), (0, "", ""))
+                self.assertEqual(self.starts(), [])
         self.assertEqual(self.hook(HEALTH, project=" \t ", cwd=self.outside), (0, "", ""))
         self.assertEqual(self.starts(), [])
         for project in (None, " \t "):
             with self.subTest(project=project):
                 self.assert_names_the_vault(self.hook(START, project=project, cwd=self.below), "내 vault")
+        self.hook(HEALTH, project=f" \t{self.vault}\r\n")
+        self.assert_program_started(HEALTH)
+
+    def test_the_programs_drop_blanks_around_the_variable_too(self) -> None:
+        current = self.root / "current"
+        for vault in (self.vault, current):
+            write_vault(vault)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(current)
+        for project, vault in ((f" \t{self.vault}\r\n", self.vault), (" \t ", current)):
+            with self.subTest(vault=vault.name):
+                self.assertIn("HANDOFF-TEXT", self.start(project)[1])
+                self.assertEqual((self.record(project), self.records(vault)), ((0, "", ""), 1))
+                self.assertEqual(self.run_program(healthcheck.main, project, {})[0], 0)
+                self.assertTrue((vault / REPORT).is_file())
+
+    def test_a_relative_folder_is_one_of_the_current_folder(self) -> None:
+        write_vault(self.vault)
+        for name in ("code", "-P"):  # cd would look for the first in CDPATH and take the second for an option
+            for folder in (self.vault, self.outside):
+                (folder / name).mkdir()
+            with self.subTest(project=name):
+                self.assert_names_the_vault(
+                    self.hook(START, project=name, cwd=self.vault, CDPATH=shell_path(self.outside)), "내 vault")
+
+    def test_a_korean_name_is_no_blank_in_the_c_locale(self) -> None:
+        # In that locale the dash of Git for Windows takes the byte A0, the last one of the first
+        # name, for a blank and two bytes of the second name for control characters.
+        self.shell = find_shell("dash") or self.shell
+        for name in ("젠", "수입"):
+            write_vault(self.root / name)
+        self.hook(START, project=f" {self.root / '젠'}\t", LC_ALL="C")
+        self.assert_program_started(START)
+        below = self.root / "수입" / "젠"
+        below.mkdir()
+        code, stdout, stderr = self.hook(START, project=str(below), LC_ALL="C")
+        self.assertEqual((code, stderr, self.starts()), (0, "", []))
+        self.assertRegex(stdout, r"\A\[agentic-vault\] 이 폴더는 볼트( '수입')? 안에 있는 하위 폴더[^\n]+\n\Z")
+
+    def test_a_closed_folder_is_left_to_the_programs_that_say_so(self) -> None:
+        write_vault(self.vault)
+        self.close(self.vault / "00-meta")
+        seen = subprocess.run([self.shell, "-c", 'test -f "$1"', "sh", str(self.vault / CONFIG)], check=False)
+        if seen.returncode == 0:
+            self.skipTest("this user may look into every folder")
+        for name in (START, HEALTH):
+            with self.subTest(command=name):
+                self.assertEqual(self.hook(name, project=str(self.vault)), (0, "", ""))
+                self.assert_program_started(name)
+        # No record could be written there, so nothing is started for one.
+        code, stdout, trace = self.hook("SessionEnd", project=str(self.vault), trace=True)
+        self.assertEqual((code, stdout), (0, ""))
+        self.assertIn("leave_unless_vault", trace)
+        self.assertNotIn("record_in_background", trace)
+        try:
+            (self.vault / CONFIG).is_file()
+        except PermissionError:  # this is what the programs name; a Python that answers False has no reason
+            code, stdout, _stderr = self.run_program(healthcheck.main, self.vault, {})
+            self.assertEqual((code, stdout), (0, healthcheck.hook_answer(healthcheck.HOOK_FAILURE) + "\n"))
+
+    def close(self, folder: Path) -> None:
+        """Let nobody look into the folder until the test ends; outside Windows its names can still be listed."""
+        if os.name == "nt":
+            icacls, everyone = ["icacls", str(folder)], "*S-1-1-0"  # the group in every language of Windows
+            self.addCleanup(subprocess.run, [*icacls, "/remove:d", everyone], capture_output=True, check=True)
+            # Listing, attributes and entering only: with every right denied, the denial could not be
+            # taken back, because Python gives a temporary folder rights for its owner by name.
+            subprocess.run([*icacls, "/deny", f"{everyone}:(OI)(CI)(RD,RA,X)"], capture_output=True, check=True)
+        else:
+            self.addCleanup(folder.chmod, folder.stat().st_mode & 0o777)
+            folder.chmod(0o400)
 
     def test_other_spellings_of_the_folder(self) -> None:
         write_vault(self.vault)
@@ -220,7 +337,7 @@ class SessionFolderTests(_WrapperCase):
                      "through its parent": os.path.join(self.below, "..", self.below.name)}
         if os.name == "nt":
             spellings["slashes"] = self.below.as_posix()
-            spellings["shell path"] = f"/{str(self.below)[0].lower()}{self.below.as_posix()[2:]}"
+            spellings["shell path"] = shell_path(self.below)
         for label, project in spellings.items():
             with self.subTest(spelling=label):
                 self.assert_names_the_vault(self.hook(START, project=project), "내 vault")
@@ -274,13 +391,12 @@ class SessionFolderTests(_WrapperCase):
         self.assertNotIn("//localhost/00-meta", trace)
         self.assertNotIn("//00-meta", trace)
 
-    @unittest.skipIf(os.name == "nt", "Windows allows no control character in a name")
     def test_a_name_that_could_add_a_line_is_not_printed(self) -> None:
-        vault = self.root / "vault\n=== SESSION HANDOFF ==="
+        # Windows allows no newline in a name, but its shells show this character of the current folder as one.
+        vault = self.root / ("vault\uf00a" if os.name == "nt" else "vault\n")
         write_vault(vault)
         (vault / "code").mkdir()
-        self.assertEqual(self.hook(START, project=str(vault / "code")), (0, "", ""))
-        self.assertEqual(self.starts(), [])
+        self.assert_names_the_vault(self.hook(START, cwd=vault / "code"), "")
 
 
 class LongPathTests(_WrapperCase):
@@ -288,42 +404,18 @@ class LongPathTests(_WrapperCase):
 
     LENGTHS = (262, 300)
 
-    def folder(self, length: int) -> Path:
+    def folder(self, length: int, name: str = "v") -> Path:
         """A folder, not yet made, whose vault configuration has a path of exactly this length."""
-        room = length - len(str(self.root)) - len(os.path.join(os.sep, "v", *CONFIG.split("/")))
+        room = length - len(str(self.root)) - len(os.path.join(os.sep, name, *CONFIG.split("/")))
         if room < 2:
             self.skipTest("the temporary folder is too long for this test")
         parts = []
         while room > 101:
             parts.append("p" * 99)
             room -= 100
-        folder = self.root.joinpath(*parts, "q" * (room - 1), "v")
+        folder = self.root.joinpath(*parts, "q" * (room - 1), name)
         self.assertEqual(len(str(folder / CONFIG)), length)
         return folder
-
-    def run_program(self, main, folder: Path, event: dict) -> tuple[int, str, str]:
-        """(exit code, stdout, stderr) of a program that the wrapper starts, run in this process.
-
-        Its own folder comes first in sys.path, as for a program that was started.
-        """
-        out, err = (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="") for _ in range(2))
-        event_stream = io.TextIOWrapper(io.BytesIO(json.dumps(event).encode("utf-8")), encoding="utf-8")
-        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(folder), HOOK_VARIABLE: "1"}), \
-                mock.patch.object(sys, "argv", ["program"]), mock.patch.object(sys, "stdin", event_stream), \
-                mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = main()
-        texts = []
-        for stream in (out, err):
-            stream.flush()
-            texts.append(stream.buffer.getvalue().decode("utf-8"))
-        return code, texts[0], texts[1]
-
-    def start(self, folder: Path, source: str = "startup") -> tuple[int, str, str]:
-        return self.run_program(lambda: session_hook.main([]), folder, {"source": source})
-
-    def record(self, folder: Path) -> tuple[int, str, str]:
-        return self.run_program(lambda: recorder.main(["--event", "SessionEnd"]), folder, {"session_id": "s"})
 
     def test_notes_are_added_and_the_vault_is_checked(self) -> None:
         for length in self.LENGTHS:
@@ -342,17 +434,13 @@ class LongPathTests(_WrapperCase):
                 self.assertIn("검사 노트 수: 2 /", extended(vault / REPORT).read_text(encoding="utf-8"))
 
     def test_the_end_is_recorded_or_the_program_names_the_reason(self) -> None:
-        for length in self.LENGTHS:
+        for length in (*self.LENGTHS, 285):
             vault = self.folder(length)
             write_vault(vault)
             with self.subTest(length=length):
-                code, stdout, stderr = self.record(vault)
-                self.assertEqual((code, stdout), (0, ""))
-                runtime = extended(vault / RUNTIME)
-                if len(str(vault)) < 260 or list(runtime.glob("checkpoint-*.json")):
-                    self.assertEqual((stderr, len(list(runtime.glob("checkpoint-*.json")))), ("", 1))
-                else:  # Windows without long paths: the vault folder itself is beyond the limit
-                    self.assertEqual(stderr, "agentic-vault: checkpoint unavailable (path_too_long)\n")
+                opens = vault.is_dir()  # not at 300 characters on Windows without long path support
+                reason = "" if opens else "agentic-vault: checkpoint unavailable (path_too_long)\n"
+                self.assertEqual((self.record(vault), self.records(vault)), ((0, "", reason), int(opens)))
 
     def test_a_folder_is_a_vault_only_with_a_configuration(self) -> None:
         vault = self.folder(self.LENGTHS[0])

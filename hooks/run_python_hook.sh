@@ -52,22 +52,41 @@ name_the_vault_above() {
             *) return ;;
         esac
         [ -f "$folder/00-meta/vault-config.json" ] || continue
-        name=${folder##*/}
-        case $name in *[[:cntrl:]]*) return ;; esac  # it could start a line of its own
-        printf '%s\n' "[agentic-vault] 이 폴더는 볼트 '$name' 안에 있는 하위 폴더라서 인계를 넣지 않았다. \
+        name=" '${folder##*/}'"
+        case $name in *[[:cntrl:]]*) name= ;; esac  # it could start a line of its own
+        printf '%s\n' "[agentic-vault] 이 폴더는 볼트$name 안에 있는 하위 폴더라서 인계를 넣지 않았다. \
 사용자가 볼트 작업을 이어 가려 하면 볼트의 맨 위 폴더에서 세션을 열라고 알린다. 다른 작업이면 이 줄을 무시한다."
         return
     done
 }
 
+# Whether this user may look into a folder that has something in it.
+shows_an_entry() {
+    for entry in "$1"/*; do
+        [ -e "$entry" ] && return 0
+    done
+    return 1
+}
+
 # The commands of hooks.json ask this first, with built-ins alone: a session in any other folder
 # starts no program and hears nothing about a missing Python.
 leave_unless_vault() {
-    # The folder that the programs take; they drop blanks around the value, too.
+    # The folder that the programs take. They drop blanks around the value, too: here only until it
+    # names a folder, because some shells see a blank in the last byte of a Korean name (LC_ALL=C).
     project=${CLAUDE_PROJECT_DIR-}
-    project=${project#"${project%%[![:space:]]*}"}
-    project=${project%"${project##*[![:space:]]}"}
+    while ! [ -d "$project" ]; do
+        case $project in
+            [[:space:]]*) project=${project#?} ;;
+            *[[:space:]]) project=${project%?} ;;
+            *) break ;;
+        esac
+    done
     [ -f "${project:-.}/00-meta/vault-config.json" ] && return
+    # That is also the answer when this user may not look into 00-meta. The programs of the session
+    # start can tell the difference and say so; a record could not be written there.
+    if [ $# = 1 ] && [ -d "${project:-.}/00-meta" ] && ! shows_an_entry "${project:-.}/00-meta"; then
+        return
+    fi
     if is_start_hook "$@"; then name_the_vault_above; fi
     exit 0
 }
