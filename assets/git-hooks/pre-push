@@ -11,22 +11,42 @@
 # 정당한 원격 배포: 기밀 제거 브랜치를 만든 뒤 --no-verify로 명시 우회.
 # 훅 전체 비활성화: git config --unset core.hooksPath
 
+on_windows() {
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*_NT-*|MSYS_NT-*) return 0 ;;
+  esac
+  return 1
+}
+
+# 드라이브 문자가 네트워크 폴더에 연결돼 있으면 참이다. net use X:의 종료 코드만 보므로
+# Windows 표시 언어와 무관하다. net을 찾지 못하면 거짓이다.
+network_drive=
+is_network_drive() {
+  net use "$1:" </dev/null >/dev/null 2>&1 && network_drive="$1:"
+}
+
 remote_url="$2"
 case "$remote_url" in
   file:////*|//*) ;;
   file:///*%*|file:///*\\*) ;;
   /*\\*) ;;
+  file:///[A-Za-z]:/*)
+    drive=${remote_url#file:///}
+    on_windows && is_network_drive "${drive%%:*}" || exit 0
+    ;;
   file:///*|/*) exit 0 ;;
   [A-Za-z]:/*|[A-Za-z]:\\*)
-    platform=$(uname -s 2>/dev/null) || platform=
-    case "$platform" in
-      MINGW*_NT-*|MSYS_NT-*) exit 0 ;;
-    esac
+    if on_windows; then
+      is_network_drive "${remote_url%%:*}" || exit 0
+    fi
     ;;
 esac
 
 echo "" >&2
 echo "🚫 차단됨 — 이 볼트는 로컬 전용입니다(agentic-vault 기본 정책)." >&2
+if [ -n "$network_drive" ]; then
+  echo "   $network_drive 드라이브는 네트워크 폴더에 연결돼 있습니다." >&2
+fi
 echo "   볼트에는 기밀·개인정보 노트가 포함될 수 있습니다. push 전에 기밀 여부를 점검하세요." >&2
 echo "   원격 배포가 정말 필요하면 기밀 제거 브랜치를 만들고 --no-verify로 명시 우회하세요." >&2
 echo "" >&2
