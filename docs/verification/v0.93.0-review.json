@@ -1,0 +1,553 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.93.0",
+  "reviewer": "Claude Opus 5.6 agents without a part in the change: in each round one agent for each area, then one that tried to refute their findings",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "bf7a1fe4ee0c5d04a21c83db6c2f5448f79610ff",
+  "reviewed_tree": "c9d0d1b97c73e8d50b9b83c1a094865441c50a20",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "603bca14e470cb41d457234f6a2cec5c9595c35a",
+      "verdict": "FAIL",
+      "summary": "Areas: commit check and published texts. The commit check gave the same results as v0.92.0 under usual git settings. The verification contract promised a notice for notes that are too long or not UTF-8 and for a missing hot.md, and none is given (major). Four minor findings on texts: git colour settings under which the check now blocks more (reported in both areas), git's own maintenance processes in the stated counts, and the health line for Codex. One minor finding on an old limit of the check with git's sparse index.",
+      "areas": [
+        "commit",
+        "texts"
+      ],
+      "findings_reported": 6,
+      "findings_refuted": 0
+    },
+    {
+      "round": 2,
+      "commit": "bf7a1fe4ee0c5d04a21c83db6c2f5448f79610ff",
+      "verdict": "PASS",
+      "summary": "Areas: session hooks, and everything else since v0.92.0. The hooks area has no finding. The major finding and the texts of round 1 are corrected. Two minor findings stay open for v0.94.0: one README sentence promises the health line without naming Claude Code, and with git's sparse index a deleted note outside the cone is not seen, as in v0.92.0. No blocking or major finding remains.",
+      "areas": [
+        "hooks",
+        "rest"
+      ],
+      "findings_reported": 2,
+      "findings_refuted": 0
+    }
+  ],
+  "not_run": [
+    "The review record was added after the reviews as the only change of the last commit. No reviewer saw that commit.",
+    "No reviewer ran the complete suite. GitHub Actions ran it on Windows, macOS and Linux for the reviewed commit.",
+    "Return time of the hook on an idle computer (a bare shell start took 10 to 30 seconds under the load)",
+    "PreCompact through the wrapper in my own programs (same code branch as SessionEnd; the author's tests cover it)",
+    "A vault at a real drive root",
+    "A runtime folder without write permission and a left-over guard through the wrapper in my own programs",
+    "The wrapper with a missing or failing Python in my own programs",
+    "A closed terminal window while the recorder runs",
+    "sh other than Git Bash (dash, macOS)",
+    "A revocation list with real entries together with a locked note",
+    "Codex with its real host",
+    "The complete test suite (not wanted)",
+    "tests.test_v0930_session_hooks and the other hook modules (another reviewer)",
+    "A real v0.92.0 commit in the 400-note vault with one process for each blob: the computer needed about a minute for 49 processes, so the calls were counted in-process instead",
+    "Side-by-side comparison of the complete commit output in the 20-note vault beyond the first v0.92.0 commits (stopped for time)",
+    "A vault of 1,000 notes",
+    "Hook mode of the health check on a vault with nothing to report: my made-up handoff had no anchor line, so the silent case was only read in the code",
+    "/vault-upgrade of an existing vault",
+    "Linux and macOS",
+    "Real host sessions",
+    "Commit check in a linked worktree and with a textconv driver configured"
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "reviewed_commit": "bf7a1fe4ee0c5d04a21c83db6c2f5448f79610ff",
+    "reviewed_tree": "c9d0d1b97c73e8d50b9b83c1a094865441c50a20",
+    "base_commit": "615c51a2f75f041ea7800cbcec0b1f16343b55b9",
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "coverage": {
+      "read_clean": [
+        "hooks/run_python_hook.sh",
+        "hooks/session_checkpoint.py",
+        "hooks/session_start.py (complete diff since v0.92.0 and since round 1, the event reader, note reader, Antigravity answer and main)",
+        "hooks/hooks.json (same blob as v0.92.0)",
+        "antigravity/hooks.json, and antigravity/hooks/session_start.py and run_python_hook.sh (same blobs as the root copies)",
+        "skills/agentic-vault/scripts/vault_healthcheck.py (hook mode, hook_answer, left_over_guards, unreadable-note handling, summary line; diff only)",
+        "skills/agentic-vault/scripts/vault_state.py (policy, guard and write_checkpoint; unchanged since v0.92.0)",
+        "docs/releases/v0.93.0.md",
+        "docs/verification/v0.93.0.md (session hooks part)",
+        "docs/hardening.md, docs/reliability.md and docs/codex.md (changed lines about the hooks)",
+        "SECURITY.md (lines about checkpoints and SessionEnd)",
+        "git diff 603bca1..HEAD without antigravity/ and hooks/ (complete)",
+        "skills/agentic-vault/scripts/vault_healthcheck.py (complete diff against v0.92.0)",
+        "skills/agentic-vault/scripts/vault_doctor.py (complete diff against v0.92.0)",
+        "hooks/session_start.py and hooks/run_python_hook.sh (read to compare the texts with the behaviour, not reviewed as hooks)",
+        "hooks/hooks.json",
+        "assets/git-hooks/pre-commit",
+        "docs/verification/v0.93.0.md",
+        "docs/codex.md (v0.93.0 section and the Codex hook paragraph)",
+        "tests/test_v0930_commit_process_count.py (partly: helpers, answer tests, baseline and process-count tests)",
+        "tests/test_vault_healthcheck.py, tests/test_staged_growth.py, tests/test_note_suffix.py (changed lines)",
+        "added and removed lines of README.md, SECURITY.md, commands/, docs/README.md, docs/antigravity.md, docs/capacity.md, docs/hardening.md, docs/reliability.md, docs/release-integrity.md, docs/integrity-interop.md, skills/agentic-vault/references/ (very long lines only up to 900 characters)",
+        "commit messages v0.92.0..HEAD"
+      ],
+      "not_read": [
+        "The commit check part of vault_healthcheck.py (another area)",
+        "vault_doctor.py beyond its diff since round 1",
+        "Most of vault_session_evidence.py (unchanged since v0.92.0; only its header comments were read and its tests were run)",
+        "The bodies of the tests in tests/test_v0930_session_hooks.py (only their names)",
+        "docs/capacity.md, docs/diagnostic-codes.md and docs/antigravity.md beyond the changed lines I came across",
+        "docs/security-audit-protocol.md was not opened; the five elements were taken from the task text",
+        "antigravity/ (generated; only checked with the build script)",
+        "tests/test_v0930_session_hooks.py beyond the lines changed since round 1",
+        "changed lines of tests/test_antigravity_hooks.py, test_hardening_integration.py, test_memory_revocation_integration.py, test_release_metadata.py, test_session_header_lines.py, test_session_start.py, test_task_workflow_release.py, test_vault_doctor.py",
+        "docs/art/*.svg",
+        "the ends of very long lines in README.md, SECURITY.md, docs/README.md and .codex-plugin/plugin.json"
+      ],
+      "out_of_scope": [
+        "Commit check speed and equality with v0.92.0",
+        "Release metadata, pictures and package build",
+        "Real host sessions (the author lists those results)",
+        "Quality and robustness of the session hooks themselves (another reviewer)",
+        "Behaviour of real Claude Code, Codex and Antigravity hosts, including the 1.5 second limit at SessionEnd",
+        "Publishing, CI and release assets"
+      ]
+    },
+    "findings": [
+      {
+        "title": "The release note says that what is blocked is unchanged, but with color.ui=always (or color.grep=always) the new version blocks commits that v0.92.0 let through",
+        "severity": "minor",
+        "status": "fixed",
+        "round": 1,
+        "new_in_this_version": true,
+        "adversary_and_input": "No adversary. A user whose git settings contain color.ui=always deletes or renames a note that other notes still link to.",
+        "guard": "_grep_index_backlink_paths in skills/agentic-vault/scripts/vault_healthcheck.py, which now passes color.grep=false and submodule.recurse=false to git grep.",
+        "trust_boundary": "None of the boundaries in SECURITY.md is crossed. This concerns the accuracy of the release text.",
+        "broken_goal": "docs/releases/v0.93.0.md, first bullet: what is blocked or reported stays the same.",
+        "observed_result": "In a vault where 20 notes link to a deleted note and color.ui=always is set, v0.92.0 commits with exit code 0 and prints nothing. 0.93.0 blocks with exit code 1 and names the notes. The new behaviour is the right one, but it is a fix the release note does not mention. By the new module's own settings test, submodule.recurse=true also changes: v0.92.0 stopped such a commit with a git error, and 0.93.0 checks it normally.",
+        "refutation_attempted": true,
+        "refutation_summary": "I looked for a mention of this fix in the release note and the changed README, SECURITY and docs text on the commit check and found none; only a code comment and a test speak of it. The difference shows with a real git commit through the installed hook, not only in process. It is minor because the setting is uncommon and the change goes in the safe direction. Second agent: The sentence 'what is blocked or reported stays the same' is untrue for these settings, and no user text mentions it; only a code comment, a test and the message of commit de9a0f8 do. The new behaviour is correct. The settings are uncommon and no protection is lost, so this is a wording fault only. The reviewer's submodule remark needs narrowing: v0.92.0 failed only when an active, checked-out submodule contains notes with wikilinks, not from the setting alone. Same defect as texts-2.",
+        "variant_hunt_paths": [
+          "_grep_index_backlink_paths with color.ui, color.grep and submodule.recurse",
+          "list_staged_changes with color.ui=always, diff.external, textconv, diff.renames=false and copies (no difference)",
+          "_index_entries and the cat-file calls with the same settings (no difference)"
+        ],
+        "fixed_in": "ace00fc6100e6b063d64ca51bd38ef130a18df36"
+      },
+      {
+        "title": "The counts '6' and '7' in the release note hold only when git's automatic maintenance is switched off; with git's default settings a successful commit starts 7 and 8",
+        "severity": "minor",
+        "status": "fixed",
+        "round": 1,
+        "new_in_this_version": true,
+        "adversary_and_input": "No adversary. A user with default git settings commits one changed note and counts the git processes.",
+        "guard": "The count in tests/test_v0930_commit_process_count.py, whose fixture sets maintenance.auto=false.",
+        "trust_boundary": "None. This concerns the accuracy of a number in the release text.",
+        "broken_goal": "docs/releases/v0.93.0.md, first bullet: 6 git starts for one changed note, 7 for a deleted or renamed one.",
+        "observed_result": "With default settings, one changed note started 7 git processes and a deleted note 8. The extra one is 'git maintenance run --auto', which git commit starts itself. With maintenance.auto=false the numbers are 6 and 7 as stated, also in a vault of 1,000 notes.",
+        "refutation_attempted": true,
+        "refutation_summary": "The extra process belongs to git and not to the checker, and v0.92.0 has it too, so the comparison stays fair. But the stated 6 already includes the git commit process itself, so it is the count of the whole commit, and that is one too low for a user with default settings. Second agent: The figures hold for the test fixture and are one too low for default git settings. The stated 6 already includes the git commit process, so it is a count of the whole commit and the maintenance process belongs in it. The practical message (thousands down to a handful, independent of the number of notes) is true, and the limit of 10 in the verification contract is kept. A user is not harmed.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.93.0.md",
+          "docs/verification/v0.93.0.md (limit of 10 or below: still kept at 7 and 8)",
+          "README.md, sentence on the current version (gives no number, correct)"
+        ],
+        "fixed_in": "ace00fc6100e6b063d64ca51bd38ef130a18df36"
+      },
+      {
+        "title": "In a repository with a sparse index, a deleted note outside the sparse cone passes the commit check although notes still link to it",
+        "severity": "minor",
+        "status": "open",
+        "round": 1,
+        "new_in_this_version": false,
+        "adversary_and_input": "No adversary. A user with 'git sparse-checkout set --cone --sparse-index' deletes a note in a folder outside the cone from the index (git rm --sparse --cached).",
+        "guard": "list_staged_changes in skills/agentic-vault/scripts/vault_healthcheck.py, which relies on git diff --cached with the pathspec :(top,glob,icase)**/*.md.",
+        "trust_boundary": "None of the boundaries in SECURITY.md. The commit gate misses a change.",
+        "broken_goal": "An incomplete git answer must not read as 'nothing to check'.",
+        "observed_result": "git 2.55 leaves the deleted note out of the list when the pathspec is given and the folder is collapsed in the sparse index. Both v0.92.0 and 0.93.0 end with exit code 0. After 'git sparse-checkout reapply --no-sparse-index' both block the same commit with exit code 1.",
+        "refutation_attempted": true,
+        "refutation_summary": "Without a pathspec, git lists the deletion, so the change is really staged. The cause is git's handling of pathspecs on a sparse index, not the new code: v0.92.0 gives the same result. The setup is rare for a note vault. Second agent: The gap is real, but v0.92.0 behaves identically and the cause is how git handles a pathspec on a collapsed sparse index. It needs the opt-in --sparse-index and a deliberate 'git rm --sparse' outside the cone, which is not an ordinary case for a note vault. An ordinary sparse checkout is not affected.",
+        "variant_hunt_paths": [
+          "list_staged_changes (affected)",
+          "_index_entries: git ls-files --stage expands the sparse index (not affected)",
+          "_grep_index_backlink_paths: not reached, because no deletion is seen"
+        ]
+      },
+      {
+        "title": "The verification contract promises a notice for oversized and non-UTF-8 notes and for a missing hot.md, and none is given",
+        "severity": "major",
+        "status": "fixed",
+        "round": 1,
+        "new_in_this_version": true,
+        "adversary_and_input": "No attacker is needed. A user or another program saves the handoff in CP949 or UTF-16 (common on Korean Windows), lets it grow past the read limit, or deletes hot.md.",
+        "guard": "hooks/session_start.py: _read_note decodes with errors='replace' and cuts an oversized note; _configured_source records only OSError cases and a missing handoff in LeftOut, so _notes_notice stays empty.",
+        "trust_boundary": "None is crossed. This is the truth of a release text that users reach through the link '검증 범위' in docs/releases/v0.93.0.md.",
+        "broken_goal": "docs/verification/v0.93.0.md, section Session hooks: 'Broken configuration, a missing, locked, oversized or non-UTF-8 handoff and the same for hot.md: exactly one Korean line per cause reaches the conversation.' For a non-UTF-8 handoff it also weakens the release note sentence that the conversation is told when the handoff note cannot be read.",
+        "observed_result": "Candidate, startup event. CP949 handoff: no notice, and the handoff section holds replacement characters instead of the Korean text. UTF-16 handoff: the same. CP949 hot.md: the same. 10 MB handoff or hot.md: no notice, only the shortened section. Missing hot.md: no notice, only the handoff. v0.92.0 printed the same output lengths and gave no notice in these cases either, so the behaviour is old and the sentence is new. vault_doctor.py answers 'ready (context_ready)' for the CP949 handoff, so it does not help either.",
+        "refutation_attempted": true,
+        "refutation_summary": "I checked whether the sentence could be a plan for a check that exists. tests/test_v0930_session_hooks.py has tests for a broken configuration, locked notes and a missing handoff, but none for an oversized or non-UTF-8 note. Its test test_missing_handoff_is_named_and_a_missing_hot_note_is_not fixes the opposite for hot.md. README.md and docs/reliability.md describe only a broken configuration, an unsafe path, an unreadable file and a missing handoff, which is what the code does; only the contract goes further. The locked, missing-handoff and broken-configuration parts of the sentence hold. Second agent: docs/verification/v0.93.0.md says that a missing, locked, oversized or non-UTF-8 handoff and the same for hot.md give one Korean line. That is false for oversized, for non-UTF-8 and for a missing hot.md, and the test test_missing_handoff_is_named_and_a_missing_hot_note_is_not fixes the opposite for hot.md. The page is linked from the release note as its verification scope, and these cases are ordinary, so I keep major. Limits: the behaviour is not a regression, the oversized case is visible through the truncation marker, and docs/reliability.md and docs/antigravity.md describe the code correctly. Only the promise is new. The hooks are still being corrected, so the final hook state decides which side has to change.",
+        "variant_hunt_paths": [
+          "antigravity/hooks/session_start.py",
+          "skills/agentic-vault/scripts/vault_doctor.py",
+          "README.md",
+          "docs/reliability.md",
+          "docs/antigravity.md",
+          "docs/codex.md",
+          "docs/releases/v0.93.0.md"
+        ],
+        "fixed_in": "fac7173007061309f4f31e98797d41118dd80381"
+      },
+      {
+        "title": "'What it blocks and reports stays the same' is untrue for users with color.ui=always",
+        "severity": "minor",
+        "status": "fixed",
+        "round": 1,
+        "new_in_this_version": true,
+        "adversary_and_input": "A user whose git settings hold color.ui=always deletes a note that other notes still link to, and commits.",
+        "guard": "skills/agentic-vault/scripts/vault_healthcheck.py, _grep_index_backlink_paths: the candidate switches color.grep and submodule.recurse off for this search.",
+        "trust_boundary": "None is crossed; the commit check became stricter in this setting.",
+        "broken_goal": "docs/releases/v0.93.0.md, first bullet ('막거나 알리는 내용은 그대로입니다') and docs/codex.md, section v0.93.0 ('What it blocks and reports stays the same').",
+        "observed_result": "Same vault, note A deleted, index note still links to it. v0.92.0: color.ui=auto exits 1 and names the link; color.ui=always exits 0 with no output, so the commit passes. Candidate: exits 1 and names the link in both settings. The commit message of de9a0f8 describes this change; no text for users does.",
+        "refutation_attempted": true,
+        "refutation_summary": "The new behaviour is right and the setting is rare, so this is no regression. With ordinary settings both versions gave the same answer in every case I compared. The sentence is still absolute, and a user with this setting will see commits blocked that passed before. Second agent: This is the same defect as commit-1, with docs/codex.md as a second place. The statement is absolute and untrue in a rare setting, while the change itself is a correct tightening. Count both as one finding.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.93.0.md",
+          "docs/codex.md",
+          "docs/verification/v0.93.0.md",
+          "README.md",
+          "docs/capacity.md"
+        ],
+        "fixed_in": "ace00fc6100e6b063d64ca51bd38ef130a18df36"
+      },
+      {
+        "title": "The new section of the Codex guide promises the health line in the conversation, while the same guide says this was not checked for Codex",
+        "severity": "minor",
+        "status": "fixed",
+        "round": 1,
+        "new_in_this_version": true,
+        "adversary_and_input": "A Codex user reads the v0.93.0 section at the top of docs/codex.md or the fourth bullet of the release note.",
+        "guard": "The host limits in the text: the second bullet of the release note and the SessionEnd sentence of the section name Claude Code, the health check sentence names no host.",
+        "trust_boundary": "None is crossed.",
+        "broken_goal": "docs/codex.md, section v0.93.0: 'The health check adds one summary line to the conversation only when something needs attention.' The fourth bullet of docs/releases/v0.93.0.md says the same without a host.",
+        "observed_result": "docs/codex.md, about line 838, says that it was not checked whether Codex puts this line of an asynchronous hook into the conversation, and tells Codex users to read the report file. The README table says that Antigravity has no asynchronous check at all. So the unrestricted sentence is supported only for Claude Code.",
+        "refutation_attempted": true,
+        "refutation_summary": "The later paragraph gives the correct limit, and the hook does print the JSON line in every case I ran. The fault is only that the first statement a Codex reader meets promises more than the project says it knows. Second agent: The guide states as fact in its first section what it calls unchecked later. For Antigravity the unrestricted release sentence does not apply at all. The correct limit is given in the installation section, and the report file is still written, so nobody loses information. That keeps it minor.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.93.0.md",
+          "docs/codex.md",
+          "docs/reliability.md",
+          "docs/hardening.md",
+          "README.md"
+        ],
+        "fixed_in": "ace00fc6100e6b063d64ca51bd38ef130a18df36"
+      },
+      {
+        "title": "README still promises the health line in the conversation without naming Claude Code",
+        "severity": "minor",
+        "status": "open",
+        "round": 2,
+        "new_in_this_version": true,
+        "adversary_and_input": "No attacker. A Codex user who has trusted the SessionStart hooks reads the README paragraph on the health check as a hook.",
+        "guard": "Round 1 (texts-3) limited this promise to Claude Code in the release note and in docs/codex.md. The checkpoint paragraph of the README is limited as well.",
+        "trust_boundary": "Documentation to user: what a host passes on from an asynchronous hook.",
+        "broken_goal": "A sentence of this version promises for every host what the project itself calls unconfirmed for Codex.",
+        "observed_result": "README.md line 764 (added since v0.92.0) says that when the check runs as a SessionStart hook its one-line summary is passed to the conversation when something needs attention ('요약 한 줄은 챙길 일이 있을 때만 대화에 전한다'). No host is named. docs/codex.md lines 838-839 say that it was not confirmed whether Codex puts this line into the conversation and that a Codex user should read the report file.",
+        "refutation_attempted": true,
+        "refutation_summary": "The code does print the JSON answer, so the sentence is true for Claude Code. The README names Claude Code for the same line in the checkpoint paragraph (line 623), and the correct advice for Codex is in docs/codex.md. This limits the effect to a possible wrong expectation, hence minor. It does not make the release note, the codex section or the contract untrue. Second agent: Not refuted. The sentence is wider than what the project itself calls confirmed, and round 1 limited the same promise in the release note and in docs/codex.md. The effect is small: the hook does emit the line on every host, the statement is unconfirmed for Codex and not shown to be false, the report file is written either way, README line 623 names Claude Code for the same line, and docs/codex.md gives the right advice. The release note is correct. I did not run a real Codex session, so whether Codex shows the line stays open.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.93.0.md (names Claude Code)",
+          "docs/codex.md (names Claude Code)",
+          "docs/hardening.md checkpoint comparison paragraph (names Claude Code)",
+          "docs/reliability.md (speaks only of the JSON answer)",
+          "README.md line 623 (names Claude Code)",
+          "docs/verification/v0.93.0.md (speaks of hook mode only)"
+        ]
+      },
+      {
+        "title": "With git's sparse index a deleted note outside the cone is still not seen, and no text says so",
+        "severity": "minor",
+        "status": "open",
+        "round": 2,
+        "new_in_this_version": false,
+        "adversary_and_input": "No attacker. A user who has switched on git sparse-checkout with --sparse-index in the vault and commits the deletion of a folder outside the cone, while a note inside the cone still links to a deleted note.",
+        "guard": "The staged check lists deletions and blocks when a link to a deleted note remains.",
+        "trust_boundary": "Git index to the commit check.",
+        "broken_goal": "A commit that deletes a note to which another note still links is to be blocked.",
+        "observed_result": "After 'git sparse-checkout set --cone --sparse-index n 00-meta' and the staged deletion of far/, git diff --cached --name-status lists far/x/victim.md as deleted and n/f.md still holds [[victim]]. The checkers of v0.92.0 and of the candidate both end with exit code 0 and print nothing. With a full index both block the same deletion with exit code 1.",
+        "refutation_attempted": true,
+        "refutation_summary": "This is commit-3 of round 1, known and deliberately kept for the next version. It needs an opt-in git feature. Old and new behave the same, so no sentence that compares with v0.92.0 becomes untrue. In the same sparse index a deleted note inside the cone is blocked by both. A search for 'sparse' in README.md, docs/*.md, the release note and the contract finds nothing, so the limit is not stated. Second agent: The claim is true, but it is an old fault with identical behaviour in v0.92.0, caused by how git filters paths against a sparse index. It needs an opt-in git feature plus a forced removal outside the cone (git rm --sparse), which is not an ordinary case for a note vault. No note is lost or changed; one dead link gets past the commit check. It does not make the release's comparison with v0.92.0 untrue. It is the known item commit-3 of round 1, deliberately kept for the next version, and is no reason to hold this release.",
+        "variant_hunt_paths": [
+          "skip-worktree entries without a sparse index (old and new block alike)",
+          "intent-to-add entries (alike)",
+          "merge conflict entries (alike)",
+          "deletion inside the cone with a sparse index (alike, blocked)",
+          "sha256 repository (alike)",
+          "vault in a subfolder of the repository (alike)"
+        ]
+      }
+    ],
+    "checks": [
+      {
+        "command": "python -m unittest tests.test_v0930_commit_process_count",
+        "result": "Round 1, commit: 16 tests, OK (276 s on a loaded machine)"
+      },
+      {
+        "command": "python -m unittest tests.test_staged_growth",
+        "result": "Round 1, commit: 28 tests, OK"
+      },
+      {
+        "command": "python -m unittest tests.test_git_hooks",
+        "result": "Round 1, commit: 19 tests run, 49 errors, all of them the 30-second limit for starting sh.exe. The machine was overloaded: starting an empty shell alone took 16.6 s. The test file and the hook are unchanged since v0.92.0."
+      },
+      {
+        "command": "tests.test_git_hooks.PreCommitHookTests with the subprocess time limit raised in memory",
+        "result": "Round 1, commit: 9 tests, OK"
+      },
+      {
+        "command": "168 directed cases, v0.92.0 and 0.93.0 on the same made-up vaults",
+        "result": "Round 1, commit: Covered: SHA-1 and SHA-256; modified, added, deleted, renamed, copied and mode-only changes; symbolic links and submodule entries; unborn branch; conflicts; git add -N; same blob under many names; odd, NFC, NFD and non-UTF-8 names; the 1,000,000 and 8,000,000 byte limits and one byte more; replace refs; missing, damaged and cut-off objects; 38 git settings and 19 GIT_* and locale variables; linked worktree; GIT_INDEX_FILE; sparse index; growth check. The exit code differed in 3 cases: color.ui=always twice, and a submodule entry whose commit is present, without the helper files. 0.93.0 was the stricter one in each. For git failures only the error wording differed."
+      },
+      {
+        "command": "alternates and packed objects, both versions",
+        "result": "Round 1, commit: Same output and exit code; 32 git starts on v0.92.0, 6 on 0.93.0"
+      },
+      {
+        "command": "Partial clone with missing blobs, both versions",
+        "result": "Round 1, commit: Both exit 1. v0.92.0 stopped with a time-out in git grep, 0.93.0 finished and reported the backlinks."
+      },
+      {
+        "command": "Random comparison, seeds 1 and 7",
+        "result": "Round 1, commit: 190 and 122 cases, 0 different; 135 blocked, 198 with warnings; at most 10 git processes started by the new checker"
+      },
+      {
+        "command": "Vaults of 10,000 and 10,001 notes, both versions (the per-note git reads of v0.92.0 answered from memory)",
+        "result": "Round 1, commit: Same text and exit code. The incomplete-analysis warning about omitted originals was the first line at 10,001 notes."
+      },
+      {
+        "command": "git commit through the installed hook in a vault of 1,000 notes with GIT_TRACE2_EVENT, 0.93.0",
+        "result": "Round 1, commit: 6 for one changed note; 7 for renamed, deleted and blocked. For v0.92.0 I stopped the first commit after 1,035 git starts, before it had finished."
+      },
+      {
+        "command": "Same count with 12 MB of notes, both growth budgets exceeded and a deleted note, 0.93.0",
+        "result": "Round 1, commit: 11 git processes"
+      },
+      {
+        "command": "Same count with git's default settings in a vault of 20 notes",
+        "result": "Round 1, commit: 0.93.0: 7 changed, 8 deleted. v0.92.0: 54 and 73."
+      },
+      {
+        "command": "New test module against the checker of v0.92.0 (process-count sizes lowered to 6 and 12 notes)",
+        "result": "Round 1, commit: Every one of the 16 tests fails or errors"
+      },
+      {
+        "command": "18 copies of the checker with one guard switched off or altered, run against BatchAnswerTests and StagedVaultTests",
+        "result": "Round 1, commit: 13 caught. Not caught: length check of the batch answer, deny filter, 10,000-note limit, NUL end of the change list, git exit code. The unaltered copy passes."
+      },
+      {
+        "command": "python skills/agentic-vault/scripts/vault_warning_policy.py --certificate",
+        "result": "Round 1, commit: checker_sha256 is 5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f as the release note states; 0 false positives"
+      },
+      {
+        "command": "git status --short in the candidate checkout and in the v0.92.0 checkout at the end",
+        "result": "Round 1, commit: No changed tracked files in either"
+      },
+      {
+        "command": "python scripts/build_antigravity_package.py check",
+        "result": "Round 1, texts: exit 0, 206 files identical, git modes of 121 copied files compared"
+      },
+      {
+        "command": "python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code-catalog --json",
+        "result": "Round 1, texts: exit 0"
+      },
+      {
+        "command": "python scripts/verify_boundary_inventory.py --check --json",
+        "result": "Round 1, texts: exit 0, VERIFIED, 33 rows, total 34"
+      },
+      {
+        "command": "python scripts/verify_contract_compat.py --base-ref v0.92.0 --json",
+        "result": "Round 1, texts: exit 0, VERIFIED, no regressions"
+      },
+      {
+        "command": "python scripts/generate_protocol_vectors.py --check --json",
+        "result": "Round 1, texts: exit 0, VERIFIED, bytes match"
+      },
+      {
+        "command": "python -m unittest tests.test_readme_truth tests.test_task_workflow_release tests.test_v0930_commit_process_count",
+        "result": "Round 1, texts: 34 tests, OK"
+      },
+      {
+        "command": "python -m unittest tests.test_release_metadata",
+        "result": "Round 1, texts: 338 tests, OK"
+      },
+      {
+        "command": "git commit with the installed pre-commit hook in a vault of 1,000 notes, one trace file per git process (GIT_TRACE2_EVENT)",
+        "result": "Round 1, texts: candidate: 6 for one changed note, 7 for a rename, 7 for a deletion; v0.92.0: 2,005 for one changed note, counted from the trace, although my own 900 second limit ended that commit"
+      },
+      {
+        "command": "the same in vaults of 30 and 60 notes",
+        "result": "Round 1, texts: candidate 6, 7, 7 in both; v0.92.0 65, 90, 87 and 125, 180, 177"
+      },
+      {
+        "command": "hooks/session_start.py of both versions with 14 made-up states of configuration, handoff and hot.md",
+        "result": "Round 1, texts: notice for a broken or locked configuration, a denied path, a missing or locked handoff and a locked hot.md; none for oversized, non-UTF-8 or empty notes or a missing hot.md (texts-1)"
+      },
+      {
+        "command": "antigravity/hooks/session_start.py --host antigravity with a locked handoff, a locked hot.md, a broken configuration and a missing handoff",
+        "result": "Round 1, texts: the notice is in injectSteps in all four cases, exit 0, the readable note is kept"
+      },
+      {
+        "command": "hooks/run_python_hook.sh with vault_healthcheck.py, both versions: fatal issue, broken configuration, locked index, unknown key, orphan",
+        "result": "Round 1, texts: candidate always exit 0 with one JSON line; the report is written except with a broken configuration; v0.92.0 ended with a traceback on the locked index. My vaults had no anchor line, so the silent case was not reached"
+      },
+      {
+        "command": "hooks/run_python_hook.sh with session_checkpoint.py --event SessionEnd, four runs of the candidate",
+        "result": "Round 1, texts: exit 0 each time, no record at the return, one record later in all four; the PC was under heavy load, so the times say nothing about ordinary use"
+      },
+      {
+        "command": "hooks/session_checkpoint.py --vault <vault> --event SessionEnd with {} on standard input, then with a 65 MB hot.md",
+        "result": "Round 1, texts: one checkpoint as the documents say; then input_too_large on stderr and exit 0"
+      },
+      {
+        "command": "vault_healthcheck.py --staged of both versions with color.ui=auto and color.ui=always after deleting a linked note",
+        "result": "Round 1, texts: v0.92.0 exits 1 and 0, the candidate exits 1 and 1 (texts-2)"
+      },
+      {
+        "command": "git diff v0.92.0..HEAD -- hooks/hooks.json; checker_sha256() of vault_warning_policy.py",
+        "result": "Round 1, texts: hooks.json unchanged; hash 5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f as stated"
+      },
+      {
+        "command": "search for 0.92.0 outside release notes, verification records, antigravity/ and tests; paths behind the links of the release note",
+        "result": "Round 1, texts: only history and 'and earlier' lines remain; both linked files exist in this commit"
+      },
+      {
+        "command": "search of the added lines and commit messages for machine paths, mail addresses, tokens and personal or company names",
+        "result": "Round 1, texts: only the made-up fixture address and the co-author line"
+      },
+      {
+        "command": "git diff v0.92.0..HEAD -- tests, changed assertions read",
+        "result": "Round 1, texts: empty output became the exact or prefixed notice with the checks for secrets kept; the two tests of the removed read_index_text were replaced by tests of the new reader; heading positions moved by one"
+      },
+      {
+        "command": "git status --short in the candidate checkout at the end",
+        "result": "Round 1, texts: clean"
+      },
+      {
+        "command": "git rev-parse HEAD HEAD^{tree}; blobs of hooks/hooks.json in HEAD and 615c51a2; git diff --stat 615c51a2 HEAD for session_checkpoint.py, antigravity_hook.py, antigravity/hooks.json, vault_session_evidence.py and vault_state.py",
+        "result": "Round 2, hooks: Commit and tree as stated. hooks.json is byte-identical (405f9b17) and the other five files are unchanged. The Antigravity copies of session_start.py and run_python_hook.sh equal the root files."
+      },
+      {
+        "command": "end.py: SessionEnd command string of hooks.json through Git Bash, six vault names (space and Korean, apostrophe, $( ), backtick, semicolon, ampersand, $HOME, [a], %PATH%), output pipes read to their end",
+        "result": "Round 2, hooks: Exit 0 and empty stdout and stderr each time. The record appeared, the vault folder could be renamed 0.3 seconds later, and no marker file was created by any path or event text."
+      },
+      {
+        "command": "end.py: seven spellings of CLAUDE_PROJECT_DIR (//localhost/D$/..., \\\\localhost\\D$\\..., blanks around it, /d/..., trailing backslash, relative, not set)",
+        "result": "Round 2, hooks: All seven sessions were recorded. Two records came more than 25 seconds after the hook had returned because of the load, which also shows that the recorder holds no pipe of the host."
+      },
+      {
+        "command": "payload.py: 17 event payloads, v0.92.0 session_checkpoint.py run directly against the new wrapper",
+        "result": "Round 2, hooks: The same record or no record in 16 cases: empty, with and without a last newline, CRLF over several lines, invalid UTF-8, list, wrong event, exactly 65,536 bytes, 65,537 bytes, 1 MB, '-n', duplicate key, Korean id and others. Only a valid event followed by NUL bytes differs: it is now recorded."
+      },
+      {
+        "command": "payload.py: 12 SessionEnd hooks through 8 threads, 6 of them with the same session id",
+        "result": "Round 2, hooks: Seven checkpoint files. The shared session holds all six events, and no guard, lock or temporary file was left."
+      },
+      {
+        "command": "cfg.py: 53 configurations, startup and compact events, session_start.py of v0.92.0 and of the candidate",
+        "result": "Round 2, hooks: Exit 0 in every case. Unusable configurations gave exactly the fixed three-line notice, where v0.92.0 gave no output. Valid ones gave the same bytes, apart from the notice for a missing handoff, shown as one quoted line. No note text, secret marker or absolute path appeared that v0.92.0 had held back."
+      },
+      {
+        "command": "lock.py: exclusive Windows lock on the handoff, hot, tasks, constraints and configuration files, startup and compact, without and with an empty revocation list, old against new",
+        "result": "Round 2, hooks: Only the locked note is left out and named. A locked handoff keeps the blocked items and the constraints after compaction. A locked configuration gives only the fixed notice. With a revocation list the notice is given, too. The last two cases with that list (constraints after compaction and a locked configuration) were not looked at."
+      },
+      {
+        "command": "health.py: health check command string of hooks.json on a broken configuration, a small vault, a vault name with line breaks, a forged header and bidirectional characters, a vault with a fatal issue, and a folder that is no vault",
+        "result": "Round 2, hooks: Exit 0 and at most one line of JSON. The vault name is escaped and cut to 80 characters. The broken configuration gives fixed text without the path. The folder that is no vault gives no stdout. On the fatal vault v0.92.0 exits 1 with plain text."
+      },
+      {
+        "command": "python -m unittest -v tests.test_v0930_session_hooks tests.test_session_start tests.test_session_checkpoint tests.test_hardening_integration tests.test_antigravity_hooks tests.test_session_security_and_stop_dedup tests.test_vault_session_evidence",
+        "result": "Round 2, hooks: Ran 312 tests in 2,360 seconds: 4 errors, 4 skipped. All four errors are subprocess.TimeoutExpired in a test's own time limit; none is in test_v0930_session_hooks."
+      },
+      {
+        "command": "The four tests with errors again, with the time limits of started programs multiplied by 30",
+        "result": "Round 2, hooks: All four pass: test_failed_checker_is_not_retried_with_another_python, test_session_end_does_not_invent_completion_and_keeps_bounded_history, test_tampered_prior_event_type_does_not_escape_safe_hook_diagnostic and test_complete_standalone_bundle_keeps_schema_fatal_and_reports_new_index_warning."
+      },
+      {
+        "command": "git status --short in the checkout after all runs",
+        "result": "Round 2, hooks: Empty."
+      },
+      {
+        "command": "git rev-parse HEAD and HEAD^{tree} in the checkout; git status --short at the end",
+        "result": "Round 2, rest: bf7a1fe4ee0c5d04a21c83db6c2f5448f79610ff and c9d0d1b97c73e8d50b9b83c1a094865441c50a20; no changed tracked file left"
+      },
+      {
+        "command": "python -m unittest -v tests.test_v0930_commit_process_count",
+        "result": "Round 2, rest: 16 tests, OK (209 s)"
+      },
+      {
+        "command": "python -m unittest -v tests.test_readme_truth; tests.test_task_workflow_release; tests.test_release_metadata",
+        "result": "Round 2, rest: 13, 5 and 338 tests, all OK"
+      },
+      {
+        "command": "python scripts/build_antigravity_package.py check",
+        "result": "Round 2, rest: exit 0, identical: 206 files, 121 copied files with equal git modes"
+      },
+      {
+        "command": "python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code-catalog --json",
+        "result": "Round 2, rest: exit 0, status pass, 1,064 links without a broken target, code catalogue matched"
+      },
+      {
+        "command": "python scripts/verify_contract_compat.py --base-ref v0.92.0 --json",
+        "result": "Round 2, rest: exit 0, VERIFIED, no regressions"
+      },
+      {
+        "command": "vault_warning_policy.checker_sha256() in both trees; blob comparison of hooks/hooks.json and of the changed scripts",
+        "result": "Round 2, rest: Both 5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f. hooks.json has the same blob. Only vault_doctor.py, vault_healthcheck.py, vault_install_state.py and vault_mcp_server.py changed in the scripts folder, none of them among the seven files."
+      },
+      {
+        "command": "vault_healthcheck.py --vault . --staged of v0.92.0 and of the candidate on 37 made-up vaults: modified, deleted, renamed, moved, first commit, not UTF-8, notes near and above 1 MB, conflict entries, missing blob, odd names, gitlink, symbolic link, growth check, deny zone, intent-to-add, skip-worktree, sha256, subfolder, ten git settings, replace refs, BOM and CRLF",
+        "result": "Round 2, rest: 33 identical in exit code, stdout and stderr. Missing blob and gitlink: both exit 1, other wording. color.ui=always and color.grep=always: v0.92.0 exit 0 without output, candidate exit 1 naming the remaining links."
+      },
+      {
+        "command": "The same comparison on 5 more vaults (front matter blocked together with a remaining link, first commit blocked, blocked note followed by a note that is not UTF-8, 60 notes changed at once, submodule setting without .gitmodules) and 14 random vaults",
+        "result": "Round 2, rest: 19 of 19 identical"
+      },
+      {
+        "command": "submodule.recurse=true with a checked-out submodule that holds a note, one unlinked and one linked note deleted",
+        "result": "Round 2, rest: v0.92.0 stops both with a git error (exit 1). Candidate: exit 0 for the unlinked note, exit 1 with the correct referrers for the linked one. Agrees with the contract."
+      },
+      {
+        "command": "Real git commits through the installed hook with GIT_TRACE2_EVENT, gc.auto=0 and maintenance.auto=false, candidate, 20 and 400 notes",
+        "result": "Round 2, rest: First commit, one note, commit -a, commit -- path, amend: 6 processes. Rename, deletion, blocked deletion: 7. Same in both sizes. v0.92.0 with 20 notes: 49 for one changed note, 70 for the first commit."
+      },
+      {
+        "command": "v0.92.0 checker on the 400-note vault with its per-blob git answers served from memory and its git calls counted, compared with the candidate run normally",
+        "result": "Round 2, rest: One changed note: 806 git calls, same output and exit code. Blocked deletion of a linked note: 1,204 git calls, same 399 lines and exit code 1."
+      },
+      {
+        "command": "hooks/session_start.py on a made-up vault: oversized handoff, handoff not UTF-8, missing hot.md, missing handoff, locked hot.md, locked handoff (startup and compact), locked constraints note, broken revocation list, unsafe tasks path, broken configuration",
+        "result": "Round 2, rest: Notices appear exactly where README, contract and release note say. The first three cases are without a notice and the handoff is injected. After compaction a locked handoff keeps the constraint and the blocked item."
+      },
+      {
+        "command": "vault_doctor.py --format json for locked constraints note, unsafe tasks path and broken revocation list",
+        "result": "Round 2, rest: Exit code 2 with compact_note_fatal (without_this_note), compact_note_fatal (only_the_notice) and revocation_registry_unusable"
+      },
+      {
+        "command": "vault_healthcheck.py with AGENTIC_VAULT_HOOK=1 and without it: handoff without an anchor line, locked handoff, broken configuration, empty and missing index_note",
+        "result": "Round 2, rest: One JSON line and exit 0 in hook mode; by hand the plain line with exit 0, or exit 1 for the broken configuration"
+      },
+      {
+        "command": "sh hooks/run_python_hook.sh hooks/session_checkpoint.py --event SessionEnd and --event PreCompact",
+        "result": "Round 2, rest: Exit 0 before the record existed (2.7 s and 4.5 s on the busy computer). The records appeared after 36 s and 40 s. No output."
+      },
+      {
+        "command": "Search of the added lines and commit messages for mail addresses, machine paths, tokens, personal and company names, invisible characters and trailing blanks",
+        "result": "Round 2, rest: Only fixture@example.invalid in the added lines and the noreply addresses in the commits; nothing else of concern"
+      },
+      {
+        "command": "git ls-tree -r counts for v0.92.0 and HEAD against the README figures",
+        "result": "Round 2, rest: 1,226 and 1,230 files. README says 1,231 files and 408 in docs, one more than now, which fits the review record that is still to be added. 226 test modules, 384 files in tests and 206 in antigravity agree."
+      }
+    ],
+    "reviewed_at_utc": "2026-12-31T14:18:56Z"
+  }
+}
