@@ -512,7 +512,7 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 현재 버전은 **v0.93.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.93.0.md)에 있다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다.
 
-git 볼트의 healthcheck 스탬프는 `engine=0.93.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 스탬프가 번들 원본보다 낮고 내용도 다른 파일만 교체 대상으로 본다. 스탬프의 버전 글자만 다른 파일은 묻지 않고 그대로 둔다.
+git 볼트의 healthcheck 스탬프는 `engine=0.93.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가진다. `/vault-upgrade`는 스탬프 번호만 보지 않고 내용을 비교한다. 이전 버전이 넣은 뒤 고치지 않은 파일은 새 파일로 바꾸고, 스탬프의 버전 글자만 다른 파일은 묻지 않고 그대로 둔다. 직접 고친 파일은 허락 없이 덮어쓰지 않는다.
 
 GitHub에서 받는 아래 설치 명령은 모두 v0.93.0을 지정한다. Claude Code에서 `#v0.93.0`을 떼고 등록하면 저장소의 기본 브랜치를 쓴다. 폴더 경로로 설치하면(방법 3, Antigravity 로컬 설치) 그 폴더에 든 버전이 설치된다. 파일로 받아 두려면 [v0.93.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.93.0)을 풀어 방법 3으로 설치한다.
 
@@ -615,13 +615,13 @@ python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PA
 | `00-meta/scripts/`의 검사기·git 훅·선택형 어댑터 | 노트와 git 기록 |
 | `.claude/rules/vault-*.md`와 자동으로 만든 `AGENTS.md` | `00-meta/`의 설정·인계·로그·교훈 대장과 `00-meta/.agentic-vault/`의 기록 |
 | 설치 기록 파일과 그 때문에 비게 된 폴더 | `CLAUDE.md`·`.gitignore`·`.claude/settings.json`·`.claude/settings.local.json` |
-| git 설정 `core.hooksPath`(값이 `00-meta/scripts/git-hooks`일 때만. 하위 폴더 볼트처럼 앞에 폴더 이름이 붙은 값은 남기고, 지우는 명령을 알려 준다) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
+| 이 저장소의 git 설정 `core.hooksPath`(값이 `/vault-init`이 적은 그대로이고, `git worktree`로 연결된 다른 폴더가 함께 쓰지 않을 때만. 남길 때는 이유와 지우는 명령을 알려 준다) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
 
-`.claude/settings*.json`의 훅이 아직 쓰는 스크립트는 지우지 않고 이름을 알려 준다. 그 훅을 먼저 지우고 다시 실행한다. 지운 뒤에는 커밋할 때 노트를 검사하지 않고 원격 push도 막지 않는다. `CLAUDE.md`에서는 `agentic-vault:begin`부터 `agentic-vault:end`까지를 직접 지운다. git 볼트라면 지운 내용을 커밋한다.
+`.claude/settings*.json`의 훅에 이름이 나오는 스크립트는 지우지 않고 알려 준다. 그 훅을 먼저 지우고 다시 실행한다. 예약 작업, 다른 스크립트, 볼트 밖의 설정이 부르는지는 알 수 없으므로 직접 확인한다. git 설정을 남기거나 지우지 못한 파일이 있으면 이유와 다음에 할 일을 출력한다. 지운 뒤에는 커밋할 때 노트를 검사하지 않고 원격 push도 막지 않는다. `CLAUDE.md`에서는 `agentic-vault:begin`부터 `agentic-vault:end`까지를 직접 지운다. git 볼트라면 지운 내용을 커밋한다.
 
 **2. 호스트에서 지우기.** 볼트를 정리하지 않고 플러그인만 지우면 볼트에 복사된 커밋 검사와 push 차단은 계속 동작한다.
 
-- **Codex:** `codex plugin marketplace remove agentic-vault-local`로 등록을 지운다. 설치된 사본까지 지워진다고 가정하지 않는다([Codex 안내](docs/codex.md#설치)).
+- **Codex:** `codex plugin marketplace remove agentic-vault-local`로 등록을 지운다. 설치된 사본도 함께 지워지는지는 이 저장소에서 확인하지 않았으므로, `codex plugin list`에 남아 있는지 본다([Codex 안내](docs/codex.md#설치)).
 - **Claude Code:** 터미널에서 `claude plugin uninstall agentic-vault@agentic-vault`로 플러그인을 지우고 `claude plugin marketplace remove agentic-vault`로 등록을 지운다.
 - **Antigravity CLI:** 이 저장소에서 확인한 제거 명령이 아직 없다. Antigravity의 플러그인 안내를 따른다. 설치 폴더는 `~/.gemini/config/plugins/agentic-vault`다.
 

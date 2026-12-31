@@ -28,10 +28,11 @@ disable-model-invocation: true
 특히 v0.71.0 이하와 v0.72.0 이상 사이에서는 `checker_sha256`이 바뀐다.
 
 이 경우 기존 승격 항목을 기록하고 사용자가 승인한 범위에서만 일시적으로 `warning`으로 되돌린다.
-공유 볼트의 모든 호스트와 `00-meta/scripts/` 검사기를 같은 버전의 같은 바이트로 맞춘 뒤
-위 명령으로 정상 사례를 다시 검사한다. `false_positives`가 0이고 모든 사본의 인증서가
-일치하면 새 인증서를 기록하고 승인받은 원래 항목만 다시 승격한다. 승인이나 필요한 사본이
-없으면 설정과 해당 엔진을 유지하고 대기 항목에 적는다.
+공유 볼트의 모든 호스트에 같은 버전을 설치하고 `00-meta/scripts/`는 3번의 `copy-check --apply`로 맞춘 뒤,
+각 사본의 `vault_warning_policy.py --certificate`로 정상 사례를 다시 검사한다. 인증서는 검사기 파일 7개와
+`resources/lint-benign-v1.json`의 바이트만 묶으므로 볼트에 있는 `vault_healthcheck.py`의 버전 글자는 달라도 된다.
+`false_positives`가 0이고 모든 사본의 인증서가 일치하면 새 인증서를 기록하고 승인받은 원래
+항목만 다시 승격한다. 승인이나 필요한 사본이 없으면 설정과 해당 엔진을 유지하고 대기 항목에 적는다.
 
 ## 1. 업그레이드 체크리스트 (누락분만, 순서대로)
 
@@ -52,7 +53,7 @@ disable-model-invocation: true
    - **내용이 동일**(`identical`): `이미 있음(건너뜀)`.
    - **로컬 수정**(`differs`·`modified_by_user`)과 **스탬프 없음**(`not_ours`·`user_owned`·`missing_engine_stamp`): 원본과의 diff를 보여주되 **자동 덮어쓰기 금지**이며 기존 파일을 유지한다. 사용자가 diff를 보고 명시 승인한 파일만 `--replace-changed <경로>`를 붙여 교체한다. 검사기 쪽 파일이 하나라도 이렇게 남으면 버전이 섞이지 않도록 명령이 아무것도 복사하지 않는다.
    - **설치 버전이 높음**(`newer`): 신버전 또는 별도 배포본으로 보고 절대 다운그레이드하지 않는다. 기존 파일을 유지하고 플러그인 갱신을 안내한다.
-   - 복사: 위 `copy-check`를 `--apply --format text`로 다시 실행한다. 검사기 쪽을 먼저, 훅을 나중에 쓰고 내용을 다시 대조하며 LF·`engine=` 스탬프·훅의 실행 권한을 지킨다. 종료 코드가 0이 아니면 이유를 보고하고 hooksPath를 활성화하지 않는다.
+   - 복사: 위 `copy-check`를 `--apply --format text`로 다시 실행한다. 검사기 쪽을 먼저, 훅을 나중에 쓰고 내용을 다시 대조하며 LF·`engine=` 스탬프·훅의 실행 권한을 지킨다. 한 파일이라도 쓰지 못하면 바꾼 파일을 모두 되돌리고 그 파일을 알려 준다. 종료 코드가 0이 아니면 이유를 보고하고 hooksPath를 활성화하지 않는다.
    - 파일 처리가 끝나면 `git config --get core.hooksPath`로 유효값을 본다. 맞는 값은 `00-meta/scripts/git-hooks`이고, `git rev-parse --show-prefix`가 빈 줄이 아니면(볼트가 더 큰 저장소의 하위 폴더) 앞에 그 출력을 붙인 값이다. 맞으면 유지하고, 없으면 사용자 확인 후 `git config core.hooksPath <맞는 값>`을 실행한다. **다른 값**이면 보여주고 교체할지 **명시적 확인**을 받아라. 물을 때 저장소 전체의 네트워크 push가 막히고 `.git/hooks`의 훅은 돌지 않는다고 알려라. 승인 없이는 그대로 유지한다.
    - 효과 1줄 안내: "pre-commit은 설치된 staged 검사기의 결과를 그대로 반영하고 Python·검사기 부재 시 fail-closed, pre-merge-commit은 `git merge`가 만드는 커밋에 같은 검사, pre-push는 네트워크 push 차단(로컬 미러 허용)". 세 훅은 로컬 강제 장치이며 `--no-verify`로 명시 우회할 수 있다.
 4. **handoff anchor**: `handoff_note`가 설정돼 있고 그 파일 제목 아래에 "기준 커밋(anchor)" 줄이 없으면 삽입하라 — git 볼트면 `git rev-parse --short HEAD` 값으로, 아니면 `(없음)`으로.
