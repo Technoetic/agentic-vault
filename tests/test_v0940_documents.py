@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+from datetime import date
+import importlib
 import json
 from pathlib import Path
 import re
@@ -50,6 +52,14 @@ def _python_files(*folders: str) -> list[Path]:
     return sorted(path for folder in folders for path in (ROOT / folder).rglob("*.py"))
 
 
+def _engine(name: str):
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.remove(str(SCRIPTS))
+
+
 def _run(arguments: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-B", *arguments], cwd=cwd, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, encoding="utf-8", timeout=180, check=False)
@@ -77,32 +87,62 @@ class ContextGuardTextTests(unittest.TestCase):
                     self.assertNotIn(removed, text)
 
     def test_guide_states_the_limits_of_the_code(self) -> None:
-        sys.path.insert(0, str(SCRIPTS))
-        try:
-            import vault_context_guard
-        finally:
-            sys.path.remove(str(SCRIPTS))
+        vault_context_guard = _engine("vault_context_guard")
         mebibyte = 1024 * 1024
         guide = _folded(_read("docs/revocation-egress.md"))
         self.assertIn(f"at most {vault_context_guard.MAX_FILE_BYTES // mebibyte} MiB for one note and "
                       f"{vault_context_guard.MAX_BINDING_BYTES // mebibyte} MiB in total", guide)
 
+    def test_guide_names_every_reader_of_the_withdrawal_registry(self) -> None:
+        names = {"session_start": "| SessionStart ", "vault_assembly": "`vault_assembly.extract/assemble`",
+                 "vault_context_guard": "`ContextGuard`", "vault_links": "`vault_links.propose_links`",
+                 "vault_memory": "`vault_memory.compile_units`", "vault_okf": "| New selected OKF exports |",
+                 "vault_ontology": "| `vault_ontology` capture and check, `vault_ontology_query` lookups |",
+                 "vault_procedures": "`vault_procedures.lookup`", "vault_recall": "| Lexical, BM25, ",
+                 "vault_retrieval": "| Lexical, BM25, "}
+        readers = {path.stem for path in _python_files("hooks", "scripts", "skills", "assets")
+                   if "vault_revocation.RevocationPolicy" in _imports(path)}
+        self.assertEqual(readers, set(names))
+        guide = _read("docs/memory-revocation.md")
+        for module, name in names.items():
+            with self.subTest(module=module):
+                self.assertIn(name, guide)
+        # The skill points at the table and does not call it complete.
+        self.assertNotIn("엔진 기능뿐", _read("skills/agentic-vault/SKILL.md"))
+
 
 class MemoryServerTests(unittest.TestCase):
-    def test_session_end_asks_before_it_saves(self) -> None:
-        section = _folded(_section(_read("commands/vault-session-end.md"), "## 6. 장기 기억 커밋 (선택 단계)"))
+    def test_session_end_asks_in_the_closing_report_before_it_saves(self) -> None:
+        text = _read("commands/vault-session-end.md")
+        section = _section(text, "## 6. 장기 기억 커밋 (선택 단계)")
         self.assertNotIn("핵심 결정·교훈·블로커를 커밋하라", section)
-        for literal in ("저장할 문장 전부와 서버 이름을 보여 주고", "예라고 답한 문장만", "거절했거나, 답이 없거나, 물을 수 없는 세션",
-                        "저장하지 말고 그 문장을 §9 보고에 적어라", "비밀값, 개인정보, 기밀로 표시한 노트의 글",
-                        "`gates.external_send`, `confirm: true`"):
+        for literal in ("저장하지 마라.** §7·§8을 마친 뒤 §9의 1에 서버 이름과 문장 전부를 적어 물어라",
+                        "**예라고 답한 문장만** 그대로 저장하고", "답이 없거나 물을 수 없는 세션이면 저장하지 않는다",
+                        "비밀값, 개인정보, 기밀로 표시한 노트의 글", "`gates.external_send`의 `confirm`·`log`"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, section)
         # What is worth saving stands in the document that the command names; the question stands in the command.
-        self.assertIn("**먼저 묻기**", section)
         details = _folded(_section(_read("docs/session-end-details.md"), "## 장기 기억 커밋"))
         self.assertLess(details.index("확인받은 뒤에만 저장하라"), details.index("**신뢰도 기반 캡처**"))
-        gates = json.loads(_read("assets/templates/vault-config.json"))["gates"]
-        self.assertIs(gates["external_send"]["confirm"], True)
+        self.assertIn("종료 보고에 적는 문장 끝에 `[anchor: <git rev-parse --short HEAD>]`까지 붙여라", details)
+        decisions = next(line for line in _section(text, "## 9. 종료 보고").splitlines() if line.startswith("1. "))
+        self.assertIn("기억 저장(§6)", decisions)
+        self.assertIn("§6의 문장 전부를 요약하지 말고 그대로 붙인다", decisions)
+        gate = json.loads(_read("assets/templates/vault-config.json"))["gates"]["external_send"]
+        self.assertEqual((gate["confirm"], gate["log"]), (True, True))
+
+    def test_log_line_after_a_save_passes_the_log_check(self) -> None:
+        section = _section(_read("commands/vault-session-end.md"), "## 6. 장기 기억 커밋 (선택 단계)")
+        summary = re.search(r"`log_note`에 `(\[[^`]+)` 1줄을 남겨 커밋하라", section).group(1)
+        for part in ("<서버 이름>", "<n>문장"):
+            self.assertIn(part, summary)
+        tags = json.loads(_read("assets/templates/vault-config.json"))["log_tags"]
+        with tempfile.TemporaryDirectory() as temporary:
+            vault = Path(temporary).resolve()
+            log = vault / "log.md"
+            log.write_text(f"- 2026-01-02 09:30 | Agent | {summary}\n", encoding="utf-8")
+            gaps = _engine("vault_healthcheck").scan_log_tag_gaps(vault, log, set(tags), date(2026, 1, 1))
+        self.assertEqual(gaps, ([], []))
 
     def test_no_other_text_tells_the_model_to_save(self) -> None:
         texts = [path for folder in ("commands", "skills", "assets/templates")
@@ -158,6 +198,29 @@ class SecuritySummaryTests(unittest.TestCase):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.summary)
 
+    def test_hidden_text_sentences_match_the_code(self) -> None:
+        hidden = _engine("vault_hidden_text")
+        item = _folded(self.security).split("**SessionStart text hygiene is not an injection defence.**", 1)[1]
+        named = set()
+        for first, last in re.findall(r"`U\+([0-9A-F]+)`(?:–`U\+([0-9A-F]+)`)?", item.split("while preserving", 1)[0]):
+            named.update(range(int(first, 16), int(last or first, 16) + 1))
+        every = "".join(map(chr, range(sys.maxunicode + 1)))
+        self.assertEqual(named, set(map(ord, "".join(hidden._DANGEROUS_INVISIBLE_RE.findall(every)))))
+        line = next(line for line in self.summary.splitlines() if "보이지 않는 유니코드 문자" in line)
+        self.assertIn("위 영어 항목(SessionStart text hygiene)이 지운다고 적은 것만 지운다", line)
+        stays = re.findall(r"`U\+([0-9A-F]+)`", line)
+        self.assertGreaterEqual(len(stays), 4)
+        for code in stays:
+            with self.subTest(code=code):
+                sample = f"a{chr(int(code, 16))}b"
+                self.assertEqual(hidden._strip_invisible_smuggling(sample), sample)
+        self.assertIn("글자색이나 CSS 클래스로 가린 글은 남는다", self.summary)
+        for markup, shown in (("<!-- MARK -->", False), ('<span style="display:none">MARK</span>', False),
+                              ('<span style="color:#ffffff">MARK</span>', True),
+                              ('<span class="hidden">MARK</span>', True)):
+            with self.subTest(markup=markup):
+                self.assertEqual("MARK" in hidden._strip_hidden_markup(f"before {markup} after\n"), shown)
+
     def test_policy_and_guide_agree_about_the_antigravity_hooks(self) -> None:
         limits = _section(self.security, "## Known limitations")
         guide = _read("docs/antigravity.md")
@@ -180,8 +243,9 @@ class MarketplaceTextTests(unittest.TestCase):
         release = text[text.index(" Release v") + 1:]
         self.assertTrue(release.endswith("."))
         self.assertNotIn(". ", release)
-        for fact in ("Claude Code, Codex and Antigravity CLI", "Python 3.10 or later", "no packages", "no network",
-                     "pattern-based", "--no-verify", "docs/releases/"):
+        for fact in ("Claude Code, Codex and Antigravity CLI", "only after you trust it in /hooks",
+                     "in Antigravity CLI its effect is unconfirmed", "Python 3.10 or later", "Git Bash on Windows",
+                     "no packages", "no network", "pattern-based", "--no-verify", "docs/releases/"):
             with self.subTest(fact=fact):
                 self.assertIn(fact, text)
 
@@ -194,11 +258,7 @@ class MarketplaceTextTests(unittest.TestCase):
 
 class CommandTextTests(unittest.TestCase):
     def test_upgrade_names_missing_keys_that_the_template_has(self) -> None:
-        sys.path.insert(0, str(SCRIPTS))
-        try:
-            import vault_healthcheck
-        finally:
-            sys.path.remove(str(SCRIPTS))
+        vault_healthcheck = _engine("vault_healthcheck")
         template = json.loads(_read("assets/templates/vault-config.json"))
         line = next(line for line in _read("commands/vault-upgrade.md").splitlines()
                     if line.startswith("1. **vault-config 일반 누락 키 보충**"))
@@ -231,14 +291,41 @@ class CommandTextTests(unittest.TestCase):
                         "볼트 안 폴더와 볼트를 품은 상위 폴더는 쓸 수 없다", "거부하거나 답이 없으면 빈 값으로 두고"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, step)
+        self.assertIn("사용자 확인이 필요한 단계(4-1·4-2·5·6·7-1)", text)
         self.assertEqual(json.loads(_read("assets/templates/vault-config.json"))["backup_target"], "")
+
+    def test_init_checks_the_folder_with_the_printed_preview(self) -> None:
+        step = _section(_read("commands/vault-init.md"), "## 7-1. 백업 위치 (선택 — 답을 받은 뒤에만)")
+        self.assertIn("종료 코드가 0이 아니면 백업할 수 없으니 값을 다시 비우고 그 사실을 알려라", step)
+        command, = re.findall(r"`(python [^`]+)`를 실행하라", step)
+        arguments = self.arguments(command)
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            vault, outside = base / "vault", base / "copies"
+            settings = vault / "00-meta" / "vault-config.json"
+            settings.parent.mkdir(parents=True)
+            for name, target, code in (("outside", outside, 0), ("inside", vault / "copies", 1), ("parent", base, 1)):
+                with self.subTest(target=name):
+                    settings.write_text(json.dumps({"backup_target": target.as_posix()}), encoding="utf-8")
+                    result = _run(arguments, vault)
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    self.assertEqual(sorted(path.name for path in base.iterdir()), ["vault"])
+                    self.assertEqual(sorted(path.name for path in vault.iterdir()), ["00-meta"])
+
+    @staticmethod
+    def arguments(command: str) -> list[str]:
+        program, *arguments = shlex.split(command.replace("${CLAUDE_PLUGIN_ROOT}", ROOT.as_posix()))
+        if program != "python":
+            raise AssertionError(command)
+        return arguments
 
     def test_session_end_backup_command_runs_as_printed(self) -> None:
         section = _section(_read("commands/vault-session-end.md"), "## 8. 백업 권고 (backup_target 설정 시)")
+        self.assertIn("`backup_target`이 비어 있지 않으면 아래 명령을 §9 보고에 적고", section)
+        self.assertIn("`Snapshot: <폴더>` 줄이 없으면 백업되지 않은 것이니 출력을 그대로 알려라", section)
         commands = re.findall(r"(?m)^python .+$", section)
         self.assertEqual(len(commands), 1)
-        program, *arguments = shlex.split(commands[0].replace("${CLAUDE_PLUGIN_ROOT}", ROOT.as_posix()))
-        self.assertEqual(program, "python")
+        arguments = self.arguments(commands[0])
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary).resolve()
             vault, target = base / "vault", base / "copies"
@@ -259,6 +346,13 @@ class CommandTextTests(unittest.TestCase):
             self.assertEqual(set(copied["note.md"]), {"size", "sha256"})
             for relative, text in notes.items():
                 self.assertEqual((vault / relative).read_text(encoding="utf-8"), text)
+            for name, unusable, code in (("empty", "", 0), ("inside", (vault / "copies").as_posix(), 1)):
+                with self.subTest(target=name):
+                    (vault / "00-meta/vault-config.json").write_text(json.dumps({"backup_target": unusable}),
+                                                                     encoding="utf-8")
+                    result = _run(arguments, vault)
+                    self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                    self.assertNotIn("Snapshot: ", result.stdout)
 
 
 class PracticeVaultTests(unittest.TestCase):
