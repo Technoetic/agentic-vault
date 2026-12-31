@@ -609,7 +609,7 @@ python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PA
 | `00-meta/scripts/`의 검사기·git 훅·선택형 어댑터 | 노트와 git 기록 |
 | `.claude/rules/vault-*.md`와 자동으로 만든 `AGENTS.md` | `00-meta/`의 설정·인계·로그·교훈 대장과 `00-meta/.agentic-vault/`의 기록 |
 | 설치 기록 파일과 그 때문에 비게 된 폴더 | `CLAUDE.md`·`.gitignore`·`.claude/settings.json`·`.claude/settings.local.json` |
-| git 설정 `core.hooksPath`(값이 `00-meta/scripts/git-hooks`일 때만) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
+| git 설정 `core.hooksPath`(값이 `00-meta/scripts/git-hooks`일 때만. 하위 폴더 볼트처럼 앞에 폴더 이름이 붙은 값은 남기고, 지우는 명령을 알려 준다) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
 
 `.claude/settings*.json`의 훅이 아직 쓰는 스크립트는 지우지 않고 이름을 알려 준다. 그 훅을 먼저 지우고 다시 실행한다. 지운 뒤에는 커밋할 때 노트를 검사하지 않고 원격 push도 막지 않는다. `CLAUDE.md`에서는 `agentic-vault:begin`부터 `agentic-vault:end`까지를 직접 지운다. git 볼트라면 지운 내용을 커밋한다.
 
