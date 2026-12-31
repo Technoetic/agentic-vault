@@ -155,6 +155,7 @@
     "test_v0910_citation_review",
     "test_v0920_review_diagnostics",
     "test_v0930_session_hooks",
+    "test_v0940_session_folder",
     "test_vault_adapters",
     "test_vault_assembly",
     "test_vault_bundle",
@@ -390,6 +391,10 @@
       "allow_all_skipped": false
     },
     "test_v0930_session_hooks": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0940_session_folder": {
       "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
       "allow_all_skipped": false
     },
