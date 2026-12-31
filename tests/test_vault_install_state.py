@@ -105,7 +105,8 @@ class VaultInstallStateTests(unittest.TestCase):
     def test_full_clean_uninstall_removes_state_manifest(self) -> None:
         vault_install_state.record_install_state(self.vault)
         applied = vault_install_state.uninstall_managed(self.vault, apply=True)
-        self.assertEqual(len(applied["removed"]), 3)
+        self.assertEqual(len(applied["removed"]), 4)
+        self.assertIn(vault_install_state.STATE_REL, applied["removed"])
         self.assertTrue(applied["state_removed"])
         self.assertFalse((self.vault / vault_install_state.STATE_REL).exists())
         self.assertTrue((self.vault / "CLAUDE.md").is_file())

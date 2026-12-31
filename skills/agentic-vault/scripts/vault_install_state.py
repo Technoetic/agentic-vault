@@ -2068,6 +2068,8 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
             _git_text(resolved, "config", "--local", "--unset-all", "core.hooksPath")
             hooks_path["action"] = "failed" if _own_hooks_paths(resolved) else "unset"
 
+    # The record itself goes with the last file that it names.
+    record_goes = [STATE_REL] if manifest is not None and not record_stays and record != "failed" else []
     left = {item["path"] for item in files if item["action"] == "keep" and item["found"] != "already_missing"}
     hooks_run = hooks_path["action"] == "unknown" or (
         hooks_path["points_here"] and hooks_path["action"] not in ("unset", "would_unset"))
@@ -2083,13 +2085,14 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
             _removal_reason(apply, files, record, "managed_removed")),
         "files": [
             *({key: item[key] for key in ("path", "found", "action")} for item in files),
+            *({"path": rel, "found": "install_record", "action": "remove"} for rel in record_goes),
             *({"path": rel, "found": "not_ours", "action": "keep"} for rel in foreign),
             *({"path": rel, "found": "retired_command", "action": "keep"} for rel in retired),
         ],
-        "removable": removable,
+        "removable": removable + record_goes,
         "removable_if_named": [item["path"] for item in files if item["can_be_named"]],
         "named_in_mcp_json": in_mcp,
-        "removed": removed,
+        "removed": removed + record_goes if apply else [],
         "preserved": [
             {"path": item["path"], "reason": item["found"]} for item in files if item["action"] == "keep"
         ],
@@ -2123,6 +2126,7 @@ _FOUND_TEXT = {
     "modified_by_user": "기록한 뒤 내용이 바뀜",
     "missing_engine_stamp": "엔진 표시(engine=)가 지워짐",
     "not_ours": "플러그인 파일이 아님",
+    "install_record": "설치 기록(남는 플러그인 파일이 없으므로 함께 지움)",
     "retired_command": "이전 버전이 복사하던 명령 파일. 고쳤을 수 있어 남기며, 쓰지 않으면 직접 삭제",
     "user_owned": "사용자 파일",
     "not_managed_surface": "플러그인이 설치하는 자리가 아님",

@@ -425,7 +425,8 @@ class RemovalTests(VaultCase):
 
                 planned = state.uninstall_managed(self.vault)
                 self.assertEqual((planned["status"], planned["removed"]), ("dry_run", []))
-                self.assertEqual(set(planned["removable"]), {rel for rel in self.engine_files() if "__pycache__" not in rel})
+                self.assertEqual(set(planned["removable"]), {rel for rel in self.engine_files() if "__pycache__" not in rel} | (
+                    {state.STATE_REL} if recorded else set()))
                 report = state.uninstall_managed(self.vault, apply=True)
 
                 self.assertEqual(sorted(report["removed"]), sorted(planned["removable"]))
@@ -801,7 +802,8 @@ class RemovalTests(VaultCase):
         record = self.vault / state.STATE_REL
         self.install()
         state.record_install_state(self.vault)
-        self.assertNotIn(state.STATE_REL, run_cli(*call)[1])
+        going = f"  설치 기록(남는 플러그인 파일이 없으므로 함께 지움)\n    - {state.STATE_REL}\n"
+        self.assertIn(going, run_cli(*call)[1])
         self.append(WORKFLOW_RULE)
         for apply in ((), ("--apply",)):
             out = run_cli(*call, *apply)[1]
@@ -809,7 +811,8 @@ class RemovalTests(VaultCase):
                 f"설치 기록 {state.STATE_REL}도 남습니다. 남는 플러그인 파일까지 모두 지워지면 이 명령이 기록도 지웁니다."])
             self.assertTrue(record.is_file())
         out = run_cli(*call, "--apply", "--remove-changed", WORKFLOW_RULE)[1]
-        self.assertNotIn(state.STATE_REL, out)
+        self.assertTrue(out.startswith("지운 파일 2개\n"), out)
+        self.assertIn(going, out)
         self.assertFalse(record.exists())
         removal = (ROOT / "README.md").read_text(encoding="utf-8").split("\n## 제거하기\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn("설치 기록 파일(고친 파일을 포함해 남는 플러그인 파일이 없을 때. 함께 남으면 출력이 알려 준다)", removal)
