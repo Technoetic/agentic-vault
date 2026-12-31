@@ -72,7 +72,10 @@ PreCompact/SessionEnd checkpoint는 별도 프로세스가 ignored runtime에 �
 
 ## 6. 장기 기억 커밋 (선택 단계)
 
-연결된 서버가 있을 때만 한다. 저장할 글은 PC 밖으로 나가므로 저장 전에 사용자에게 확인받아라.
+연결된 서버가 있을 때만 한다. 서버는 보통 이 컴퓨터 밖에 있어 저장은 외부 전송이다(`gates.external_send`, `confirm: true`).
+
+- **먼저 묻기**: 첫 저장 전에 저장할 문장 전부와 서버 이름을 보여 주고 물어라. 예라고 답한 문장만 저장하고, 바꾸거나 더하면 다시 물어라. 거절했거나, 답이 없거나, 물을 수 없는 세션이면 저장하지 말고 그 문장을 §9 보고에 적어라.
+- **보내지 않는 것**: 비밀값, 개인정보, 기밀로 표시한 노트의 글.
 
 ## 7. git 커밋 (볼트가 git 저장소인 경우)
 
@@ -85,7 +88,13 @@ PreCompact/SessionEnd checkpoint는 별도 프로세스가 ignored runtime에 �
 
 ## 8. 백업 권고 (backup_target 설정 시)
 
-백업 스크립트 실행을 권고하라. 사용자 확인 없이 실행하지 마라.
+설정에 `backup_target`이 있으면 아래 명령을 보여 주고 지금 실행할지 물어라. 확인 없이 실행하지 마라.
+
+```
+python "<PLUGIN_ROOT>/skills/agentic-vault/scripts/backup_vault.py" --vault .
+```
+
+`backup_target`의 `snapshots/` 아래에 새 폴더를 만들어 볼트 파일 사본(`files/`, deny zone 포함, `exclude_dirs` 제외), SHA-256 목록(`manifest.json`), git 볼트면 커밋 이력(`history.bundle`)을 넣고 `Snapshot: <폴더>`를 출력한다. 볼트와 이전 사본은 바꾸지 않는다.
 
 ## 9. 종료 보고
 
@@ -93,4 +102,4 @@ PreCompact/SessionEnd checkpoint는 별도 프로세스가 ignored runtime에 �
 
 1. **사용자 결정 필요** — 승격·롤백 제안, 병합 전 확인할 충돌, handoff §2에 올린 항목. 항목마다 무엇을·왜·선택지를 한 줄로 쓰고, 승격 초안은 요약하지 말고 그대로 붙인다. 백업 권고는 마지막 줄에 둔다.
 2. **변경** — 갱신한 파일, 커밋 여부(해시), 미러 push 결과.
-3. **발견·생략** — 생략한 단계(사유 포함), 확인하지 못한 것(미확인 표시).
+3. **발견·생략** — 생략한 단계(사유 포함), 확인하지 못한 것(미확인 표시), 저장하지 않은 기억 문장(§6).
