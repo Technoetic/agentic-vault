@@ -298,6 +298,10 @@ class SkillTextTests(unittest.TestCase):
                                  _section(self.text, "### 외부 판단 없음"))
         # Insert the exact v0.91.0 paragraph in the expected text, preserving every other byte.
         expected = _replace_once(self, expected, CITATION_FOLLOWING, CITATION_GUIDE + CITATION_FOLLOWING)
+        # The closing writes hot when the vault changed or hot became wrong, no longer in every session.
+        expected = _replace_once(self, expected, "`hot_note`를 핵심 결정·다음 행동이",
+                                 "볼트 전체에 걸리는 것이 바뀌었거나 적힌 것이 틀리게 됐을 때만(`handoff_note`가 비었으면 매번) "
+                                 "`hot_note`를 핵심 결정·다음 행동이")
         self.assertEqual(_replace_once(self, self.text, route, ""), expected)
 
     def test_citation_review_is_an_explicit_opt_in_before_the_development_check(self) -> None:

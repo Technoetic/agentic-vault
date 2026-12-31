@@ -347,5 +347,17 @@ class RuleTextTests(_TextCase):
                 self.assertLessEqual(together.count(literal), 1)
 
 
+class OtherTextsTests(_TextCase):
+    def test_other_texts_name_the_same_reasons_for_a_new_hot(self) -> None:
+        # They said that hot is written at every session end.
+        tiers = read(ROOT / "skills" / "agentic-vault" / "references" / "memory-tiers.md")
+        skill = read(ROOT / "skills" / "agentic-vault" / "SKILL.md")
+        self.assert_has(("볼트 전체에 걸리는 것이 바뀌거나 적힌 것이 틀리게 됐을 때(`handoff_note`가 비면 매 세션 종료)",),
+                        next(line for line in tiers.splitlines() if line.startswith("| **L1 hot**")))
+        self.assert_has(("볼트 전체에 걸리는 것이 바뀌었거나 적힌 것이 틀리게 됐을 때만(`handoff_note`가 비었으면 매번) `hot_note`를",),
+                        next(line for line in skill.splitlines() if line.startswith("- **종료:** `/vault-session-end`")))
+        self.assertNotIn("세션 종료마다", read(ROOT / "assets" / "templates" / "hot.md"))
+
+
 if __name__ == "__main__":
     unittest.main()
