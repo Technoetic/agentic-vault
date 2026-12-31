@@ -45,7 +45,9 @@ class FirstHandoffTutorialTests(unittest.TestCase):
             self.assertEqual(expected[1], run(commands[2], folder))
 
             source = folder / "notes" / "label-trial.md"
-            self.assertEqual(source.read_text(encoding="utf-8").splitlines()[2],
+            cited = int(re.search(r":(\d+)\]$", expected[1].splitlines()[0]).group(1))
+            self.assertIn(f"line {cited} of the cited note", tutorial)
+            self.assertEqual(source.read_text(encoding="utf-8").splitlines()[cited - 1],
                              expected[1].splitlines()[1])
             handoff = folder / "handoff.md"
             old_action = expected[0].splitlines()[-1]
