@@ -108,6 +108,23 @@ BROKEN = (
     (f'{GOOD}\ntags: {{가: [나}}', 5, '짝이 맞지 않다'),
     (f'{GOOD}\ntags:\n\t- 가', 6, '탭으로 들여썼다'),
     (f'{GOOD}\ntags:\n  - "가\n  - 나', 6, '따옴표'),
+    # The line that is wrong is named, not the healthy one below it.
+    (f'summary:제목\n{GOOD}', 2, '키도 목록 항목도 아닌 줄'),
+    ('title: 새\nsummary: 첫 줄\n둘째 줄\n셋째 줄\ntype: concept\nstatus: active', 4, '키도 목록 항목도 아닌 줄'),
+    (f'{GOOD}\nsummary: 첫 줄\n둘째 줄', 6, '키도 목록 항목도 아닌 줄'),
+    ('title: 새\n"둘째 줄"\ntype: concept\nstatus: active', 3, '키도 목록 항목도 아닌 줄'),
+    (f'"머리 글"\n{GOOD}', 2, '키도 목록 항목도 아닌 줄'),
+    (f'머리 글 # 메모\n{GOOD}', 2, '키도 목록 항목도 아닌 줄'),
+    (f'---\n{GOOD}', 2, '키도 목록 항목도 아닌 줄'),
+    (f'{GOOD}\nmeta:\n  author:홍\n  year: 2026', 6, '키도 목록 항목도 아닌 줄'),
+    (f'{GOOD}\nmeta:\n  첫 줄\n  둘째: 줄', 7, '윗줄에서 이어지는'),
+    (f'{GOOD}\ntags: [가, 나\nrelated: ["다"]\ncreated: 2026-12-31', 5, '괄호([)가 닫히지 않았다'),
+)
+# Forms that a YAML parser reads and the checker does not follow: it says nothing about them.
+NOT_FOLLOWED = (
+    '{"title": "가", "type": "concept", "status": "active"}', '{\n  "title": "가",\n  "tags": ["나"]\n}', '{title: 가}',
+    '? title\n: 가\ntype: concept\nstatus: active', f'{GOOD}\nrows: [[1, 2], [3, 4]]', f'{GOOD}\nrows:\n- [[1, 2],\n   [3]]',
+    f'{GOOD}\n&a: 값', f'{GOOD}\ntags: [가, ?"나{{다}}"]',
 )
 # front matter and what a YAML 1.1 parser reads from it; a list, a map or a block text is left out.
 READ = (
@@ -165,6 +182,14 @@ class FrontmatterTests(unittest.TestCase):
                                        for number, (_front, line, _words) in enumerate(BROKEN)))
         self.assertEqual((run.code, run.summary['critical']), (1, len(BROKEN)))
 
+    def test_a_form_that_is_not_followed_is_not_called_broken(self):
+        for front in NOT_FOLLOWED:
+            with self.subTest(front=front):
+                self.assertEqual(commit_errors(front), [])
+        # `[[1, 2]]` looks like a link, and a key that is missing beside a nested `?` is still missed.
+        self.assertIn('따옴표 없는 위키링크', commit_errors(f'{GOOD}\nrows: [[1, 2]]')[0])
+        self.assertEqual(len(commit_errors('title: 가\ntype: concept\nmeta:\n  ? 나\n  : 다')), 1)
+
     def test_values_are_read_as_yaml_reads_them(self):
         for front, expected in READ:
             with self.subTest(front=front):
@@ -216,13 +241,29 @@ class FrontmatterTests(unittest.TestCase):
                 sys.settrace(before)
             return count
 
-        for repeated in ('tags: [가, "나"]\n', 'title: "열린\n', 'a: [\n', '- "가" 나\n', 'a: 가\n  나\n', '\t- "\n'):
+        for repeated in ('tags: [가, "나"]\n', 'title: "열린\n', 'a: [\n', '- "가" 나\n', 'a: 가\n  나\n', '\t- "\n', 'a: 가\n나\n다\n'):
             with self.subTest(front=repeated):
                 self.assertLess(steps(health.read_frontmatter, repeated * 800),
                                 2.5 * steps(health.read_frontmatter, repeated * 400))
         for shape in (lambda n: ['```', 'x'] * n, lambda n: ['`' * (3 + n - i) for i in range(n)] + ['x'] * n,
                       lambda n: ['~~~', '```'] * n):
             self.assertLess(steps(health._fenced_lines, shape(800)), 2.5 * steps(health._fenced_lines, shape(400)))
+
+    def test_link_lines_and_yaml_errors_are_matched_without_comparing_each_pair(self):
+        class Row(int):
+            compared = 0
+            __hash__ = int.__hash__
+
+            def __eq__(self, other):
+                Row.compared += 1
+                return int(self) == int(other)
+
+        front = 'k: a: b\nl: [[가]]\n' * 400
+        rows = [Row(row) for row in health.unquoted_frontmatter_link_lines(front)]
+        with mock.patch.object(health, 'unquoted_frontmatter_link_lines', return_value=rows):
+            problems = health._schema_problems(f'---\n{front}---\n', front, health.read_frontmatter(front), [], {})
+        self.assertEqual((len(problems['yaml']), len(problems['link'])), (400, 400))
+        self.assertLess(Row.compared, 4000)
 
 
 class MessageTests(unittest.TestCase):
@@ -433,6 +474,23 @@ class GitTests(unittest.TestCase):
         self.git('merge', '--no-edit', 'side')
         self.assertIn('Merge branch', self.git('log', '-1', '--format=%s'))
 
+    def test_a_note_that_moves_into_the_archive_keeps_its_links(self):
+        self.build(files={'00-meta/vault-config.json': settings(deny_zones=['20-knowledge/_archive']),
+                          '20-knowledge/가 노트.md': note(), '20-knowledge/나 노트.md': note(body='| [[가 노트\\|별칭]] |\n'),
+                          '20-knowledge/_archive/옛 노트.md': '읽지 않는 글\n'.encode('cp949')})
+        self.git('switch', '-q', '-c', 'side')
+        self.commit({'20-knowledge/다 노트.md': note(body='[[가 노트]]\n')})
+        self.git('switch', '-q', 'main')
+        self.commit({'20-knowledge/가 노트.md': None, '20-knowledge/_archive/가 노트.md': '프런트매터 없음\n'})
+        self.git('merge', '--no-edit', 'side')
+        # Under another name the links to it are dead.
+        self.git('mv', '20-knowledge/_archive/가 노트.md', '20-knowledge/가 노트.md')
+        self.git('commit', '-q', '-n', '-m', 'back')
+        self.assert_blocked(
+            self.commit({'20-knowledge/가 노트.md': None, '20-knowledge/_archive/가 노트 (옛).md': '글\n'}, 1),
+            "스테이징 차단: 20-knowledge/나 노트.md:6 — 삭제·개명된 노트 '가 노트' 백링크가 남아 있음",
+            "스테이징 차단: 20-knowledge/다 노트.md:6 — 삭제·개명된 노트 '가 노트' 백링크가 남아 있음")
+
     def test_a_vault_in_a_sub_folder_is_judged_alone(self):
         vault = '문서 [1]/볼트/'
         self.build(vault, {f'{vault}20-knowledge/가 노트.md': note(), f'{vault}20-knowledge/나 노트.md': note(body='[[가 노트]]\n'),
@@ -459,6 +517,24 @@ class GitTests(unittest.TestCase):
                             '스테이징 차단: 20-knowledge/가 노트.md — 프런트매터 누락')
         output = self.commit({'20-knowledge/가 노트.md': note(), '00-meta/vault-config.json': None}, 1, folder=tree)
         self.assertIn('[pre-commit] 검사할 볼트를 찾지 못해 커밋을 막았습니다.', output)
+        # A tree below the vault is another tree: the vault around it is not the one to check.
+        self.git('commit', '-q', '-n', '-m', 'no settings', cwd=tree)
+        self.git('worktree', 'add', '-q', '-b', 'inner', '20-knowledge/inner', 'tree')
+        output = self.commit({'20-knowledge/나 노트.md': note()}, 1, folder=self.top / '20-knowledge' / 'inner')
+        self.assertIn('[pre-commit] 검사할 볼트를 찾지 못해 커밋을 막았습니다.', output)
+
+    def test_a_hook_that_is_started_inside_the_vault_finds_it(self):
+        self.build('볼트/', {'볼트/20-knowledge/가 노트.md': note()})
+        top = self.top.as_posix()
+        start = (f'!cd "볼트/20-knowledge" && GIT_DIR="{top}/.git" GIT_INDEX_FILE="{top}/.git/index" GIT_WORK_TREE="{top}" '
+                 f'"{top}/볼트/00-meta/scripts/git-hooks/pre-commit"')
+        write(self.top, {'볼트/20-knowledge/나 노트.md': note()})
+        self.git('add', '-A')
+        self.git('-c', f'alias.check={start}', 'check')
+        write(self.top, {'볼트/20-knowledge/나 노트.md': '머리말 없음\n'})
+        self.git('add', '-A')
+        self.assert_blocked(self.git('-c', f'alias.check={start}', 'check', expected=1),
+                            '스테이징 차단: 20-knowledge/나 노트.md — 프런트매터 누락')
 
     def test_a_caller_that_names_the_index_itself_may_stand_above_the_repository(self):
         broken = '스테이징 차단: 20-knowledge/가 노트.md — 프런트매터 누락'
@@ -479,11 +555,13 @@ class GitTests(unittest.TestCase):
         self.assert_blocked(self.git(f'--git-dir={store}', '--work-tree=.', 'commit', '-m', 'change', expected=1), broken)
 
     def test_a_checker_that_is_empty_missing_or_cut_off_blocks_and_says_how_to_restore_it(self):
-        self.build()
+        self.build(files={'ast.py': 'raise SystemExit\n'})  # a file of the vault is not run in place of Python's own
         checker = self.top / '00-meta' / 'scripts' / 'vault_healthcheck.py'
         whole = checker.read_text(encoding='utf-8')
-        for text, words in (('', '비었거나 망가졌습니다'), (None, '검사기 없음'),
-                            (whole[:whole.index('def main(')] + 'def main(', '파이썬이 읽지 못합니다')):
+        cut = whole[:whole.index('def main(')]
+        compile(cut, 'cut', 'exec')  # Python reads what is left and does nothing
+        for text, words in (('', '비었거나 망가졌습니다'), (None, '검사기 없음'), (cut, '비었거나 망가졌습니다'),
+                            (whole.replace('def main(', '<<<<<<< HEAD\ndef main('), '파이썬이 읽지 못합니다')):
             with self.subTest(words=words):
                 output = self.commit({'00-meta/scripts/vault_healthcheck.py': text, 'plan.txt': words}, 1)
                 self.assertIn(words, output)

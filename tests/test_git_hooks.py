@@ -57,11 +57,13 @@ class PreCommitHookTests(unittest.TestCase):
 
     def install_checker(self, source: str) -> Path:
         checker = self.vault / "00-meta" / "scripts" / "vault_healthcheck.py"
-        stamp = "#!/usr/bin/env python3\n# agentic-vault:healthcheck engine=test\n"  # the hook looks for it
-        checker.write_text(stamp + source, encoding="utf-8", newline="\n")
-        return checker
+        stamp = "#!/usr/bin/env python3\n# agentic-vault:healthcheck engine=test\n"
+        checker.write_text(f"{stamp}{source}# sys.exit(main())\n", encoding="utf-8", newline="\n")
+        return checker  # the hook looks for the stamp and the last line
 
     def install_fake_dirname(self, fake_bin: Path) -> None:
+        self.install_fake_command(fake_bin, "tail", "#!/bin/sh\nwhile IFS= read -r line; do last=$line; done <\"$3\"\n"
+                                                    "printf '%s\\n' \"$last\"\n")
         dirname = fake_bin / "dirname"
         dirname.write_text(
             "#!/bin/sh\n"
