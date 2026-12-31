@@ -140,11 +140,15 @@ class FirstCommitTextTests(unittest.TestCase):
         section = text.split("\n## 6. ", 1)[1].split("\n## ", 1)[0]
         steps = [line for line in section.splitlines() if "`git config user.name`" in line]
         self.assertEqual(len(steps), 1)
-        for literal in ("커밋하기 전에", "`git config user.email`", "스스로 가져다 쓰지 말고", "사용자에게 물은 뒤",
-                        "이 볼트에만 설정", "스테이징한 채로 두고", "첫 커밋이 아직 남아 있다"):
+        for literal in ("커밋하기 전에", "하나라도 비어 있으면", "로그인 계정·PC 사용자 이름·다른 저장소의 값을 스스로 가져다 쓰지 말고",
+                        "사용자에게 물은 뒤", "이 볼트에만 설정", "스테이징한 채로 두고", "첫 커밋이 아직 남아 있다", "마치는 방법"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, steps[0])
-        self.assertNotIn("git config --global", text)
+        # Look at both values, set both for this vault alone, finish the commit: these commands and no others.
+        self.assertEqual(re.findall(r"`(git [^`]+)`", steps[0]), [
+            "git config user.name", "git config user.email",
+            'git config user.name "<이름>"', 'git config user.email "<메일>"', 'git commit -m "볼트 초기화"'])
+        self.assertNotRegex(text, r"git config[^`\n]*--global")
 
 
 class DecisionLinkTests(_TemporaryRoot):
