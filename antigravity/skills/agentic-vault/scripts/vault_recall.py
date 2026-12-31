@@ -318,14 +318,14 @@ def _without_health_report(paths: list, config: dict) -> list:
     return [item for item in paths if [fold_path_part(part) for part in item[0].split("/")] != folded]
 
 
-def _config_path_too_long(vault: Path, error: Exception) -> bool:
+def _path_too_long(path: Path, error: Exception) -> bool:
     if not isinstance(error, OSError):
         return False
     if error.errno == errno.ENAMETOOLONG:
         return True
     # Windows reports a path past its limit as missing.
     return (os.name == "nt" and isinstance(error, FileNotFoundError)
-            and len(str(vault / CONFIG_RELPATH)) >= _WINDOWS_PATH_CHARS)
+            and len(os.path.abspath(path)) >= _WINDOWS_PATH_CHARS)
 
 
 def _read_config(vault: Path, diagnostics: dict) -> dict | None:
@@ -364,7 +364,7 @@ def _read_config(vault: Path, diagnostics: dict) -> dict | None:
         HealthcheckError, json.JSONDecodeError, UnicodeError, OSError,
         ValueError, RecursionError, OverflowError,
     ) as exc:
-        if _config_path_too_long(vault, exc):
+        if _path_too_long(vault / CONFIG_RELPATH, exc):
             status, reason = "vault_path_too_long", "config_path_too_long"
         elif isinstance(exc, FileNotFoundError):
             status, reason = "not_vault", "config_unavailable"
@@ -858,15 +858,18 @@ def _legacy_recall(
     step_order = _korean_step_order(bounded_query.strip().removesuffix("?"))
 
     try:
-        if not vault.is_dir():
-            raise OSError
+        if not stat.S_ISDIR(vault.stat().st_mode):
+            raise NotADirectoryError
         # Validate the caller-supplied root itself before normalizing it; otherwise
         # resolving first would conceal a symlink or Windows junction vault root.
         resolve_note_path(vault, CONFIG_RELPATH)
         safe_vault = vault.resolve(strict=True)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
         diagnostics["status"] = "invalid_vault"
         diagnostics["search_complete"] = False
+        if _path_too_long(vault, exc):
+            diagnostics["status"] = "vault_path_too_long"
+            _omit(diagnostics, "config_path_too_long")
         return _empty_result(diagnostics)
 
     config = _read_config(safe_vault, diagnostics)
@@ -1127,7 +1130,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--expand-query", action="store_true", help="opt-in bounded aliases/plain query mapping")
     parser.add_argument("--query-mapping", help="vault-relative plain trigger => replacement mapping; requires --expand-query")
     parser.add_argument("--lexical-ngrams", choices=("hangul2",),
-                        help="Hangul syllable-bigram BM25 rank for bm25/hybrid or auto (ignored by lexical)")
+                        help="Hangul syllable-bigram BM25 rank for bm25/hybrid (ignored by lexical and auto)")
     parser.add_argument("--exclude-withdrawn", action="store_true",
                         help="opt-in exclusion of notes with frontmatter status: withdrawn")
     parser.add_argument("--exclude-superseded", action="store_true",
@@ -1229,9 +1232,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.snippet_coverage:
                 _print_context_coverage(result, args.query)
         diagnostics = result["diagnostics"]
-        if diagnostics.get("lexical_ngram_channel", {}).get("status") == "ignored_lexical_backend":
-            print("recall note: --lexical-ngrams is ignored by the lexical backend; use --backend bm25 or hybrid",
-                  file=sys.stderr)
+        channel = diagnostics.get("lexical_ngram_channel", {}).get("status", "")
+        if channel.startswith("ignored_"):
+            print(f"recall note: --lexical-ngrams is ignored by the {channel.split('_')[1]} backend; "
+                  "use --backend bm25 or hybrid", file=sys.stderr)
         if diagnostics.get("abstention") == "gate_abstained":
             gate = diagnostics.get("abstention_gate", {})
             print(f"recall abstained: {gate.get('reason', 'gate')} "
