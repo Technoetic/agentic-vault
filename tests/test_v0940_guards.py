@@ -4,8 +4,8 @@
 - One removed deny rule is enough to be the main reason and the next action of the drift report.
 - Notes that fill the total read limit of a search exactly are all searched.
 - `/vault-init` asks for a missing git name or address before the first commit.
-- A decision that is written and linked as the template says is found by the full check, and
-  old headings with a date and a title keep working next to the short ones.
+- A decision that is written and linked as the template says is found by the full check. Old
+  headings with more text are found the way both texts say, and keep working next to the short ones.
 
 The first three pass on the code they were written for and fail when the named comparison is
 switched off or moved by one. Vaults are made up and live in temporary folders.
@@ -195,6 +195,19 @@ class DecisionLinkTests(_TemporaryRoot):
             "## ADR-003 — 납기 표기\n\n- **상태:** 채택",
             links=(link, "[[Alpha decisions]] ADR-002", "[[Alpha decisions#ADR-003 — 납기 표기]]", missing))
         self.assertEqual(warned, [missing])
+
+    def test_old_headings_are_found_the_way_both_texts_say(self) -> None:
+        rules = (ROOT / "skills" / "agentic-vault" / "references" / "linking-rules.md").read_text(encoding="utf-8")
+        for text in (self.intro, rules):
+            self.assertIn("`##` 뒤의 글 전체를 앵커로 적어 가리킨다. 그 글에 `|`·`#`·백틱·대괄호가 들어 있으면", text)
+        plain = ["ADR-001 — 납기 표기", "ADR-002: 통화 (2026-01-05)", "ADR-003 **굵은** snake_case 값"]
+        marked = ["ADR-004 | 2026-01-02 | 견적 유효 기간", "ADR-005 — `max_retry` 기본값 3",
+                  "ADR-006 — [[Quote rounding]] 채택", "ADR-007 — 끝 해시 ##"]
+        whole = [f"[[Alpha decisions#{heading}]]" for heading in plain + marked]
+        numbers = [f"[[Alpha decisions]] {heading[:7]}" for heading in marked]
+        warned, _ = self.full_check(*(f"## {heading}\n\n- **상태:** 채택" for heading in plain + marked),
+                                    links=(*whole, *numbers))
+        self.assertCountEqual(warned, whole[len(plain):])  # with such a character only the link to the note works
 
     def test_short_and_old_headings_share_one_number_in_the_duplicate_list(self) -> None:
         old = "## ADR-007 | 2026-01-02 | 견적 유효 기간\n\n- **상태:** 채택"
