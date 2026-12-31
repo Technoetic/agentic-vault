@@ -281,11 +281,28 @@ class NamedLinesTests(unittest.TestCase):
                 ('문 sky산들77', '문 ***'), ('문 인천2026', '문 ***'), ('문 산들2026!', '문 ***!'), ('문 「산들2026」', '문 「***」'), ('문 (산들/77)', '문 (***)'),
                 ('문 산들@바다.77', '문 ***'), ('문 \u6771\u4eac77', '문 ***'), ('문 77\u6771\u4eac', '문 ***'),
                 ('제77번 봉투', '제77번 봉투'), ('약3,000장쯤', '약3,000장쯤'), ('2026년도에는 77명이다', '2026년도에는 77명이다'), ('**77**명까지', '**77**명까지'),
+                ('문 river가2026', '문 ***'), ('문 2026의river', '문 ***'), ('문 77번K', '문 ***'), ('문 PC는77대', '문 ***'),
+                ('77번이에요', '77번이에요'), ('77번밖에', '77번밖에'), ('77번하고', '77번하고'), ('77명이랑', '77명이랑'), ('77명예요', '77명예요'),
                 ('77시~오후2026시', '77시~오후2026시'), ('77시~오후4시', '77시~오후***시'), ('제4823번', '제***번'), ('문:77', '문:77'), ('2026/77', '***')):
             with self.subTest(text):
                 self.assertEqual(self.both(text, change), shown)
         with self.subTest('the commit shows the same run'):
             self.assertEqual(self.both('열쇠 산들2026을 산들2027로', '열쇠는 산들2026이다.'), '열쇠 산들2026을 ***')
+
+    def test_a_unit_that_no_list_names_is_shown_with_the_number_of_the_commit(self):
+        # The value that makes the other line stale has to be readable, whatever the unit and the endings are.
+        for commit, other in (
+                ('화물은 5톤까지 싣는다.', '트럭 화물은 5톤이 한도다.'), ('요금제는 10기가를 준다.', '요금제는 10기가로 한다.'), ('조립은 1공장에서 한다.', '조립은 1공장으로 옮긴다.'),
+                ('전압은 220볼트다.', '전압은 220볼트로 맞춘다.'), ('좌석은 40석이다.', '좌석은 40석을 둔다.'), ('설계는 1안으로 간다.', '설계는 1안을 따른다.'),
+                ('근무는 2교대로 한다.', '근무는 2교대다.'), ('테이블은 4인용이다.', '테이블은 4인용으로 산다.'), ('원두는 2주일마다 산다.', '원두는 2주일에 한 번 산다.'),
+                ('회의는 3시반에 한다.', '회의는 3시반부터 한다.'), ('알림은 10분전에 온다.', '알림은 10분전으로 둔다.'), ('보고는 3일내로 한다.', '보고는 3일내에 한다.'),
+                ('마감은 3월중순이다.', '마감은 3월중순까지다.'), ('모임은 10여명이 온다.', '모임은 10여명으로 한다.'), ('기한은 2박3일이다.', '기한은 2박3일까지는 된다.')):
+            with self.subTest(commit):
+                self.assertEqual(stale._masked(other, stale._pieces(commit)), other)
+        # The number alone, or with another unit, does not show the letters at it.
+        for commit, other in (('값은 5다.', '화물은 5톤이다.'), ('값은 5킬로와트다.', '화물은 5톤이다.'), ('값은 15톤이다.', '화물은 5톤이다.')):
+            with self.subTest(commit):
+                self.assertEqual(stale._masked(other, stale._pieces(commit)), '화물은 ***.')
 
     def test_of_a_run_with_other_letters_nothing_comes_out(self):
         chance = random.Random(95)

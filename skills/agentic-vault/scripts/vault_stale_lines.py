@@ -123,20 +123,25 @@ _PRIVATE_RE = re.compile(
 # Any other line is shown with *** in place of what may be a code: what has a digit, or a sign between Latin letters.
 # A run of characters without a blank, bracket, comma or the like is judged as a whole. If the letters at its numbers are
 # units and endings, the numbers are hidden that the commit does not show itself; if there are others, as in "river2026",
-# all of it is hidden, unless the commit shows the same run. No form is taken for harmless, so an unknown one is hidden.
+# all of it is hidden, unless the commit shows the same run, with whatever endings. So a unit that is not named below is
+# shown when the commit has the number with it. No form is taken for harmless, and an unknown one is hidden.
 _BREAKS = r",:;=|()\[\]{}<>\"'`\u00ab\u00b7\u00bb\u2013-\u2015\u2018-\u201f\u2022\u2026\u2190-\u21ff\u3001\u3002\u3008-\u3011"
 _RUN_RE = re.compile(rf"(?:(?<=[A-Za-z0-9])(?:[^\w\s]|_)+(?=[A-Za-z0-9])|[^\s{_BREAKS}])+")   # these four over _flat()
 _PIECE_RE = re.compile(r"[A-Za-z0-9](?:(?:[A-Za-z0-9_]|[^\w\s])*[A-Za-z0-9])?")
 _WORD_RE = re.compile(r"[A-Za-z]{1,20}(?:['\u2019][a-z]{1,2})?")
 _LETTERS_RE = re.compile(r"[^\W\d_]+")
 _BEFORE_RE = re.compile(r"제|약|총|최대|최소|오전|오후")
+_ENDING = (
+    r"(?:은|는|이|가|을|를|의|에|에서|에는|엔|에게|으?로|와|과|이?랑|하고|이?나|도|만|부터|까지|보다|처럼|마다|씩|쯤|짜리|정도|"
+    r"이상|이하|미만|이내|밖에|뿐|입니다|이에요|예요|이?었다|였다|이?다|이?고|이?며|이?면|이?라서?|인데?|이?지만|이?었고|였고|"
+    r"이?어[서도]|여[서도]|이?거나|이?니까?)")
+_ENDING_RE = re.compile(rf"{_ENDING}\Z")
 _AFTER_RE = re.compile(
     r"(?:번째?|째|[십백천]?[만억조]?(?:원|엔|개|명|건)|[십백천만억조]|개월간?|인분?|시간?|분[기간]?|초|일[간자차]?|주[년차간]?|"
     r"월[말초]?|년[도대차]?|층|호[기점선실]?|동|장|권|잔|병|봉지?|상자|박스|통|팩|포|묶음|세트|대|회차?|차|배|단계?|판|쪽|페이지|줄|"
     r"칸|열|행|항|점|도|살|세|급|등|위|그램|킬로(?:그램|미터)?|(?:밀리|센티)?(?:리터|미터)|밀리|센티|퍼센트|프로|평|곳|가지|종류?|마리|벌|"
     r"자리?|알|컵|인치|바이트|비트|달러|유로|글자|단어|문장|문항|항목|파일|쌍|편|절|부)?"
-    r"(?:은|는|이|가|을|를|의|에|에서|에는|엔|에게|으?로|와|과|이?나|도|만|부터|까지|보다|처럼|마다|씩|쯤|짜리|정도|이상|이하|미만|이내|"
-    r"뿐|입니다|이?었다|였다|이?다|이?고|이?며|이?면|이?라서?|인데?|이?지만|이?었고|였고|이?어[서도]|여[서도]|이?거나|이?니까?){0,3}")
+    rf"{_ENDING}{{0,3}}")
 _NUMBER_RE = re.compile(r"\d+(?:[.:]\d+)*")
 
 
@@ -280,9 +285,17 @@ def _known(piece: str) -> str:
     return _THOUSANDS_RE.sub("", unicodedata.normalize("NFKC", piece)).casefold()
 
 
+def _forms(run: str) -> list[str]:
+    """A run as it is compared, and what is left of it without one, two or three endings: 5톤까지는, 5톤까지, 5톤."""
+    forms = [_known(run)]
+    while len(forms) < 4 and (ending := _ENDING_RE.search(forms[-1], max(len(forms[-1]) - 6, 0))):
+        forms.append(forms[-1][:ending.start()])
+    return forms
+
+
 def _runs(flat: str) -> Iterator[tuple[int, int, int, list[tuple[int, int]], bool]]:
     """Each run that may be a code, over _flat(): where it starts, where it ends without its ending and with it, the
-    places of its codes, and whether all other letters in it are units and endings. The signs around it do not count."""
+    places of its codes, and whether there are no other letters in it but units and endings. The signs around it do not count."""
     for run in _RUN_RE.finditer(flat):
         pieces = list(_PIECE_RE.finditer(flat, run.start(), run.end()))
         codes = [piece.span() for piece in pieces if not _WORD_RE.fullmatch(piece[0])]
@@ -297,7 +310,7 @@ def _runs(flat: str) -> Iterator[tuple[int, int, int, list[tuple[int, int]], boo
         units = [all(map(_AFTER_RE.fullmatch, words)) for words in after]
         start = run.start() + (found.start() if (found := _LETTERS_RE.search(around[0])) else len(around[0]))
         stop = pieces[-1].end() + max((word.end() for word in _LETTERS_RE.finditer(around[-1])), default=0)
-        yield start, pieces[-1].end() if units[-1] else stop, stop, codes, all(units) and (
+        yield start, pieces[-1].end() if units[-1] else stop, stop, codes, all(units) and len(codes) == len(pieces) and (
             not before or len(before) == 1 and _BEFORE_RE.fullmatch(before[0]) is not None)
 
 
@@ -307,7 +320,7 @@ def _pieces(text: str) -> set[str]:
     text = unicodedata.normalize("NFC", text)
     for start, stop, _end, codes, _units in _runs(_flat(text)):
         for part in (text[start:stop], *(text[slice(*code)] for code in codes)):
-            known |= {_known(part), *_NUMBER_RE.findall(_known(part))}
+            known |= {*_forms(part), *_NUMBER_RE.findall(_known(part))}
     return known
 
 
@@ -315,7 +328,7 @@ def _masked(text: str, known: Set[str]) -> str:
     """The text with *** in place of all that may be a code and that the commit does not show itself."""
     shown, done = [], 0
     for start, stop, end, codes, units in _runs(_flat(text)):
-        if _known(text[start:stop]) not in known:
+        if known.isdisjoint(_forms(text[start:stop])):
             for first, last in codes if units else [(start, end)]:
                 if not units or _known(text[first:last]) not in known:
                     shown += [text[done:first], "***"]
