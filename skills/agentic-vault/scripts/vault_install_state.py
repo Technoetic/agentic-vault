@@ -1509,7 +1509,7 @@ def diagnose_install_state(
             near_misses.append({"path": rel, "mismatch": read_state})
         else:
             stamped, _ = _detect_stamp(data, stamp_re)
-            if stamped and recorded_sha and _sha256_bytes(data) == recorded_sha:
+            if stamped and _as_recorded(data, recorded_sha):
                 managed_intact += 1
                 items.append({"path": rel, "ownership": "managed", "status": "intact"})
             else:
@@ -1561,6 +1561,14 @@ def diagnose_install_state(
     return out
 
 
+def _as_recorded(data: bytes, recorded: object) -> bool:
+    """True when the file has the recorded SHA-256 as it is or, in a text, with LF or CRLF line ends throughout:
+    git changes them in a clone with core.autocrlf."""
+    text = data if b"\0" in data else data.replace(b"\r\n", b"\n")
+    crlf = data if b"\0" in data else text.replace(b"\n", b"\r\n")
+    return recorded in {_sha256_bytes(form) for form in (data, text, crlf)}
+
+
 def _find_copy(vault: Path, rel: str, record: dict | None, checked: bool) -> tuple[str, str | None]:
     """Say what an engine path holds, with the SHA-256 of the file when it can be read."""
     pattern = _managed_stamp_pattern(rel)
@@ -1575,7 +1583,7 @@ def _find_copy(vault: Path, rel: str, record: dict | None, checked: bool) -> tup
     if found is None:
         if not _detect_stamp(data, pattern)[0]:
             found = "missing_engine_stamp" if managed else "not_ours" if record is None else "user_owned"
-        elif managed and record.get("sha256") != digest:
+        elif managed and not _as_recorded(data, record.get("sha256")):
             found = "modified_by_user"
         else:  # a record made before v0.94.0 also lists edited files as managed
             found = "recorded" if managed and checked else "differs"
@@ -1744,9 +1752,7 @@ def _is_engine_path(rel: str) -> bool:
 def _changed_since_record(vault: Path, rel: str, record: Mapping[str, object]) -> bool:
     """True when the file is neither what was recorded nor this plugin's file, whatever its line ends are now."""
     data = _read_regular_bytes(vault, rel)[0] or b""
-    text = data.replace(b"\r\n", b"\n")
-    recorded = record.get("sha256") in {_sha256_bytes(form) for form in (data, text, text.replace(b"\n", b"\r\n"))}
-    return not recorded and text != _bundled_bytes(rel)
+    return not _as_recorded(data, record.get("sha256")) and data.replace(b"\r\n", b"\n") != _bundled_bytes(rel)
 
 
 def _plan_removal(vault: Path, paths: Iterable[str], manifest: dict | None, remove_changed: Sequence[str]) -> list[dict]:

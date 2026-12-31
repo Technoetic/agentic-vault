@@ -495,6 +495,31 @@ class RemovalTests(VaultCase):
         (self.vault / state.STATE_REL).unlink()
         self.assertEqual(self.found(state.uninstall_managed(self.vault))[CHECKER], "identical")
 
+    def test_a_clone_with_other_line_ends_is_not_edited(self) -> None:
+        self.install()
+        older, edited = f"{VAULT_SCRIPTS}/vault_paths.py", f"{VAULT_SCRIPTS}/vault_ssot.py"
+        self.write(older, b"# only the record knows\n# this content\n")
+        with mock.patch.object(state, "_known_content", return_value="identical"):
+            state.record_install_state(self.vault, engine_version="0.1.0")
+        managed = self.engine_files()
+        for rel in sorted(managed):  # as git writes them with core.autocrlf=true
+            self.write(rel, (self.vault / rel).read_bytes().replace(b"\n", b"\r\n"))
+        status = state.diagnose_install_state(self.vault)
+        self.assertEqual((status["status"], status["managed_intact"], status["managed_modified"]), ("clean", len(managed), 0))
+        self.append(edited)
+        self.assertEqual(state.diagnose_install_state(self.vault)["near_misses"], [{"path": edited, "mismatch": "sha256_mismatch"}])
+        planned = {item["path"]: (item["found"], item["action"]) for item in state.copy_commit_check(self.vault)["files"]}
+        self.assertEqual([planned[rel] for rel in (older, edited)], [("recorded", "update"), ("modified_by_user", "keep")])
+        report = state.uninstall_managed(self.vault, apply=True)
+        self.assertEqual([self.found(report)[rel] for rel in (older, edited)], ["recorded", "modified_by_user"])
+        self.assertEqual(self.engine_files(), {edited})
+
+    def test_line_ends_count_in_a_binary_file(self) -> None:
+        for recorded, now, same in ((b"a\nb\n", b"a\r\nb\r\n", True), (b"a\r\nb\r\n", b"a\nb\n", True), (b"a\n", b"a\n\n", False),
+                                    (b"\0a\n", b"\0a\n", True), (b"\0a\n", b"\0a\r\n", False), (b"\0a\r\n", b"\0a\n", False)):
+            with self.subTest(recorded=recorded, now=now):
+                self.assertEqual(state._as_recorded(now, hashlib.sha256(recorded).hexdigest()), same)
+
     def test_agents_md_is_known_by_the_name_of_its_vault(self) -> None:
         def found() -> str:
             return self.found(state.uninstall_managed(self.vault))["AGENTS.md"]
