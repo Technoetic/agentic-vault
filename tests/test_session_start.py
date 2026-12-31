@@ -48,6 +48,8 @@ finally:
 HOST_CAP = session_hook.HOST_MAX_OUTPUT_CHARS
 HANDOFF_HEADER = session_hook.HANDOFF_HEADER
 HOT_HEADER = session_hook.HOT_HEADER
+# All that a configuration the hook cannot use puts into the conversation.
+CONFIGURATION_NOTICE = session_hook.CONFIGURATION_NOTICE + "\n"
 RECALL_HINT = "; for a topic run /vault-recall <topic> (Codex: recall) ...]"
 
 
@@ -216,7 +218,7 @@ class SessionStartTests(unittest.TestCase):
         self.write('90-assets/private.md', 'DO_NOT_READ')
         result = self.compact_hook()
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, '')
+        self.assertEqual(result.stdout, CONFIGURATION_NOTICE)
         self.assertIn('invalid session context configuration', result.stderr)
         self.assertNotIn('DO_NOT_READ', result.stderr)
 
@@ -712,7 +714,7 @@ class SessionStartTests(unittest.TestCase):
                     )
 
                     self.assertEqual(result.returncode, 0)
-                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stdout, CONFIGURATION_NOTICE)
                     self.assertEqual(
                         result.stderr.strip(),
                         "agentic-vault: invalid session context configuration",
@@ -751,7 +753,7 @@ class SessionStartTests(unittest.TestCase):
 
         result = self.run_hook()
 
-        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stdout, CONFIGURATION_NOTICE)
         self.assertNotIn("OUTSIDE_MARKER", result.stderr)
         self.assertNotIn("outside.md", result.stderr)
         self.assertIn("invalid", result.stderr.casefold())
@@ -763,7 +765,7 @@ class SessionStartTests(unittest.TestCase):
 
         result = self.run_hook()
 
-        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stdout, CONFIGURATION_NOTICE)
         self.assertNotIn("SAFE_MARKER", result.stderr)
         self.assertNotIn("DENIED_MARKER", result.stderr)
         self.assertIn("invalid", result.stderr.casefold())
@@ -786,7 +788,7 @@ class SessionStartTests(unittest.TestCase):
                 result = self.run_hook(codex=codex)
 
                 self.assertEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stdout, CONFIGURATION_NOTICE)
                 self.assertEqual(result.stderr.strip(), session_hook.INVALID_CONFIG_DIAGNOSTIC)
                 self.assertNotIn("SYNTHETIC_OUTSIDE_HARDLINK_MARKER", result.stderr)
                 self.assertNotIn("SAFE_HANDOFF_MARKER", result.stderr)
@@ -808,7 +810,7 @@ class SessionStartTests(unittest.TestCase):
         result = self.run_hook()
 
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stdout, CONFIGURATION_NOTICE)
         self.assertEqual(result.stderr.strip(), session_hook.INVALID_CONFIG_DIAGNOSTIC)
 
     def test_bounded_reader_rejects_hardlink_before_reading_content(self) -> None:
@@ -836,7 +838,7 @@ class SessionStartTests(unittest.TestCase):
 
         result = self.run_hook()
 
-        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stdout, CONFIGURATION_NOTICE)
         self.assertNotIn("SECRET_CONTENT", result.stderr)
         self.assertNotIn("SHOULD_NOT_APPEAR", result.stderr)
         self.assertIn("invalid", result.stderr.casefold())
@@ -848,7 +850,7 @@ class SessionStartTests(unittest.TestCase):
 
         result = self.run_hook()
 
-        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stdout, CONFIGURATION_NOTICE)
         self.assertNotIn("HANDOFF_SECRET", result.stderr)
         self.assertNotIn("HOT_SECRET", result.stderr)
         self.assertIn("invalid", result.stderr.casefold())
@@ -861,7 +863,7 @@ class SessionStartTests(unittest.TestCase):
                 result = self.run_hook()
 
                 self.assertEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stdout, CONFIGURATION_NOTICE)
                 self.assertEqual(
                     result.stderr.strip(),
                     "agentic-vault: invalid session context configuration",

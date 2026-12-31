@@ -20,6 +20,8 @@ python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_doctor.py" --va
    Claude Code 한계 10,000자 아래)을 넘어 더 잘렸다는 뜻이다. 상한은 설정이 아니므로 예산을
    올리라고 안내하지 말고, 노트를 줄이는 것(`shorten_the_notes_below_the_host_cap`)을 안내한다.
    노트가 읽기 한도도 넘었으면 `source_byte_limit`이 먼저 보고된다.
+   `compact_notes`가 있으면 압축 뒤에만 읽는 `tasks_note`·`constraints_note`의 문제다. 시작할 때의 주입이 정상이어도
+   압축 뒤에는 그 노트가 빠지거나(`without_this_note`) 알림만 들어간다(`only_the_notice`)고 함께 알린다.
 4. 이 진단은 파일과 설정에서 예상되는 주입 결과다. Claude/Codex가 훅을 신뢰했는지,
    실제로 실행했는지, 모델이 기억을 올바르게 사용했는지는 증명하지 않는다.
 5. 진단 요청만으로 수리를 시작하지 않는다. 사용자가 이미 수정을 요청했다면 해당

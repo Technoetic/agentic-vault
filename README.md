@@ -1,6 +1,6 @@
 # agentic-vault
 
-[![Version](https://img.shields.io/badge/v0.92.0-10B981?style=for-the-badge)](docs/releases/v0.92.0.md)
+[![Version](https://img.shields.io/badge/v0.93.0-10B981?style=for-the-badge)](docs/releases/v0.93.0.md)
 [![슬래시 명령 12종](https://img.shields.io/badge/Commands-12-F59E0B?style=for-the-badge)](commands/)
 [![Antigravity CLI 패키지](https://img.shields.io/badge/Antigravity_CLI-Package-0F172A?style=for-the-badge)](docs/antigravity.md)
 [![템플릿 15종과 행동 규칙 6종](https://img.shields.io/badge/Templates-15%2B6_rules-22C55E?style=for-the-badge)](assets/templates/)
@@ -87,8 +87,8 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 |:---|:---|:---|:---|
 | **상주 규칙 파일** | `CLAUDE.md` + `.claude/rules/vault-*.md` | 생성 `AGENTS.md` | 생성 `AGENTS.md` (24,000 B 제한 내, `CLAUDE.md` 미적재) |
 | **호출 표기** | `/vault-*` | `$agentic-vault:agentic-vault <작업>` | `/vault-*` (스킬 13개) 또는 자연어 |
-| **자동 훅 이벤트** | `SessionStart`(주입·비동기 검사·compact 재주입) · `PreCompact` · `SessionEnd` | `/hooks` 검토·신뢰 후 `SessionStart` · `PreCompact` · `SessionEnd` | `SessionStart`(동기 `injectSteps` 주입만, compact 재주입·비동기 검사 없음) · `Stop`(`fullyIdle` 체크포인트) |
-| **설치 경로** | `/plugin install` (저장소 루트) | `codex plugin add` (저장소 루트) | `agy plugin install .../tree/v0.92.0/antigravity` (`~/.gemini/config/plugins/`, App·IDE와 동기화) |
+| **자동 훅 이벤트** | `SessionStart`(주입·비동기 검사·compact 재주입) · `PreCompact` · `SessionEnd`(뒤 둘은 별도 프로세스가 체크포인트를 씀) | `/hooks` 검토·신뢰 후 `SessionStart` · `PreCompact` · `SessionEnd` | `SessionStart`(동기 `injectSteps` 주입만, compact 재주입·비동기 검사 없음) · `Stop`(`fullyIdle` 체크포인트) |
+| **설치 경로** | `/plugin install` (저장소 루트) | `codex plugin add` (저장소 루트) | `agy plugin install .../tree/v0.93.0/antigravity` (`~/.gemini/config/plugins/`, App·IDE와 동기화) |
 | **`deny_zones` 도구 차단** | `settings-permissions.json` 병합 | 규칙·엔진 검사 기준 | 자동 이식 안 됨 — 필요 시 `/permissions`에 `read_file` deny 직접 추가 |
 | **전용 어댑터·진단** | `deny-guard`·`lesson-cues`·Aside PreToolUse 훅 + `vault-doctor --plugin-scope` | 규칙·엔진 CLI 공통 (PreToolUse 어댑터 미포함) | PreToolUse 어댑터 미포함 · 설치 확인은 `agy plugin list --json` |
 
@@ -157,6 +157,14 @@ flowchart TB
 OS 메모리 계층처럼 읽는다: **자주 쓰는 것일수록 위층, 필요한 만큼만, 위층부터.** SessionStart 훅이 hot과 handoff 두 계층을 자동 주입하므로 대부분의 세션은 시작 즉시 직전 상태를 이어받는다.
 
 세션 컨텍스트에는 크기 제한이 필요하다. 그래서 healthcheck 섹션 11이 **토큰 예산**(`hot_max_tokens` / `handoff_max_tokens`)으로 비대화를 감시한다. SessionStart 훅은 주입할 때 각 섹션을 추정 예산 안으로 줄이며, 이 계산에는 헤더·생략 표시가 포함된다. 예산이 0이면 그 섹션을 주입하지 않는다. 바이트 읽기 상한과 볼트 내부 경로 검증도 적용한다.
+
+주입하지 못한 것 가운데 다음 셋은 대화에 알린다.
+
+- **설정 파일이나 철회 목록(`memory_revocation_file`)이 깨졌거나, 넣을 노트의 경로가 안전하지 않을 때** — 노트를 하나도 넣지 않고, 넣지 못했다는 사실과 다음 단계(`/vault-doctor`)를 적은 짧은 알림만 넣는다.
+- **노트 파일이 있는데 읽을 수 없을 때**(다른 프로그램이 잡고 있거나 읽을 권한이 없다) — 그 노트의 경로를 알리고 나머지는 그대로 넣는다.
+- **설정에 적은 handoff 노트 파일이 없을 때** — 그 경로를 알린다.
+
+그 밖의 이유로 빠진 것은 알리지 않는다. 노트가 비었거나 hot 노트가 없을 때, 절의 머리글도 들어가지 않을 만큼 예산이 작을 때, 철회한 줄이 있는 노트를 그 뒤에 고쳤을 때는 그 부분이 말없이 빠진다. 압축 뒤에는 고정 블록(제약, 막힌 일, 지금 할 일)이 예산에 들어가지 않으면 아무것도 넣지 않는다.
 
 ### 예산은 두 겹이다 — 토큰 예산과 글자 상한
 
@@ -259,17 +267,17 @@ sequenceDiagram
 <!-- md-viz:start:repo-kpi -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/art/repo-kpi-dark.svg">
-  <img src="docs/art/repo-kpi.svg" width="640" alt="외부 패키지 0개로 명령 12종과 엔진 스크립트 82개를 구동한다. 태그 v0.92.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용. 슬래시 명령: 12, Antigravity 스킬 13개; 템플릿 + 규칙: 15+6, .claude/rules/ 설치; 엔진 스크립트: 82, skills/.../scripts/; 시험 모듈: 224, tests/test_*.py; CI 매트릭스: 9, OS 3종 × Python 3종; 외부 패키지: 0, 표준 라이브러리만">
+  <img src="docs/art/repo-kpi.svg" width="640" alt="외부 패키지 0개로 명령 12종과 엔진 스크립트 82개를 구동한다. 태그 v0.93.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용. 슬래시 명령: 12, Antigravity 스킬 13개; 템플릿 + 규칙: 15+6, .claude/rules/ 설치; 엔진 스크립트: 82, skills/.../scripts/; 시험 모듈: 226, tests/test_*.py; CI 매트릭스: 9, OS 3종 × Python 3종; 외부 패키지: 0, 표준 라이브러리만">
 </picture>
 <!-- md-viz:end:repo-kpi -->
 
 <details>
-<summary>추적 파일 1,226개 영역별 구성 보기 (v0.92.0 기준)</summary>
+<summary>추적 파일 1,231개 영역별 구성 보기 (v0.93.0 기준)</summary>
 
 <!-- md-viz:start:repo-composition -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/art/repo-composition-dark.svg">
-  <img src="docs/art/repo-composition.svg" width="640" alt="추적 파일 1,226개 중 시험과 문서가 64%를 차지한다. v0.92.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 382개 · 31.2%; 문서 · docs/: 405개 · 33.0%; 패키지 · antigravity/: 206개 · 16.8%; 스킬·엔진 · skills/: 88개 · 7.2%; 저장소 도구 · scripts/: 71개 · 5.8%; 템플릿·훅 · assets/: 34개 · 2.8%; 명령·훅·설정 (기타): 40개 · 3.3%">
+  <img src="docs/art/repo-composition.svg" width="640" alt="추적 파일 1,231개 중 시험과 문서가 64%를 차지한다. v0.93.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 384개 · 31.2%; 문서 · docs/: 408개 · 33.1%; 패키지 · antigravity/: 206개 · 16.7%; 스킬·엔진 · skills/: 88개 · 7.1%; 저장소 도구 · scripts/: 71개 · 5.8%; 템플릿·훅 · assets/: 34개 · 2.8%; 명령·훅·설정 (기타): 40개 · 3.2%">
 </picture>
 <!-- md-viz:end:repo-composition -->
 
@@ -284,7 +292,7 @@ agentic-vault-2level/
 │   └── plugins/
 ├── .claude/         ← 기여자 안내 불러오기 (.claude/CLAUDE.md)
 │   └── CLAUDE.md
-├── .claude-plugin/  ← Claude Code 플러그인·마켓플레이스 manifest (v0.92.0)
+├── .claude-plugin/  ← Claude Code 플러그인·마켓플레이스 manifest (v0.93.0)
 │   ├── icon.png
 │   ├── marketplace.json
 │   └── plugin.json
@@ -340,7 +348,7 @@ agentic-vault-2level/
 ├── scripts/         ← 패키지 생성, 문서↔코드 대조, 오프라인 검증 도구
 ├── skills/          ← 공유 작업 규율(SKILL.md)과 Python 엔진 스크립트 82개
 │   └── agentic-vault/
-├── tests/           ← 단위·통합·계약 회귀 시험 모듈 224개
+├── tests/           ← 단위·통합·계약 회귀 시험 모듈 226개
 │   └── fixtures/
 ├── .gitattributes
 ├── .gitignore
@@ -359,7 +367,7 @@ agentic-vault-2level/
 
 ```text
 agentic-vault/
-├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.92.0 · MIT)
+├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.93.0 · MIT)
 ├── .codex-plugin/plugin.json          ← Codex 플러그인 manifest · 공통 skills 사용
 ├── .agents/plugins/marketplace.json   ← Codex용 로컬 marketplace
 ├── antigravity/                       ← Antigravity CLI용 생성 패키지 (scripts/build_antigravity_package.py가 만든다, 손으로 고치지 않음)
@@ -383,7 +391,7 @@ agentic-vault/
 ├── hooks/
 │   ├── antigravity_hook.py            ← Antigravity CLI 모드 공용 도우미 (훅 입력 읽기·볼트 찾기·처리기 하나만 동작)
 │   ├── hooks.json                     ← 훅 바인딩 (SessionStart 주입·비동기 검사, compact 재주입, PreCompact·SessionEnd 체크포인트)
-│   ├── run_python_hook.sh             ← 쓸 수 있는 Python 인터프리터를 골라 훅을 실행하는 런처
+│   ├── run_python_hook.sh             ← 쓸 수 있는 Python 인터프리터를 골라 훅을 실행하는 런처 (PreCompact·SessionEnd는 별도 프로세스에 맡기고 바로 끝남)
 │   ├── session_checkpoint.py          ← PreCompact·SessionEnd 때 모델 없이 최소 상태를 기록
 │   └── session_start.py               ← handoff·hot 자동 주입
 │
@@ -454,7 +462,7 @@ agentic-vault/
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
 ├── scripts/                           ← 저장소 도구 (Antigravity 패키지 생성·문서↔코드 대조·릴리스 재빌드·3-way 오프라인 검증·AST 경계 인벤토리·프로토콜 벡터·태그 호환 게이트·병렬 시험)
-├── tests/                             ← 시험 모듈 224개 (CI: OS 3종 × Python 3종)
+├── tests/                             ← 시험 모듈 226개 (CI: OS 3종 × Python 3종)
 ├── ci/                                ← CI 의존성 감사 요구사항 목록 · 런타임 AST 경계 인벤토리 (`boundary-access.tsv`)
 ├── .github/workflows/                 ← CI(tests.yml · antigravity-verify.yml)와 릴리스 자동화(release.yml)
 ├── docs/                              ← 사용자 안내·릴리스 노트·검증 기록 (색인: docs/README.md)
@@ -504,13 +512,13 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 [Claude Code](#방법-1--claude에게-자연어로-부탁-가장-자연스러움) · [Codex](#codex-설치) · [Antigravity CLI](#antigravity-cli-설치) · [요구사항](#요구사항)
 
-현재 버전은 **v0.92.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.92.0.md)에 있다. 두 문서의 합계가 같아도 항목별 수량이 바뀌었는지 [표와 중복 후보](docs/integrity-interop.md#reviewing-tables-and-overlapping-candidates)에서 확인할 수 있다. [자료 시점 검토](docs/review-planning.md#source-observations)에서는 마지막 확인이 실패해도 직전 성공 시각을 볼 수 있다. 검색을 끝내지 못한 경우와 검색 결과가 없는 경우를 구분한다. 원본이 바뀌면 먼저 읽을 문장을 알려 준다. 발췌문에서 빠진 단어를 보려면 [검색어 대조](docs/memory-patterns.md#발췌문에서-빠진-검색어-확인)를 켠다. 선택형 MCP 도구(`--enable-overlay-tools`)도 검색 범위를 함께 표시한다. 잘못된 인자에는 기존 `bad_parameter` 오류를 반환한다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
+현재 버전은 **v0.93.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.93.0.md)에 있다. 커밋 검사가 노트 수만큼 git을 켜지 않고, 세션을 닫을 때의 기록을 별도 프로세스가 맡으며, 인계를 읽지 못하면 그 사실이 대화에 나온다. 이미 만든 git 볼트는 `/vault-upgrade`를 실행해야 빠른 검사기로 바뀐다. 두 문서의 합계가 같아도 항목별 수량이 바뀌었는지 [표와 중복 후보](docs/integrity-interop.md#reviewing-tables-and-overlapping-candidates)에서 확인할 수 있다. [자료 시점 검토](docs/review-planning.md#source-observations)에서는 마지막 확인이 실패해도 직전 성공 시각을 볼 수 있다. 검색을 끝내지 못한 경우와 검색 결과가 없는 경우를 구분한다. 원본이 바뀌면 먼저 읽을 문장을 알려 준다. 발췌문에서 빠진 단어를 보려면 [검색어 대조](docs/memory-patterns.md#발췌문에서-빠진-검색어-확인)를 켠다. 선택형 MCP 도구(`--enable-overlay-tools`)도 검색 범위를 함께 표시한다. 잘못된 인자에는 기존 `bad_parameter` 오류를 반환한다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
 
-git 볼트의 healthcheck 스탬프는 `engine=0.92.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
+git 볼트의 healthcheck 스탬프는 `engine=0.93.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
 
-아래 Codex와 Antigravity 설치 명령은 v0.92.0 태그를 지정한다. Claude Code의 GitHub 설치 명령은 기본 브랜치를 사용한다. Claude Code에서도 같은 버전을 고정하려면 [v0.92.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.92.0)을 풀어 방법 3으로 설치한다.
+아래 Codex와 Antigravity 설치 명령은 v0.93.0 태그를 지정한다. Claude Code의 GitHub 설치 명령은 기본 브랜치를 사용한다. Claude Code에서도 같은 버전을 고정하려면 [v0.93.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.93.0)을 풀어 방법 3으로 설치한다.
 
-[v0.92.0 검증 기록](docs/verification/v0.92.0.md)에서 검증 범위와 게시 조건을 확인할 수 있다. 최종 CI와 자산 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
+[v0.93.0 검증 기록](docs/verification/v0.93.0.md)에서 검증 범위와 게시 조건을 확인할 수 있다. 최종 CI와 자산 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다. 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
 
 경고를 `fatal`로 승격해 쓰는 볼트는 플러그인을 갱신하거나 되돌리기 전에 위 ‘이번 변경·검증 범위’ 노트의 하위호환·업그레이드 절을 먼저 본다. 경고 승격 인증서가 묶는 파일이 바뀐 버전을 건널 때는 승격 단계를 `warning`으로 되돌리고, 볼트를 검사하는 엔진 사본(Claude Code·Codex·Antigravity CLI 설치본과 git 볼트의 `00-meta/scripts/`)을 모두 같은 버전으로 바꾼 뒤, 바꾼 설치본에서 `vault_warning_policy.py --certificate`로 인증서를 다시 만들어 승격한다. 인증서는 설치본의 실제 바이트를 묶으므로, 같은 버전이라도 줄바꿈 등이 다른 사본에서는 맞지 않을 수 있다. `/vault-upgrade`는 인증서를 다시 만들지 않는다.
 
@@ -554,7 +562,7 @@ Release ZIP은 풀기 전에 같은 릴리스의 `SHA256SUMS`로 대조할 수 �
 터미널에서 공개 저장소를 등록하고 플러그인을 설치한다:
 
 ```text
-codex plugin marketplace add Technoetic/agentic-vault --ref v0.92.0
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.93.0
 codex plugin add agentic-vault@agentic-vault-local
 ```
 
@@ -569,20 +577,20 @@ Windows PowerShell에서 `codex.ps1` 실행 정책 오류가 나면 위 두 명�
 터미널에서 이 릴리스 태그의 패키지 폴더를 설치한다:
 
 ```sh
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.92.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.93.0/antigravity
 ```
 
 - **로컬 설치:** Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더 경로(`agy plugin install "C:/path/to/agentic-vault/antigravity"`)를 넘겨도 된다. 저장소 루트 주소로 설치하면 agy가 Claude Code 플러그인 구조를 자동 변환해 설치하지만, 그 설치로는 인계가 주입되지 않는 것으로 보여 쓰지 않는다.
-- **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.92.0"`, 훅 묶음 `agentic-vault`, 스킬 13개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다. Windows에서 Antigravity·`agy` 프로세스가 열려 있으면 폴더 잠금으로 `Access is denied`가 날 수 있으므로 닫은 뒤 갱신한다).
+- **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.93.0"`, 훅 묶음 `agentic-vault`, 스킬 13개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다. Windows에서 Antigravity·`agy` 프로세스가 열려 있으면 폴더 잠금으로 `Access is denied`가 날 수 있으므로 닫은 뒤 갱신한다).
 - **권한·상세 안내:** 볼트의 `settings-permissions.json`은 자동 이식되지 않으므로 민감 폴더(`.env`·`.obsidian/`)는 `/permissions`에서 `read_file` deny로 직접 막는다. 일반 사용자는 별도 API 키 없이 기존 Google 로그인 그대로 사용하면 되며, 훅 동작·직접 확인 절차·검증 상세는 [Antigravity CLI 안내](docs/antigravity.md)에 있다.
 
 <details>
-<summary>Antigravity 생성 패키지 구성 (antigravity/ · 206파일, 태그 v0.92.0 기준)</summary>
+<summary>Antigravity 생성 패키지 구성 (antigravity/ · 206파일, 태그 v0.93.0 기준)</summary>
 
 <!-- md-viz:start:antigravity-package -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/art/antigravity-package-dark.svg">
-  <img src="docs/art/antigravity-package.svg" width="640" alt="Antigravity 생성 패키지 206파일은 스크립트와 문서가 70%다. v0.92.0 기준 antigravity/ 구성 (단위: 파일). scripts/ (엔진): 83개; docs/ (연결 문서): 62개; assets/ (템플릿·훅): 34개; SKILL.md (스킬): 13개; references/ (참조): 7개; hooks/ (훅): 4개; 루트 (manifest 등): 3개">
+  <img src="docs/art/antigravity-package.svg" width="640" alt="Antigravity 생성 패키지 206파일은 스크립트와 문서가 70%다. v0.93.0 기준 antigravity/ 구성 (단위: 파일). scripts/ (엔진): 83개; docs/ (연결 문서): 62개; assets/ (템플릿·훅): 34개; SKILL.md (스킬): 13개; references/ (참조): 7개; hooks/ (훅): 4개; 루트 (manifest 등): 3개">
 </picture>
 <!-- md-viz:end:antigravity-package -->
 
@@ -612,7 +620,7 @@ Python 3.10+ (표준 라이브러리만 사용 — pip 설치 0개). Windows에�
 
 명령은 입력란에 치고 <kbd>Enter</kbd>로 실행한다.
 
-**체크포인트 안내:** Claude Code·Codex에서는 <kbd>Ctrl</kbd>+<kbd>C</kbd>를 두 번 눌러 세션을 그냥 닫아도 `SessionEnd` 훅이 모델 없이 최소 체크포인트를 남긴다. Antigravity(`agy`, 종료 <kbd>Ctrl</kbd>+<kbd>D</kbd>×2 또는 `/exit`)는 `SessionEnd`·`PreCompact`가 없는 대신 턴이 완전히 멈출 때(`fullyIdle`) `Stop` 훅이 체크포인트를 남긴다(압축 뒤 재주입은 없으므로 필요 시 `/vault-session-start`로 복원). 어느 호스트든 다음 세션이 읽을 인계는 `/vault-session-end`만 쓴다. `handoff_note`를 설정한 git 볼트에서는 기준 커밋(anchor) 뒤 커밋이 `anchor_drift_threshold`(기본 3)개 이상 쌓이면 healthcheck 섹션 12가 session-end 누락을 의심해 알려 준다.
+**체크포인트 안내:** Claude Code·Codex에서는 <kbd>Ctrl</kbd>+<kbd>C</kbd>를 두 번 눌러 세션을 그냥 닫아도 `SessionEnd` 훅이 모델 없이 최소 체크포인트(hot·handoff·log·tasks 노트의 해시와 시각)를 남기려 한다. 호스트는 세션을 닫을 때 훅을 잠깐만 기다린다(Claude Code는 1.5초). 그래서 훅은 기록을 별도 프로세스에 맡기고 바로 끝나며, 기록은 조금 뒤에 생긴다. 그래도 셸을 켜는 데만 그보다 오래 걸리는 컴퓨터에서는 일을 맡기기 전에 훅이 끊기고, 기록이 끝나기 전에 컴퓨터가 꺼질 수도 있다. 그러면 그 세션의 체크포인트는 남지 않고, 그 사실을 따로 알리지도 않는다. Antigravity(`agy`, 종료 <kbd>Ctrl</kbd>+<kbd>D</kbd>×2 또는 `/exit`)는 `SessionEnd`·`PreCompact`가 없는 대신 턴이 완전히 멈출 때(`fullyIdle`) `Stop` 훅이 체크포인트를 남긴다(압축 뒤 재주입은 없으므로 필요 시 `/vault-session-start`로 복원). 어느 호스트든 다음 세션이 읽을 인계는 `/vault-session-end`만 쓴다. `handoff_note`를 설정한 git 볼트에서는 기준 커밋(anchor) 뒤 커밋이 `anchor_drift_threshold`(기본 3)개 이상 쌓이면 healthcheck 섹션 12가 session-end 누락을 의심한다. 세션 시작 때 도는 검사가 이것을 찾으면 Claude Code에서는 검사가 끝난 뒤의 메시지와 함께 요약 한 줄이 대화에도 들어간다.
 
 <details>
 <summary>Antigravity (agy) 2-훅 세션 사이클 타임라인 — Claude Code와의 차이</summary>
@@ -715,8 +723,8 @@ python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 | `anchor_drift_threshold` | handoff 기준 커밋과 HEAD 간 세션 종료 누락 의심 임계 — 미설정 시 기본 3커밋. anchor가 아직 템플릿 값 `(없음)`이면 계약 위반이 아니다: git 미사용 볼트는 검사를 생략하고, git 볼트는 이 볼트 폴더를 바꾼 커밋이 이 값 이상일 때만 안내한다 |
 | `sync_conflict_check` | `true`면 Syncthing 충돌 사본·임시 파일과 Obsidian Sync 충돌 파일 이름을 §15 경고로 보고 — 미설정 시 꺼짐. 근거와 범위는 [hardening.md](docs/hardening.md#동기화-충돌-사본과-checkpoint-이후-변경-경고-선택) |
 | `sync_conflict_patterns` | 위 검사에 더할 파일 이름 glob 목록(최대 32개) — 공식 이름 규칙을 확인하지 못한 Dropbox·OneDrive 등은 여기에 직접 적음 |
-| `checkpoint_drift_check` | `true`면 마지막 PreCompact·SessionEnd checkpoint 이후 바뀌거나 없어진 hot·handoff·log·tasks 노트를 §15 경고로 보고 — 미설정 시 꺼짐 |
-| `constraints_note` | 압축 세션 시작의 고정 블록에 넣을 제약 노트 경로. 맨 위 `- ` 항목을 최대 8개 `Constraint:` 줄로 낸다. **handoff 절이 선택될 때만 읽으며** `handoff_note`가 비었거나 노트가 없거나 `handoff_max_tokens`가 0이면 진단 없이 무시한다. 항목마다 적용 범위와 이유를 함께 적고(주입은 항목당 앞 120자), 이유가 사라진 항목은 지운다 — [hardening.md](docs/hardening.md#compact-constraints-note-constraints_note) |
+| `checkpoint_drift_check` | `true`면 마지막으로 남은 PreCompact·SessionEnd checkpoint 이후 바뀌거나 없어진 hot·handoff·log·tasks 노트를 §15 경고로 보고 — 미설정 시 꺼짐. 직전 세션의 checkpoint가 남지 않았으면 더 오래된 것과 비교한다 |
+| `constraints_note` | 압축 세션 시작의 고정 블록에 넣을 제약 노트 경로. 맨 위 `- ` 항목을 최대 8개 `Constraint:` 줄로 낸다. **handoff 절이 선택될 때만 읽으며** `handoff_note` 설정이 비었거나, 그 노트가 없거나 비었거나, `handoff_max_tokens`가 0이면 진단 없이 무시한다. handoff 노트가 있는데 읽을 수 없을 때는 무시하지 않고 읽는다. 항목마다 적용 범위와 이유를 함께 적고(주입은 항목당 앞 120자), 이유가 사라진 항목은 지운다 — [hardening.md](docs/hardening.md#compact-constraints-note-constraints_note) |
 | `tasks_note` | 작업 노트 경로. 압축 세션 시작의 고정 블록(`Blocked:`·`Now:` 줄), checkpoint, `--capacity`가 읽는다. 없으면 고정 블록은 handoff 옆의 `… tasks.md`를 쓰고, handoff가 없으면 진단 없이 무시한다 |
 | `recall` | 검색 읽기 설정 객체. `max_total_read_bytes`(512 KiB~1 GiB, 없으면 16 MiB)와 `priority_paths`(볼트 상대 파일·폴더 최대 32개, 읽는 순서와 최종 점수 동점에만 작동). 알 수 없는 키나 잘못된 값은 `invalid_config`로 검색을 멈춘다 — [recall-scope.md](docs/recall-scope.md) |
 | `staged_growth_check` | `off`·`warn`·`block` — `vault_healthcheck.py --staged`가 예산 있는 hot·handoff의 증가를 `HEAD`와 비교. 미설정 시 꺼짐 — [capacity.md](docs/capacity.md) |
@@ -747,11 +755,13 @@ python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 | 모드 | 입력 기준 | 범위 | 출력 |
 |:---|:---|:---|:---|
 | **full 리포트** (기본, `/vault-lint`) | 현재 워킹트리와 config | 활성 볼트 전체 | config의 `health_report` 또는 명시적 `--output`에 리포트 작성 |
-| **staged 차단** (`--staged`, pre-commit) | Git index의 config·파일 | 이번 커밋의 변경 표면과 삭제·개명 백링크 | 리포트를 쓰지 않고 차단 진단만 stderr에 출력 |
+| **staged 차단** (`--staged`, pre-commit) | Git index의 config·파일 | 이번 커밋의 변경 표면과 삭제·개명 백링크. 경고를 내려고 금지 구역·제외 폴더 밖의 Markdown 노트도 index에서 읽는다(최대 10,000개·노트당 1MB·합계 8MB) | 리포트를 쓰지 않고 차단 진단과 경고를 stderr에 출력 |
 
-full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·백신 잠금·저장 레이스)에 **fail-soft**다 — 못 읽은 노트만 건너뛰어 **§14 읽기 실패**(관리성)로 보고하고 검사를 계속하되, 검사 대상 전부가 읽기 실패면 검사 미수행이므로 exit 1이다. 심볼릭 링크·정션은 따라가지 않되 조용히 빼지 않고 볼트 상대 경로만 **§14b**(관리성)에 남긴다. 노트는 full·staged 두 모드 모두 `utf-8-sig`로 읽어 BOM이 붙은 노트를 같은 판정으로 다룬다.
+full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·백신 잠금·저장 레이스)에 **fail-soft**다 — 못 읽은 노트만 건너뛰어 **§14 읽기 실패**(관리성)로 보고하고 검사를 계속하되, 검사 대상 전부가 읽기 실패면 검사 미수행이므로 exit 1이다. 인덱스 노트를 못 읽었으면 고아 노드와 인덱스 미등록은 판정하지 않고 '검사 생략'으로 적는다. 심볼릭 링크·정션은 따라가지 않되 조용히 빼지 않고 볼트 상대 경로만 **§14b**(관리성)에 남긴다. 노트는 full·staged 두 모드 모두 `utf-8-sig`로 읽어 BOM이 붙은 노트를 같은 판정으로 다룬다.
 
 `vault_healthcheck.py --json-summary`를 주면 full 모드 표준 출력 마지막 줄에 건수만 담은 JSON 요약 한 줄을 더한다(경로와 노트 내용은 넣지 않는다).
+
+SessionStart 훅으로 돌 때는 리포트를 똑같이 쓰되, 치명 이슈나 설정 오류가 있어도 0으로 끝낸다. 요약 한 줄은 챙길 일이 있을 때만 대화에 전한다: 치명 이슈, 세션 종료 누락 의심, 읽기 실패, 따라가지 않은 링크, 동기화 충돌 이름, checkpoint 이후 바뀐 노트, 알 수 없는 설정 키, 끝내지 못한 검사. 그 밖의 관리성 이슈만 있으면 대화에는 아무 말도 하지 않으므로 리포트에서 본다.
 
 이 등급 설계는 실제 볼트 운영 감사에서 얻은 교훈이다: **검사기가 감시하던 영역은 전부 건강했고, 감시 밖 영역만 예외 없이 부패해 있었다.** 자율 지침은 부패한다 — 코드로 강제된 규율만 살아남는다.
 

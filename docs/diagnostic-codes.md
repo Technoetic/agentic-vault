@@ -55,6 +55,7 @@ python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code
 | reason_code |
 |---|
 | `budget_disabled` |
+| `compact_note_fatal` |
 | `config_encoding_invalid` |
 | `config_explained` |
 | `config_json_invalid` |
@@ -77,6 +78,7 @@ python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code
 | `note_unreadable` |
 | `path_disabled` |
 | `probe_failed` |
+| `revocation_registry_unusable` |
 | `section_fatal` |
 | `section_header_exceeds_budget` |
 | `section_ready` |

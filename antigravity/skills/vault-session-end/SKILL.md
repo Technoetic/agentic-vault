@@ -26,8 +26,9 @@ disable-model-invocation: true
 원본 파일/config 해시와 자기 UTF-8 바이트 범위를 바인딩한다. 자동 투영이 필요하면
 현재 log/tasks와 정확한 이전 anchor를 명시한 `project_handoff` dry-run을 검토한다.
 투영은 자기 machine block만 변경하고 기존 narrative는 유지한다. Blocked ID의 사라짐을
-완료로 해석하지 않는다. PreCompact/SessionEnd checkpoint는 ignored runtime에 기록만
-남기며 이 종료 절차나 실제 노트 편집/로컬 커밋을 대신하지 않는다.
+완료로 해석하지 않는다. PreCompact/SessionEnd checkpoint는 별도 프로세스가 ignored runtime에
+쓰는 기록일 뿐이고, 호스트나 컴퓨터가 먼저 멈추면 없을 수도 있다. 이 종료 절차나 실제 노트
+편집/로컬 커밋을 대신하지 않는다.
 
 이번 세션에서 수행한 작업을 회고하여 `handoff_note`의 해당 섹션을 **부분 수정**하라. 다른 에이전트가 남긴 항목을 덮어쓰지 말고, 충돌하는 변경은 병합 전에 확인하라. 500단어는 편집상 권고이며, 다음 세션 주입에는 config의 `handoff_max_tokens` 추정 예산이 적용된다:
 
