@@ -162,6 +162,7 @@
     "test_v0940_lighter_sessions",
     "test_v0940_masking_backup_push",
     "test_v0940_search",
+    "test_v0940_session_folder",
     "test_v0940_vault_copies_and_removal",
     "test_vault_adapters",
     "test_vault_assembly",
@@ -402,6 +403,10 @@
       "allow_all_skipped": false
     },
     "test_v0940_masking_backup_push": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0940_session_folder": {
       "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
       "allow_all_skipped": false
     },

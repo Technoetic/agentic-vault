@@ -5,6 +5,12 @@ python_is_usable() {
         >/dev/null 2>&1
 }
 
+# The command of hooks.json that adds the notes, the only one whose plain output gets there.
+is_start_hook() {
+    case "$#:${1-}" in 1:*/session_start.py) return 0 ;; esac
+    return 1
+}
+
 run_python() {
     if command -v python >/dev/null 2>&1 && python_is_usable python; then
         exec python "$@"
@@ -19,6 +25,12 @@ run_python() {
     fi
 
     printf '%s\n' 'agentic-vault: Python 3.10 or newer is required' >&2
+    if is_start_hook "$@"; then
+        # A host adds the output to the conversation only when the hook ends with 0.
+        printf '%s\n' "[agentic-vault] Python 3.10 이상을 찾지 못해 볼트의 인계를 이 대화에 넣지 못했다. \
+이 사실을 사용자에게 먼저 알린다. 무엇을 어디에 설치할지는 사용자가 정한다."
+        exit 0
+    fi
     exit 127
 }
 
@@ -27,16 +39,43 @@ is_absolute() {
     return 1
 }
 
+# A folder inside a vault gets this line instead of the notes. It can hold work of its own, such as
+# a code repository, so the line must be right to ignore.
+name_the_vault_above() {
+    CDPATH= cd -- "${project:-.}" 2>/dev/null || return
+    folder=$PWD
+    for level in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        # Stop at the top of a drive or share: //server/share has no folder above it, and asking
+        # for one would look up another share or server.
+        case $folder in
+            //*/*/* | /[!/]*/* | [!/]*/*) folder=${folder%/*} ;;
+            *) return ;;
+        esac
+        [ -f "$folder/00-meta/vault-config.json" ] || continue
+        name=${folder##*/}
+        case $name in *[[:cntrl:]]*) return ;; esac  # it could start a line of its own
+        printf '%s\n' "[agentic-vault] 이 폴더는 볼트 '$name' 안에 있는 하위 폴더라서 인계를 넣지 않았다. \
+사용자가 볼트 작업을 이어 가려 하면 볼트의 맨 위 폴더에서 세션을 열라고 알린다. 다른 작업이면 이 줄을 무시한다."
+        return
+    done
+}
+
+# The commands of hooks.json ask this first, with built-ins alone: a session in any other folder
+# starts no program and hears nothing about a missing Python.
+leave_unless_vault() {
+    # The folder that the programs take; they drop blanks around the value, too.
+    project=${CLAUDE_PROJECT_DIR-}
+    project=${project#"${project%%[![:space:]]*}"}
+    project=${project%"${project##*[![:space:]]}"}
+    [ -f "${project:-.}/00-meta/vault-config.json" ] && return
+    if is_start_hook "$@"; then name_the_vault_above; fi
+    exit 0
+}
+
 # At PreCompact and SessionEnd the host waits only briefly and then stops the hook, often before
 # Python has started. So this shell reads the event with built-ins alone and leaves the record to a
 # process of its own, which holds no descriptor of the host. Nobody sees what that process prints.
 record_in_background() {
-    # The folder session_checkpoint.py takes; it drops blanks around the value, too.
-    project=${CLAUDE_PROJECT_DIR-}
-    project=${project#"${project%%[![:space:]]*}"}
-    project=${project%"${project##*[![:space:]]}"}
-    [ -f "${project:-.}/00-meta/vault-config.json" ] || exit 0
-
     event=
     while IFS= read -r line; do
         event="$event$line
@@ -54,8 +93,13 @@ record_in_background() {
     exit 0
 }
 
+# A call with --vault or --host antigravity finds its vault itself and goes straight to Python.
 case "$#:${2-}:${3-}" in
-    3:--event:PreCompact | 3:--event:SessionEnd) record_in_background "$@" ;;
+    1::) leave_unless_vault "$@" ;;
+    3:--event:PreCompact | 3:--event:SessionEnd)
+        leave_unless_vault "$@"
+        record_in_background "$@"
+        ;;
 esac
 
 # vault_healthcheck.py then answers in the form that a host passes on from a hook.
