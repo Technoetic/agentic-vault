@@ -51,6 +51,7 @@ HELPERS = HOOKS / "antigravity_hook.py"
 RUNTIME = "00-meta/.agentic-vault/runtime"
 CLAIMS = "agentic-vault-hook-claims"
 HANDOFF_HEADER = "=== SESSION HANDOFF (직전 세션 인계) ==="
+NOTICE_HEADER = "=== SESSION START NOTICE (세션 시작 알림) ==="
 SEVERAL = "agentic-vault: several vault candidates; nothing injected"
 START_UNAVAILABLE = "agentic-vault: session start unavailable ({})"
 CHECKPOINT_UNAVAILABLE = "agentic-vault: checkpoint unavailable ({})"
@@ -438,7 +439,7 @@ class AntigravitySessionStartTests(AntigravityHookCase):
         self.assertIn("Continue the release checklist.", text)
         self.assertNotIn(sentinel.encode("utf-8"), result.stdout)
 
-    def test_unsafe_configuration_answers_an_empty_object_with_a_fixed_code(self) -> None:
+    def test_unsafe_configuration_injects_the_fixed_notice_with_a_fixed_code(self) -> None:
         write(self.base, "outside.md", "OUTSIDE-SECRET")
         write(self.vault, "90-assets/hot.md", "DENIED-SECRET")
         cases = {
@@ -456,11 +457,14 @@ class AntigravitySessionStartTests(AntigravityHookCase):
                         "deny_zones": ["90-assets"], "handoff_note": "00-meta/handoff.md",
                         "hot_note": "00-meta/hot.md", **config}))
                 result = self.start(self.start_event(conversationId=f"conversation-{index}"))
-                self.assertEqual((result.returncode, result.stdout), (0, EMPTY))
+                notice = self.injected(result)
+                self.assertEqual(notice.splitlines()[0], NOTICE_HEADER)
+                self.assertEqual(len(notice.splitlines()), 2)
                 stderr = self.stderr_text(result)
                 self.assertEqual(stderr, START_UNAVAILABLE.format("invalid_configuration") + "\n")
-                for secret in ("SECRET", str(self.base), self.vault.name):
-                    self.assertNotIn(secret, stderr)
+                for secret in ("SECRET", str(self.base), "Continue the release checklist."):
+                    self.assertNotIn(secret, stderr + notice)
+                self.assertNotIn(self.vault.name, stderr)
 
     def test_empty_context_answers_an_empty_object(self) -> None:
         write(self.vault, "00-meta/vault-config.json", json.dumps({
