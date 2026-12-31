@@ -87,7 +87,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 |:---|:---|:---|:---|
 | **상주 규칙 파일** | `CLAUDE.md` + `.claude/rules/vault-*.md` | 생성 `AGENTS.md` | 생성 `AGENTS.md` (24,000 B 제한 내, `CLAUDE.md` 미적재) |
 | **호출 표기** | `/vault-*` | `$agentic-vault:agentic-vault <작업>` | `/vault-*` (스킬 13개) 또는 자연어 |
-| **자동 훅 이벤트** | `SessionStart`(주입·비동기 검사·compact 재주입) · `PreCompact` · `SessionEnd` | `/hooks` 검토·신뢰 후 `SessionStart` · `PreCompact` · `SessionEnd` | `SessionStart`(동기 `injectSteps` 주입만, compact 재주입·비동기 검사 없음) · `Stop`(`fullyIdle` 체크포인트) |
+| **자동 훅 이벤트** | `SessionStart`(주입·비동기 검사·compact 재주입) · `PreCompact` · `SessionEnd`(뒤 둘은 별도 프로세스가 체크포인트를 씀) | `/hooks` 검토·신뢰 후 `SessionStart` · `PreCompact` · `SessionEnd` | `SessionStart`(동기 `injectSteps` 주입만, compact 재주입·비동기 검사 없음) · `Stop`(`fullyIdle` 체크포인트) |
 | **설치 경로** | `/plugin install` (저장소 루트) | `codex plugin add` (저장소 루트) | `agy plugin install .../tree/v0.92.0/antigravity` (`~/.gemini/config/plugins/`, App·IDE와 동기화) |
 | **`deny_zones` 도구 차단** | `settings-permissions.json` 병합 | 규칙·엔진 검사 기준 | 자동 이식 안 됨 — 필요 시 `/permissions`에 `read_file` deny 직접 추가 |
 | **전용 어댑터·진단** | `deny-guard`·`lesson-cues`·Aside PreToolUse 훅 + `vault-doctor --plugin-scope` | 규칙·엔진 CLI 공통 (PreToolUse 어댑터 미포함) | PreToolUse 어댑터 미포함 · 설치 확인은 `agy plugin list --json` |
@@ -157,6 +157,8 @@ flowchart TB
 OS 메모리 계층처럼 읽는다: **자주 쓰는 것일수록 위층, 필요한 만큼만, 위층부터.** SessionStart 훅이 hot과 handoff 두 계층을 자동 주입하므로 대부분의 세션은 시작 즉시 직전 상태를 이어받는다.
 
 세션 컨텍스트에는 크기 제한이 필요하다. 그래서 healthcheck 섹션 11이 **토큰 예산**(`hot_max_tokens` / `handoff_max_tokens`)으로 비대화를 감시한다. SessionStart 훅은 주입할 때 각 섹션을 추정 예산 안으로 줄이며, 이 계산에는 헤더·생략 표시가 포함된다. 예산이 0이면 그 섹션을 주입하지 않는다. 바이트 읽기 상한과 볼트 내부 경로 검증도 적용한다.
+
+주입하지 못한 것은 대화에 알린다. 설정 파일이 깨졌거나 설정에 적힌 경로가 안전하지 않으면 노트는 하나도 넣지 않고, 넣지 못했다는 사실과 다음 단계(`/vault-doctor`)를 적은 짧은 알림만 넣는다. 다른 프로그램이 잡고 있는 것처럼 노트 하나만 읽을 수 없으면 그 노트의 경로를 알리고 나머지는 그대로 넣는다. 설정에 적은 handoff 노트 파일이 없을 때도 그 경로를 알린다.
 
 ### 예산은 두 겹이다 — 토큰 예산과 글자 상한
 
@@ -383,7 +385,7 @@ agentic-vault/
 ├── hooks/
 │   ├── antigravity_hook.py            ← Antigravity CLI 모드 공용 도우미 (훅 입력 읽기·볼트 찾기·처리기 하나만 동작)
 │   ├── hooks.json                     ← 훅 바인딩 (SessionStart 주입·비동기 검사, compact 재주입, PreCompact·SessionEnd 체크포인트)
-│   ├── run_python_hook.sh             ← 쓸 수 있는 Python 인터프리터를 골라 훅을 실행하는 런처
+│   ├── run_python_hook.sh             ← 쓸 수 있는 Python 인터프리터를 골라 훅을 실행하는 런처 (PreCompact·SessionEnd는 별도 프로세스에 맡기고 바로 끝남)
 │   ├── session_checkpoint.py          ← PreCompact·SessionEnd 때 모델 없이 최소 상태를 기록
 │   └── session_start.py               ← handoff·hot 자동 주입
 │
@@ -612,7 +614,7 @@ Python 3.10+ (표준 라이브러리만 사용 — pip 설치 0개). Windows에�
 
 명령은 입력란에 치고 <kbd>Enter</kbd>로 실행한다.
 
-**체크포인트 안내:** Claude Code·Codex에서는 <kbd>Ctrl</kbd>+<kbd>C</kbd>를 두 번 눌러 세션을 그냥 닫아도 `SessionEnd` 훅이 모델 없이 최소 체크포인트를 남긴다. Antigravity(`agy`, 종료 <kbd>Ctrl</kbd>+<kbd>D</kbd>×2 또는 `/exit`)는 `SessionEnd`·`PreCompact`가 없는 대신 턴이 완전히 멈출 때(`fullyIdle`) `Stop` 훅이 체크포인트를 남긴다(압축 뒤 재주입은 없으므로 필요 시 `/vault-session-start`로 복원). 어느 호스트든 다음 세션이 읽을 인계는 `/vault-session-end`만 쓴다. `handoff_note`를 설정한 git 볼트에서는 기준 커밋(anchor) 뒤 커밋이 `anchor_drift_threshold`(기본 3)개 이상 쌓이면 healthcheck 섹션 12가 session-end 누락을 의심해 알려 준다.
+**체크포인트 안내:** Claude Code·Codex에서는 <kbd>Ctrl</kbd>+<kbd>C</kbd>를 두 번 눌러 세션을 그냥 닫아도 `SessionEnd` 훅이 모델 없이 최소 체크포인트(hot·handoff·log·tasks 노트의 해시와 시각)를 남기려 한다. 호스트는 세션을 닫을 때 훅을 잠깐만 기다린다(Claude Code는 1.5초). 그래서 훅은 기록을 별도 프로세스에 맡기고 바로 끝나며, 기록은 조금 뒤에 생긴다. 그래도 셸을 켜는 데만 그보다 오래 걸리는 컴퓨터에서는 일을 맡기기 전에 훅이 끊기고, 기록이 끝나기 전에 컴퓨터가 꺼질 수도 있다. 그러면 그 세션의 체크포인트는 남지 않고, 그 사실을 따로 알리지도 않는다. Antigravity(`agy`, 종료 <kbd>Ctrl</kbd>+<kbd>D</kbd>×2 또는 `/exit`)는 `SessionEnd`·`PreCompact`가 없는 대신 턴이 완전히 멈출 때(`fullyIdle`) `Stop` 훅이 체크포인트를 남긴다(압축 뒤 재주입은 없으므로 필요 시 `/vault-session-start`로 복원). 어느 호스트든 다음 세션이 읽을 인계는 `/vault-session-end`만 쓴다. `handoff_note`를 설정한 git 볼트에서는 기준 커밋(anchor) 뒤 커밋이 `anchor_drift_threshold`(기본 3)개 이상 쌓이면 healthcheck 섹션 12가 session-end 누락을 의심한다. 세션 시작 때 도는 검사가 이것을 찾으면 Claude Code에서는 검사가 끝난 뒤의 메시지와 함께 요약 한 줄이 대화에도 들어간다.
 
 <details>
 <summary>Antigravity (agy) 2-훅 세션 사이클 타임라인 — Claude Code와의 차이</summary>
@@ -715,7 +717,7 @@ python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 | `anchor_drift_threshold` | handoff 기준 커밋과 HEAD 간 세션 종료 누락 의심 임계 — 미설정 시 기본 3커밋. anchor가 아직 템플릿 값 `(없음)`이면 계약 위반이 아니다: git 미사용 볼트는 검사를 생략하고, git 볼트는 이 볼트 폴더를 바꾼 커밋이 이 값 이상일 때만 안내한다 |
 | `sync_conflict_check` | `true`면 Syncthing 충돌 사본·임시 파일과 Obsidian Sync 충돌 파일 이름을 §15 경고로 보고 — 미설정 시 꺼짐. 근거와 범위는 [hardening.md](docs/hardening.md#동기화-충돌-사본과-checkpoint-이후-변경-경고-선택) |
 | `sync_conflict_patterns` | 위 검사에 더할 파일 이름 glob 목록(최대 32개) — 공식 이름 규칙을 확인하지 못한 Dropbox·OneDrive 등은 여기에 직접 적음 |
-| `checkpoint_drift_check` | `true`면 마지막 PreCompact·SessionEnd checkpoint 이후 바뀌거나 없어진 hot·handoff·log·tasks 노트를 §15 경고로 보고 — 미설정 시 꺼짐 |
+| `checkpoint_drift_check` | `true`면 마지막으로 남은 PreCompact·SessionEnd checkpoint 이후 바뀌거나 없어진 hot·handoff·log·tasks 노트를 §15 경고로 보고 — 미설정 시 꺼짐. 직전 세션의 checkpoint가 남지 않았으면 더 오래된 것과 비교한다 |
 | `constraints_note` | 압축 세션 시작의 고정 블록에 넣을 제약 노트 경로. 맨 위 `- ` 항목을 최대 8개 `Constraint:` 줄로 낸다. **handoff 절이 선택될 때만 읽으며** `handoff_note`가 비었거나 노트가 없거나 `handoff_max_tokens`가 0이면 진단 없이 무시한다. 항목마다 적용 범위와 이유를 함께 적고(주입은 항목당 앞 120자), 이유가 사라진 항목은 지운다 — [hardening.md](docs/hardening.md#compact-constraints-note-constraints_note) |
 | `tasks_note` | 작업 노트 경로. 압축 세션 시작의 고정 블록(`Blocked:`·`Now:` 줄), checkpoint, `--capacity`가 읽는다. 없으면 고정 블록은 handoff 옆의 `… tasks.md`를 쓰고, handoff가 없으면 진단 없이 무시한다 |
 | `recall` | 검색 읽기 설정 객체. `max_total_read_bytes`(512 KiB~1 GiB, 없으면 16 MiB)와 `priority_paths`(볼트 상대 파일·폴더 최대 32개, 읽는 순서와 최종 점수 동점에만 작동). 알 수 없는 키나 잘못된 값은 `invalid_config`로 검색을 멈춘다 — [recall-scope.md](docs/recall-scope.md) |
@@ -749,9 +751,11 @@ python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 | **full 리포트** (기본, `/vault-lint`) | 현재 워킹트리와 config | 활성 볼트 전체 | config의 `health_report` 또는 명시적 `--output`에 리포트 작성 |
 | **staged 차단** (`--staged`, pre-commit) | Git index의 config·파일 | 이번 커밋의 변경 표면과 삭제·개명 백링크 | 리포트를 쓰지 않고 차단 진단만 stderr에 출력 |
 
-full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·백신 잠금·저장 레이스)에 **fail-soft**다 — 못 읽은 노트만 건너뛰어 **§14 읽기 실패**(관리성)로 보고하고 검사를 계속하되, 검사 대상 전부가 읽기 실패면 검사 미수행이므로 exit 1이다. 심볼릭 링크·정션은 따라가지 않되 조용히 빼지 않고 볼트 상대 경로만 **§14b**(관리성)에 남긴다. 노트는 full·staged 두 모드 모두 `utf-8-sig`로 읽어 BOM이 붙은 노트를 같은 판정으로 다룬다.
+full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·백신 잠금·저장 레이스)에 **fail-soft**다 — 못 읽은 노트만 건너뛰어 **§14 읽기 실패**(관리성)로 보고하고 검사를 계속하되, 검사 대상 전부가 읽기 실패면 검사 미수행이므로 exit 1이다. 인덱스 노트를 못 읽었으면 고아 노드와 인덱스 미등록은 판정하지 않고 '검사 생략'으로 적는다. 심볼릭 링크·정션은 따라가지 않되 조용히 빼지 않고 볼트 상대 경로만 **§14b**(관리성)에 남긴다. 노트는 full·staged 두 모드 모두 `utf-8-sig`로 읽어 BOM이 붙은 노트를 같은 판정으로 다룬다.
 
 `vault_healthcheck.py --json-summary`를 주면 full 모드 표준 출력 마지막 줄에 건수만 담은 JSON 요약 한 줄을 더한다(경로와 노트 내용은 넣지 않는다).
+
+SessionStart 훅으로 돌 때는 리포트를 똑같이 쓰되, 치명 이슈나 설정 오류가 있어도 0으로 끝낸다. 요약 한 줄은 챙길 일이 있을 때만 대화에 전한다: 치명 이슈, 세션 종료 누락 의심, 읽기 실패, 따라가지 않은 링크, 동기화 충돌 이름, checkpoint 이후 바뀐 노트, 알 수 없는 설정 키, 끝내지 못한 검사. 그 밖의 관리성 이슈만 있으면 대화에는 아무 말도 하지 않으므로 리포트에서 본다.
 
 이 등급 설계는 실제 볼트 운영 감사에서 얻은 교훈이다: **검사기가 감시하던 영역은 전부 건강했고, 감시 밖 영역만 예외 없이 부패해 있었다.** 자율 지침은 부패한다 — 코드로 강제된 규율만 살아남는다.
 

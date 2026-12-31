@@ -8,8 +8,11 @@
 
 `startup`, `clear`, `resume`에서 hot/handoff를 주입한다. 훅은 주입 **전에**
 config와 파일 경로를 검증한다. 절대경로, `..`, 볼트 밖 경로, deny zone,
-심볼릭 링크와 Windows 정션을 거부한다. 잘못된 설정은 노트를 주입하지 않고
-진단을 남긴다. 볼트 식별 파일이 없으면 조용히 종료한다.
+심볼릭 링크와 Windows 정션을 거부한다. 잘못된 설정은 노트를 주입하지 않고,
+그 사실과 다음 단계(`/vault-doctor`)를 적은 고정 문구만 대화에 넣는다. 설정과 경로는
+맞는데 노트 파일 하나를 읽을 수 없으면(다른 프로그램이 잡고 있음, 읽을 권한 없음)
+그 노트만 빼고 볼트 상대 경로를 알린다. 설정에 적은 handoff 파일이 없을 때도 그
+경로를 알린다. 볼트 식별 파일이 없으면 조용히 종료한다.
 
 비동기 건강 검사도 config·일반 노트·index·rules를 읽고 보고서를 쓸 때 같은
 볼트 경계를 지킨다. 링크를 따라 외부 디렉터리를 읽지 않는다. 따라가지 않은 링크·정션은
@@ -49,7 +52,7 @@ hot=2000, handoff=4000을 사용한다. 새 볼트 템플릿은 hot=2500을 명�
 훅은 노트 글을 섹션에 넣기 전에 두 단계로 고친다. 먼저 `secret_filter._matches_sensitive`에 걸리는
 자격 증명 줄과 PEM 개인키 블록을 마스킹 문구 `[REDACTED: …]` 한 줄로 바꾼다(v0.51.0). 이어서 앞의
 공백 문자(`str.isspace()`가 참인 유니코드 공백)와 폭 없는 문자(U+200B~U+200D·U+2060·U+FEFF)를 건너뛴
-줄이 이 훅의 머리글(`=== SESSION HANDOFF`·`=== HOT CONTEXT`·`=== FIXED CONSTRAINTS`)로
+줄이 이 훅의 머리글(`=== SESSION HANDOFF`·`=== HOT CONTEXT`·`=== FIXED CONSTRAINTS`·`=== SESSION START NOTICE`)로
 시작하면 그 줄 앞에 `[note line, not a hook header] `를 붙인다(v0.52.0). 그런 줄이 두 번째 hot 문맥이나
 가짜 고정 제약 블록을 여는 훅의 머리글로 읽히지 않게 하려는 것이다. 전각 문자나 다른 철자·띄어쓰기로 쓴
 머리글처럼 머리글을 닮기만 한 다른 줄은 그대로 지나간다. 코드 블록 안의 줄도
@@ -123,7 +126,7 @@ python skills/agentic-vault/scripts/vault_doctor.py --vault "C:/vault" --explain
 ## 호스트 버전과 SessionStart 실측
 
 Claude Code는 2.1.295 이상을 권장한다. 이 플러그인은 `startup|clear|resume`에 동기 훅
-`session_start.py`(handoff/hot 주입)와 비동기 훅 `vault_healthcheck.py`(stdout에 한 줄 요약)를
+`session_start.py`(handoff/hot 주입)와 비동기 훅 `vault_healthcheck.py`(챙길 일이 있을 때만 요약 한 줄을 JSON `additionalContext`로 냄)를
 등록하고, `compact`에는 `session_start.py`만 등록한다. [Claude Code 공식 변경 기록](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)의
 2.1.295 항목은 "Fixed an async SessionStart hook's unchanged context being added to the
 conversation again on every resume"이다(2026-10-19 원문 확인). 그 이전 버전에서는 건강 검사
@@ -226,7 +229,7 @@ Claude Code는 세션 기록을 보통 `~/.claude/projects/<프로젝트 경로�
     플러그인이나 볼트 설정의 훅이 실패하면 이 상태다. 실패 기록의 `command_mentions_session_start_py`는 `true`면 보통
     이 플러그인의 훅, `false`면 알아보지 못한 훅, `none`이면 명령이 없어 알 수 없다는 뜻이다(위 **훅 명령 값**).
     오류 문구는 출력하지 않으므로 원인은 그 훅 명령을 직접 실행하거나 디버그 로그(아래 절차)로 확인한다. 예를 들어
-    이 플러그인의 `run_python_hook.sh`는 Python 3.10 이상을 찾지 못하면 종료 코드 127로 끝난다.
+    이 플러그인의 `run_python_hook.sh`는 SessionStart에서 Python 3.10 이상을 찾지 못하면 종료 코드 127로 끝난다.
   - `observed_ran`(`session_start_hook_recorded`, `none`): SessionStart 훅이 실행된 기록(`hook_success`)이 있다.
   - `observed_truncated`(`session_start_output_truncated`, `reduce_the_session_start_output_below_the_host_cap`): 그
     가운데 하나 이상이 호스트 상한(10,000자)을 넘어 잘렸다. 그 훅의 출력을 줄이는 것이 다음 조치다. 이 플러그인의
@@ -329,7 +332,9 @@ is not paired, and a record with no command string is not guessed to be either s
 An async response has no `toolUseID`, so it is not tied to a start. A non-zero exit
 of this plugin's own asynchronous health check counts too, because it is a failed
 exit; `command_mentions_session_start_py` does not tell which hook that was unless
-the record names it. None of these values shows what the model did with the context.
+the record names it. A fatal issue or a broken configuration no longer causes one: as
+a hook the check says so in its JSON answer and exits 0.
+None of these values shows what the model did with the context.
 
 **`--plugin-scope`.**
 
@@ -414,7 +419,7 @@ identifiable". `--debug-file <path>`는 지정한 경로에 디버그 로그를 
    열어 3을 반복한다. resume은 두 번 이상 한다. `--fork-session`은 쓰지 않는다. 2.1.214부터 fork로
    시작한 세션의 SessionStart source는 `fork`이며(변경 기록) 이 플러그인의 matcher에 없다.
 5. resume마다 `--verbose` 또는 transcript 모드에서 `[vault-healthcheck]` 요약이 다시 붙었는지
-   센다. 2.1.75부터 비동기 훅 완료 메시지는 기본으로 숨겨지고 두 모드에서 보인다(변경 기록).
+   센다. 챙길 일이 없는 볼트에서는 요약이 나오지 않으므로 치명 이슈가 하나 있는 시험용 볼트로 잰다. 2.1.75부터 비동기 훅 완료 메시지는 기본으로 숨겨지고 두 모드에서 보인다(변경 기록).
    화면 표시가 대화 문맥 포함과 같은지는 확인하지 않았다.
 6. 가능하면 2.1.295 미만과 이상에서 같은 절차를 반복해 비교한다. 2.1.296 미만 로그에는 훅
    소요 시간 줄이 없을 수 있다.
@@ -424,7 +429,7 @@ identifiable". `--debug-file <path>`는 지정한 경로에 디버그 로그를 
 | 일시·실행자 | KST 일시, 측정한 사람 또는 세션 |
 | 호스트 | `claude --version`, 설치 방식(네이티브·npm 등), `--host-version` 결과 |
 | 환경 | OS·버전, Python 버전, Windows의 Git Bash 버전, 플러그인 버전·커밋 |
-| 볼트 규모 | 건강 검사 요약의 검사 노트 수, handoff/hot 예산 |
+| 볼트 규모 | 터미널에서 돌린 건강 검사 요약의 검사 노트 수, handoff/hot 예산 |
 | 훅 소요 시간 | startup·resume별 `session_start.py`·`vault_healthcheck.py`의 결과와 소요 시간. 동기 `session_start.py`는 세션 기록(`--session-evidence`, 기록을 남기는 판 — Windows PC 한 대의 관측 2.1.278~2.1.309)이나 디버그 로그에서, 비동기 `vault_healthcheck.py`는 디버그 로그에서만 |
 | resume 재주입 | resume 횟수 N, 그 뒤 `[vault-healthcheck]` 요약이 다시 보인 횟수 |
 

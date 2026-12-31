@@ -69,8 +69,9 @@ agy는 플러그인 훅을 플러그인 설치 폴더에서 실행하고 작업 
 현재 폴더(플러그인 폴더)는 쓰지 않는다. 입력은 16 MiB까지만 읽는다.
 
 - **SessionStart:** Claude Code에서 세션을 새로 시작할 때(`startup`)와 같은 설정 검증·예산·9,500자 상한으로
-  handoff·hot을 묶어 `injectSteps`의 시스템 메시지 하나로 넣는다. 오류가 나면 고정 코드 한 줄만 표준 오류에 내고
-  아무것도 넣지 않는다. 종료 코드는 언제나 0이다. Antigravity CLI의 `utils.ScrubInternalFields`(`proto_utils.go`)가
+  handoff·hot을 묶어 `injectSteps`의 시스템 메시지 하나로 넣는다. 설정이 깨졌거나 설정에 적힌 경로가 안전하지 않으면
+  노트 대신 그 사실을 알리는 고정 문구를 같은 자리에 넣고 고정 코드 한 줄을 표준 오류에 낸다. 노트 하나만 읽을 수
+  없으면 그 노트만 빼고 경로를 알린다. 그 밖의 오류에는 고정 코드 한 줄만 내고 아무것도 넣지 않는다. 종료 코드는 언제나 0이다. Antigravity CLI의 `utils.ScrubInternalFields`(`proto_utils.go`)가
   `systemMessage.metadata`(`map<string, string>`)에 패닉을 일으키는 상류 결함(`antigravity-cli#1394`·`#1845`)을
   피하기 위해 선택 필드 `metadata`는 생략하고 `{"systemMessage": ...}`만 보낸다.
 - **Stop:** 에이전트가 완전히 멈췄을 때(`fullyIdle`가 참)만, 볼트의 `00-meta/.agentic-vault/runtime/`에 사건
@@ -107,7 +108,7 @@ SessionStart에 대화 ID가 없을 때만 처리기가 각자 동작해 같은 
 이틀이 지난 표지 파일은 다음 훅이 지운다(한 번에 최대 200개를 살핀다).
 
 Antigravity CLI의 훅 사건에는 압축과 세션 종료가 없다. 압축 뒤에는 인계를 다시 넣지 않으므로, 필요하면
-`vault-session-start` 스킬로 다시 복원한다. Claude Code의 PreCompact·SessionEnd 체크포인트 대신 위의 Stop
+`vault-session-start` 스킬로 다시 복원한다. Claude Code가 PreCompact·SessionEnd 때 남기려 하는 체크포인트 대신 위의 Stop
 체크포인트가 남으며, healthcheck의 선택형 checkpoint 이후 변경 경고는 이 기록도 읽는다([hardening.md](hardening.md#checkpoint-이후-바뀐-엔진-노트)).
 
 ## 볼트에서 읽는 규칙
