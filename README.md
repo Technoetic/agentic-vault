@@ -158,7 +158,13 @@ OS 메모리 계층처럼 읽는다: **자주 쓰는 것일수록 위층, 필요
 
 세션 컨텍스트에는 크기 제한이 필요하다. 그래서 healthcheck 섹션 11이 **토큰 예산**(`hot_max_tokens` / `handoff_max_tokens`)으로 비대화를 감시한다. SessionStart 훅은 주입할 때 각 섹션을 추정 예산 안으로 줄이며, 이 계산에는 헤더·생략 표시가 포함된다. 예산이 0이면 그 섹션을 주입하지 않는다. 바이트 읽기 상한과 볼트 내부 경로 검증도 적용한다.
 
-주입하지 못한 것은 대화에 알린다. 설정 파일이 깨졌거나 설정에 적힌 경로가 안전하지 않으면 노트는 하나도 넣지 않고, 넣지 못했다는 사실과 다음 단계(`/vault-doctor`)를 적은 짧은 알림만 넣는다. 다른 프로그램이 잡고 있는 것처럼 노트 하나만 읽을 수 없으면 그 노트의 경로를 알리고 나머지는 그대로 넣는다. 설정에 적은 handoff 노트 파일이 없을 때도 그 경로를 알린다.
+주입하지 못한 것 가운데 다음 셋은 대화에 알린다.
+
+- **설정 파일이나 철회 목록(`memory_revocation_file`)이 깨졌거나, 넣을 노트의 경로가 안전하지 않을 때** — 노트를 하나도 넣지 않고, 넣지 못했다는 사실과 다음 단계(`/vault-doctor`)를 적은 짧은 알림만 넣는다.
+- **노트 파일이 있는데 읽을 수 없을 때**(다른 프로그램이 잡고 있거나 읽을 권한이 없다) — 그 노트의 경로를 알리고 나머지는 그대로 넣는다.
+- **설정에 적은 handoff 노트 파일이 없을 때** — 그 경로를 알린다.
+
+그 밖의 이유로 빠진 것은 알리지 않는다. 노트가 비었거나 hot 노트가 없을 때, 절의 머리글도 들어가지 않을 만큼 예산이 작을 때, 철회한 줄이 있는 노트를 그 뒤에 고쳤을 때는 그 부분이 말없이 빠진다. 압축 뒤에는 고정 블록(제약, 막힌 일, 지금 할 일)이 예산에 들어가지 않으면 아무것도 넣지 않는다.
 
 ### 예산은 두 겹이다 — 토큰 예산과 글자 상한
 
@@ -745,7 +751,7 @@ python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 | `sync_conflict_check` | `true`면 Syncthing 충돌 사본·임시 파일과 Obsidian Sync 충돌 파일 이름을 §15 경고로 보고 — 미설정 시 꺼짐. 근거와 범위는 [hardening.md](docs/hardening.md#동기화-충돌-사본과-checkpoint-이후-변경-경고-선택) |
 | `sync_conflict_patterns` | 위 검사에 더할 파일 이름 glob 목록(최대 32개) — 공식 이름 규칙을 확인하지 못한 Dropbox·OneDrive 등은 여기에 직접 적음 |
 | `checkpoint_drift_check` | `true`면 마지막으로 남은 PreCompact·SessionEnd checkpoint 이후 바뀌거나 없어진 hot·handoff·log·tasks 노트를 §15 경고로 보고 — 미설정 시 꺼짐. 직전 세션의 checkpoint가 남지 않았으면 더 오래된 것과 비교한다 |
-| `constraints_note` | 압축 세션 시작의 고정 블록에 넣을 제약 노트 경로. 맨 위 `- ` 항목을 최대 8개 `Constraint:` 줄로 낸다. **handoff 절이 선택될 때만 읽으며** `handoff_note`가 비었거나 노트가 없거나 `handoff_max_tokens`가 0이면 진단 없이 무시한다. 항목마다 적용 범위와 이유를 함께 적고(주입은 항목당 앞 120자), 이유가 사라진 항목은 지운다 — [hardening.md](docs/hardening.md#compact-constraints-note-constraints_note) |
+| `constraints_note` | 압축 세션 시작의 고정 블록에 넣을 제약 노트 경로. 맨 위 `- ` 항목을 최대 8개 `Constraint:` 줄로 낸다. **handoff 절이 선택될 때만 읽으며** `handoff_note` 설정이 비었거나, 그 노트가 없거나 비었거나, `handoff_max_tokens`가 0이면 진단 없이 무시한다. handoff 노트가 있는데 읽을 수 없을 때는 무시하지 않고 읽는다. 항목마다 적용 범위와 이유를 함께 적고(주입은 항목당 앞 120자), 이유가 사라진 항목은 지운다 — [hardening.md](docs/hardening.md#compact-constraints-note-constraints_note) |
 | `tasks_note` | 작업 노트 경로. 압축 세션 시작의 고정 블록(`Blocked:`·`Now:` 줄), checkpoint, `--capacity`가 읽는다. 없으면 고정 블록은 handoff 옆의 `… tasks.md`를 쓰고, handoff가 없으면 진단 없이 무시한다 |
 | `recall` | 검색 읽기 설정 객체. `max_total_read_bytes`(512 KiB~1 GiB, 없으면 16 MiB)와 `priority_paths`(볼트 상대 파일·폴더 최대 32개, 읽는 순서와 최종 점수 동점에만 작동). 알 수 없는 키나 잘못된 값은 `invalid_config`로 검색을 멈춘다 — [recall-scope.md](docs/recall-scope.md) |
 | `staged_growth_check` | `off`·`warn`·`block` — `vault_healthcheck.py --staged`가 예산 있는 hot·handoff의 증가를 `HEAD`와 비교. 미설정 시 꺼짐 — [capacity.md](docs/capacity.md) |

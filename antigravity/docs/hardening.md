@@ -907,13 +907,16 @@ PreCompact/SessionEnd는 모델 호출 없이 `00-meta/.agentic-vault/runtime/`�
 그래서 `run_python_hook.sh`는 사건만 읽고, Python을 찾아 기록하는 일은 별도 프로세스에 맡긴 뒤 바로 0으로 끝난다. 기록은 훅이 끝난 뒤에
 생긴다. 훅이 일을 맡기기 전에 호스트가 훅을 끊거나(셸을 켜는 데만 그보다 오래 걸리는 컴퓨터에서 그렇다), 기록이 끝나기 전에 컴퓨터가
 꺼지거나, 설정·잠금·크기 문제로 기록에 실패하면 checkpoint는 남지 않는다. 별도 프로세스의 출력은 버리므로 이 실패는 어디에도 보이지 않는다.
-이유를 보려면 표준 입력으로 `{}`를 넘겨 `python hooks/session_checkpoint.py --vault <볼트> --event SessionEnd`를 직접 실행한다(성공하면
-checkpoint가 하나 남는다).
+설정이나 크기 때문인지 보려면 표준 입력으로 `{}`를 넘겨 `python hooks/session_checkpoint.py --vault <볼트> --event SessionEnd`를 직접 실행한다.
+남은 guard는 이렇게 해도 보이지 않는다. 잠금은 세션마다 따로라서 `{}`로 실행하면 막힌 세션의 잠금을 만나지 않고 성공한다. 남은 guard는 리포트 §12에서
+찾거나, `{}` 대신 `{"session_id": "<막힌 세션의 ID>"}`를 넘겨 `lock_busy`가 나오는지 본다. 직접 실행해서 성공하면 checkpoint가 하나 남고, 그것이 가장 새
+기록이 된다. `checkpoint_drift_check`를 켠 볼트에서는 그때까지 바뀐 노트의 경고가 사라지므로, 먼저 리포트 §15를 읽는다.
 v0.48.0부터 Antigravity CLI 패키지의 Stop 훅(`session_checkpoint.py --host antigravity`)도 에이전트가 완전히 멈췄을 때(`fullyIdle`)
 같은 기록을 사건 이름 `Stop`으로 남긴다. 대화 ID는 해시로만 남고, 훅 입력의 사용자 글·대화 기록 경로는 기록하지 않는다([Antigravity CLI 안내](antigravity.md#훅-동작)).
 hot/tasks/handoff를 자동 작성하거나 완료로 바꾸지 않는다. runtime은 Git ignore 및 일반 노트 inventory에서 제외한다.
 내부 runtime 쓰기는 inventory exclude의 예외이며 deny 정책은 계속 적용한다.
-compact SessionStart는 고정 제약 발췌/현재 source 해시를 먼저 유지한다. 제약 블록 전체가 예산에 맞지 않으면 내용 없이 진단한다.
+compact SessionStart는 고정 제약 발췌/현재 source 해시를 먼저 유지한다. 제약 블록 전체가 예산에 맞지 않으면 내용을 넣지 않고 표준 오류에만 한 줄을 남긴다.
+이 줄은 대화에 들어가지 않는다. handoff 노트가 있는데 읽을 수 없으면 그 경로를 알리고, tasks·제약 발췌는 그대로 넣는다. 읽지 못한 노트의 예산을 먼저 쓴다.
 선택한 최대 8개 blocker 발췌와 Now/anchor의 범위를 넘어 전체 계약을 주입했다는 의미는 아니다.
 전체 출력 상한은 9,500 UTF-16 단위이며 기존 0 예산과 startup/clear/resume 동작을 유지한다.
 Codex hook 지원은 [공식 설명](https://learn.chatgpt.com/docs/hooks)을 참고한다. 실제 정의 신뢰를 자동 승인하지 않는다.
@@ -921,8 +924,9 @@ Codex hook 지원은 [공식 설명](https://learn.chatgpt.com/docs/hooks)을 �
 ## Compact constraints note (`constraints_note`)
 
 `constraints_note` is an optional `vault-config.json` key that names one note in the vault. The template does not set it. Compact
-SessionStart reads it only while a handoff section is selected: with an empty `handoff_note`, a missing handoff note or
-`handoff_max_tokens: 0` the key is ignored without a diagnostic. The path passes the same vault and deny-zone checks as the other
+SessionStart reads it only while a handoff section is selected: with an empty `handoff_note` value, a missing or empty handoff note
+or `handoff_max_tokens: 0` the key is ignored without a diagnostic. A handoff note that is there but cannot be read does not switch
+the key off: the notice names the handoff note, and the constraints are still injected. The path passes the same vault and deny-zone checks as the other
 notes, and a configured revocation registry masks the note before it is rendered.
 
 The fixed block renders the note like this:
@@ -933,7 +937,8 @@ The fixed block renders the note like this:
 - A note with no items keeps the single `Configured constraints excerpt: ` line, taken from the same visible body and cut at 120
   characters. A note with no visible body adds no line.
 - The block is atomic and charged to the handoff and hot budgets. When it does not fit, items are dropped from the end and counted
-  before the block is given up. If it still does not fit, nothing is injected and the budget diagnostic is printed.
+  before the block is given up. If it still does not fit, nothing is injected and the budget diagnostic goes to stderr, which the
+  conversation does not show. The budget of a handoff or hot note that could not be read pays for the block first.
 - The `Source` line hashes the whole normalized note, not only the rendered lines.
 
 Writing the note: write each rule as one top-level item and put the ones that matter most first. Give each item its
