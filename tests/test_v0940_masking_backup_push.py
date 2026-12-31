@@ -21,6 +21,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
@@ -187,13 +188,15 @@ OPEN_KEYS = {
     "steps between both lines, no code": [B + " opens the file.", "=Paste the text.", "=" + E + " closes it."],
     "a date below the header": ["> " + B, "=2026-12-31", "=Keep this line."],
     "a file name below the header": ["- `" + B + "`", "=- key-rotation-2026-plan", "=- ReadMe"],
-    "a certificate below the body": [B, K1, K2, "=-----BEGIN CERTIFICATE-----", "=" + "MIIBmadeUp7" * 5,
-                                     "=-----END CERTIFICATE-----"],
+    "a certificate below the body": [B, K1, K2, "-----BEGIN CERTIFICATE-----", "MIIBmadeUp7" * 5,
+                                     "-----END CERTIFICATE-----", "=Keep this line."],
+    "a certificate below a quoted body": ["> " + B, "> " + K1, "> " + K2, "=-----BEGIN CERTIFICATE-----",
+                                          "=" + "MIIBmadeUp7" * 5, "=-----END CERTIFICATE-----"],
     "a remark in the middle": [B, K1, "(중간 생략)", K2, K3, "=Keep this line."],
     "text in the middle": [B, K1, "=(이어서)", K2, K3, "", "=Keep this line."],
-    "a page number in the middle": [B, K1, "", "=- 2 -", "", K2, K3, "=Keep this line."],
+    "a page number in the middle": [B, K1, "", "- 2 -", "", K2, K3, "=Keep this line."],
     "a caption below the header": [B, "=본문:", K1, K2, "=Keep this line."],
-    "a prompt in the middle": [B, K1, "=$", "=$ cat part2", K2, "=Keep this line."],
+    "a prompt in the middle": [B, K1, "=$", "$ cat part2", K2, "=Keep this line."],
     "a last piece behind a blank line": [B, K1, K2, "", K3[-6:], "=Keep this line."],
     **{f"groups of {size} without a footer{remark}": [B + remark, *(spaced(line, size) for line in (K1, K2, K3)), "",
                                                       "=Keep this line safe.", "=## Next steps"]
@@ -206,6 +209,43 @@ OPEN_KEYS = {
         B + " (server)", "=Next week Room 2026 will hold many more keys than last year", "=" + E],
     "words of one length below a key": [B, K1, K2, "=Keep this line safe 2027"],
 }
+
+
+
+def cut(line: str, size: int, joint: str = " ") -> str:
+    """The line in pieces of so many characters."""
+    return joint.join(line[at:at + size] for at in range(0, len(line), size))
+
+
+def hexadecimal(line: str, joint: str) -> str:
+    return joint.join(f"{ord(char):02x}" for char in line[:15])
+
+
+# How a key can be broken up: the lines of a body -> the lines of a note.
+BROKEN_UP = {
+    "as it is": lambda lines: lines,
+    "letter by letter": lambda lines: [" ".join(line) for line in lines],
+    **{f"{size} characters a line": lambda lines, size=size: cut("".join(lines), size, "\n").split("\n")
+       for size in (3, 4, 6, 8, 10, 12, 14, 16, 20, 32)},
+    **{f"{size} characters, then {joint!r}": lambda lines, size=size, joint=joint: [cut(line, size, joint) for line in lines]
+       for size in (2, 3, 4, 5, 8) for joint in (" ", ".", "\u00b7", EN, ":", " / ", " + ", " | ", "` `", " **", "] [")},
+    "a remark behind every line": lambda lines: [part + "  <- line of the server key" for line in lines
+                                                 for part in (line[:20], line[20:40], line[40:]) if part],
+    "a short remark behind every line": lambda lines: [line[:24] + " (part)" for line in lines],
+    "numbered parts with a remark": lambda lines: [f"line {number}: {line[:20]} ok" for number, line in enumerate(lines)],
+    "a blank line between all lines": lambda lines: [part for line in lines for part in (line, "")],
+    "with - and _": lambda lines: [line.replace("+", "-").replace("/", "_") for line in lines],
+    "hexadecimal": lambda lines: [hexadecimal(line, ":") + ":" for line in lines],
+    "hexadecimal without colons": lambda lines: [cut(hexadecimal(line, ""), 8) for line in lines],
+    "bytes of a program in hexadecimal": lambda lines: ["0x" + hexadecimal(line, ", 0x") + "," for line in lines],
+    "bytes of a program in decimal": lambda lines: [", ".join(str(ord(char)) for char in line[:20]) + "," for line in lines],
+}
+# Lines that stay below a header without an end line, and lines that go there, each alone.
+TEXT_BELOW = ("새 키는 관리자가 만든다.", "GitHub에서 새 키를 등록한다.", "| 상태 | 확인 |", "- [ ] 담당자에게 알리기", "## 다음 할 일",
+              "Keep this line.", "## Next steps", "- [ ] Order a new key", "The server restarts at night.",
+              "Copy the file to Server 2 and restart the service there.", "Сервер проверяют каждый месяц.")
+NO_TEXT_BELOW = ("HTTP 200", "2026-12-31", "| 1 | 2 |", "RSA 2048", "1. OK", "Port: 22", "x = 5", "MII...", "PuTTY",
+                 "commit 9f8e7d6c5b4a", "4829 1357 2468")
 
 W1, W2, W3 = "Hunter2" + "example9", "P@ss" + "phrase!7", "correct" + "horse"
 W4, W5 = "Ab" + "1!", "MadeUp" * 6 + "/x7Ab"
@@ -271,8 +311,17 @@ REAL_VALUES = {
        for label, value in (("비밀번호", "482913"), ("password", "4829!"), ("비밀번호", W4), ("비밀번호", "summer2026"),
                             ("암호", W1), ("토큰", W1), ("시크릿", W1), ("secret", W1), ("API 키", W4))},
 }
+# One line with a label and its value, in spellings that the shared filter does not know.
+VALUES_BESIDE = ("**Password:** ", "**비밀번호:** ", "- **password**: ", "`password`: ", "> **비밀번호** : ", "DB_PASSWORD=",
+                 "export DB_PASSWORD=", "API key: ", "access token = ", "client secret: ", "- API key: ")
 # Notes in which every line has to stay.
 HARMLESS_NOTES = (
+    ["**Password:** kept by the owner"],
+    ["**비밀번호:** 담당자에게 직접 묻는다"],
+    ["**비밀번호:** [[비밀번호 보관 위치]]"],
+    ["DB_PASSWORD=${DB_PASSWORD}", "MAX_TOKENS=4096", "API_KEY_FILE=/run/secrets/api_key"],
+    ["API key: ask the desk for a new one", "API key: 환경 변수에서 읽는다"],
+    ["- **토큰:** 4000", "- **암호:** AES-256"],
     ["## 비밀번호 정책", "- 12자 이상으로 정한다"],
     ["## 비밀번호", "담당자에게 직접 묻는다."],
     ["## 비밀번호", "", "2026-12-31 변경"],
@@ -512,6 +561,78 @@ class SessionStartMaskingTests(SessionStartCase):
                 notices = [line for line in masked if line not in (*kept, "")]
                 self.assertEqual(notices, [notice(count, closed=False)])
 
+    def test_no_way_to_break_up_a_key_shows_a_part_of_it_below_a_header_line(self) -> None:
+        for name, broken_up in BROKEN_UP.items():
+            for seed in range(6):
+                lines = broken_up(body(f"{name}/{seed}", 5))
+                for header, footer in ((B, E), (B + " (server)", E), (B, None), (B + " (server)", None)):
+                    with self.subTest(form=name, seed=seed, header=header[27:], footer=bool(footer)):
+                        note = [FIRST, header, *lines, *([footer] if footer else []), "", LAST]
+                        shown = hook._redact_sensitive_lines("\n".join(note)).splitlines()
+                        self.assertEqual([line for line in shown if line], [FIRST, *shown[1:2], LAST])
+                        self.assertIn("[REDACTED: ", shown[1])
+
+    def test_no_line_of_a_key_is_shown_that_version_0_93_0_hid(self) -> None:
+        def hidden_by_0930(lines: list[str]) -> set[int]:
+            """Below a header that starts its line everything went, to a line that is the end line."""
+            hidden, inside = set(), False
+            for index, line in enumerate(lines):
+                if inside or hook._matches_sensitive(line):
+                    hidden.add(index)
+                if inside:
+                    inside = not (line.lstrip().startswith("-----END ") and line.rstrip().endswith("-----"))
+                elif index in hidden:
+                    inside = line.lstrip().startswith("-----BEGIN ") and "-----END " not in line
+            return hidden
+
+        forms = list(BROKEN_UP.values())
+        ordinary = [*TEXT_BELOW, *NO_TEXT_BELOW, "", "---", "```", "`" + B + "`", "A key ends with `" + E + "`."]
+        for seed in range(300):
+            choice = random.Random(seed)
+            note = []       # (line, whether it is a part of a key)
+            for part in range(choice.randint(2, 5)):
+                if choice.random() < 0.5:
+                    note += [(line, False) for line in choice.choices(ordinary, k=choice.randint(1, 6))]
+                    continue
+                key = [(line, bool(line)) for line in choice.choice(forms)(body(f"{seed}/{part}", 4))]
+                if choice.random() < 0.3:
+                    key.insert(choice.randrange(len(key)), (choice.choice(ordinary), False))
+                note += [(choice.choice((B, "  " + B, B + " (server)", "> " + B, "`" + B + "`")), False), *key]
+                note += [(line, False) for line in choice.choice(((E,), (E + " (server)",), ("> " + E,), (), ("",)))]
+            lines = [line for line, _secret in note]
+            masked = hook._redact_sensitive_lines("\n".join(lines))
+            shown = set(masked.splitlines())
+            with self.subTest(seed=seed):
+                self.assertEqual([lines[index] for index in sorted(hidden_by_0930(lines))
+                                  if note[index][1] and lines[index] in shown], [])
+
+    def test_text_below_a_header_without_an_end_line_stays(self) -> None:
+        for header in (B, B + " (server)", "  " + B):
+            for line in TEXT_BELOW:
+                with self.subTest(header=header, stays=line):
+                    self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, header, line, LAST])).splitlines(),
+                                     [FIRST, notice(1), line, LAST])
+            for line in NO_TEXT_BELOW:
+                with self.subTest(header=header, goes=line):
+                    masked = hook._redact_sensitive_lines("\n".join([FIRST, header, *TEXT_BELOW[:3], line, *TEXT_BELOW[3:]]))
+                    self.assertEqual(masked.splitlines(), [FIRST, notice(1), *TEXT_BELOW[:3], notice(1), *TEXT_BELOW[3:]])
+        # Words between two lines of a key can be a part of it, and letters of another script cannot.
+        note = [FIRST, B, K1, "Made From Words", "(이어서)", K2, LAST]
+        self.assertEqual(hook._redact_sensitive_lines("\n".join(note)).splitlines(),
+                         [FIRST, notice(3, closed=False), "(이어서)", notice(1), LAST])
+        note = [FIRST, B, "M I I E v Q", "Made From Words", "이어지는 줄이다.", "I B A D A N", LAST]
+        self.assertEqual(hook._redact_sensitive_lines("\n".join(note)).splitlines(),
+                         [FIRST, notice(2, closed=False), "Made From Words", "이어지는 줄이다.", notice(1), LAST])
+
+    def test_a_value_beside_a_label_in_bold_or_in_a_name_is_masked(self) -> None:
+        for label in VALUES_BESIDE:
+            with self.subTest(label=label):
+                self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, label + W1, LAST])).splitlines(),
+                                 [FIRST, hook.REDACTED_LINE, LAST])
+                cleaned, _redactions = server._clean_text("\n".join([FIRST, label + W1, LAST]), markdown=True)
+                self.assertNotIn(W1, cleaned)
+                self.assertTrue(cleaned.startswith(FIRST) and cleaned.endswith(LAST), cleaned)
+
     def test_a_value_below_its_label_is_masked_and_the_label_stays(self) -> None:
         self.assertGreaterEqual(len(REAL_VALUES), 30)
         for name, (lines, value) in REAL_VALUES.items():
@@ -643,6 +764,32 @@ class McpMaskingTests(unittest.TestCase):
         self.assertEqual(cleaned.splitlines(), [FIRST, *[server.REDACTION_MARKER] * 4, LAST])
 
 
+    def test_a_header_between_dashes_is_known_with_any_letters(self) -> None:
+        lookalikes = {
+            "Cyrillic": B.replace("BEGIN", "\u0412\u0415\u0413\u0406\u039d"),
+            "small capitals": "-----\u0299\u1d07\u0262\u026a\u0274 \u0280s\u1d00 \u1d18\u0280\u026a\u1d20\u1d00\u1d1b\u1d07 \u1d0b\u1d07\u028f-----",
+            "letters in squares": B.translate({ord("A") + at: 0x1f170 + at for at in range(26)}),
+            "flags": B.replace("BEGIN", "".join(chr(0x1f1e6 + ord(char) - ord("A")) for char in "BEGIN")),
+            "signs": B.replace("BEGIN", "B | G | N"),
+            "signs in the last word": "-----BEGIN |<EY-----",
+        }
+        for name, header in lookalikes.items():
+            with self.subTest(letters=name):
+                cleaned, _redactions = server._clean_text("\n".join([FIRST, header, "one secret line", LAST]), markdown=True)
+                self.assertNotIn("one secret line", cleaned)
+
+    def test_sentences_and_tables_are_no_header_of_a_key(self) -> None:
+        for lines in (["服务器上安装 Intel 驱动，然后把 Git 仓库的内容更新到最新版本。"], ["YouTubeの動画を見て、Gitの使い方を学んだ。"],
+                      ["Сначала установите Intel драйвер, потом откройте Git репозиторий."],
+                      ["เปิดไฟล์ index.html แล้วตรวจสอบ Git บนเซิร์ฟเวอร์"],
+                      ["| 항목 | 1월 | 2월 | 3월 | 상태 |", "| --- | --- | --- | --- | --- |", "| 토큰 발급 | ✅ | ✅ | ✅ | in progress |"],
+                      ["평가: ★★★☆☆ in review", "토큰 사용량 정리"], ["```", "x = a if b > c else d", "```", "토큰 사용량"]):
+            with self.subTest(note=lines[0]):
+                text = "\n".join([FIRST, "", *lines, "", LAST])
+                self.assertEqual(server._clean_text(text, markdown=True), (text, 0))
+                self.assertFalse(server._scan.contains_credential_block(text))
+
+
 class BackupBesideLinksTests(unittest.TestCase):
     """A link in a folder that is not copied does not stop a backup; one among the notes does."""
 
@@ -706,6 +853,14 @@ class BackupBesideLinksTests(unittest.TestCase):
                           if path.is_file()} - {"history.bundle"}, files)
         self.assertEqual([path for path in self.base.rglob("linked")
                           if not path.is_relative_to(self.vault)], [])
+
+        # A damaged history is refused like a damaged file.
+        history = (snapshot / "history.bundle").read_bytes()
+        (snapshot / "history.bundle").write_bytes(history[:-1] + bytes([history[-1] ^ 1]))
+        with self.assertRaisesRegex(backup.BackupError, "Git bundle checksum mismatch"):
+            backup.verify_snapshot(snapshot)
+        (snapshot / "history.bundle").write_bytes(history)
+        backup.verify_snapshot(snapshot)
 
         # The snapshot itself is checked as before: no link anywhere in it.
         os.makedirs(snapshot / "files/.obsidian/plugins", exist_ok=True)

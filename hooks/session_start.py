@@ -149,9 +149,9 @@ from vault_hidden_text import (
 def _redact_sensitive_lines(text: str) -> str:
     """Mask credential lines, values below their label and key blocks; leave benign notes byte-identical.
 
-    One line goes in the place of each masked line and of each key block. The
-    rules are those of secret_filter and vault_credential_scan. A key block
-    without an end line ends with its key text, so the note goes on after it.
+    One line goes in the place of each masked line and of each run of key
+    lines. The rules are those of secret_filter and vault_credential_scan.
+    Below a key without an end line, sentences stay.
     """
     if not text:
         return text

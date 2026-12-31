@@ -127,8 +127,11 @@ continues, and stdin EOF ends the server normally.
 Credential blocks are masked by the shared fail-closed scanner
 (`vault_credential_scan.py`, also used by the transparency log's field
 validation). Opening is wide: a begin verb followed anywhere later by a
-credential word, however disguised, starts masking, including a header
-split across two lines. Closing is structural, not pattern-enumerating: a
+credential word starts masking, including a header split across two lines.
+Between dashes, as in the header line of a key file, a lookalike or a sign
+can stand for every letter. Elsewhere three letters of the verb and two of
+the word (one of a Korean word) have to be real, so that a table or a
+sentence in another script is not taken for a header. Closing is structural, not pattern-enumerating: a
 footer closes a block only when the footer line is plain (boundary runs
 and the end header words, no markup-significant character), every line
 from the header to the footer is plain in the same sense, the text before
