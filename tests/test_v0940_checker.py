@@ -108,6 +108,23 @@ BROKEN = (
     (f'{GOOD}\ntags: {{가: [나}}', 5, '짝이 맞지 않다'),
     (f'{GOOD}\ntags:\n\t- 가', 6, '탭으로 들여썼다'),
     (f'{GOOD}\ntags:\n  - "가\n  - 나', 6, '따옴표'),
+    # The line that is wrong is named, not the healthy one below it.
+    (f'summary:제목\n{GOOD}', 2, '키도 목록 항목도 아닌 줄'),
+    ('title: 새\nsummary: 첫 줄\n둘째 줄\n셋째 줄\ntype: concept\nstatus: active', 4, '키도 목록 항목도 아닌 줄'),
+    (f'{GOOD}\nsummary: 첫 줄\n둘째 줄', 6, '키도 목록 항목도 아닌 줄'),
+    ('title: 새\n"둘째 줄"\ntype: concept\nstatus: active', 3, '키도 목록 항목도 아닌 줄'),
+    (f'"머리 글"\n{GOOD}', 2, '키도 목록 항목도 아닌 줄'),
+    (f'머리 글 # 메모\n{GOOD}', 2, '키도 목록 항목도 아닌 줄'),
+    (f'---\n{GOOD}', 2, '키도 목록 항목도 아닌 줄'),
+    (f'{GOOD}\nmeta:\n  author:홍\n  year: 2026', 6, '키도 목록 항목도 아닌 줄'),
+    (f'{GOOD}\nmeta:\n  첫 줄\n  둘째: 줄', 7, '윗줄에서 이어지는'),
+    (f'{GOOD}\ntags: [가, 나\nrelated: ["다"]\ncreated: 2026-12-31', 5, '괄호([)가 닫히지 않았다'),
+)
+# Forms that a YAML parser reads and the checker does not follow: it says nothing about them.
+NOT_FOLLOWED = (
+    '{"title": "가", "type": "concept", "status": "active"}', '{\n  "title": "가",\n  "tags": ["나"]\n}', '{title: 가}',
+    '? title\n: 가\ntype: concept\nstatus: active', f'{GOOD}\nrows: [[1, 2], [3, 4]]', f'{GOOD}\nrows:\n- [[1, 2],\n   [3]]',
+    f'{GOOD}\n&a: 값', f'{GOOD}\ntags: [가, ?"나{{다}}"]',
 )
 # front matter and what a YAML 1.1 parser reads from it; a list, a map or a block text is left out.
 READ = (
@@ -165,6 +182,14 @@ class FrontmatterTests(unittest.TestCase):
                                        for number, (_front, line, _words) in enumerate(BROKEN)))
         self.assertEqual((run.code, run.summary['critical']), (1, len(BROKEN)))
 
+    def test_a_form_that_is_not_followed_is_not_called_broken(self):
+        for front in NOT_FOLLOWED:
+            with self.subTest(front=front):
+                self.assertEqual(commit_errors(front), [])
+        # `[[1, 2]]` looks like a link, and a key that is missing beside a nested `?` is still missed.
+        self.assertIn('따옴표 없는 위키링크', commit_errors(f'{GOOD}\nrows: [[1, 2]]')[0])
+        self.assertEqual(len(commit_errors('title: 가\ntype: concept\nmeta:\n  ? 나\n  : 다')), 1)
+
     def test_values_are_read_as_yaml_reads_them(self):
         for front, expected in READ:
             with self.subTest(front=front):
@@ -216,13 +241,29 @@ class FrontmatterTests(unittest.TestCase):
                 sys.settrace(before)
             return count
 
-        for repeated in ('tags: [가, "나"]\n', 'title: "열린\n', 'a: [\n', '- "가" 나\n', 'a: 가\n  나\n', '\t- "\n'):
+        for repeated in ('tags: [가, "나"]\n', 'title: "열린\n', 'a: [\n', '- "가" 나\n', 'a: 가\n  나\n', '\t- "\n', 'a: 가\n나\n다\n'):
             with self.subTest(front=repeated):
                 self.assertLess(steps(health.read_frontmatter, repeated * 800),
                                 2.5 * steps(health.read_frontmatter, repeated * 400))
         for shape in (lambda n: ['```', 'x'] * n, lambda n: ['`' * (3 + n - i) for i in range(n)] + ['x'] * n,
                       lambda n: ['~~~', '```'] * n):
             self.assertLess(steps(health._fenced_lines, shape(800)), 2.5 * steps(health._fenced_lines, shape(400)))
+
+    def test_link_lines_and_yaml_errors_are_matched_without_comparing_each_pair(self):
+        class Row(int):
+            compared = 0
+            __hash__ = int.__hash__
+
+            def __eq__(self, other):
+                Row.compared += 1
+                return int(self) == int(other)
+
+        front = 'k: a: b\nl: [[가]]\n' * 400
+        rows = [Row(row) for row in health.unquoted_frontmatter_link_lines(front)]
+        with mock.patch.object(health, 'unquoted_frontmatter_link_lines', return_value=rows):
+            problems = health._schema_problems(f'---\n{front}---\n', front, health.read_frontmatter(front), [], {})
+        self.assertEqual((len(problems['yaml']), len(problems['link'])), (400, 400))
+        self.assertLess(Row.compared, 4000)
 
 
 class MessageTests(unittest.TestCase):

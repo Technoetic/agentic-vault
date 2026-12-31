@@ -6,7 +6,8 @@ after a quoted item, on the next line) and it reported links that YAML places in
 block scalar or a quoted scalar. The scanner reads the front matter line by line as YAML
 does. A line v0.45.1 reported stops being reported only where YAML itself places it inside
 a block scalar's content, a quoted scalar or a plain continuation of a key's or list item's
-value; everywhere else, broken YAML included, the v0.45.1 report stays.
+value, or where a single bracket closes the first of several inner lists; everywhere else,
+broken YAML included, the v0.45.1 report stays.
 
 Every non-ASCII string is built from code points, so the source shows which form it means.
 """
@@ -72,7 +73,7 @@ CASES = [
     ('C27', 'note: |\n  text\nrelated: [[B]]', [2]),  # after a block scalar ends
     ('C28', 'title: "a\n  b"\nrelated: [[B]]', [2]),  # after a multi-line quoted scalar ends
     ('C29', 'list:\n  - |\n    [[B]]\n  - [[C]]', [3]),  # list item after a block scalar item
-    ('C30', 'matrix: [[1, 2], [3, 4]]', [0]),  # a real nested list; flagged by design
+    ('C30', 'matrix: [[1, 2], [3, 4]]', []),  # a list of two lists, which no link looks like
     ('C31', 'cover: ![[img.png]]', [0]),  # Obsidian embed (design choice)
     ('C32', 'related: "[[B]]"', []),  # double quoted
     ('C33', "related: '[[B]]'", []),  # single quoted
