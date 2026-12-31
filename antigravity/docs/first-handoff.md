@@ -4,6 +4,13 @@
 
 Set aside ten minutes to pick up a shelf-label project where the previous session left off. Run these commands from the source checkout with Python 3.10 or later. Use `python3` if that is your interpreter's name. The exercise uses local files and runs without an installed agent, an account or a network connection.
 
+소스가 아직 없으면 먼저 내려받습니다. Get the source first if you do not have it yet.
+
+```sh
+git clone https://github.com/Technoetic/agentic-vault
+cd agentic-vault
+```
+
 ## 1. 인계를 남깁니다 · Leave a handoff
 
 ```console

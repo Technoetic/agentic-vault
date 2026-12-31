@@ -79,6 +79,7 @@ COMMIT_CHECK_FILES: tuple[str, ...] = (
     "vault_worktrees.py",
     "vault_period.py",
     "vault_stale_lines.py",
+    "vault_credential_scan.py",
     "resources/lint-benign-v1.json",
 )
 # The files of assets/git-hooks, copied after the files above.
@@ -1509,7 +1510,7 @@ def diagnose_install_state(
             near_misses.append({"path": rel, "mismatch": read_state})
         else:
             stamped, _ = _detect_stamp(data, stamp_re)
-            if stamped and recorded_sha and _sha256_bytes(data) == recorded_sha:
+            if stamped and _as_recorded(data, recorded_sha):
                 managed_intact += 1
                 items.append({"path": rel, "ownership": "managed", "status": "intact"})
             else:
@@ -1561,6 +1562,14 @@ def diagnose_install_state(
     return out
 
 
+def _as_recorded(data: bytes, recorded: object) -> bool:
+    """True when the file has the recorded SHA-256 as it is or, in a text, with LF or CRLF line ends throughout:
+    git changes them in a clone with core.autocrlf."""
+    text = data if b"\0" in data else data.replace(b"\r\n", b"\n")
+    crlf = data if b"\0" in data else text.replace(b"\n", b"\r\n")
+    return recorded in {_sha256_bytes(form) for form in (data, text, crlf)}
+
+
 def _find_copy(vault: Path, rel: str, record: dict | None, checked: bool) -> tuple[str, str | None]:
     """Say what an engine path holds, with the SHA-256 of the file when it can be read."""
     pattern = _managed_stamp_pattern(rel)
@@ -1575,7 +1584,7 @@ def _find_copy(vault: Path, rel: str, record: dict | None, checked: bool) -> tup
     if found is None:
         if not _detect_stamp(data, pattern)[0]:
             found = "missing_engine_stamp" if managed else "not_ours" if record is None else "user_owned"
-        elif managed and record.get("sha256") != digest:
+        elif managed and not _as_recorded(data, record.get("sha256")):
             found = "modified_by_user"
         else:  # a record made before v0.94.0 also lists edited files as managed
             found = "recorded" if managed and checked else "differs"
@@ -1744,9 +1753,7 @@ def _is_engine_path(rel: str) -> bool:
 def _changed_since_record(vault: Path, rel: str, record: Mapping[str, object]) -> bool:
     """True when the file is neither what was recorded nor this plugin's file, whatever its line ends are now."""
     data = _read_regular_bytes(vault, rel)[0] or b""
-    text = data.replace(b"\r\n", b"\n")
-    recorded = record.get("sha256") in {_sha256_bytes(form) for form in (data, text, text.replace(b"\n", b"\r\n"))}
-    return not recorded and text != _bundled_bytes(rel)
+    return not _as_recorded(data, record.get("sha256")) and data.replace(b"\r\n", b"\n") != _bundled_bytes(rel)
 
 
 def _plan_removal(vault: Path, paths: Iterable[str], manifest: dict | None, remove_changed: Sequence[str]) -> list[dict]:
@@ -1993,9 +2000,28 @@ def _foreign_files(vault: Path, known: set[str]) -> list[str]:
     return [rel for rel in foreign if rel not in known][:_MAX_FOREIGN_FILES]
 
 
+def _linked_folders(vault: Path) -> list[str]:
+    """The links and junctions on the way to the copied files. They are named, never opened."""
+    linked: list[str] = []
+    for folder in (f"{SCRIPTS_REL}/resources", HOOKS_REL, RULE_GLOB_DIR, RETIRED_COMMAND_REL.rpartition("/")[0]):
+        parts = folder.split("/")
+        for rel in ("/".join(parts[:depth]) for depth in range(1, len(parts) + 1)):
+            try:
+                st = os.lstat(_fs_path(vault / rel))
+            except OSError:
+                break
+            if stat.S_ISLNK(st.st_mode) or _is_reparse(st):
+                linked.append(rel)
+                break
+    return list(dict.fromkeys(linked))
+
+
 def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Sequence[str] = ()) -> dict:
     """Plan (and with apply=True execute) removal of ONLY verified engine files, recorded or not."""
     resolved = Path(vault).resolve()
+    linked = _linked_folders(resolved)
+    if "00-meta" not in linked:
+        _check_comparable(resolved)
     manifest, state, _integrity = _load_manifest(resolved)
     if manifest is None and state != "not_recorded":
         return {
@@ -2009,14 +2035,20 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
             "preserved": [],
             "pruned_dirs": [],
             "state_removed": False,
+            "linked_folders": linked,
         }
-    _check_comparable(resolved)
+
+    def behind_link(rel: str) -> bool:
+        return any(rel.startswith(f"{folder}/") for folder in linked)
+
     found_here = [item["path"] for item in _discover_surfaces(resolved, check_content=True)]
-    files = _plan_removal(resolved, dict.fromkeys([*_records(manifest)[0], *found_here]), manifest, remove_changed)
+    paths = [rel for rel in dict.fromkeys([*_records(manifest)[0], *found_here]) if not behind_link(rel)]
+    files = _plan_removal(resolved, paths, manifest, remove_changed)
     removable = [item["path"] for item in files if item["action"] == "remove"]
     # Everything that can fail is read before the first file goes.
     foreign = _foreign_files(resolved, {item["path"] for item in files})
-    retired = [RETIRED_COMMAND_REL] if _check_safe_vault_path(resolved, RETIRED_COMMAND_REL)[1] != "missing" else []
+    retired = [RETIRED_COMMAND_REL] if (
+        not behind_link(RETIRED_COMMAND_REL) and os.path.isfile(_fs_path(resolved / RETIRED_COMMAND_REL))) else []
     in_mcp = _named_in_mcp_json(resolved, files)
     hooks_path = _plan_hooks_path(resolved)
     removed: list[str] = []
@@ -2024,23 +2056,27 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
     record = "unchanged" if manifest is not None else "none"
     if apply:
         removed, pruned_dirs = _remove_files(resolved, files)
+    gone = {*(removed if apply else removable), *(item["path"] for item in files if item["found"] == "already_missing")}
+    record_stays = manifest is not None and any(
+        entry.get("ownership") == "managed" and entry["path"] not in gone
+        and _managed_stamp_pattern(entry["path"]) is not None
+        for entry in manifest["entries"]
+    )
+    if apply:
         if manifest is not None:
-            gone = set(removed) | {item["path"] for item in files if item["found"] == "already_missing"}
-            finished = not any(
-                entry.get("ownership") == "managed" and entry["path"] not in gone
-                and _managed_stamp_pattern(entry["path"]) is not None
-                for entry in manifest["entries"]
-            )
-            record = _update_record(resolved, manifest, gone, finished=finished)
+            record = _update_record(resolved, manifest, gone, finished=not record_stays)
         if hooks_path["action"] == "would_unset":
             _git_text(resolved, "config", "--local", "--unset-all", "core.hooksPath")
             hooks_path["action"] = "failed" if _own_hooks_paths(resolved) else "unset"
 
+    # The record itself goes with the last file that it names.
+    record_goes = [STATE_REL] if manifest is not None and not record_stays and record != "failed" else []
     left = {item["path"] for item in files if item["action"] == "keep" and item["found"] != "already_missing"}
     hooks_run = hooks_path["action"] == "unknown" or (
         hooks_path["points_here"] and hooks_path["action"] not in ("unset", "would_unset"))
-    running = {name for name in GIT_HOOKS if hooks_run and f"{HOOKS_REL}/{name}" in left}
-    commits_checked = "pre-commit" in running and {f"{SCRIPTS_REL}/{name}" for name in COMMIT_CHECK_FILES} <= left
+    running = {name for name in GIT_HOOKS if hooks_run and (f"{HOOKS_REL}/{name}" in left or behind_link(f"{HOOKS_REL}/{name}"))}
+    commits_checked = "pre-commit" in running and all(
+        rel in left or behind_link(rel) for rel in (f"{SCRIPTS_REL}/{name}" for name in COMMIT_CHECK_FILES))
     return {
         "schema": SCHEMA,
         "action": "uninstall",
@@ -2050,18 +2086,21 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
             _removal_reason(apply, files, record, "managed_removed")),
         "files": [
             *({key: item[key] for key in ("path", "found", "action")} for item in files),
+            *({"path": rel, "found": "install_record", "action": "remove"} for rel in record_goes),
             *({"path": rel, "found": "not_ours", "action": "keep"} for rel in foreign),
             *({"path": rel, "found": "retired_command", "action": "keep"} for rel in retired),
         ],
-        "removable": removable,
+        "removable": removable + record_goes,
         "removable_if_named": [item["path"] for item in files if item["can_be_named"]],
         "named_in_mcp_json": in_mcp,
-        "removed": removed,
+        "removed": removed + record_goes if apply else [],
         "preserved": [
             {"path": item["path"], "reason": item["found"]} for item in files if item["action"] == "keep"
         ],
+        "linked_folders": linked,
         "pruned_dirs": pruned_dirs,
         "record": record,
+        "record_stays": record_stays,
         "state_removed": record == "removed",
         "after_removal": {
             "commits_checked": commits_checked,
@@ -2088,6 +2127,7 @@ _FOUND_TEXT = {
     "modified_by_user": "기록한 뒤 내용이 바뀜",
     "missing_engine_stamp": "엔진 표시(engine=)가 지워짐",
     "not_ours": "플러그인 파일이 아님",
+    "install_record": "설치 기록(남는 플러그인 파일이 없으므로 함께 지움)",
     "retired_command": "이전 버전이 복사하던 명령 파일. 고쳤을 수 있어 남기며, 쓰지 않으면 직접 삭제",
     "user_owned": "사용자 파일",
     "not_managed_surface": "플러그인이 설치하는 자리가 아님",
@@ -2169,6 +2209,9 @@ def copy_check_text(report: dict) -> list[str]:
 
 
 def removal_text(report: dict) -> list[str]:
+    if "00-meta" in report.get("linked_folders", ()):
+        return ["00-meta가 링크여서 열지 않았고 아무것도 지우지 않았습니다.",
+                "링크를 실제 폴더로 바꾸고 같은 명령을 다시 실행하세요."]
     if report["status"] == "refused":
         return [f"기록 파일 {STATE_REL}을 믿을 수 없어 아무것도 지우지 않았습니다({report['reason_code']}).",
                 "이 기록 파일을 지우고 같은 명령을 다시 실행하세요. 기록이 없어도 내용을 고친 파일은 남깁니다."]
@@ -2191,6 +2234,11 @@ def removal_text(report: dict) -> list[str]:
     if report["removable_if_named"]:
         lines.append("  내용이 다른 파일도 지우려면 파일마다 --remove-changed <경로>를 붙입니다: "
                      + ", ".join(report["removable_if_named"]))
+    if report.get("linked_folders"):
+        lines.append(f"링크여서 열지 않은 폴더: {', '.join(report['linked_folders'])}. 복사한 파일이 남아 있을 수 있으니 직접 확인하세요.")
+    if report.get("record_stays") and report["record"] != "failed":
+        lines.append(f"설치 기록 {STATE_REL}도 남습니다. 남는 플러그인 파일까지 모두 지워지면 이 명령이 기록도 지웁니다."
+                     + (" 링크인 폴더는 링크를 없앤 뒤 다시 실행하세요." if report["linked_folders"] else ""))
     if report["record"] == "failed":
         lines.append(f"설치 기록 {STATE_REL}을 바꾸지 못해 지운 파일이 아직 적혀 있습니다. 읽기 전용이거나 다른 프로그램이 "
                      "쓰는 중인지 확인하고 같은 명령을 다시 실행하면 정리합니다.")

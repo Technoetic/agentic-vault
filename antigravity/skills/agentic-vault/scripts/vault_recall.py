@@ -40,6 +40,12 @@ MAX_TOTAL_READ_BYTES = 16 * 1024 * 1024
 # backend="auto" looks at every note of a large vault before it ranks them.
 MAX_AUTO_FILES = 20_000
 MAX_AUTO_READ_BYTES = 256 * 1024 * 1024
+# Never searched, also when exclude_dirs is empty: Git internals, forms, and the
+# instructions that programs load by themselves. These count in this spelling only,
+# since a note about a product can be called "Claude.md" or "Gemini.md". A copy of the
+# vault in .claude/worktrees holds notes: vault_worktrees decides about it.
+NOT_SEARCHED = (".git", "00-meta/schemas", "00-meta/templates")
+INSTRUCTIONS = re.compile(r"(?:^|/)(?:\.claude(?!/worktrees/)(?:/|$)|(?:AGENTS|CLAUDE|GEMINI)\.md$)")
 MAX_QUERY_CHARS = 1_000
 MAX_QUERY_TERMS = 32
 MAX_RESULTS = 50
@@ -262,7 +268,9 @@ def _checked_recall_settings(config: dict) -> dict:
     """Validate the optional recall block; the caller reports one fixed code.
 
     A priority path only reorders notes that already passed every rule, so an
-    entry inside a deny or exclusion rule can never work and is a mistake.
+    entry inside a deny or exclusion rule can never work and is a mistake. One to
+    a file that no search reads (NOT_SEARCHED, INSTRUCTIONS) was right before
+    v0.94.0 and reorders nothing now.
     """
     if "recall" not in config:
         return {}
@@ -311,11 +319,12 @@ def _read_order(paths: list, rules: Sequence[tuple[str, ...]]) -> list:
     return sorted(paths, key=lambda item: _priority_rank(item[0], rules)) if rules else paths
 
 
-def _without_health_report(paths: list, config: dict) -> list:
-    """Leave out the report that the health check writes: it repeats notes and is evidence for nothing."""
+def _searched_notes(paths: list, config: dict) -> list:
+    """Leave out instructions and the report of the health check, which repeats notes and is evidence for nothing."""
     report = str(config.get("health_report") or DEFAULT_CONFIG["health_report"]).replace("\\", "/")
     folded = [fold_path_part(part) for part in report.split("/") if part not in ("", ".")]
-    return [item for item in paths if [fold_path_part(part) for part in item[0].split("/")] != folded]
+    return [item for item in paths if not INSTRUCTIONS.search(item[0])
+            and [fold_path_part(part) for part in item[0].split("/")] != folded]
 
 
 def _path_too_long(path: Path, error: Exception) -> bool:
@@ -882,11 +891,10 @@ def _legacy_recall(
         diagnostics["search_complete"] = False
         return _empty_result(diagnostics)
     deny_zones = tuple(config.get("deny_zones") or ())
-    # Git internals are reserved metadata even when users clear optional exclusions.
-    exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
+    exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), *NOT_SEARCHED)
     priority = _priority_rules(config)
     candidates = _markdown_paths(safe_vault, deny_zones, exclude_dirs, diagnostics)
-    candidates = _read_order(_without_health_report(candidates, config), priority)
+    candidates = _read_order(_searched_notes(candidates, config), priority)
     if include_path is not None:
         # A withheld path must not consume a ranking slot or the read budget.
         candidates = [(rel, path) for rel, path in candidates if include_path(rel)]

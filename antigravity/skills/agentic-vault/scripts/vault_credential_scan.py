@@ -3,10 +3,11 @@
 transparency log.
 
 Opening a block is deliberately wide: a begin verb followed anywhere later
-by a credential word, however disguised, starts masking. Closing is the
-leak point, so it is deliberately narrow and structural instead of
-pattern-enumerating. A footer line closes a block only when every one of
-these holds:
+by a credential word starts masking, also with lookalike letters: between
+dashes all letters can be some, elsewhere a few of each word are real ones.
+Closing is the leak point, so it is deliberately narrow and structural
+instead of pattern-enumerating. A footer line closes a block only when every
+one of these holds:
 
 1. The footer line is plain: boundary characters, whitespace and the end
    header words only, with no markup-significant character at all. A
@@ -42,6 +43,7 @@ examples are copied. Standard library only, no model or network calls.
 from __future__ import annotations
 
 import html as _html
+from itertools import combinations
 import re
 import unicodedata
 from typing import NamedTuple
@@ -68,17 +70,27 @@ _CREDENTIAL_WORDS = (
 )
 
 
-def _wildcard(word: str) -> "re.Pattern[str]":
-    """Pattern matching a word with any letter replaced by a lookalike.
+def _wildcard(word: str, real: int) -> "re.Pattern[str]":
+    """Pattern matching a word with letters replaced by lookalikes.
 
     Non-ASCII letters squash to "?", so one pattern covers every
-    script's confusables without enumerating them.
+    script's confusables without enumerating them. A sentence in another
+    script squashes to nothing else, so ``real`` letters have to be there.
     """
-    return re.compile("".join(f"[{char}?]" for char in word))
+    places = range(len(word))
+    short = ["".join("[^?]" if place in kept else r"\?" for place in places)
+             for count in range(real) for kept in combinations(places, count)]
+    return re.compile((f"(?!{'|'.join(short)})" if short else "") + "".join(f"[{char}?]" for char in word))
 
 
-_CREDENTIAL_PATTERNS = tuple(_wildcard(word) for word in _CREDENTIAL_WORDS)
-_VERB_PATTERNS = {verb: _wildcard(verb) for verb in ("begin", "end")}
+_CREDENTIAL_PATTERNS = tuple(
+    _wildcard(word, 2 if word.isascii() else 1) for word in _CREDENTIAL_WORDS)
+_VERB_PATTERNS = {"begin": _wildcard("begin", 3), "end": _wildcard("end", 0)}
+# Between dashes, as in the header line of a key file, no letter has to be real.
+_DASHES = "-\u2010-\u2015\u2212"    # typographic replacement writes these
+_FRAMED = re.compile(f"[{_DASHES}]{{2}}([^{_DASHES}\n]{{8,80}})[{_DASHES}]{{2}}")
+_FRAMED_VERB = _wildcard("begin", 0)
+_FRAMED_WORDS = tuple(_wildcard(word, 0) for word in _CREDENTIAL_WORDS)
 _QUALIFIERS = ("", "rsa", "ec", "dsa", "openssh", "pgp", "ssh", "encrypted")
 
 NON_RENDERING_NAMES = (
@@ -99,13 +111,26 @@ _TAG_WIDE = re.compile(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>")
 _TAG_STRICT = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
 
 
-def _squash(text: str, wide: bool) -> str:
+_LATIN = re.compile("[A-Za-z]")
+
+
+def _squash(text: str, wide: bool, framed: bool = False) -> str:
+    """The letters and digits of the text, "?" for each possible lookalike.
+
+    An ASCII sign can stand for a letter only inside a word (beg|n) or in a
+    framed line; in a table, a formula or a code fence it is a sign. Hangul
+    is no lookalike, nor are kana and ideographs, except beside a Latin letter.
+    """
     return "".join(
         char if char.isascii() and char.isalnum()
         or "\uac00" <= char <= "\ud7a3"
+        or "\u3040" <= char <= "\u9fff"
+        and not _LATIN.search(text[max(place - 1, 0):place + 2])
         else "?" if char.isalpha() or wide
-        and unicodedata.category(char)[0] in "LMNS" else ""
-        for char in text)
+        and unicodedata.category(char)[0] in "LMNS"
+        and (framed or not char.isascii() or text[place - 1:place].isalnum()
+             and text[place + 1:place + 2].isalnum()) else ""
+        for place, char in enumerate(text))
 
 
 def key_block_header(folded: str, verb: str,
@@ -118,7 +143,10 @@ def key_block_header(folded: str, verb: str,
     non-rendering contents are stripped, the line is squashed to
     letters and digits (other characters become wildcards in a
     second pass), and the verb followed anywhere later by a
-    credential word opens a block. Closing is narrower, because a
+    credential word opens a block, when three letters of the verb and
+    two of the word are real (one of a Korean word) or both stand
+    between dashes.
+    Closing is narrower, because a
     wide close would leak: the end verb must start the squashed line
     with a credential word immediately after it. Prose that mentions
     both is masked too; over-masking is the fail-closed side.
@@ -152,6 +180,13 @@ def key_block_header(folded: str, verb: str,
                     pattern.search(squashed, match.end())
                     for pattern in _CREDENTIAL_PATTERNS):
                 return True
+            for words in _FRAMED.findall(text) if wide else ():
+                squashed_words = _squash(words, True, framed=True)
+                match = _FRAMED_VERB.search(squashed_words)
+                if match is not None and any(
+                        pattern.search(squashed_words, match.end())
+                        for pattern in _FRAMED_WORDS):
+                    return True
             # An unclosed non-rendering element merges its junk into the
             # verb; a verb fragment plus a credential word still counts.
             if any(fragment in squashed
@@ -693,14 +728,14 @@ def masked_line_reasons(text: str,
 #
 # masked_line_reasons() never releases a doubtful line, so one quoted header
 # hides the rest of a note. A session start has to keep that rest, so the two
-# functions below follow the lines instead. private_key_blocks() takes a
-# block from its header through its footer, whatever marks stand around its
-# lines, and a block without a footer only as far as the lines look like key
-# text. values_below_labels() finds a value on the line after its label. The
-# shared filter decides which header and which label count; no second list
-# of them is kept here.
+# functions below follow the lines instead. private_key_blocks() asks two
+# rules. Below a header that starts its line, as in a key file, all goes to the
+# end line, and without one every line that is not certainly text. Behind a quote, in a list, in code or in a sentence
+# most headers are only mentioned, and only what looks like key text goes.
+# values_below_labels() finds a value below or beside its label. The shared
+# filter decides which header and which label count; no second list of them is
+# kept here.
 
-_DASHES = "-\u2010-\u2015\u2212"    # typographic replacement writes these
 _DASH_PAIR = re.compile(f"[{_DASHES}\ufe58\ufe63\uff0d]{{2}}")
 _BOUNDARY = re.compile(
     f"[{_DASHES}]{{2,5}}[ \t]{{0,3}}(begin|end)[ \t]{{1,3}}"
@@ -896,8 +931,113 @@ def _starts_with_key(lines: list[str], places: range, mark: _Mark) -> bool:
     return False
 
 
+_PIECE = re.compile(r"[A-Za-z0-9]+")
+_TEXT_WORD = re.compile(r"[A-Z]?[a-z]{2,}")
+_NAME = re.compile(r"[a-z]*(?:[A-Z][a-z]+)+")       # GitHub, iPhone
+_PADDING = re.compile(r"[A-Za-z0-9+/]=+(?!\S)")
+_TEXT_GAP = 3    # lines of words that go with the key lines on both sides of them
+# The words behind these open the key; "암호화" and "암호학" are another matter.
+_PASS_WORD = re.compile(
+    r"pass[ _-]?(?:word|wd|phrase|code)|암호(?![화학])|비밀\s?번호|비번|패스\s?(?:워드|프레이즈|코드)", re.IGNORECASE)
+
+
 def private_key_blocks(lines: list[str]) -> dict[int, tuple[int, bool]]:
-    """First line -> (last line, has a footer) of every private-key block.
+    """First line -> (last line, has a footer) of every run of private-key lines."""
+    hidden: dict[int, bool] = {}
+    for first, (last, closed) in _blocks_by_form(lines).items():
+        hidden.update(dict.fromkeys(range(first, last + 1), closed))
+    headers = [index for index, line in enumerate(lines) if _opens_key(line)]
+    for first, stop in zip(headers, [*headers[1:], len(lines)]):
+        last = next((index for index in range(first + 1, stop) if _closes_key(lines[index])), None)
+        if last is None:
+            below = _doubtful_lines(lines, first, stop)
+        elif _reads(lines[first].split("-----", 2)[-1]) in ("", "key"):
+            below = range(first, last + 1)
+        else:   # with a remark behind the header, the text may only explain the two lines
+            below = _doubtful_lines(lines, first, last + 1, last)
+        for index in below:
+            hidden[index] = hidden.get(index, False) or last is not None
+    blocks: dict[int, tuple[int, bool]] = {}
+    start = None
+    for index in sorted(hidden):
+        if start is None or any(map(str.strip, lines[blocks[start][0] + 1:index])):
+            start = index
+        blocks[start] = index, hidden[index] and blocks.get(start, (0, True))[1]
+    return blocks
+
+
+def _opens_key(line: str) -> bool:
+    text = line.lstrip()
+    return text.startswith("-----BEGIN ") and "-----END " not in text and secret_filter._matches_sensitive(line)
+
+
+def _closes_key(line: str) -> bool:
+    text = line.strip()
+    return text.startswith("-----END ") and text.endswith("-----")
+
+
+def _reads(line: str) -> str:
+    """What a line below a key header can be, however the key was broken up.
+
+    "text": certainly none of it. Letters that are not Latin make it up.
+    "words": two or more Latin words of eight letters together. Key text in
+    small groups looks like that once in a few hundred lines.
+    "key": a piece that no language writes, or many short ones.
+    "doubt": numbers, abbreviations, a word alone. "": blank or signs alone.
+    """
+    text = _BOUNDARY.sub(lambda found: " " if _names_private_key(found[2].casefold()) else found[0], _shown(line))
+    other = sum(char.isalpha() and not char.isascii() for char in text)
+    pieces = [piece for piece in _PIECE.findall(text) if not piece.isdigit()]
+    if not pieces:
+        return "text" if other else "doubt" if not set("0123456789+/=").isdisjoint(text) else ""
+    words = [piece for piece in pieces if _TEXT_WORD.fullmatch(piece)]
+    names = [piece for piece in pieces if piece not in words and _NAME.fullmatch(piece)]
+    odd = [piece for piece in pieces if piece not in words and piece not in names]
+    if _PADDING.search(text) or any(len(piece) > 3 and not (piece.isalpha() and piece.isupper()) for piece in odd):
+        return "key"
+    plain, named, rest = (sum(map(len, group)) for group in (words, names, odd))
+    if other >= 4 and 3 * rest <= other + plain + named:
+        return "text"
+    if len(words) > 1 and plain >= 8 and 3 * (rest + named) <= other + plain:
+        return "words"
+    return "key" if rest >= 8 else "doubt"
+
+
+def _key_in_a_tag(line: str) -> bool:
+    """Whether the tags of a line, which _reads() leaves out, hold key text."""
+    text = _plain(line)
+    if "<" not in text:
+        return False
+    text = text.replace("<", " ").replace(">", " ")
+    return _reads(text) == "key" or any(len(piece) >= 12 and _kinds(piece) > 1 for piece in _PIECE.findall(text))
+
+
+def _doubtful_lines(lines: list[str], first: int, stop: int, last: int | None = None) -> list[int]:
+    """The header, and the lines from there to ``stop`` that are not certainly text.
+
+    Words between two key lines go with them, as a few groups of key text can
+    look like words. A doubtful line goes alone, and so does one that may hold
+    the passphrase. ``last`` is the end line, which goes when anything below
+    the header does.
+    """
+    found = [first]
+    words: list[int] = []
+    for index in range(first + 1, stop):
+        kind = "key" if index == last and len(found) > 1 or _key_in_a_tag(lines[index]) else _reads(lines[index])
+        if kind in ("text", "words") and _PASS_WORD.search(_plain(lines[index])):
+            kind = "doubt"
+        if kind == "words":
+            words.append(index)
+        elif kind == "key":
+            found += words if len(words) <= _TEXT_GAP else []
+            words = []
+        if kind in ("key", "doubt"):
+            found.append(index)
+    return found
+
+
+def _blocks_by_form(lines: list[str]) -> dict[int, tuple[int, bool]]:
+    """The blocks as far as their lines look like key text, whatever marks stand around them.
 
     A header closes at the next footer, unless another header comes first:
     when key text touches one of the two, or when both stand alike or as in
@@ -948,6 +1088,8 @@ def private_key_blocks(lines: list[str]) -> dict[int, tuple[int, bool]]:
         for index in range(stop, limit):
             if not passed:
                 kind = _key_text(lines[index], least if index == stop else 16, mark)
+                if kind and mark.told and least == 8 and _kinds(_unmarked(_shown(lines[index]))) < 3:
+                    kind = False    # a name, a path or a commit below a header that is only mentioned
                 if kind:
                     stop, least = index + 1, 2
                 if kind is not False:
@@ -1122,18 +1264,22 @@ def _level(line: str) -> tuple[int, bool]:
 
 
 def values_below_labels(lines: list[str]) -> dict[int, int]:
-    """Value line -> label line of every secret written below its label.
+    """Value line -> label line of every secret written below or beside its label.
 
     The label stands alone: as a line, a heading, a list item or a table
     cell. Only the next line that is not blank is looked at (behind an opening
     code fence, the first one inside), in a table the same column of every row
-    below a header cell, and the cell beside a label.
+    below a header cell, and the cell beside a label. On the line of the label
+    itself the shared filter finds "password: x"; here are the spellings that
+    it does not know.
     """
     found: dict[int, int] = {}
     columns: dict[int, _Label] = {}
     header = 0
     table = False
     for index, line in enumerate(lines):
+        if _value_beside(line):
+            found[index] = index
         cells = _cells(line)
         if cells and all(map(_RULE_CELL.fullmatch, cells)):
             header = max(index - 1, 0)
@@ -1147,7 +1293,7 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
             table = False
         for position, label in columns.items():
             if position < len(cells) and _is_value(cells[position], label):
-                found[index] = header
+                found.setdefault(index, header)
         # Outside a table "|" is mostly a shell pipe or a pattern.
         if table or line.lstrip(" \t>").startswith("|"):
             for left, right in zip(cells, cells[1:]):
@@ -1163,6 +1309,23 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
                     lines[below], label, _level(lines[below]) <= _level(line)):
             found[below] = index
     return found
+
+
+# Signs that Markdown puts around words, and "_", which joins them in names.
+_WORD_SIGNS = str.maketrans("*_`~", "    ")
+_WRITTEN_APART = re.compile(r"\b(api|access|refresh|client) (?=(?:key|token|secret)\b)", re.IGNORECASE)
+_SEPARATOR = re.compile(r"[:=\uff1a\uff1d]")
+
+
+def _value_beside(line: str) -> bool:
+    """Whether the line has a value behind a label that the shared filter does not know because of its
+    spelling: **Password:** x, DB_PASSWORD=x, API key: x."""
+    text = _WRITTEN_APART.sub(r"\1_", line.translate(_WORD_SIGNS))
+    if text == line:
+        return False
+    places = [found.end() for found in _SEPARATOR.finditer(text, 0, 400)][:8]
+    return any((label := _label(text[max(0, place - 200):place])) and _is_value(text[place:place + 400], label)
+               for place in places)
 
 
 def _next_line(lines: list[str], index: int) -> int:

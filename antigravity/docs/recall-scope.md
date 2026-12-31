@@ -23,6 +23,14 @@ front, `recall.max_total_read_bytes` raises the byte limit. In JSON the numbers 
 incomplete, too: `query_truncated` is 1 and `omissions` names `query_character_limit` or
 `query_term_limit`.
 
+In a cited line the MCP server hides, as `vault_read_note` does, a value below its label, in a
+table column below a header cell, in a key block or of a known pattern. When `vault_read_note`
+withholds a whole note, the search still cites its other lines. It can also cite text that
+`vault_read_note` leaves out because it is not rendered, such as the content of `<textarea>` or an
+example in a code block. It leaves out notes that seem to hold a key block, such as a private key:
+`diagnostics.withheld_notes` gives their number, no path is named, and `search_complete` is false.
+The command leaves out no such note and hides no secret.
+
 `auto`, `bm25` and `hybrid` read the notes that they return a second time to check that
 they did not change. That reading has a budget of its own, so a found note is never left
 out for lack of bytes; what it reads past the search budget is counted in
@@ -30,7 +38,12 @@ out for lack of bytes; what it reads past the search budget is counted in
 `--origin-occupancy`. Without one it reads each note once, so its result can hold a note
 that was changed or deleted during the search.
 
-The report of the health check (`health_report` in the configuration) is not searched.
+The report of the health check (`health_report` in the configuration) is not searched. Neither are
+instructions for programs and forms: `.git` and `.claude` folders and files named `AGENTS.md`,
+`CLAUDE.md` or `GEMINI.md` (in this spelling) anywhere in the vault, `00-meta/schemas` and
+`00-meta/templates`. As with `exclude_dirs`, the search stays complete without them. The MCP server
+still lists and reads them. For a copy of the vault in `.claude/worktrees` the rules for linked
+worktrees hold as before.
 A vault path so long that the system cannot open the folder or its configuration returns
 `status=vault_path_too_long`.
 
@@ -75,7 +88,8 @@ text in memory for the whole call. Raise the budget only as far as the vault nee
 
 An entry is a path prefix from the vault root, compared by whole segments and without
 regard to letter case. `core` covers `core/a.md`, not `src/core/a.md` and not
-`corehouse/a.md`. Earlier entries come first. An entry that matches nothing is harmless.
+`corehouse/a.md`. Earlier entries come first. An entry that matches nothing, or only files that
+the search leaves out, such as `AGENTS.md`, is harmless.
 
 Priority acts in two places only:
 
