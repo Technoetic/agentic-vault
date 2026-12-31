@@ -539,8 +539,8 @@ def compose_context(sources: Sequence[SectionSource | None]) -> SessionContext:
     this function, so the doctor reports exactly what the hook emits.
 
     DATA_MARK stands in front of the sections. Its tokens come out of the
-    largest section budget and its characters out of the cap. Budgets so
-    small that it would cost a section keep the section and lose the mark.
+    largest section budget and its characters out of the cap. It is left out
+    where that budget is too small for its section and the mark.
     """
     present = [index for index, source in enumerate(sources) if source is not None]
     if not present:
@@ -550,11 +550,9 @@ def compose_context(sources: Sequence[SectionSource | None]) -> SessionContext:
     charged = list(sources)
     charged[largest] = sources[largest]._replace(token_budget=max(0, left))
     context = _compose_with_cap(charged, HOST_MAX_OUTPUT_CHARS - utf16_len(DATA_MARK + "\n"))
-    if sum(map(bool, context.sections)) < len(present):
-        unmarked = _compose_with_cap(sources, HOST_MAX_OUTPUT_CHARS)
-        if sum(map(bool, unmarked.sections)) > sum(map(bool, context.sections)):
-            return unmarked
-    return context._replace(text=DATA_MARK + "\n" + context.text) if context.text else context
+    if context.sections[largest] is None:
+        return _compose_with_cap(sources, HOST_MAX_OUTPUT_CHARS)
+    return context._replace(text=DATA_MARK + "\n" + context.text)
 
 
 def _compose_with_cap(sources: Sequence[SectionSource | None], output_cap: int) -> SessionContext:
