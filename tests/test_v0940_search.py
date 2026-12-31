@@ -3,9 +3,11 @@
 All notes are made up. Small patched limits stand in for thousands of files.
 """
 import contextlib
+from datetime import datetime
 import errno
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,11 +16,13 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "agentic-vault" / "scripts"
-for folder in (SCRIPTS, ROOT / "scripts"):
+for folder in (SCRIPTS, ROOT / "scripts", ROOT / "tests"):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
 
+from _winfs import make_junction
 import evaluate_korean_memory
+import evaluate_recall
 import vault_mcp_server as mcp
 import vault_recall as recall
 import vault_recall_support as support
@@ -212,17 +216,85 @@ class RankingTests(SearchCase):
                 match = self.search(question)["matches"][0]
                 self.assertEqual((match["line"], match["source"]["line"]), (line, line))
 
+    def test_the_shown_part_of_a_long_line_holds_most_of_the_question(self):
+        rest = "담당자가 바뀌어도 그대로 지킨다. 불편한 점은 게시판에 적는다. 급한 일은 먼저 하고 나중에 적는다. " * 4
+        facts = {"조명 밝기": "밝기는 40룩스로 맞춘다", "환기 횟수": "환기는 한 시간에 세 번 한다",
+                 "바닥 왁스": "왁스는 보름마다 바른다", "야간 순찰": "야간에는 순찰을 네 번 돈다"}
+        line = "강당 이야기를 모았다. " + "".join(f"강당에서 {fact}. {rest}" for fact in facts.values())
+        self.write("20-knowledge/강당.md", f"# 강당\n{line.strip()}\n")
+        for topic, fact in facts.items():
+            with self.subTest(topic=topic):
+                match = self.search(f"강당 {topic}", full_diagnostics=True)["matches"][0]
+                self.assertIn(fact, match["snippet"])
+                self.assertLessEqual(len(match["snippet"]), recall.MAX_SNIPPET_CHARS + len("......"))
+                self.assertIn(match["source"]["quote"], line)
+                if topic in ("환기 횟수", "바닥 왁스"):  # with the text on both sides of it
+                    self.assertGreater(min(map(len, match["snippet"].split(fact))), recall.MAX_SNIPPET_CHARS // 4)
+
+    def test_the_server_does_not_show_half_of_a_token(self):
+        token, fact = "ghp_" + "Q7w2" * 9, "교정기록 보관은 삼 년이다."
+        rest = ("담당자가 바뀌어도 그대로 지킨다. " * 40)[:3 * recall.MAX_SNIPPET_CHARS // 2 - 20] + " "
+        for distance in range(0, 480, 12):
+            between = " " + "가" * distance + " "
+            for line in (rest + token + between + fact + rest, rest + fact + between + token + " " + rest):
+                self.write("20-knowledge/a.md", line + "\n")
+                shown = self.server_recall("교정기록 보관")["matches"][0]["snippet"]
+                self.assertIn(fact, shown)
+                self.assertNotIn("Q7w2", shown)
+
     def test_units_of_a_question(self):
-        units = [unit for unit, _ in retrieval._question_units(recall._terms("2024년 점검주기 QRG를 backup 값"))]
+        units = [unit for unit, *_ in retrieval._question_units(recall._terms("2024년 점검주기 QRG를 backup 값"))]
         self.assertEqual(units, ["2024", "점검", "검주", "주기", "qrg", "backup", "값"])
 
     def test_a_latin_word_matches_whole_or_as_the_beginning_of_a_longer_one(self):
         self.write("20-knowledge/a.md", "Nightly backups run at two.\n")
         self.write("20-knowledge/b.md", "The support desk answers, port 80 is closed.\n")
+        self.write("20-knowledge/c.md", "Die Prüfungen beginnen um acht.\n")
+        self.write("20-knowledge/d.md", "Die Prüfung beginnt gegen acht.\n")
         self.assertEqual(self.paths(self.search("backup")), ["20-knowledge/a.md"])
         self.assertEqual(self.paths(self.search("port")), ["20-knowledge/b.md"])
-        self.assertEqual(self.paths(self.search("ups")), [])
-        self.assertEqual(self.paths(self.search("8")), [])
+        scores = [match["score"] for match in self.search("Prüfung")["matches"]]
+        self.assertEqual((len(scores), min(scores)), (2, max(scores)))
+
+    def test_a_noun_of_one_syllable_is_found_with_a_particle_behind_it(self):
+        facts = {"핀": "핀은 지름이 3 mm이다.", "축": "축을 해마다 바꾼다.", "물": "물을 사흘마다 간다.", "문": "문은 저녁에 잠근다."}
+        for number, fact in enumerate(facts.values()):
+            self.write(f"20-knowledge/{number}.md", f"# 기준 {number}\n{fact}\n")
+        for number, word in enumerate(facts):
+            for question in (word, f"{word} 어디에 둬?", f"우리 {word} 기준이 뭐야?"):
+                with self.subTest(question=question):
+                    result = self.search(question)
+                    self.assertEqual(self.paths(result)[:1], [f"20-knowledge/{number}.md"])
+                    self.assertEqual(result["matches"][0]["line"], 2)
+        for number in range(8):
+            self.write(f"30-journal/{number}.md", f"회의 {number}에서 창고 규칙을 말했다.\n")
+        self.assertEqual(self.paths(self.search("핀 규칙"))[:1], ["20-knowledge/0.md"])
+        server = self.server_recall("물 언제 갈아?")
+        self.assertEqual(([match["path"] for match in server["matches"]], server["diagnostics"]["answer_state"]),
+                         (["20-knowledge/2.md"], "matches"))
+
+    def test_any_run_of_letters_that_stands_in_a_note_finds_it(self):
+        words = ("SLX200B는", "핀셋을", "PO20260315", "APIs", "東京支店の家賃は", "Prüfungen", "18일")
+        self.write("20-knowledge/목록.md", " ".join(words) + "\n")
+        self.write("20-knowledge/점심.md", "국수\n")
+        for word in words:
+            missed = [word[begin:end] for begin in range(len(word)) for end in range(begin + 1, len(word) + 1)
+                      if self.paths(self.search(word[begin:end])) != ["20-knowledge/목록.md"]]
+            self.assertEqual(missed, [], word)
+
+    def test_a_number_before_a_counter_is_not_looked_for_inside_longer_numbers(self):
+        self.write("20-knowledge/a.md", "2018 결산\n")
+        self.assertEqual(self.paths(self.search("8일")), [])
+        self.assertEqual(self.paths(self.search("8")), ["20-knowledge/a.md"])
+
+    def test_a_whole_word_comes_before_longer_words_that_hold_it(self):
+        for number in range(8):
+            self.write(f"30-journal/{number}.md", "점심을 먹었다.\n")
+        for word, longer in (("SLX200", "SLX200B SLX200C "), ("핀", "핀란드 핀셋 ")):
+            with self.subTest(word=word):
+                self.write("20-knowledge/a.md", longer * 5 + "\n")
+                self.write("20-knowledge/b.md", f"창고 이야기를 적는다. {word}, 하나 남았다. 다음 주에 더 산다.\n")
+                self.assertEqual(self.paths(self.search(word)), ["20-knowledge/b.md", "20-knowledge/a.md"])
 
 
 class OldNoteCase(SearchCase):
@@ -264,6 +336,26 @@ class OldNoteTests(OldNoteCase):
         self.assertAlmostEqual(dated["20-knowledge/b 보관.md"] / dated["20-knowledge/z 현행.md"], 1, delta=0.05)
         as_of = scores(self.search("용접 전류 기준", as_of="2030-01-01"))
         self.assertAlmostEqual(as_of["20-knowledge/b 보관.md"] / as_of["20-knowledge/z 현행.md"], 1, delta=0.05)
+
+    def test_a_present_year_or_an_amount_does_not_ask_for_the_past(self):
+        note = "---\nstatus: {}\ncreated: 2018-03-01\nupdated: 2021-05-02\n---\n{}\n"
+        self.write("30-journal/a.md", note.format("superseded", "보관료는 3,000원이다."))
+        # The longer text would put the current note behind an old one that keeps its whole score.
+        self.write("30-journal/b.md", note.format("active", "보관료는 4,500원이다. 선불로 낸다."))
+        for number in range(6):
+            self.write(f"20-knowledge/{number}.md", note.format("active", "식대는 그대로이다."))
+        first = {question: self.paths(self.search(question))[0][11:12] for question in (
+            "보관료", "2021년 보관료", "2021 보관료", "2030년 보관료", "보관료가 2000원이 맞아?", "보관료 2000 원", "보관료 1950",
+            "2018년 보관료", "2018 보관료", "2019년도 보관료", "2020 보관료", "1999년 보관료")}
+        self.assertEqual("".join(first.values()), "bbbbbbbaaaaa", first)
+
+    def test_without_dates_in_the_notes_the_clock_gives_the_present_year(self):
+        later = datetime.now().year + 1
+        undated, ahead = {}, {"a.md": {"text": "---\ncreated: 2099-01-01\n---\n"}}
+        for documents in (undated, ahead):
+            for phrase, past in (("2019년 단가", True), (f"{later}년 단가", False), ("2019 단가", False)):
+                with self.subTest(documents=documents, phrase=phrase):
+                    self.assertEqual(retrieval._asks_for_the_past(phrase, documents), past)
 
     def test_readers_of_the_source_line_accept_the_mark(self):
         result = self.search("용접 전류 기준")
@@ -377,6 +469,42 @@ class PathCheckTests(SearchCase):
         self.assertIn("20-knowledge", checks)
         self.assertEqual((result["diagnostics"]["skipped_unsafe"], result["diagnostics"]["omissions"]), (1, ["unsafe_path"]))
 
+    def test_notes_read_through_a_folder_that_was_a_link_for_a_moment_are_left_out(self):
+        self.write("20-knowledge/a.md", "# 안쪽\n펌프 압력 기준은 3바이다.\n")
+        self.write("30-journal/b.md", "펌프 압력 기준은 4바이다.\n")
+        folder, kept, outside = self.vault / "20-knowledge", self.vault / "kept", self.vault / "90-private"
+        self.write("90-private/a.md", '---\nsuperseded_by: "[[바깥문서 후속]]"\n---\n# 바깥문서 이름\n펌프 압력 기준은 99바이다.\n')
+        mark, reader, state = retrieval._stamp, recall._read_markdown, []
+
+        def swap(path):
+            # The walk is over; the first note of the folder is about to be read.
+            if not state and Path(path).name == "a.md":
+                folder.rename(kept)
+                if os.name == "nt":
+                    make_junction(folder, outside)
+                else:
+                    folder.symlink_to(outside, target_is_directory=True)
+                state.append("link")
+            return mark(path)
+
+        def swap_back(path, diagnostics, rel, **options):
+            if state == ["link"] and rel == "30-journal/b.md":
+                (os.rmdir if os.name == "nt" else os.unlink)(folder)
+                kept.rename(folder)
+                state.append("folder")
+            return reader(path, diagnostics, rel, **options)
+
+        for backend in ("bm25", "hybrid", "auto"):
+            for question, found in (("펌프 압력 기준", ["30-journal/b.md"]), ("바깥문저", [])):
+                state.clear()
+                with self.subTest(backend=backend, question=question), \
+                        mock.patch.object(retrieval, "_stamp", swap), mock.patch.object(recall, "_read_markdown", swap_back):
+                    result = self.search(question, backend=backend, miss_diagnostics=True, full_diagnostics=True)
+                    self.assertEqual(state, ["link", "folder"])
+                    self.assertEqual(self.paths(result), found)
+                    self.assertNotIn("바깥문서", json.dumps(result, ensure_ascii=False))
+                    self.assertFalse(result["diagnostics"]["search_complete"])
+
     def test_a_folder_that_is_unsafe_after_its_listing_is_not_read(self):
         self.write("20-knowledge/a.md", "펌프 압력 기준은 3바이다.\n")
         self.write("30-journal/b.md", "펌프 압력 기준은 4바이다.\n")
@@ -434,12 +562,67 @@ class LongPathTests(SearchCase):
             _, _, errors = self.command("--query", "점검")
         self.assertIn("move the vault to a shorter path", errors)
 
+    def test_a_vault_folder_that_the_system_cannot_open_is_named_as_the_reason_too(self):
+        too_long = mock.Mock(side_effect=OSError(errno.ENAMETOOLONG, "File name too long"))
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), mock.patch.object(recall, "resolve_note_path", too_long), \
+                    mock.patch.object(retrieval, "resolve_note_path", too_long):
+                diagnostics = self.search("점검", backend=backend)["diagnostics"]
+                self.assertEqual((diagnostics["status"], diagnostics["omissions"]),
+                                 ("vault_path_too_long", ["config_path_too_long"]))
+        self.vault = self.vault / "missing"
+        for limit, status in ((recall._WINDOWS_PATH_CHARS + len(str(self.vault)), "invalid_vault"),
+                              (1, "vault_path_too_long" if os.name == "nt" else "invalid_vault")):
+            for backend in BACKENDS:
+                with self.subTest(limit=limit, backend=backend), mock.patch.object(recall, "_WINDOWS_PATH_CHARS", limit):
+                    self.assertEqual(self.search("점검", backend=backend)["diagnostics"]["status"], status)
+
     def test_a_missing_configuration_is_still_no_vault(self):
         (self.vault / "00-meta/vault-config.json").unlink()
         self.assertEqual(self.search("점검", backend="lexical")["diagnostics"]["status"], "not_vault")
 
 
-class DocumentTests(unittest.TestCase):
+class NgramOptionTests(SearchCase):
+    def test_auto_names_an_ngram_option_only_when_it_is_given_and_then_as_ignored(self):
+        self.write("20-knowledge/a.md", "핸드오프 문서를 남긴다.\n")
+        plain, given = self.search("핸드오프를"), self.search("핸드오프를", lexical_ngrams="hangul2")
+        self.assertNotIn("lexical_ngrams", plain["diagnostics"])
+        self.assertEqual(given["diagnostics"]["lexical_ngram_channel"]["status"], "ignored_auto_backend")
+        self.assertEqual((given["matches"], given["context"]), (plain["matches"], plain["context"]))
+        _, _, errors = self.command("--backend", "auto", "--query", "핸드오프를", "--lexical-ngrams", "hangul2")
+        self.assertIn("--lexical-ngrams is ignored by the auto backend", errors)
+
+    def test_the_help_texts_describe_the_ranking_of_auto(self):
+        for module in (recall, evaluate_recall):
+            texts = {option: action.help for action in module._parser()._actions for option in action.option_strings}
+            with self.subTest(module=module.__name__):
+                self.assertIn("ranks by words and Hangul syllable pairs", texts["--backend"])
+                self.assertNotIn("or auto", texts["--lexical-ngrams"])
+
+
+class DocumentTests(SearchCase):
+    def scope(self):
+        return " ".join((ROOT / "docs/recall-scope.md").read_text(encoding="utf-8").split())
+
+    def test_the_scope_document_names_the_backends_that_read_a_note_again(self):
+        self.write("20-knowledge/a.md", "펌프 압력\n")
+        original, reads = recall._read_regular_bytes, {}
+        for backend in BACKENDS:
+            names = []
+
+            def counted(path, limit):
+                names.append(path.name)
+                return original(path, limit)
+
+            with mock.patch.object(recall, "_read_regular_bytes", counted):
+                self.search("펌프 압력", backend=backend)
+            reads[backend] = names.count("a.md")
+        self.assertEqual(reads, {"lexical": 1, "bm25": 2, "hybrid": 2, "auto": 2})
+        self.assertIn("`auto`, `bm25` and `hybrid` read the notes that they return a second time", self.scope())
+
+    def test_the_scope_document_says_that_a_threshold_for_auto_has_to_be_measured_again(self):
+        self.assertIn("A floor or margin that was chosen for `auto` with an earlier ranking has to be measured again", self.scope())
+
     def test_the_documents_name_the_limits_and_the_marks(self):
         for name in ("commands/vault-recall.md", "docs/recall-scope.md"):
             text = (ROOT / name).read_text(encoding="utf-8")

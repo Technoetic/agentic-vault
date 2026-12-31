@@ -484,7 +484,7 @@ class RecallCliTests(unittest.TestCase):
                     self.assertIn("금요일까지", result["context"])
                     self.assertNotIn("aliases:", result["context"])
                     self.assertEqual(result["matches"][0]["source"]["line"], 5 if header else 2)
-                    self.assertEqual(result["diagnostics"]["lexical_ngrams"], "hangul2")
+                    self.assertNotIn("lexical_ngrams", result["diagnostics"])
 
     def test_auto_expands_english_aliases_without_building_a_hangul_index(self):
         note = self.vault / "20-knowledge/style.md"

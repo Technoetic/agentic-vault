@@ -66,12 +66,18 @@ MAX_NGRAM_QUERY_TERMS = 128
 # Precomposed Hangul syllables U+AC00..U+D7A3. Jamo and other scripts are not split.
 _HANGUL_FIRST, _HANGUL_LAST = chr(0xAC00), chr(0xD7A3)
 _HANGUL_SEGMENT = re.compile(f"[{_HANGUL_FIRST}-{_HANGUL_LAST}]+|[^{_HANGUL_FIRST}-{_HANGUL_LAST}]+")
+# The most common particles. Another one behind a noun of one syllable only costs weight (INSIDE_SHARE).
+_PARTICLES = "은|는|이|가|을|를|의|에|로|으로|와|과|도|만|에서|에는|까지|부터|이다|입니다"
 # The shares used by backend="auto". The ranking of the measured question sets does
-# not change for a title share of 0.25 to 0.5 or a retired share of 0.5 to 0.9.
+# not change for a title share of 0.25 to 0.5 or a retired share of 0.5 to 0.9. With an
+# inside share of 0.2, a whole word in a note of up to three times the average length
+# weighs more than any number of longer words that hold it.
 TITLE_SHARE = 0.5
 HEADING_SHARE = 0.5
+INSIDE_SHARE = 0.2
 RETIRED_SHARE = 0.8
-_ASKED_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+_ASKED_YEAR = re.compile(r"(?<![^\W_])((?:19|20)\d{2})(?:\s?(학?년)|(?![^\W_]))")
+_NOTED_YEAR = re.compile(r"^(?:created|updated):[ \t]*[\"']?((?:19|20)\d{2})-", re.MULTILINE)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 _ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\Z")
 _FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$")
@@ -471,36 +477,46 @@ def _folded(text: str) -> str:
     return unicodedata.normalize("NFKC", text).casefold()
 
 
-def _question_units(query_terms) -> list[tuple[str, re.Pattern | None]]:
+def _question_units(query_terms) -> list[tuple[str, re.Pattern | None, str]]:
     """What backend="auto" counts: overlapping syllable pairs of Hangul, any other word whole.
 
     A Korean particle, an ending or another spacing changes the edge of a word
     and leaves most of its pairs, so ``점검을``, ``점검주기`` and ``점검 주기`` still
-    meet. A single syllable counts only as a word of its own; behind a number or
-    a Latin word it is a particle or a counter (``2024년``). A word of four or
-    more Latin letters also counts where a longer word begins with it (``backups``).
+    meet. A single syllable counts only as a term of its own, and a note may hold
+    it with a particle (``핀은``). Behind a number or a Latin word it is itself a
+    particle or a counter (``2024년``) and is not counted. A word of four or more
+    letters also counts where a longer word begins with it (``backups``).
+
+    The third value is what a note without the whole word is searched for (see
+    _count_units): ``핀`` stands in ``핀셋`` and ``SLX200`` in ``SLX200B``. A number or
+    a single letter keeps its Korean letters there: ``8일`` stands in ``18일``, and
+    ``2018`` does not hold it.
     """
-    units: dict[str, re.Pattern | None] = {}
+    units: dict[str, tuple[re.Pattern | None, str]] = {}
     for term in query_terms:
         segments = _HANGUL_SEGMENT.findall(term)
         for segment in segments:
             hangul = _HANGUL_FIRST <= segment[0] <= _HANGUL_LAST
             if hangul and len(segment) > 1:
-                units.update((segment[index:index + 2], None) for index in range(len(segment) - 1))
+                for index in range(len(segment) - 1):
+                    units[segment[index:index + 2]] = None, ""
             elif not hangul or len(segments) == 1:
                 beside = r"[^\W_]" if hangul else rf"[^\W_{_HANGUL_FIRST}-{_HANGUL_LAST}]"
-                open_end = len(segment) >= 4 and segment.isascii() and segment.isalpha()
-                units[segment] = re.compile(f"(?<!{beside}){re.escape(segment)}" + ("" if open_end else f"(?!{beside})"))
-    return list(units.items())[:MAX_NGRAM_QUERY_TERMS]
+                particle = f"(?:{_PARTICLES})?" if hangul else ""
+                open_end = len(segment) >= 4 and segment.isalpha()
+                word = re.compile(f"(?<!{beside}){re.escape(segment)}{particle}" + ("" if open_end else f"(?!{beside})"))
+                units[segment] = word, term if len(segment) == 1 or segment.isdigit() else segment
+    return [(unit, word, inside) for unit, (word, inside) in units.items()][:MAX_NGRAM_QUERY_TERMS]
 
 
-def _count_units(folded: str, units) -> dict[str, int]:
+def _count_units(folded: str, units) -> dict[tuple[str, bool], int]:
+    """How often a text holds each unit, under (unit, True); under (unit, False) when only longer words hold it."""
     counts = {}
-    for unit, word in units:
+    for unit, word, inside in units:
         if unit in folded:
-            count = folded.count(unit) if word is None else len(word.findall(folded))
-            if count:
-                counts[unit] = count
+            whole = folded.count(unit) if word is None else len(word.findall(folded))
+            if count := whole or folded.count(inside):
+                counts[unit, whole > 0] = count
     return counts
 
 
@@ -508,7 +524,9 @@ def _rank_units(documents: dict, units) -> tuple[dict, dict, dict]:
     """BM25 of each note over the units of the question, the weight of each unit, and the titles.
 
     The file name is part of the text, a unit in the file name or title adds
-    TITLE_SHARE of its weight, and a note is as long as it has characters.
+    TITLE_SHARE of its weight, and a note is as long as it has characters. A unit
+    that a note holds only inside longer words has INSIDE_SHARE of the weight that
+    it would have if every such note held it.
     """
     found, lengths = {}, {}
     for rel, doc in documents.items():
@@ -519,16 +537,56 @@ def _rank_units(documents: dict, units) -> tuple[dict, dict, dict]:
         if counts := _count_units(text, units):
             found[rel] = counts
     average = sum(lengths.values()) / len(lengths) if lengths else 1.0
-    spread = Counter(unit for counts in found.values() for unit in counts)
-    weights = {unit: math.log(1 + (len(lengths) - notes + 0.5) / (notes + 0.5)) for unit, notes in spread.items()}
+    spread = Counter(key for counts in found.values() for key in counts)
+    weights = {}
+    for unit, _, _ in units:
+        for whole, share, notes in ((True, 1.0, spread[unit, True]),
+                                    (False, INSIDE_SHARE, spread[unit, True] + spread[unit, False])):
+            weights[unit, whole] = share * math.log(1 + (len(lengths) - notes + 0.5) / (notes + 0.5))
     scores, titles = {}, {}
     for rel, counts in found.items():
         titles[rel] = _legacy._title(documents[rel]["text"].splitlines(), Path(rel).stem)[0]
         named = _count_units(_folded(f"{Path(rel).stem}\n{titles[rel]}"), units)
         length = 1.2 * (1 - 0.75 + 0.75 * lengths[rel] / average)
-        scores[rel] = sum(weights[unit] * (count * 2.2 / (count + length) + (TITLE_SHARE if unit in named else 0.0))
-                          for unit, count in counts.items())
+        scores[rel] = sum(weights[key] * (count * 2.2 / (count + length) + (TITLE_SHARE if key in named else 0.0))
+                          for key, count in counts.items())
     return scores, weights, titles
+
+
+def _asks_for_the_past(phrase: str, documents: dict) -> bool:
+    """Whether the question names a year before the newest one in the created and updated dates of the notes.
+
+    ``2000원`` is an amount. A number alone (``2024``) is a year only when the notes go back that far.
+    """
+    asked = [(int(year), marked) for year, marked in _ASKED_YEAR.findall(phrase)]
+    if not asked:
+        return False
+    noted = [int(year) for doc in documents.values() if doc["text"].startswith("---")
+             for year in _NOTED_YEAR.findall(doc["text"][:4096].partition("\n---")[0])]
+    today = datetime.now().year
+    present = min(max(noted, default=today), today)
+    return any(year < present and (marked or year >= min(noted, default=present)) for year, marked in asked)
+
+
+def _heaviest_part(line: str, units, weights: dict) -> str:
+    """The part of a line that a result shows: of a long one, the part that holds most of the question."""
+    clean, size = line.strip(), _legacy.MAX_SNIPPET_CHARS
+    if len(clean) <= size:
+        return clean
+    begins = range(0, len(clean) - size + size // 4, size // 4)
+    values = [sum(weights[key] for key in _count_units(_folded(clean[begin:begin + size]), units)) for begin in begins]
+    # Neighbouring parts often hold the same words: the middle one keeps the text on both sides of them.
+    first = last = values.index(max(values))
+    while last + 1 < len(values) and values[last + 1] == values[first]:
+        last += 1
+    begin = min(begins[(first + last) // 2], len(clean) - size)
+    end = begin + size
+    # Cut at a space where one is near: the filter of the MCP server does not know half of a token.
+    if begin:
+        begin = clean.find(" ", begin - 1, begin + size // 4) + 1 or begin
+    if end < len(clean) and (space := clean.rfind(" ", end - size // 4, end + 1)) >= 0:
+        end = space
+    return ("..." if begin else "") + clean[begin:end] + ("..." if end < len(clean) else "")
 
 
 def _cite_units(doc: dict, match: dict, units, weights: dict) -> None:
@@ -540,11 +598,11 @@ def _cite_units(doc: dict, match: dict, units, weights: dict) -> None:
     lines = doc["text"].splitlines()
     frontmatter = bool(lines and lines[0].strip() == "---")
     fenced = False
-    sections: list[tuple[int, frozenset]] = []  # enclosing headings: (level, units in this heading or above it)
+    sections: list[tuple[int, dict]] = []  # enclosing headings: (level, weight of each unit in this heading or above it)
     best: dict[bool, tuple | None] = {True: None, False: None}
     for number, line in enumerate(lines, 1):
         body = False
-        counts = _count_units(_folded(line), units)
+        held = {key[0]: weights[key] for key in _count_units(_folded(line), units)}
         if frontmatter:
             frontmatter = number == 1 or line.strip() != "---"
         elif line.lstrip().startswith(("```", "~~~")):
@@ -558,16 +616,16 @@ def _cite_units(doc: dict, match: dict, units, weights: dict) -> None:
                 level = len(marks) - len(marks.lstrip("#"))
                 while sections and sections[-1][0] >= level:
                     sections.pop()
-                sections.append((level, frozenset(counts).union(sections[-1][1] if sections else ())))
-        if not counts:
+                sections.append((level, {**sections[-1][1], **held} if sections else held))
+        if not held:
             continue
-        above = sections[-1][1] if body and sections else ()
-        value = (sum(weights[unit] for unit in counts)
-                 + HEADING_SHARE * sum(weights[unit] for unit in above if unit not in counts))
+        above = sections[-1][1] if body and sections else {}
+        value = (sum(held.values())
+                 + HEADING_SHARE * sum(weight for unit, weight in above.items() if unit not in held))
         if best[body] is None or value > best[body][0] + 1e-9:
-            best[body] = (value, number, line, max(counts, key=weights.get))
+            best[body] = (value, number, line)
     if chosen := best[True] or best[False]:
-        match.update(line=chosen[1], snippet=_legacy._snippet(chosen[2], chosen[3], ()))
+        match.update(line=chosen[1], snippet=_heaviest_part(chosen[2], units, weights))
 
 
 def _brief_diagnostics(diagnostics: dict, returned: list[dict], unlisted: set[str], unused: list[str]) -> None:
@@ -796,6 +854,13 @@ def _invalid(diagnostics, status="invalid_options"):
     return _legacy._empty_result(diagnostics)
 
 
+def _unopened(diagnostics, path: Path, error: Exception, status: str):
+    if _legacy._path_too_long(path, error):
+        _legacy._omit(diagnostics, "config_path_too_long")
+        status = "vault_path_too_long"
+    return _invalid(diagnostics, status)
+
+
 def _policy_changed(diagnostics):
     diagnostics["temporal"] = []
     diagnostics["oversized_files"] = []
@@ -818,7 +883,11 @@ def _same_file(path: Path, expected: tuple) -> bool:
 
 
 def _drop_unsafe_folders(vault: Path, documents: dict, deny, diagnostics) -> None:
-    """Check the folders of the notes that were read once more, and drop the notes of one that became a link."""
+    """Check the folders of the notes that were read once more, and drop the notes of one that became a link.
+
+    A folder that was a link only while its notes were read passes that check. The mark of each note, taken
+    again behind it, then belongs to another file than the one that was read, and the note is dropped too.
+    """
     folders = defaultdict(list)
     for rel in documents:
         folders[rel.rpartition("/")[0]].append(rel)
@@ -830,6 +899,11 @@ def _drop_unsafe_folders(vault: Path, documents: dict, deny, diagnostics) -> Non
                 del documents[rel]
             diagnostics["skipped_unsafe"] += len(members)
             _legacy._omit(diagnostics, "unsafe_path")
+            continue
+        for rel in members:
+            if not _same_file(documents[rel]["disk_path"], documents[rel]["stamp"]):
+                del documents[rel]
+                _legacy._omit(diagnostics, "source_changed")
 
 
 def _decode_numeric_escapes(text: str) -> str:
@@ -1247,17 +1321,19 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     or a vault-relative <=64KiB JSON sidecar. Other provider fields are ignored.
     excluded_sources only adds deny scope. Links use literal unique filenames.
     backend="auto" enables local query expansion and reads every note up to
-    MAX_AUTO_FILES and MAX_AUTO_READ_BYTES. It ranks with one BM25 over whole
-    words and Hangul syllable pairs (_question_units) and cites the line that
-    holds most of them. A replaced, withdrawn or archived note keeps
-    RETIRED_SHARE of its score, unless as_of is given or the question names a
-    year. Its diagnostics cover the returned notes and the scope only;
-    full_diagnostics=True adds every note read and the scores of each match.
+    MAX_AUTO_FILES and MAX_AUTO_READ_BYTES. It ranks with one BM25 over words
+    and Hangul syllable pairs (_question_units) and cites the line that holds
+    most of them. A replaced, withdrawn or archived note keeps RETIRED_SHARE of
+    its score, unless as_of is given or the question names a past year
+    (_asks_for_the_past). Its diagnostics cover the returned notes and the
+    scope only; full_diagnostics=True adds every note read and the scores of
+    each match.
     lexical_ngrams: None (default, unchanged output) or "hangul2". "hangul2"
     ranks the same eligible notes with a separate in-memory BM25 over Hangul
     syllable bigrams and adds rrf_bm25_hangul2 to the RRF sum of the bm25 and
-    hybrid backends. The lexical backend has no BM25 rank: it ignores the
-    channel and says so in diagnostics. Other values are invalid options.
+    hybrid backends. The lexical backend has no BM25 rank and auto counts
+    syllable pairs without it: both ignore the channel and say so in
+    diagnostics. Other values are invalid options.
     origin_occupancy: True adds diagnostics.origin_occupancy, the count and
     snippet share of the returned sources per frontmatter content_origin label.
     max_untrusted_results: None (default) or an integer from 0 to the result
@@ -1383,28 +1459,23 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     origin_wanted = origin_occupancy or max_untrusted_results is not None or lineage_wanted
     automatic = backend == "auto"
     if automatic:
-        # Use the same bounded, normalized query as the ranker. Keep explicit
-        # mapping-file opt-in and all validation above the automatic selection.
-        normalized = _legacy._normalize(query[:_legacy.MAX_QUERY_CHARS])
-        if re.search("[가-힣]", normalized):
-            lexical_ngrams = "hangul2"
+        # Keep explicit mapping-file opt-in and all validation above the automatic selection.
         backend = "bm25"
         expand_query = True
         diagnostics.update(requested_backend="auto", backend=backend,
                            ranking="BM25 over words and Hangul syllable pairs, file name and title included")
-        if lexical_ngrams:
-            diagnostics["lexical_ngrams"] = lexical_ngrams
     # Only an explicit, valid non-default value adds fields; the default output is unchanged.
     ngram_active = lexical_ngrams is not None and backend != "lexical" and not automatic
-    if lexical_ngrams is not None and not automatic:
+    if lexical_ngrams is not None:
         diagnostics["lexical_ngrams"] = lexical_ngrams
         diagnostics["lexical_ngram_channel"] = {
-            "status": "active" if ngram_active else "ignored_lexical_backend",
+            "status": "active" if ngram_active else f"ignored_{'auto' if automatic else 'lexical'}_backend",
             "rank_key": "rrf_bm25_hangul2", "tokenizer": "hangul_syllable_bigram",
             "query_terms_used": 0, "query_terms_omitted": 0, "candidates": 0,
             "index": "in_memory_per_call", "limits": {"query_terms": MAX_NGRAM_QUERY_TERMS}}
         diagnostics["ranking"] += ("; lexical_ngrams=hangul2 adds a Hangul syllable-bigram BM25 rank to RRF k=60"
-                                   if ngram_active else "; lexical_ngrams=hangul2 ignored: lexical backend has no BM25 rank")
+                                   if ngram_active else "; lexical_ngrams=hangul2 ignored: "
+                                   + ("syllable pairs are counted without it" if automatic else "lexical backend has no BM25 rank"))
     if temporal_filter != "exclude":
         # Default output stays byte-identical; only the control arm says so.
         diagnostics.update({"temporal_filter": temporal_filter, "temporal_unfiltered": 0})
@@ -1417,18 +1488,15 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     try:
         resolve_note_path(vault, _legacy.CONFIG_RELPATH)
         safe_vault = vault.resolve(strict=True)
-    except (ValueError, OSError):
-        return _invalid(diagnostics, "invalid_vault")
+    except (ValueError, OSError) as exc:
+        return _unopened(diagnostics, vault, exc, "invalid_vault")
     try:
         # Bind the bootstrap to a mark taken before reading/parsing. A mark
         # captured after the read could accidentally bless a replacement.
         config_path = resolve_note_path(safe_vault, _legacy.CONFIG_RELPATH)
         policy_stamp = _stamp(config_path)
     except (ValueError, OSError) as exc:
-        if _legacy._config_path_too_long(safe_vault, exc):
-            _legacy._omit(diagnostics, "config_path_too_long")
-            return _invalid(diagnostics, "vault_path_too_long")
-        return _invalid(diagnostics, "invalid_config")
+        return _unopened(diagnostics, safe_vault / _legacy.CONFIG_RELPATH, exc, "invalid_config")
     config = _legacy._read_config(safe_vault, diagnostics)
     if config is None:
         return _legacy._empty_result(diagnostics)
@@ -1585,7 +1653,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         lexical_matches = {rel: {"path": rel, "line": 0, "title": title[:_legacy.MAX_TITLE_CHARS], "snippet": ""}
                            for rel, title in unit_titles.items()}
         lexical_scores = {}
-        if temporal_time is None and not _ASKED_YEAR.search(phrase):
+        if temporal_time is None and not _asks_for_the_past(phrase, documents):
             for rel in bm25:
                 metadata = eligible[rel]["metadata"]
                 if metadata["lifecycle_status"] or "superseded_by" in metadata["fields"]:

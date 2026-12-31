@@ -19,11 +19,15 @@ notes and the setting that helps: `recall.priority_paths` puts the named folders
 front, `recall.max_total_read_bytes` raises the byte limit. In JSON the numbers are
 `omitted_file_limit` and `omitted_total_byte_limit`.
 
-The notes that a search returns are read a second time to check that they did not
-change. That reading has a budget of its own, so a found note is never left out for lack
-of bytes; what it reads past the search budget is counted in `verification_bytes_read`.
+`auto`, `bm25` and `hybrid` read the notes that they return a second time to check that
+they did not change. That reading has a budget of its own, so a found note is never left
+out for lack of bytes; what it reads past the search budget is counted in
+`verification_bytes_read`. `lexical` does this only with an option such as `--as-of` or
+`--origin-occupancy`. Without one it reads each note once, so its result can hold a note
+that was changed or deleted during the search.
+
 The report of the health check (`health_report` in the configuration) is not searched.
-A vault path so long that the system cannot open the configuration returns
+A vault path so long that the system cannot open the folder or its configuration returns
 `status=vault_path_too_long`.
 
 ## Optional settings
@@ -104,7 +108,10 @@ The source line of a passage says what the note's frontmatter says about the not
 
 Every backend and the MCP server show the marks. Under `auto` such a note keeps 0.8 of
 its score, so a current note with similar words comes first. The score stays whole when
-the call gives `--as-of` or the question names a year (`19xx`, `20xx`).
+the call gives `--as-of` or the question names a past year. A year is past when the clock
+and the newest `created` or `updated` date of the notes (if any has one) are both beyond
+it. A number alone (`2019`) counts as a year only when the notes go back that far, and
+`2000원` is an amount.
 
 ## Size of the `auto` result
 
@@ -223,7 +230,7 @@ python skills/agentic-vault/scripts/vault_recall.py --vault "C:/vault" --query "
 
 - Without either threshold the engine reports `abstention: "host_decision"` on the advanced path and withholds nothing: the caller reviews the claims and decides whether the evidence is enough. Either threshold turns the gate on. The gate reads one channel signal of the ranked returnable candidates — `scores.lexical` for the lexical backend, `scores.bm25` otherwise, never the RRF sum, which is a fused rank and not an absolute strength — and decides before any context is rendered. It compares the two strongest channel signals among the returnable candidates, in signal order rather than fused-rank order: a graph, external or ngram-only candidate with no channel signal does not dilute the margin, candidates dropped at source verification do not count, and the margin is never negative. Returnable candidates with no channel signal at all abstain.
 - `--abstain-margin X` (`abstain_margin=X`, 0 to 1) abstains when the relative gap `(top - second) / top` between the two strongest channel signals is below `X`. The second signal is read from the full ranked set, so `--limit 1` still sees it. Candidates the untrusted-source cap or the lineage gate already withheld do not count as the second candidate. A single candidate has margin 1.0; a tie has margin 0.
-- `--abstain-floor Y` (`abstain_floor=Y`, 0 or above) abstains when the top signal itself is below `Y`. The floor is on the channel's native scale, so a floor calibrated for the lexical backend does not transfer to bm25 or hybrid. The conformal calibration in `scripts/evaluate_recall.py --abstention-calibration` is the measurement surface for choosing thresholds; the gate itself only applies them.
+- `--abstain-floor Y` (`abstain_floor=Y`, 0 or above) abstains when the top signal itself is below `Y`. The floor is on the channel's native scale, so a floor calibrated for the lexical backend does not transfer to bm25 or hybrid, and `auto` has a scale of its own. A floor or margin that was chosen for `auto` with an earlier ranking has to be measured again. The conformal calibration in `scripts/evaluate_recall.py --abstention-calibration` is the measurement surface for choosing thresholds; the gate itself only applies them.
 - An abstained call returns empty `context` and `matches`, `diagnostics.abstention: "gate_abstained"`, `answer_state: "abstained"` when sources were withheld, and `diagnostics.abstention_gate` (`schema: "agentic-vault/abstention-gate/v1"`) with the decision, reason (`margin_too_small`, `below_floor`, `no_returnable_candidates`, `gate_passed`), signal name, top and second scores, margin, thresholds, signal-bearing candidate count, returnable count and the withheld paths. Withheld sources also leave `diagnostics.temporal` and the `query_expansion` report (expansions, ambiguities and added terms sourced from them), and `--miss-diagnostics` reports `why: "abstained_by_gate"` with no `near_keys`. A passed gate records `abstention: "gate_answered"` and returns the result set unchanged. Text format prints one `recall abstained: ...` note to stderr. Values outside the ranges return `invalid_options`. The gate runs recall on the advanced path, like `--origin-occupancy`.
 - The gate decides from retrieval signal strength and separation only. It does not judge whether the top source is true, current or sufficient for the question, and an answered gate is not a correctness claim. `scripts/evaluate_abstention_gate.py` is the deterministic synthetic fixture (answerable, unanswerable, knowledge update, temporal order and conflict subsets, with a gate-off control).
 

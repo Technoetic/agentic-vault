@@ -895,13 +895,13 @@ def rate_bound_gate_notes(gated: dict) -> list[str]:
 
 LEXICAL_NGRAMS_IGNORED_NOTE = (
     "recall evaluation note (non-blocking): --lexical-ngrams had no effect because every query "
-    "used the lexical backend, which has no BM25 rank; add --backend bm25 or hybrid")
+    "used the lexical or the auto backend, which ignore it; add --backend bm25 or hybrid")
 
 
 def lexical_ngrams_ignored(report: dict) -> bool:
-    """True when every advanced-arm query ran the lexical backend, which ignores the n-gram rank."""
+    """True when every advanced-arm query ran a backend that ignores the n-gram rank."""
     rows = report.get('improved', report).get('per_query', [])
-    return bool(rows) and all(row['retrieval_options'].get('backend', 'lexical') == 'lexical' for row in rows)
+    return bool(rows) and all(row['retrieval_options'].get('backend', 'lexical') in ('lexical', 'auto') for row in rows)
 
 
 # --- Opt-in: gold-removal twins (--gold-removal-twins) ---------------------
@@ -2651,9 +2651,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument('--as-of', help='override all per-query time points')
     parser.add_argument('--expand-links', type=int, choices=(0, 1, 2))
     parser.add_argument('--backend', choices=RETRIEVAL_BACKENDS,
-                        help='auto expands aliases and adds hybrid Hangul bigram ranking for Korean queries')
+                        help='auto reads every note, expands aliases and ranks by words and Hangul syllable pairs')
     parser.add_argument('--lexical-ngrams', choices=('hangul2',),
-                        help='opt-in Hangul bigram BM25 rank for advanced retrieval; requires --advanced or --compare')
+                        help='opt-in Hangul bigram BM25 rank for the bm25 and hybrid backends; requires --advanced or --compare')
     parser.add_argument('--exact-paired', action='store_true',
                         help='with --compare: exact sign-flip p-values when a paired test has at most 20 non-zero '
                              'differences (otherwise the seeded Monte Carlo test); records method, '

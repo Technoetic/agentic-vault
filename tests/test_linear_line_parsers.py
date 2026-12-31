@@ -1096,7 +1096,7 @@ class CallerPreconditionTests(unittest.TestCase):
                 vault_retrieval._rank_units({'n.md': doc}, units)
             self.assertGreater(len(calls), len(BOUNDARIES))
         with recorded(self, PAIR['recall heading label']) as calls:
-            vault_retrieval._cite_units({'text': plain + body}, {}, units, {'alpha': 1.0})
+            vault_retrieval._cite_units({'text': plain + body}, {}, units, {('alpha', True): 1.0})
         self.assertGreater(len(calls), len(BOUNDARIES))
         driven = {('vault_recall', '_rank_document'), ('vault_query_expansion', 'rank_expanded'),
                   ('vault_retrieval', '_fallback'), ('vault_query_expansion', '_expand_documents'),
