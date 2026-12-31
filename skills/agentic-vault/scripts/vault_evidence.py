@@ -180,9 +180,30 @@ def regular(metadata):
         raise EvidenceError('unsafe_file')
 
 
+def refuse_long_link(path):
+    """Return path; refuse a link in a component that only the extended-length form reaches.
+
+    resolve_note_path() looks each component up in plain form. From 260 characters on Windows
+    answers "not found" there (without long-path support), so a junction passes as a note that does
+    not exist yet, while fs_path() would open what it points to.
+    """
+    current = plain_path(path)
+    while (io_path := fs_path(current)) != current:
+        try:
+            metadata = io_path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if (stat.S_ISLNK(metadata.st_mode) or getattr(metadata, 'st_file_attributes', 0)
+                    & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)):
+                raise EvidenceError('unsafe_path')
+        current = current.parent
+    return path
+
+
 def stable_read(resolver, limit, *, contents=False):
     """Read from a checked descriptor, then re-resolve and compare file identity."""
-    path = resolver()
+    path = refuse_long_link(resolver())
     io_path = fs_path(path)
     before = io_path.lstat()
     regular(before)
@@ -210,7 +231,7 @@ def stable_read(resolver, limit, *, contents=False):
             if contents:
                 chunks.append(chunk)
         after = os.fstat(stream.fileno())
-    current = resolver()
+    current = refuse_long_link(resolver())
     last = fs_path(current).lstat()
     regular(last)
     if plain_path(current) != plain_path(path) or stamp(before) != stamp(after) or stamp(after) != stamp(last):
@@ -235,7 +256,7 @@ class Store:
 
     def path(self, relative, *, internal=False):
         try:
-            resolved = plain_path(resolve_note_path(self.vault, relative, self.denied))
+            resolved = refuse_long_link(plain_path(resolve_note_path(self.vault, relative, self.denied)))
         except ValueError as exc:
             raise EvidenceError('unsafe_path') from exc
         canonical = rel_posix(resolved, self.root)
