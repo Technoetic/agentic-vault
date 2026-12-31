@@ -108,8 +108,8 @@ In scope:
   (`vault_paths.py`, `backup_vault.py`, `vault_recall.py`).
   Recall respects `deny_zones` but masks no credentials: `vault_recall.py` returns a
   matching note line with the password or key in it. Backups include files in those zones unless
-  `exclude_dirs` excludes them from the working copy. A link below `.obsidian/` is left out, and the
-  output names it. The Git history bundle
+  `exclude_dirs` excludes them from the working copy. A link in the `.obsidian` folder is left out,
+  and the output names it. The Git history bundle
   can still contain earlier versions of excluded files. Use
   [`backup_vault.py --preview`](docs/reliability.md#세대별-백업) to check file
   counts and Git history coverage without creating a snapshot.
