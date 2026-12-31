@@ -245,6 +245,13 @@ class ContributorGuideTests(unittest.TestCase):
         self.assertIn("](../AGENTS.md#how-much-to-test-and-review)", releasing)
         self.assertIn("이때도 아래의 통과 기록은 똑같이 필요합니다.", releasing)
 
+    def test_both_guides_say_when_a_version_may_go_out_by_itself(self) -> None:
+        rules = " ".join(self._read("AGENTS.md").split("\n## Release rules\n")[1].split("\n## ")[0].split())
+        self.assertIn("release them together, at most once a week. Only a fix for a security fault, for lost notes "
+                      "or records, or for a check that gives a wrong verdict goes out by itself.", rules)
+        self.assertIn("취약점, 노트나 기록을 잃는 결함, 검사가 틀린 답을 내는 결함을 고칠 때는 바로 내고, "
+                      "나머지는 일주일에 한 번까지만 냅니다.", self._read("docs/releasing.md"))
+
 
 if __name__ == "__main__":
     unittest.main()

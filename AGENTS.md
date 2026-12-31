@@ -103,6 +103,8 @@ any of them changes what agents do in every vault after the update.
 
 ## Release rules
 
+- Collect changes that are not urgent and release them together, at most once a week. Only a fix for a
+  security fault, for lost notes or records, or for a check that gives a wrong verdict goes out by itself.
 - Every change that alters a result for an existing vault or user without a new option is listed in the
   release note's `기본 결과 변경` section, with what changes and for whom.
 - A changed rule template or adapter gets `engine=<release version>` on its stamp line; an unchanged one

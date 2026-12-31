@@ -5,6 +5,10 @@
 
 [release.yml](../.github/workflows/release.yml)이 병합된 커밋으로 ZIP, `SHA256SUMS`, `verification.json`을 만들고 태그와 릴리스를 만듭니다. 사람이 태그를 올리거나 파일을 첨부하지 않습니다. 독립 검토 통과 기록이 없으면 게시하지 않습니다.
 
+## 언제 내나
+
+급하지 않은 변경은 모아서 한 버전으로 냅니다. 취약점, 노트나 기록을 잃는 결함, 검사가 틀린 답을 내는 결함을 고칠 때는 바로 내고, 나머지는 일주일에 한 번까지만 냅니다. 새 버전이 나올 때마다 git 볼트를 쓰는 사람은 `/vault-upgrade`로 복사된 검사기를 다시 맞춰야 하기 때문입니다.
+
 ## 버전 PR 만들기
 
 1. [AGENTS.md](../AGENTS.md)의 Release rules에 따라 매니페스트, healthcheck 스탬프, README, SECURITY.md, docs/codex.md의 버전을 함께 올리고 `antigravity/`를 다시 만듭니다. 버전은 `0.84.1`처럼 숫자 세 개만 씁니다.
