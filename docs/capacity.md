@@ -17,6 +17,8 @@ Several engine paths refuse or skip a note above a fixed byte size. The shared n
 
 An index over 512 KiB leaves search results and stops the fold preview that could shrink it, so an index has to be folded before it crosses that limit.
 
+For its warnings, the commit check (`vault_healthcheck.py --staged`) reads every Markdown note in the Git index outside the deny zones and excluded folders, up to 10,000 notes, 1 MB per note and 8 MB in total; a note past a limit is left out and the check prints `lint-incomplete`.
+
 Raising one limit does not clear the path behind it. `project_handoff` reads its sources first, then counts items, then measures its output.
 
 ## Read failure codes
