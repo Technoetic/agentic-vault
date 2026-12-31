@@ -112,7 +112,7 @@ class CodexVerificationTests(unittest.TestCase):
             "skills/agentic-vault/scripts/vault_lesson_cues.py",
             "skills/agentic-vault/scripts/vault_worktrees.py",
             "skills/agentic-vault/scripts/vault_commit.py",
-            "docs/recall-scope.md", "docs/capacity.md", "docs/handoff-fold.md",
+            "docs/recall-scope.md", "docs/capacity.md", "docs/session-end-details.md", "docs/handoff-fold.md",
             "docs/lesson-recurrence.md", "docs/verifier-fidelity.md",
             "docs/concurrent-commits.md",
             "scripts/evaluate_handoff_fold.py",
@@ -190,6 +190,7 @@ class CodexVerificationTests(unittest.TestCase):
             "tests/fixtures/revocation_egress/pack.json",
             "skills/agentic-vault/scripts/vault_token_calibration.py",
             "skills/agentic-vault/scripts/resources/lint-benign-v1.json",
+            "skills/agentic-vault/scripts/resources/engine-copies-v1.json",
             "docs/hardening.md",
             "assets/templates/ssot-ledger.md",
             "commands/vault-harden.md",
@@ -592,6 +593,8 @@ class CodexVerificationTests(unittest.TestCase):
     def test_installed_hardening_resources_must_exist_and_match(self) -> None:
         for relative in ('hooks/session_checkpoint.py', 'skills/agentic-vault/scripts/vault_ssot.py',
                          'skills/agentic-vault/scripts/vault_period.py',
+                         'docs/session-end-details.md',
+                         'skills/agentic-vault/scripts/resources/engine-copies-v1.json',
                          'skills/agentic-vault/scripts/resources/lint-benign-v1.json'):
             for mutation in ('changed', 'missing'):
                 with self.subTest(resource=relative, mutation=mutation), tempfile.TemporaryDirectory() as temporary:
