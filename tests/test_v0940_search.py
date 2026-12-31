@@ -226,6 +226,20 @@ class RankingTests(SearchCase):
                 match = self.search(question)["matches"][0]
                 self.assertEqual((match["line"], match["source"]["line"]), (line, line))
 
+    def test_a_line_belongs_to_the_headings_above_it_and_to_no_earlier_section(self):
+        lines = ("# Ovens", "", "## Bread", "", "Runs on gas.", "", "### Baking", "", "Temperature 230 degrees.", "",
+                 "### Cooling", "", "Take the bread out of the oven at a temperature below 40 degrees.", "",
+                 "## Stone", "", "Scrubbing temperature 90 degrees.", "", "## Scrubbing", "", "Scrubbing temperature of the grates 60 degrees.", "",
+                 "## Drying", "", "    # baking", "", "Temperature 50 degrees, measured in the oven.", "")
+        self.write("20-knowledge/ovens.md", "\n".join(lines))
+        for number in range(6):  # these words weigh less than the ones that only the first note holds
+            self.write(f"30-journal/{number}.md", "The bread and the stone lay beside the oven.\n")
+        for question, line in (("oven baking temperature", 9), ("bread baking temperature", 9), ("stone scrubbing temperature", 17),
+                               ("drying temperature", 27)):
+            with self.subTest(question=question):
+                match = self.search(question)["matches"][0]
+                self.assertEqual((match["path"], match["line"]), ("20-knowledge/ovens.md", line))
+
     def test_the_shown_part_of_a_long_line_holds_most_of_the_question(self):
         rest = "담당자가 바뀌어도 그대로 지킨다. 불편한 점은 게시판에 적는다. 급한 일은 먼저 하고 나중에 적는다. " * 4
         facts = {"조명 밝기": "밝기는 40룩스로 맞춘다", "환기 횟수": "환기는 한 시간에 세 번 한다",
