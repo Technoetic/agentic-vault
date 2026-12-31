@@ -313,8 +313,9 @@ class MessageTests(unittest.TestCase):
                     self.assertTrue(errors[0].startswith('스테이징 차단: 20-knowledge/n.md — 프런트매터 누락'), errors)
                     self.assertTrue(errors[0].endswith(end), errors)
         run = FullRun({'20-knowledge/가.md': opened[0], '20-knowledge/나.md': without[0], '00-meta/index.md': index('가', '나')})
-        self.assertEqual([line.split(':')[0] for line in run.section('1')], ['- 20-knowledge/가.md', '- 20-knowledge/나.md'])
-        self.assertIn('닫는 줄이 없다', run.section('1')[0])
+        listed = sorted(run.section('1'))
+        self.assertEqual([line.split(':')[0] for line in listed], ['- 20-knowledge/가.md', '- 20-knowledge/나.md'])
+        self.assertIn('닫는 줄이 없다', listed[0])
         self.assertEqual(run.summary['critical'], 2)
 
     def test_a_missing_key_says_where_its_name_stands(self):

@@ -302,12 +302,11 @@ def _masked_line(line: str) -> str:
     of it can still be shown. The shown piece passes _clean_text afterwards.
     """
     masked = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
-    normalized = masked if masked.isascii() else secret_filter._normalized(masked)
-    if not secret_filter.SENSITIVE.search(normalized):
+    if not _is_sensitive(masked):
         return masked
     if len(line) <= _legacy.MAX_SNIPPET_CHARS:
         return REDACTION_MARKER
-    return secret_filter.SENSITIVE.sub(REDACTION_MARKER, normalized)
+    return secret_filter.SENSITIVE.sub(REDACTION_MARKER, secret_filter._normalized(masked))
 
 
 def _cap_text(text: str, max_chars: int, max_bytes: int) -> tuple[str, bool]:

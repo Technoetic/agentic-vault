@@ -7777,8 +7777,9 @@ class V0940ReleaseMetadataTests(unittest.TestCase):
         headings = [line for line in guide.splitlines() if line.startswith("## ")]
         self.assertEqual(headings[:2], [self.CODEX_EN, V0930ReleaseMetadataTests.CODEX_EN])
         section = _section(guide, self.CODEX_EN)
-        for text in (note, verification, section):
-            for literal in ("256", "vault-upgrade", "engine=0.94.0", CHECKER_SHA256_V0720):
+        for text, upgrade in ((note, "/vault-upgrade"), (verification, "/vault-upgrade"),
+                              (section, "$agentic-vault:agentic-vault upgrade")):
+            for literal in ("256", upgrade, "engine=0.94.0", CHECKER_SHA256_V0720):
                 self.assertIn(literal, text)
         for link in ("release-integrity.md", "releases/v0.94.0.md", "verification/v0.94.0.md"):
             self.assertIn(f"]({link})", section)
