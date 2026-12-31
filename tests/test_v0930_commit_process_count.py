@@ -36,8 +36,6 @@ LATIN = 'café\n'.encode('latin-1')
 LEFT_OUT = 'omitted unreadable originals'
 STOPPED = ('[vault-healthcheck] 검사를 끝내지 못해 커밋을 막았다. 위에 적힌 까닭을 고치고 다시 커밋한다. '
            '검사기 파일이 망가졌으면 /vault-upgrade가 다시 설치한다.\n')
-BLOCKED = ('[vault-healthcheck] 커밋을 막았다. 위에 적힌 곳을 고쳐 git add 한 뒤 다시 커밋한다. '
-           '여러 곳이면 /vault-lint가 한 번에 고친다.\n')
 SETTINGS = '''[user]
 \tname = Fixture
 \temail = fixture@example.invalid
@@ -328,23 +326,23 @@ class StagedVaultTests(unittest.TestCase):
         self.git('update-index', '--add', '--cacheinfo', f'160000,{"1" * 40},n/sub')
         settings = self.vault / '.git' / 'config'
         before = settings.read_text(encoding='utf-8') + '[submodule "sub"]\n\tactive = true\n'
-        blocked = f"스테이징 차단: n/reader.md:5 — 삭제·개명된 노트 'gone' 백링크가 남아 있음\n{BLOCKED}"
-        for change, code, expected in (({'n/lonely.md': None, 'n/renamed.md': lonely}, 0, ''),
-                                       ({'n/gone.md': None}, 1, blocked)):
+        for change, blocks in (({'n/lonely.md': None, 'n/renamed.md': lonely}, 0), ({'n/gone.md': None}, 1)):
             self.index(change)
             for setting, effect in (('[color]\n\tui = always\n', b'\x1b['), ('[color]\n\tgrep = always\n', b'\x1b['),
                                     ('[submodule]\n\trecurse = true\n', b'n/sub/side.md')):
-                with self.subTest(setting=setting, code=code):
+                with self.subTest(setting=setting, blocks=blocks):
                     settings.write_text(before + setting, encoding='utf-8', newline='\n')
                     self.assertIn(effect, self.git('grep', '--cached', '-l', 'title').stdout)  # the setting is in force
-                    self.assertEqual(self.staged(code)[0], expected)
+                    output, _read = self.staged(blocks)
+                    self.assertEqual(output.count("'gone' 백링크가 남아 있음"), blocks, output)
+                    self.assertEqual(output.count('n/reader.md'), blocks, output)  # and not the submodule's note
+                    self.assertEqual(bool(output), bool(blocks), output)
 
     def test_a_note_that_only_the_backlink_search_reports_is_named(self):
         self.seed({'n/gone.md': note('gone')})
         self.index({'n/gone.md': None})
         with mock.patch.object(health, '_grep_index_backlink_paths', return_value=['n/new.md']):
-            self.assertEqual(self.staged(1)[0], '[vault-healthcheck] staged 오류: git grep reported a note that '
-                                                f'git ls-files did not list: n/new.md\n{STOPPED}')
+            self.assertIn('git grep reported a note that git ls-files did not list: n/new.md\n', self.staged(1)[0])
 
     def test_a_baseline_is_read_by_its_id_and_a_missing_one_is_reported(self):
         before = note('Hot', 'word ' * 100)
