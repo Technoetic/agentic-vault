@@ -819,7 +819,7 @@ WARNING_HELP = {
     "egress-url-secret": "주소 안에 토큰이나 비밀번호로 보이는 값이 있다. 밖으로 보내기 전에 확인한다",
     "lint-extension-unavailable": "볼트에 설치된 검사기는 확장 경고를 보지 않는다. 확장 경고까지 보려면 /vault-lint를 쓴다",
     "git-hooks-off": "이 볼트의 커밋 검사가 꺼져 있다. 복제하거나 되살린 볼트에는 Git 훅 설정이 따라오지 않는다. "
-                     "/vault-upgrade를 실행하면 다시 켜진다",
+                     "/vault-upgrade를 실행하면 다시 켜진다. 쓰지 않으려면 00-meta/scripts/git-hooks 폴더를 지운다",
     "invalid-date": "날짜 칸이 비었거나 YYYY-MM-DD가 아니거나 없는 날짜다",
     "lint-incomplete": "이 절의 검사가 끝까지 돌지 못했다. 읽지 못한 노트나 너무 많은 결과가 원인일 수 있다",
     "missing-anchor": "링크의 # 뒤에 적은 제목이나 블록 표시가 그 노트에 없다",

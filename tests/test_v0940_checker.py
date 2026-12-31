@@ -854,7 +854,7 @@ class GitTests(unittest.TestCase):
             answer = json.loads(run_main(folder / 'clone')[1])['hookSpecificOutput']['additionalContext']
             self.assertEqual(run_main(self.top)[1:], ('', ''))
         self.assertIn('이 볼트의 커밋 검사가 꺼져 있다. 복제하거나 되살린 볼트에는 Git 훅 설정이 따라오지 않는다. '
-                      '/vault-upgrade를 실행하면 다시 켜진다', answer)
+                      '/vault-upgrade를 실행하면 다시 켜진다. 쓰지 않으려면 00-meta/scripts/git-hooks 폴더를 지운다', answer)
         self.git('config', 'core.hooksPath', '00-meta/scripts/git-hooks', cwd=folder / 'clone')
         self.assertFalse(self.commit_check_off(folder / 'clone'))
         with mock.patch.dict(os.environ, {'PATH': str(folder)}):  # no git, no answer
