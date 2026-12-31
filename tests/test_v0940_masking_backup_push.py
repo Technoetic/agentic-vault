@@ -68,6 +68,11 @@ def body(seed: str, count: int = 3) -> list[str]:
     return [text[line * 64:(line + 1) * 64] for line in range(count - 1)] + [text[-40:-14] + "=="]
 
 
+def spaced(line: str, size: int) -> str:
+    """The line in groups of so many characters."""
+    return " ".join(line[at:at + size] for at in range(0, len(line), size))
+
+
 B, E = boundary("BEGIN"), boundary("END")
 K1, K2, K3 = body("made up")
 SHORT = K1[:18] + "..."
@@ -136,6 +141,13 @@ CLOSED_KEYS = {
     "only the first and the last line marked": ["\u25cb " + B, K1, K2, K3, "\u25cb " + E],
     "a mark that differs per line": ["\u2460 " + B, "\u2461 " + K1, "\u2462 " + K2, "\u2463 " + E],
     "a date right below": [*("-- " + line + " \\" for line in (B, K1, K2, K3, E)), "=2026-12-31"],
+    **{f"groups of {size}{remark}": [B + remark, *(spaced(line, size) for line in (K1, K2, K3)), E]
+       for size in (4, 8, 16, 32) for remark in ("", " (server)")},
+    "groups behind a number": [B + " (server)", *(f"{number:02}: {spaced(line, 8)}"
+                                                  for number, line in enumerate((K1, K2, K3), 1)), E],
+    "groups between two lines in code": ["`" + B + "`", *(spaced(line, 4) for line in (K1, K2, K3)), "`" + E + "`"],
+    "numbered parts of a line": [B + " (server)", *(f"줄 {number} {part}" for number, part in enumerate(
+        (K1[:32], K1[32:], K2[:32], K2[32:]), 1)), E],
 }
 # What can stand around every line of a key, without being in any list of the scanner.
 AROUND = [(mark, "") for mark in (
@@ -183,6 +195,16 @@ OPEN_KEYS = {
     "a caption below the header": [B, "=본문:", K1, K2, "=Keep this line."],
     "a prompt in the middle": [B, K1, "=$", "=$ cat part2", K2, "=Keep this line."],
     "a last piece behind a blank line": [B, K1, K2, "", K3[-6:], "=Keep this line."],
+    **{f"groups of {size} without a footer{remark}": [B + remark, *(spaced(line, size) for line in (K1, K2, K3)), "",
+                                                      "=Keep this line safe.", "=## Next steps"]
+       for size in (4, 8, 16) for remark in ("", " (server)")},
+    "hexadecimal pairs without a footer": [B, *(":".join(f"{ord(char):02x}" for char in line[:16]) for line in (K1, K2, K3)),
+                                           "=Keep this line."],
+    "a step of ordinary words between both lines": [
+        B + " (server)", "=Copy the file to Server 2 and restart the service there", "=" + E, "=Keep this line."],
+    "words of one length between both lines": [
+        B + " (server)", "=Next week Room 2026 will hold many more keys than last year", "=" + E],
+    "words of one length below a key": [B, K1, K2, "=Keep this line safe 2027"],
 }
 
 W1, W2, W3 = "Hunter2" + "example9", "P@ss" + "phrase!7", "correct" + "horse"
@@ -357,6 +379,12 @@ def load_hook():
 hook = load_hook()
 
 
+def notice(count: int, closed: bool = True) -> str:
+    """What stands in the place of so many lines of one key."""
+    return hook.REDACTED_LINE if count == 1 else (
+        hook.REDACTED_KEY if closed else hook.REDACTED_OPEN_KEY).format(count=count)
+
+
 def note_of(lines) -> tuple[str, list[str]]:
     """The note text and the lines that have to stay, from one row of a table above."""
     text = [line[1:] if line.startswith("=") and line != "=" + K3[:4] else line for line in lines]
@@ -426,7 +454,7 @@ class SessionStartMaskingTests(SessionStartCase):
                 with self.subTest(marks=outer + inner + label, later=later):
                     note = [FIRST, outer + inner + label + B, *(later + line for line in (K1, K2, K3, E)), LAST]
                     self.assertEqual(hook._redact_sensitive_lines("\n".join(note)).splitlines(),
-                                     [FIRST, hook.REDACTED_LINE, LAST])
+                                     [FIRST, notice(5), LAST])
 
     def test_a_key_behind_marks_that_no_list_names_is_masked(self) -> None:
         for before, after in AROUND:
@@ -435,10 +463,10 @@ class SessionStartMaskingTests(SessionStartCase):
                                 ("first and last line", [marked[0], K1, K2, K3, marked[-1]])):
                 with self.subTest(before=before, after=after, marked=name):
                     self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, *lines, LAST])).splitlines(),
-                                     [FIRST, hook.REDACTED_LINE, LAST])
+                                     [FIRST, notice(5), LAST])
             with self.subTest(before=before, after=after, marked="all lines, no footer"):
                 self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, *marked[:-1], LAST])).splitlines(),
-                                 [FIRST, hook.REDACTED_OPEN_KEY.format(count=4), LAST])
+                                 [FIRST, notice(4, closed=False), LAST])
 
     def test_key_text_above_a_footer_without_a_header_is_masked(self) -> None:
         for name, lines in {"plain": [K1, K2, K3, E], "quote": ["> " + line for line in (K1, K2, K3, E)],
@@ -449,7 +477,7 @@ class SessionStartMaskingTests(SessionStartCase):
                                           for number, line in enumerate((K1, K2, "Made", E))]}.items():
             with self.subTest(note=name):
                 self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, *lines, LAST])).splitlines(),
-                                 [FIRST, hook.REDACTED_LINE, LAST])
+                                 [FIRST, notice(len(lines)), LAST])
         for opening in ("%% " + B + " %%", "<!-- " + B + " -->", "%%\n" + B + "\n%%"):
             self.write("hot.md", "\n".join([FIRST, "", opening, K1, K2, K3, E, "", LAST]) + "\n")
             for mode in MODES:
@@ -460,26 +488,29 @@ class SessionStartMaskingTests(SessionStartCase):
                     for line in (K1, K2, K3):
                         self.assertNotIn(line[-12:], "\n".join(shown))
 
-    def test_one_notice_stands_in_the_place_of_each_key(self) -> None:
+    def test_one_notice_with_the_number_of_lines_stands_in_the_place_of_each_key(self) -> None:
         for name, lines in CLOSED_KEYS.items():
             with self.subTest(note=name):
                 text, kept = note_of(lines)
                 masked = hook._redact_sensitive_lines(text).splitlines()
                 notices = [line for line in masked if line not in (*kept, "")]
-                self.assertEqual(notices, [hook.REDACTED_LINE])
+                self.assertEqual(notices, [notice(len(lines) + 2 - len(kept))])
 
     def test_a_key_without_a_footer_says_how_much_was_left_out(self) -> None:
         for name, count in (("header only", 1), ("body without a footer", 4), ("shortened", 2),
                             ("fields and body", 6), ("blank line between all lines", 5), ("footer cut off", 3),
                             ("steps between both lines in code", 1), ("steps between both lines, code first", 1),
                             ("a file name below the header", 1), ("a remark in the middle", 5),
-                            ("a last piece behind a blank line", 5)):
+                            ("a last piece behind a blank line", 5), ("groups of 4 without a footer", 4),
+                            ("groups of 8 without a footer (server)", 4), ("groups of 16 without a footer", 4),
+                            ("hexadecimal pairs without a footer", 4), ("words of one length below a key", 3),
+                            ("a step of ordinary words between both lines", 1),
+                            ("words of one length between both lines", 1)):
             with self.subTest(note=name):
                 text, kept = note_of(OPEN_KEYS[name])
                 masked = hook._redact_sensitive_lines(text).splitlines()
                 notices = [line for line in masked if line not in (*kept, "")]
-                self.assertEqual(notices, [hook.REDACTED_LINE if count == 1
-                                           else hook.REDACTED_OPEN_KEY.format(count=count)])
+                self.assertEqual(notices, [notice(count, closed=False)])
 
     def test_a_value_below_its_label_is_masked_and_the_label_stays(self) -> None:
         self.assertGreaterEqual(len(REAL_VALUES), 30)
@@ -509,17 +540,19 @@ class SessionStartMaskingTests(SessionStartCase):
 
     def test_line_endings_and_the_end_of_the_note_are_kept(self) -> None:
         key = "\r\n".join(["a", "> " + B, "> " + K1, "> " + E, "b"])
-        self.assertEqual(hook._redact_sensitive_lines(key), "a\r\n" + hook.REDACTED_LINE + "\nb")
+        self.assertEqual(hook._redact_sensitive_lines(key), "a\r\n" + notice(3) + "\nb")
         for text in ("비밀번호:\n" + W1, "비밀번호:\n" + W1 + "\n"):
             self.assertEqual(hook._redact_sensitive_lines(text), text.replace(W1, hook.REDACTED_LINE))
 
     def test_a_long_line_of_marks_is_read_in_linear_time(self) -> None:
         # Not a time limit: with a pattern that tries every split, this test would not end.
         for unit in ("-", "- ", "> ", "|", "| - ", "*", "=", "(", ". ", "1. ", "// ", ": ", "<", "&#45;",
-                     "비밀번호: ", "a" + " " * 40):
-            for line in (unit * 20_000, unit * 20_000 + "begin", "password:\n" + unit * 20_000 + "x9"):
+                     "비밀번호: ", "a" + " " * 40, "A/", "A1-", "Ab.", "a_", "A_1", "1:", "1h", "a.b@"):
+            for line in (unit * 20_000, unit * 20_000 + "begin", "password:\n" + unit * 20_000 + "x9",
+                         "password:\n" + unit * 20_000 + "!", "password:\n/" + unit * 20_000 + "!"):
                 with self.subTest(unit=unit):
                     hook._redact_sensitive_lines(line)
+                    server._clean_text(line[:4_000], markdown=True)
 
     def test_many_headers_are_read_in_linear_time(self) -> None:
         text = (B + "\nThe block ends with " + E + "\n") * 4000
