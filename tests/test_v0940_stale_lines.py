@@ -249,7 +249,7 @@ class NamedLinesTests(unittest.TestCase):
                 ('금고 4 8 2 3', '금고 *** *** *** ***'), ('금고 4 8 2 3번', '금고 *** *** *** ***번'), ('금고 4-8-2-3', '금고 ***'), ('금고 48 23', '금고 *** ***'),
                 ('금고 4, 8, 2', '금고 ***, ***, ***'), ('금고 4→8→2', '금고 ***'), ('금고 K 4 M 8', '금고 K *** M ***'), ('금고 4번 8번 2번', '금고 ***번 ***번 ***번'),
                 ('금고 48 — 23', '금고 *** — ***'), ('전화 010-2234-5678', '전화 ***'), ('전화 02 223 4567', '전화 *** *** ***'), ('문 ab32', '문 ***'),
-                ('문 ４８２３', '문 ***'), ('문 ④⑧②③', '문 ***'), ('문 ٤٨٢٣', '문 ***'), ('문 48\u200b23', '문 ***'), ('문 4\u31648\u31642', '문 *********'),
+                ('문 ４８２３', '문 ***'), ('문 ④⑧②③', '문 ***'), ('문 ٤٨٢٣', '문 ***'), ('문 48\u200b23', '문 ***'), ('문 4\u31648\u31642', '문 ***'),
                 ('문 ｐａｓｓ２', '문 ***'), ('문 at\u200blas', '문 ***'), ('금고 blue-horse-lamp', '금고 ***'), ('금고 sun.river/door', '금고 ***'), ('금고 sun_river', '금고 ***'),
                 ('금고 qw|er', '금고 ***'), ('금고 ' + 'abcdefghij' * 3, '금고 ***'),
                 # What follows a number says nothing about it: 엔 is 에는 as well as yen.
@@ -272,6 +272,51 @@ class NamedLinesTests(unittest.TestCase):
                 self.assertEqual(self.both(text, change), shown)
         self.assertEqual(self.both('표 48233', '비밀번호는 48233이다.'), '표 ***')
 
+    def test_letters_at_a_number_go_with_it_unless_they_are_units_and_endings(self):
+        # The commit holds 2026, 77 and 3000, so the digits alone say nothing about these.
+        change = '2026년 손님은 77명이고 봉투는 3,000장이다.'
+        for text, shown in (
+                ('와이파이 산들바다2026이다', '와이파이 ***'), ('와이파이 2026산들바다', '와이파이 ***'), ('와이파이 wifi산들바다77', '와이파이 ***'), ('문 산들!2026', '문 ***'),
+                ('문 산들-2026', '문 ***'), ('문 2026_산들', '문 ***'), ('문 산들2026바다77', '문 ***'), ('문 77번산들', '문 ***'), ('문 산들\u200b2026', '문 ***'),
+                ('문 sky산들77', '문 ***'), ('문 인천2026', '문 ***'), ('문 산들2026!', '문 ***!'), ('문 「산들2026」', '문 「***」'), ('문 (산들/77)', '문 (***)'),
+                ('문 산들@바다.77', '문 ***'), ('문 \u6771\u4eac77', '문 ***'), ('문 77\u6771\u4eac', '문 ***'),
+                ('제77번 봉투', '제77번 봉투'), ('약3,000장쯤', '약3,000장쯤'), ('2026년도에는 77명이다', '2026년도에는 77명이다'), ('**77**명까지', '**77**명까지'),
+                ('77시~오후2026시', '77시~오후2026시'), ('77시~오후4시', '77시~오후***시'), ('제4823번', '제***번'), ('문:77', '문:77'), ('2026/77', '***')):
+            with self.subTest(text):
+                self.assertEqual(self.both(text, change), shown)
+        with self.subTest('the commit shows the same run'):
+            self.assertEqual(self.both('열쇠 산들2026을 산들2027로', '열쇠는 산들2026이다.'), '열쇠 산들2026을 ***')
+
+    def test_of_a_run_with_other_letters_nothing_comes_out(self):
+        chance = random.Random(95)
+        for _ in range(3000):
+            runs = []
+            for _run in range(chance.randint(1, 4)):
+                parts = [chance.choice('산들곰'), chance.choice(('4', '48', '2026')), *chance.choices(['산', '들', '곰', '번', '이', 'a', '4', '2026', '!', '@', '-', '_', '.', '*', '/', '~', '+', '\u200b'], k=chance.randint(0, 5))]
+                chance.shuffle(parts)
+                runs.append(''.join(parts))
+            shown = stale._masked(' '.join(runs), {'4', '48', '2026'})
+            self.assertNotRegex(shown, '[산들곰]', runs)
+
+    def test_a_number_that_the_commit_joins_to_something_is_known(self):
+        for commit, other, shown in (
+                ('아침 회의 시작 시각을 9:30→10:00으로 바꾼다.', '아침 회의 시작 시각은 9:30이다.', '아침 회의 시작 시각은 9:30이다.'),
+                ('배송비 3,000→3,500원으로 인상', '배송비는 3,000원이다.', '배송비는 3,000원이다.'),
+                ('영업 시간은 10:00~18:00이다.', '영업 시간은 10:00부터 18:00까지다.', '영업 시간은 10:00부터 18:00까지다.'),
+                ('상자 배송비|3,000|2,800|', '상자 배송비는 2,800원이다.', '상자 배송비는 2,800원이다.'),
+                ('The trial is a 30-day offer.', 'The trial lasts 30 days.', 'The trial lasts 30 days.'),
+                ('파이썬은 v3.11이다.', '파이썬은 3.11이고 문은 11이다.', '파이썬은 3.11이고 문은 ***이다.'),
+                ('It costs $12/month and holds 5kg.', 'It costs 12 dollars and holds 5 kg.', 'It costs 12 dollars and holds 5 kg.'),
+                ('금고 48, 23', '금고 48-23', '금고 ***')):
+            with self.subTest(commit):
+                self.assertEqual(stale._masked(other, stale._pieces(commit)), shown)
+
+    def test_lines_are_counted_as_an_editor_counts_them(self):
+        base = {'20-knowledge/원두 보관.md': note('원두는 1번 창고 선반에 둔다.'),
+                '20-knowledge/아침 준비.md': note('글\x0c이다.\n글\u2028이다.\n글\x85이다.\n글\x0b\x1c이다.\n1번 창고에서 원두 두 봉지를 가져온다.')}
+        self.assertEqual(self.named(base, {'20-knowledge/원두 보관.md': note('원두는 3번 창고 선반에 둔다.')}),
+                         [('20-knowledge/아침 준비.md', note('').count('\n') + 4)])
+
     def test_no_digit_comes_out_that_the_commit_does_not_show(self):
         signs = ['4', '8', '23', 'a', 'Bc', 'q', '문', '하늘', ' ', ' ', '-', '.', ',', '/', '@', '!', '_', '*', '[[', ']]', '|', '(', ')', '`', '~', '\u200b', '\u3164', '\u0301',
                  '\uff14', '\u2463', '\u2167', '\u0664', '\u20e3', '\u00bd', '\uff41', '\u24d0', '엔', '번', ':', '→', '\u00a0', '\u2019', "'"]
@@ -285,7 +330,7 @@ class NamedLinesTests(unittest.TestCase):
 
     def test_the_masking_reads_a_line_once(self):
         # A pattern that starts again at every letter needs minutes for these.
-        for part, shown in (('가', '가' * 60_000), ('a!', '***!'), ('가1', '***' * 60_000), ('가a', '가a' * 60_000), ('- ', '- ' * 60_000), ('a_', '***_')):
+        for part, shown in (('가', '가' * 60_000), ('a!', '***!'), ('가1', '***'), ('번1', '***'), ('1번', '***번' * 60_000), ('a,', '***,'), ('a:-', '***:-'), ('가!', '가!' * 60_000), ('가!1', '***'), ('가a', '가a' * 60_000), ('- ', '- ' * 60_000), ('a_', '***_')):
             with self.subTest(part):
                 self.assertEqual(stale._masked(part * 60_000, set()), shown)
 
