@@ -148,7 +148,7 @@ agentic-vault는 여기에 정해진 자리에 남는 인계, git 이력, 커밋
 </picture>
 <!-- md-viz:end:architecture-layers -->
 
-기계가 검사하는 볼트 정책(deny zone·필수 프런트매터 키·Enum·로그 태그·SSOT 사실)은 `vault-config.json`에 적는다. 노트 작성·교훈 판단·업그레이드 절차는 commands와 rules에 있다. `00-meta/vault-config.json`이 없으면 주입 훅은 **아무것도 하지 않고 조용히** 끝나고, 볼트 노트를 다루는 명령과 검사기는 볼트가 아니라고 알리고 끝난다. 예외는 둘이다. `/vault-init`은 그런 곳에 볼트를 만들고, `/vault-upgrade`는 `00-meta/`는 있지만 설정 파일이 없는 볼트에 설정 파일을 만들지 묻는다.
+기계가 검사하는 볼트 정책(deny zone·필수 프런트매터 키·Enum·로그 태그·SSOT 사실)은 `vault-config.json`에 적는다. 노트 작성·교훈 판단·업그레이드 절차는 commands와 rules에 있다. 볼트가 아닌 폴더에서 연 Claude Code·Codex 세션에서는 훅이 Python도 켜지 않고 **아무 말 없이** 끝난다. 볼트 안의 하위 폴더에서 열면 볼트의 맨 위 폴더에서 열라는 한 줄만 대화에 넣는다. 볼트 노트를 다루는 명령과 검사기는 볼트가 아니라고 알리고 끝난다. 예외는 둘이다. `/vault-init`은 그런 곳에 볼트를 만들고, `/vault-upgrade`는 `00-meta/`는 있지만 설정 파일이 없는 볼트에 설정 파일을 만들지 묻는다.
 
 ---
 
@@ -388,7 +388,7 @@ agentic-vault/
 ├── hooks/
 │   ├── antigravity_hook.py            ← Antigravity CLI 모드 공용 도우미 (훅 입력 읽기·볼트 찾기·처리기 하나만 동작)
 │   ├── hooks.json                     ← 훅 바인딩 (SessionStart 주입·비동기 검사, compact 재주입, PreCompact·SessionEnd 체크포인트)
-│   ├── run_python_hook.sh             ← 쓸 수 있는 Python 인터프리터를 골라 훅을 실행하는 런처 (PreCompact·SessionEnd는 별도 프로세스에 맡기고 바로 끝남)
+│   ├── run_python_hook.sh             ← 볼트인지 먼저 보고, 볼트면 쓸 수 있는 Python을 골라 훅을 실행하는 런처 (PreCompact·SessionEnd는 별도 프로세스에 맡기고 바로 끝남)
 │   ├── session_checkpoint.py          ← PreCompact·SessionEnd 때 모델 없이 최소 상태를 기록
 │   └── session_start.py               ← handoff·hot 자동 주입
 │
@@ -873,9 +873,9 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 
 | 한계 | 어떻게 하면 되나 |
 |:---|:---|
-| **Python 3.10+가 필요하다.** 없으면 세션 훅이 돌지 않고, 커밋 검사는 커밋을 막는다 | Python을 먼저 설치한다. Windows에서는 Git Bash도 있어야 한다([요구사항](#요구사항)) |
+| **Python 3.10+가 필요하다.** 없으면 인계가 들어가지 않고(Claude Code·Codex에서는 그 사실이 대화에 한 줄 들어간다), 커밋 검사는 커밋을 막는다 | Python을 먼저 설치한다. Windows에서는 Git Bash도 있어야 한다([요구사항](#요구사항)) |
 | **명령 본문·템플릿·규칙·검사 메시지는 한국어다** | 대화는 다른 언어로 할 수 있다. 짧은 영어 안내는 [README.en.md](README.en.md)에 있다 |
-| **세션은 볼트의 맨 위 폴더(`00-meta`가 있는 폴더)에서 연다.** 다른 폴더에서 열면 인계가 들어오지 않을 수 있다 | 볼트 폴더에서 프로그램을 시작한다 |
+| **세션은 볼트의 맨 위 폴더(`00-meta`가 있는 폴더)에서 연다.** 다른 폴더에서 열면 인계가 들어오지 않는다. 볼트의 하위 폴더면 Claude Code·Codex에서는 맨 위 폴더에서 열라는 한 줄이 들어온다 | 볼트 폴더에서 프로그램을 시작한다 |
 | **요약과 교훈 판단은 모델이 한다.** 틀리거나 빠뜨릴 수 있다 | 인계와 결정 노트를 직접 읽고 고친다 |
 | **세션을 닫을 때의 기록이 빠질 수 있다.** 남기지 못해도 알리지 않는다 | 다음 대화가 읽을 인계는 `/vault-session-end`로 남긴다 |
 | **검색은 낱말이 겹치는 노트만 찾는다.** `/vault-recall`은 노트 20,000개, 합계 256 MiB, 파일 하나에 512 KiB까지 읽고 나머지는 건너뛴다 | 건너뛴 노트 수를 결과에서 알린다. 다른 말로 다시 묻거나 `recall.priority_paths`에 먼저 읽을 폴더를 적는다 |

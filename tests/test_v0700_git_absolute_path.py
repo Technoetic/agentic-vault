@@ -550,8 +550,10 @@ class BareGitGateTests(unittest.TestCase):
 
 class HealthcheckCallSiteTests(unittest.TestCase):
     VAULT = Path("vault")  # handed to the stand-in as cwd and never opened
-    # The last two keep a folder's own git configuration from starting a program.
-    SETTINGS = ["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
+    # The second and third keep a folder's own git configuration from starting a program. The last
+    # two make git list the notes that a sparse index only holds as a folder.
+    SETTINGS = ["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false",
+                "-c", "index.sparse=false", "-c", "advice.sparseIndexExpanded=false"]
 
     def test_git_passes_the_resolved_absolute_path(self) -> None:
         done = subprocess.CompletedProcess([], 0, stdout="value\n", stderr="")

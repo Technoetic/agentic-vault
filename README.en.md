@@ -120,8 +120,8 @@ that you agree to.
 
 ## Limits
 
-- Open the session in the top folder of the vault, the one that holds `00-meta`. In another folder the
-  handoff may be missing.
+- Open the session in the top folder of the vault, the one that holds `00-meta`. In another folder there is
+  no handoff. In a folder inside the vault, Claude Code and Codex get one line that says so.
 - The model writes the summaries. They can be wrong or incomplete, so read the handoff yourself.
 - The search finds notes that share words with your question. It does not find other words with the same
   meaning. In a very large vault it skips the rest of the notes and tells you how many.
