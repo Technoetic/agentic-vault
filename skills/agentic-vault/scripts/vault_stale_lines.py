@@ -104,16 +104,16 @@ _PAST_TIME_RE = re.compile(r"^(?:until|before)\b|\bin (?:19|20)\d\d\b", re.IGNOR
 _RECORD_HEADING_RE = re.compile(rf"{_DATE}|(?:19|20)\d{{2}}[-.](?:0[1-9]|1[0-2])|\b[A-Z]{{1,5}}-\d+")
 _HEADING_RE = re.compile(r"(#{1,6})\s+(.*)")
 _MARKER_RE = re.compile(r"(?:[-*+]\s+|\|\s*|\d+[.)]\s+|\[[ xX]\]\s*)+")
-_TABLE_RULE_RE = re.compile(r"\|?:?-{2,}:?(?:\|:?-{2,}:?)*\|?")     # without its blanks
+_TABLE_RULE_RE = re.compile(r"\|?:?-+:?(?:\|:?-+:?)*\|?")     # without its blanks
 _SENTENCE_RE = re.compile(r"(?<=[^\W\d][.!?])\s+")
 # Instructions that the templates of /vault-init put into the notes, and their unfilled places.
 _TEMPLATE_RE = re.compile(r"`hot_max_tokens`|`- \[|이 볼트는\*\*|이 인덱스의 해당 카테고리|^\(.*\)$")
 _FENCE_RE = re.compile(r"\s*(?:```|~~~)")
-# A line under or beside such a word may hold a secret that no pattern knows, so only its place is told.
+# A line beside or below such a word may hold a secret that no pattern knows, so only its place is told.
 _PRIVATE_RE = re.compile(
-    r"비밀|비번|암호|패스워드|패스코드|토큰|시크릿|인증\s?(?:키|번호)|보안\s?(?:키|번호)|개인\s?키|액세스\s?키|api\s?키|"
-    r"pass(?:word|wd|code|phrase)|secret|token|credential|\bpwd?\b|\bpin\b|(?:api|access|private|recovery)[ _-]?(?:key|code)",
-    re.IGNORECASE)
+    r"비밀|비번|암호|패스워드|패스코드|토큰|시크릿|핀\s?번호|인증\s?(?:키|번호)|보안\s?(?:키|번호)|개인\s?키|액세스\s?키|api\s?키|"
+    r"pass(?:word|wd|code|phrase)|secret|(?<!max_)token|credential|(?<![a-z])(?:p/?wd?|pin(?:code)?)(?![a-z])|"
+    r"(?:api|access|private|recovery)[ _-]?(?:key|code)", re.IGNORECASE)
 
 
 class Line(NamedTuple):
@@ -251,42 +251,38 @@ def statements(text: str) -> list[Line]:
     if rows and rows[0].strip() == "---":
         first = next((i + 1 for i, row in enumerate(rows[1:], 1) if row.strip() == "---"), 0)
     lines: list[Line] = []
-    heading, record_level, fenced = "", 0, False
-    table, above = "", ""       # the head of the table and the line before this one
+    heading, level, record_level, fenced = "", 0, 0, False
+    # The level of the heading whose part has such a word, 0 for the whole note: from there on the part is private.
+    private = 0 if any(map(_PRIVATE_RE.search, rows[:first])) else None
     for index in range(first, len(rows)):
         row = rows[index]
-        if len(row) > MAX_ROW:
-            continue
-        if _FENCE_RE.match(row):
-            fenced = not fenced
-            continue
-        if fenced or not row.strip():
-            continue
-        match = _HEADING_RE.match(row)
+        match = None if fenced or len(row) > MAX_ROW else _HEADING_RE.match(row)
         if match:
             level, heading = len(match[1]), match[2]
             if level <= record_level:
                 record_level = 0
             if not record_level and _RECORD_HEADING_RE.search(heading):
                 record_level = level
-            table, above = "", ""
+            if private is not None and level <= private:
+                private = None
+        if private is None and _PRIVATE_RE.search(row, 0, MAX_ROW):
+            private = level
+        if match or len(row) > MAX_ROW:
             continue
-        if "|" not in row:
-            table = ""
-        elif _is_table_rule(row):
+        if _FENCE_RE.match(row):
+            fenced = not fenced
             continue
-        elif index + 1 < len(rows) and _is_table_rule(rows[index + 1]):
-            table = row
+        if fenced or not row.strip():
+            continue
+        if "|" in row and (_is_table_rule(row) or index + 1 < len(rows) and _is_table_rule(rows[index + 1])):
             continue
         row = " ".join(row.split())
-        private = any(_PRIVATE_RE.search(part) for part in (row, heading, table, above))
-        above = row
         marker = _MARKER_RE.match(row)
         row = row[marker.end():] if marker else row
         if row.startswith(">") or _TEMPLATE_RE.search(row):
             continue
         record = bool(record_level or _RECORD_LINE_RE.match(row))
-        lines.extend(Line(index + 1, sentence, row, heading, record or _tells_the_past(sentence), private)
+        lines.extend(Line(index + 1, sentence, row, heading, record or _tells_the_past(sentence), private is not None)
                      for sentence in _SENTENCE_RE.split(row) if sum(ch.isalnum() for ch in sentence) >= 4)
     return lines
 
@@ -429,7 +425,7 @@ def stale_lines(notes: Mapping[str, str], before: Mapping[str, str], changed: It
 
 def _shown(path: str, line: Line) -> Place:
     text = line.row if len(line.row) <= SHOWN_CHARS else line.text
-    return path, line.number, HIDDEN if line.private or _PRIVATE_RE.search(_name(path)) else text
+    return path, line.number, HIDDEN if line.private or _PRIVATE_RE.search(path) else text
 
 
 def _closest_lines(facts: list[Fact], holders: Mapping[str, set[str]], added: Mapping[str, set[int]],
@@ -554,6 +550,7 @@ def _quoted(text: str, hidden: Callable[[str], bool]) -> str:
             return HIDDEN
     except Exception:
         return HIDDEN
+    text = text.replace("“", '"').replace("”", '"')
     return f"“{text if len(text) <= SHOWN_CHARS else text[:SHOWN_CHARS - 1] + '…'}”"
 
 

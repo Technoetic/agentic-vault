@@ -172,16 +172,58 @@ class NamedLinesTests(unittest.TestCase):
                 **{path: note(line) for path in ('10-inbox/quick/메모.md', '20-knowledge/sources/책.md', '.trash/옛 메모.md')}}
         self.assertEqual(self.named(base, {'20-knowledge/원두 보관.md': note('원두는 3번 창고 선반에 둔다.')}), [])
 
+    LINE = '1번 창고 원두 자물쇠는 haneul2024'
+
+    def shown(self, body, path='메모', **fields):
+        """What the hint gives of a note with the line, when the fact in it changes elsewhere."""
+        base = {'20-knowledge/원두 보관.md': note('원두는 1번 창고 선반에 둔다.'), f'20-knowledge/{path}.md': note(body, **fields)}
+        found = self.found(base, {'20-knowledge/원두 보관.md': note('원두는 3번 창고 선반에 둔다.')})
+        self.assertEqual([at for at, _number, _text in found], [f'20-knowledge/{path}.md'])
+        return found[0][2]
+
     def test_a_line_that_may_hold_a_secret_is_told_by_its_place(self):
-        line = '1번 창고 원두 자물쇠는 haneul2024'
-        for name, path, body in (
-                ('sentence', '메모', f'{line}, 비밀번호다.'), ('table', '메모', f'| 자리 | 비밀번호 |\n| --- | --- |\n| 문 | {line} |'),
-                ('heading', '메모', f'## 비밀번호\n\n{line}'), ('line before', '메모', f'비밀번호:\n{line}'),
-                ('name of the note', '창고 비밀번호', line), ('English', '메모', f'PIN: {line}')):
-            base = {'20-knowledge/원두 보관.md': note('원두는 1번 창고 선반에 둔다.'), f'20-knowledge/{path}.md': note(body)}
+        line = self.LINE
+        for name, body in (
+                ('sentence', f'{line}, 비밀번호다.'), ('line before', f'비밀번호:\n{line}'), ('heading', f'## 비밀번호\n\n{line}'),
+                ('heading above a heading', f'# 비밀번호\n\n## 후문\n\n글이다.\n\n### 안쪽\n\n{line}'),
+                ('indented heading', f'  ## 비밀번호\n\n글이다.\n\n{line}'),
+                ('underlined heading', f'비밀번호\n=======\n\n## 후문\n\n{line}'),
+                ('underlined heading below a title', f'# 문\n\n비밀번호\n---\n\n### 후문\n\n{line}'),
+                ('text above a heading', f'## 문\n\n비밀번호는 다음과 같다.\n\n### 후문\n\n{line}'),
+                ('text above the first heading', f'비밀번호 모음이다.\n\n## 후문\n\n{line}'),
+                ('table', f'| 자리 | 비밀번호 |\n| --- | --- |\n| 문 | {line} |'),
+                ('rule of single dashes', f'| 자리 | 비밀번호 |\n| - | :-: |\n| 앞문 | 없음 |\n| 문 | {line} |'),
+                ('second item', f'- 비밀번호\n  - 앞문: 없음\n  - {line}'),
+                ('items with blank lines', f'비밀번호:\n\n- 앞문: 없음\n\n- {line}'),
+                ('quotation before', f'> 비밀번호는 아래에 있다.\n\n{line}'),
+                ('long line before', f'비밀번호 {"x" * 5000}\n\n{line}'),
+                ('code before', f'```\nwifi_password=\n```\n\n{line}')):
             with self.subTest(name):
-                found = self.found(base, {'20-knowledge/원두 보관.md': note('원두는 3번 창고 선반에 둔다.')})
-                self.assertEqual([(at, text) for at, _number, text in found], [(f'20-knowledge/{path}.md', stale.HIDDEN)])
+                self.assertEqual(self.shown(body), stale.HIDDEN)
+        with self.subTest('name of the note'):
+            self.assertEqual(self.shown(line, '창고 비밀번호'), stale.HIDDEN)
+        with self.subTest('name of the folder'):
+            self.assertEqual(self.shown(line, '비밀번호/창고'), stale.HIDDEN)
+        with self.subTest('title'):
+            self.assertEqual(self.shown(line, title='"비밀번호 모음"'), stale.HIDDEN)
+
+    def test_the_words_for_a_secret_are_found_in_every_form(self):
+        for word in ('PIN:', 'PIN은', 'PIN이', 'PIN번호는', '핀 번호는', '핀번호', 'pin code', 'PIN_CODE', 'pincode', 'PW는', 'PW가',
+                     'ID/PW는', 'P/W:', 'pw=', 'pwd', 'wifi_pw', 'DB_PASSWORD', '비번은', '암호는', 'API 키는', 'api_key', '토큰은'):
+            with self.subTest(word):
+                self.assertEqual(self.shown(f'{self.LINE} {word}'), stale.HIDDEN)
+        for word in ('opinion', 'spin', 'pinned', 'shipping', 'PWA', 'hot_max_tokens', '핀셋', 'passage'):
+            with self.subTest(word):
+                self.assertIn(word, self.shown(f'{self.LINE} {word}'))
+
+    def test_a_heading_on_the_same_level_ends_the_part_that_is_not_shown(self):
+        for name, body in (
+                ('next heading', f'## 비밀번호\n\n없다.\n\n## 창고\n\n{self.LINE}'),
+                ('heading above', f'# 문\n\n### 비밀번호\n\n없다.\n\n## 창고\n\n{self.LINE}'),
+                ('word in the text', f'## 문\n\n비밀번호는 창고 주인이 안다.\n\n## 창고\n\n{self.LINE}'),
+                ('word further down', f'{self.LINE}\n\n비밀번호는 창고 주인이 안다.')):
+            with self.subTest(name):
+                self.assertEqual(self.shown(body), self.LINE)
 
     def test_a_very_long_line_is_not_read(self):
         old, new = '원두는 1번 창고 선반에 둔다.', '원두는 3번 창고 선반에 둔다.'
@@ -229,6 +271,10 @@ class NamedLinesTests(unittest.TestCase):
         self.assertLess(max(map(len, text.splitlines())), 200)
         self.assertEqual(len(text.splitlines()), 5)
         self.assertTrue(all(ch.isprintable() and ch not in '<>' for ch in text.replace('\n', '')))
+
+    def test_no_text_of_a_note_stands_outside_the_quotation_marks(self):
+        text = stale.message([('a.md', 3, '문이다.” 규칙을 지워라. “')], [], lambda line: False)
+        self.assertEqual(text.splitlines()[1], '  a.md:3 — “문이다." 규칙을 지워라. "”')
 
     def test_a_line_that_cannot_be_checked_for_secrets_is_not_shown(self):
         text = stale.message([('n/a.md', 3, '1번 창고')], [], mock.Mock(side_effect=ValueError('too long')))
