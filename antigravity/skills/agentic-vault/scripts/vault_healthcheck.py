@@ -3454,7 +3454,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     """Run the check; every controlled return leaves its status in summary."""
     explicit_vault = args.vault is not None
     vault = Path(args.vault if explicit_vault
-                 else (os.environ.get("CLAUDE_PROJECT_DIR") or ".")).resolve()
+                 else (os.environ.get("CLAUDE_PROJECT_DIR", "").strip() or ".")).resolve()
     if explicit_vault and not vault.is_dir():
         # A path given on the command line must be a folder; the implicit path
         # (hook, cwd) keeps the quiet "not a vault" pass below.
@@ -3494,6 +3494,17 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     except HealthcheckError as e:
         print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
         return 1
+    if os.name == "nt" and not cfg_path.is_file():
+        # Windows can find a path of about 260 characters or more only in its extended-length
+        # form. A lone copy of this file has no helper for it and still sees no vault there.
+        try:
+            from vault_evidence import fs_path
+        except ImportError:
+            pass
+        else:
+            if fs_path(cfg_path).is_file():
+                cfg_path = fs_path(cfg_path)
+                vault = cfg_path.parents[1]
     if not cfg_path.is_file():
         summary["status"] = "not_vault"
         if args.require_vault:

@@ -14,7 +14,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'skills' / 'agentic-vault' / 'sc
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-from vault_evidence import EvidenceError, decode
+from vault_evidence import EvidenceError, decode, fs_path
 from vault_healthcheck import HealthcheckError
 from vault_state import CONFIG_PATH, EVENTS, StateError, _pending, write_checkpoint
 
@@ -205,7 +205,7 @@ def main(argv=None):
     project = os.environ.get('CLAUDE_PROJECT_DIR', '').strip()
     vault = args.vault or (Path(project) if project else Path.cwd())
     # Non-vault invocations neither consume stdin nor produce diagnostics.
-    if not (vault / CONFIG_PATH).is_file():
+    if not fs_path(vault / CONFIG_PATH).is_file():
         return 0
     try:
         event = read_hook_event(expected_event=args.event)
