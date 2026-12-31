@@ -1292,17 +1292,24 @@ def entry_headings(text: str) -> list[tuple[int, str, str, str]]:
     editor does: str.splitlines() also breaks at a form feed, U+2028 and the like, and the text
     after such a character is inside its line, so it opens no heading. Lines of the front matter
     (split_frontmatter), of fenced code and of HTML comments do not count (the warning extensions'
-    `_clean_lines`, one entry per str.splitlines() line). Without that module the list is empty."""
+    `_clean_lines`, one entry per str.splitlines() line). Without that module the list is empty.
+    The decisions template writes a heading that is only the number and the title in the first text
+    line below; `line` then holds both, because the headings alone would be identical."""
     if _visible_note_lines is None or ("ADR-" not in text and "M-" not in text):
         return []
     skipped = _frontmatter_line_count(text)
     found: list[tuple[int, str, str, str]] = []
-    number, line_start = 1, True
+    number, line_start, untitled = 1, True, False
     for piece, line, visible in zip(text.splitlines(keepends=True), text.splitlines(),
                                     _visible_note_lines(text)):
         match = ENTRY_HEADING_RE.match(visible) if line_start and number > skipped else None
+        if untitled and visible.strip():
+            if not visible.lstrip().startswith("#"):  # the next heading is no title
+                found[-1] = (*found[-1][:3], f"{found[-1][3].strip()}\n{visible.strip()}")
+            untitled = False
         if match:
             found.append((number, match[1], match[2], line))
+            untitled = not visible[match.end():].strip(" \t#")
         line_start = piece.endswith("\n")  # full mode reads text mode: no CR is left
         if line_start:
             number += 1
