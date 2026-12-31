@@ -66,7 +66,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 
 | 입력 | 산출 |
 |:---|:---|
-| `/vault-init 연구볼트` | 표준 트리(말단 폴더 19개) + `vault-config.json` + 시스템 노트·템플릿 15종 + 행동 계약(rules 6종 + CLAUDE.md 스텁 + AGENTS.md). git을 켜면 커밋 검사에 필요한 파일 16개(약 0.51MB)도 볼트에 복사 |
+| `/vault-init 연구볼트` | 표준 트리(말단 폴더 19개) + `vault-config.json` + 시스템 노트·템플릿 15종 + 행동 계약(rules 6종 + CLAUDE.md 스텁 + AGENTS.md). git을 켜면 커밋 검사에 필요한 파일 17개(약 0.53MB)도 볼트에 복사 |
 | `/vault-session-start` | handoff → hot → index 순서로 직전 상태 복원 + 4항목 브리핑(다시 해 볼 작업이 있으면 한 줄 추가) |
 | `/vault-ingest 보고서.md` | 소스 1건 → 원자 노트 분해 + 위키링크 + 기존 노트 갱신 + index 등록 + `[ingest]` 로그 |
 | `/vault-process-inbox` | `10-inbox/` 대기열 정제 → 영구 지식 병합 → 원본 `_processed/` 격리 |
@@ -750,6 +750,7 @@ python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 | `recall` | 검색 읽기 설정 객체. `max_total_read_bytes`(512 KiB~1 GiB, 없으면 16 MiB)와 `priority_paths`(볼트 상대 파일·폴더 최대 32개, 읽는 순서와 최종 점수 동점에만 작동). 알 수 없는 키나 잘못된 값은 `invalid_config`로 검색을 멈춘다 — [recall-scope.md](docs/recall-scope.md) |
 | `staged_growth_check` | `off`·`warn`·`block` — `vault_healthcheck.py --staged`가 예산 있는 hot·handoff의 증가를 `HEAD`와 비교. 미설정 시 꺼짐 — [capacity.md](docs/capacity.md) |
 | `staged_growth_max_tokens` | 위 검사의 한 커밋 증가 상한(0 이상 정수). 없거나 0이면 증가 상한 없음 |
+| `skip_stale_lines` | `true`면 커밋할 때 옛 사실이 남은 줄을 찾지 않는다. 없으면 찾는다 — [stale-lines.md](docs/stale-lines.md) |
 | `handoff_fold` | `vault_handoff_fold.py` 선택 설정 객체. `unresolved_prefixes`(기본 `unresolved:`)와 `protect_titles`(기본 없음) — [handoff-fold.md](docs/handoff-fold.md) |
 
 위 두 표의 키와 `fm_exempt_zones`·`warning_policy`·`memory_revocation_file`·`privileged_notes`·`lint_max_warnings`·`promotion_review_sessions`·`checked_at_stale_days`·`checked_at_annual_rollover`·`exclude_retired_from_active_checks` 밖의 최상위 키는 적용되지 않는다. full 헬스체크는 그런 키 이름을 리포트 §0(설정 경고)에, `/vault-doctor`는 `config_warnings`에 가장 가까운 알려진 키와 함께 적고(값은 적지 않는다), 헬스체크 콘솔 요약 줄에는 그 건수를 붙인다. 종료 코드는 바뀌지 않는다. `deny_zone`을 `deny_zones`로 고칠 때는 `deny_zones`가 기본 금지 구역 5개를 대체하므로 그 5개도 함께 적는다.
@@ -786,7 +787,7 @@ SessionStart 훅으로 돌 때는 리포트를 똑같이 쓰되, 치명 이슈�
 
 이 등급 설계는 실제 볼트 운영 감사에서 얻은 교훈이다: **검사기가 감시하던 영역은 전부 건강했고, 감시 밖 영역만 예외 없이 부패해 있었다.** 자율 지침은 부패한다 — 코드로 강제된 규율만 살아남는다.
 
-무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 커밋 검사에 필요한 파일 16개(약 0.51MB)만 볼트의 `00-meta/scripts/`에 복사하고 `core.hooksPath`로 활성화한다. 검사기 쪽 13개와 `assets/git-hooks/`의 훅 3개이며, 커밋할 때는 볼트에 있는 이 사본이 돈다. v0.93.0 이하에서 더 복사한 파일은 `/vault-upgrade`가 목록을 보여 주고 지울지 한 번 묻는다. pre-commit은 스테이징된 노트의 프런트매터·필수 키·Enum·YAML 위키링크와 삭제·개명 백링크를 Git index 기준으로 검사하며, Python이나 설치된 검사기가 없거나 검사 중 오류가 나도 fail-closed로 차단한다. 차단할 때는 파일과 줄, 틀린 값에 쓸 수 있는 값, 다음에 할 일을 적는다. `git merge`가 만드는 커밋은 pre-merge-commit이 같은 검사로 막는다. 볼트가 더 큰 저장소의 하위 폴더면 그 볼트의 노트만 검사한다. pre-push는 네트워크 원격(https·ssh·git 프로토콜·UNC 경로) push를 차단하되 같은 머신의 bare 미러처럼 절대 경로로 지정한 로컬 원격은 허용하고 상대 경로 원격은 막는다.
+무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 커밋 검사에 필요한 파일 17개(약 0.53MB)만 볼트의 `00-meta/scripts/`에 복사하고 `core.hooksPath`로 활성화한다. 검사기 쪽 14개와 `assets/git-hooks/`의 훅 3개이며, 커밋할 때는 볼트에 있는 이 사본이 돈다. v0.93.0 이하에서 더 복사한 파일은 `/vault-upgrade`가 목록을 보여 주고 지울지 한 번 묻는다. pre-commit은 스테이징된 노트의 프런트매터·필수 키·Enum·YAML 위키링크와 삭제·개명 백링크를 Git index 기준으로 검사하며, Python이나 설치된 검사기가 없거나 검사 중 오류가 나도 fail-closed로 차단한다. 차단할 때는 파일과 줄, 틀린 값에 쓸 수 있는 값, 다음에 할 일을 적는다. 커밋이 노트에 적힌 사실을 바꾸면 같은 일을 적은 다른 노트의 줄을 최대 8개 보여 준다([고칠 곳 알림](docs/stale-lines.md)). 이 알림은 커밋을 막지 않는다. `git merge`가 만드는 커밋은 pre-merge-commit이 같은 검사로 막는다. 볼트가 더 큰 저장소의 하위 폴더면 그 볼트의 노트만 검사한다. pre-push는 네트워크 원격(https·ssh·git 프로토콜·UNC 경로) push를 차단하되 같은 머신의 bare 미러처럼 절대 경로로 지정한 로컬 원격은 허용하고 상대 경로 원격은 막는다.
 
 > [!WARNING]
 > 이 훅은 협업 규율을 돕는 **로컬 게이트이지 보안 샌드박스가 아니다.** 저장소를 제어하는 사용자는 `git commit --no-verify`·`git push --no-verify`를 쓰거나 `core.hooksPath`를 바꿔 우회할 수 있다. 우회 불가능한 강제가 필요하면 별도의 원격 CI·서버 정책이 필요하다.

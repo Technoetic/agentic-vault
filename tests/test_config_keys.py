@@ -75,7 +75,7 @@ OPTIONAL_KEYS = {
     "memory_revocation_file", "privileged_notes", "handoff_fold", "tasks_note",
     "constraints_note", "lint_max_warnings", "promotion_review_sessions",
     "checked_at_stale_days", "checked_at_annual_rollover",
-    "exclude_retired_from_active_checks",
+    "exclude_retired_from_active_checks", "skip_stale_lines",
 }
 SUGGESTIONS = (
     ("deny_zone", "deny_zones"),

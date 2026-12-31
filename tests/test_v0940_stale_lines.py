@@ -1,0 +1,253 @@
+"""A commit that changes a fact names the lines of other notes that still say the old one, and blocks nothing."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+try:
+    from _git_env import isolate_git
+except ImportError:  # run as tests.<module> from the repository root
+    from tests._git_env import isolate_git
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / 'skills' / 'agentic-vault' / 'scripts'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import vault_healthcheck as health
+import vault_stale_lines as stale
+
+CONFIG = {'hot_note': '00-meta/hot.md', 'index_note': '00-meta/index.md', 'log_note': '00-meta/log.md',
+          'handoff_note': '50-projects/가게/가게 handoff.md'}
+HINT = '같은 일을 적은 줄이 다른 곳에 남아 있다'
+
+
+def note(body, kind='concept', **fields):
+    head = ''.join(f'{key}: {value}\n' for key, value in {'title': '"t"', 'type': kind, **fields}.items())
+    return f'---\n{head}---\n\n{body}\n'
+
+
+# Notes on other matters, so that the words of a changed fact are as rare as in a real vault.
+OTHERS = {f'20-knowledge/{name}.md': note(text) for name, text in {
+    '화분 물 주기': '몬스테라는 열흘에 한 번 물을 준다. 겨울에는 스무 날에 한 번이면 된다.',
+    '간판 수리': '간판 전구는 복도 끝 사다리로 갈아 끼운다.',
+    '택배 접수': '택배 기사는 오후 4시에 온다. 접수증은 서랍에 둔다.',
+    '와이파이': '손님용 비밀번호는 분기마다 새로 정한다.',
+    '회의실': '회의실 열쇠는 관리실 2층에 있다.',
+    '소화기': '소화기 점검은 해마다 봄에 받는다.',
+    'Printer': 'The printer on the second floor needs black toner.',
+    'Bicycle rack': 'Visitors park their bicycles behind the kitchen.',
+    'Window cleaning': 'A firm cleans the windows twice a year.',
+}.items()}
+
+
+class NamedLinesTests(unittest.TestCase):
+    """stale_lines over note texts."""
+
+    def named(self, base, changes, **config):
+        """The places named after changes (path to text, None deletes) to the notes of base."""
+        before = {**OTHERS, **base}
+        after = {path: text for path, text in {**before, **changes}.items() if text is not None}
+        changed = [path for path, text in changes.items() if text is not None]
+        found = stale.stale_lines(after, {path: before[path] for path in changed if path in before}, changed,
+                                  {**CONFIG, **config})
+        return [(path, number) for path, number, _text in found]
+
+    def test_the_old_value_in_other_notes_is_named(self):
+        base = {'20-knowledge/원두 보관.md': note('# 원두 보관\n\n원두는 1번 창고 선반에 둔다.\n봉투는 닫아 둔다.'),
+                '20-knowledge/아침 준비.md': note('# 아침 준비\n\n불을 켠다.\n1번 창고에서 원두 두 봉지를 가져온다.'),
+                '40-people/individuals/한지우.md': note('재고 담당. 토요일마다 1번 창고의 원두를 센다.', 'person')}
+        change = {'20-knowledge/원두 보관.md': note('# 원두 보관\n\n원두는 3번 창고 선반에 둔다.\n봉투는 닫아 둔다.')}
+        self.assertEqual(sorted(self.named(base, change)),
+                         [('20-knowledge/아침 준비.md', 9), ('40-people/individuals/한지우.md', 6)])
+
+    def test_a_decision_alone_leads_to_the_notes_it_changes(self):
+        old = ('## ADR-001\n\n- **제목:** 원두는 1번 창고에 둔다 (2026-03-02)\n- **결정:** 1번 창고 선반에 둔다.\n')
+        new = ('## ADR-002\n\n- **제목:** 원두 보관 자리를 3번 창고로 옮긴다 (2026-12-30)\n- **상태:** 채택\n'
+               '- **결정:** 1번 창고에 물이 새서 3번 창고 선반에 둔다.\n\n')
+        base = {'50-projects/가게/가게 decisions.md': note(old, 'decision'),
+                '20-knowledge/아침 준비.md': note('1번 창고에서 원두 두 봉지를 가져온다.'),
+                '30-journal/2026/03/2026-03-02.md': note('원두를 1번 창고 선반으로 옮겼다.', 'journal')}
+        self.assertEqual(self.named(base, {'50-projects/가게/가게 decisions.md': note(new + old, 'decision')}),
+                         [('20-knowledge/아침 준비.md', 6)])   # not the old decision, not the diary
+
+    def test_english_notes_are_read_the_same_way(self):
+        base = {'20-knowledge/Backup.md': note('The nightly backup starts at 02:00.'),
+                '20-knowledge/On call.md': note('# On call\n\nCall Robin when the backups of 02:00 failed.\nThe baker comes at 02:00.'),
+                '20-knowledge/Restore.md': note('Restores take an hour.')}
+        self.assertEqual(self.named(base, {'20-knowledge/Backup.md': note('The nightly backup starts at 03:30.')}),
+                         [('20-knowledge/On call.md', 8)])     # the time alone is not the same matter
+
+    def test_the_index_and_the_hot_note_are_named_and_the_records_are_not(self):
+        text = '문의는 박서윤이 맡고 이틀 안에 답한다.'
+        base = {'20-knowledge/문의 답변.md': note(text), '00-meta/index.md': note(f'- [[문의 답변]] — {text}'),
+                '00-meta/hot.md': note(f'**지금 상태:** {text}'), '00-meta/log.md': note(f'- 2026-05-01 | 나 | {text}'),
+                '50-projects/가게/가게 handoff.md': note(text), '00-meta/schemas/예시.md': note(text),
+                '40-people/interactions/2026-05-01 회의.md': note(text, 'meeting'),
+                '40-people/interactions/오월 회의.md': note(text, 'meeting'),
+                '20-knowledge/옛 답변.md': note(text, status='superseded'),
+                '20-knowledge/답변 이력.md': note(f'2026-05-01: {text}\n- **2026년 5월:** {text}\n\n> {text}\n\n'
+                                            f'```\n{text}\n```\n\n## 2026-05 기록\n\n{text}')}
+        change = {'20-knowledge/문의 답변.md': note('문의는 이도현이 맡고 하루 안에 답한다.')}
+        self.assertEqual(sorted(self.named(base, change)), [('00-meta/hot.md', 6), ('00-meta/index.md', 6)])
+
+    def test_a_line_since_a_date_still_holds(self):
+        base = {'20-knowledge/배송비.md': note('배송비는 3만 원부터 무료다.'),
+                '20-knowledge/주문 안내.md': note('2025년 5월부터: 배송비는 3만 원부터 무료')}
+        self.assertEqual(self.named(base, {'20-knowledge/배송비.md': note('배송비는 5만 원부터 무료다.')}),
+                         [('20-knowledge/주문 안내.md', 6)])
+
+    def test_what_already_says_the_new_value_is_left_out(self):
+        base = {'20-knowledge/임대료.md': note('사무실 임대료는 매달 120만 원이다.'),
+                '20-knowledge/예산.md': note('임대료 매달 120만 원에서 135만 원으로 오른다.'),
+                '20-knowledge/계약.md': note('사무실 임대료 120만 원은 매달 5일에 보낸다.')}
+        self.assertEqual(self.named(base, {'20-knowledge/임대료.md': note('사무실 임대료는 매달 135만 원이다.')}),
+                         [('20-knowledge/계약.md', 6)])
+
+    def test_a_number_is_compared_as_a_whole(self):
+        self.assertEqual(stale.terms('가격 12,000원, 3번 창고, 9:30, 2026년'), {'가격', '12000원', '3번', '창고', '9:30'})
+        for term, text, same in (('3번', '13번 창고', False), ('3번', '제3번 창고', True), ('12000원', '112000원', False),
+                                 ('9:30', '19:30', False), ('backup', 'backups failed', True), ('art', 'start', False),
+                                 ('art', '새 art 수업', True), ('창고', '큰창고에', True)):
+            with self.subTest(term=term, text=text):
+                self.assertIs(stale._in(term, text), same)
+
+    def test_no_changed_fact_means_no_hint(self):
+        base = {'20-knowledge/원두 보관.md': note('원두는 1번 창고 선반에 둔다.'),
+                '20-knowledge/아침 준비.md': note('1번 창고에서 원두 두 봉지를 가져온다.')}
+        for name, change in {
+            'front matter only': {'20-knowledge/원두 보관.md': note('원두는 1번 창고 선반에 둔다.', updated='2026-12-30')},
+            'moved within the note': {'20-knowledge/원두 보관.md': note('# 원두\n\n원두는 1번 창고 선반에 둔다.')},
+            'moved to another note': {'20-knowledge/원두 보관.md': note('비었다'),
+                                      '20-knowledge/창고.md': note('원두는 1번 창고 선반에 둔다.')},
+            'another matter': {'20-knowledge/우산.md': note('이제 우산은 현관에 둔다.')},
+            'a note that only adds knowledge': {'20-knowledge/창고.md': note('창고 원두 봉지에는 볶은 날을 적는다.')},
+            'log and handoff': {'00-meta/log.md': note('- 2026-12-30 | 나 | [ops] 원두를 3번 창고로 옮김'),
+                                '50-projects/가게/가게 handoff.md': note('이제 원두는 3번 창고에 둔다.')},
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.named(base, change), [])
+
+    def test_an_import_is_not_a_changed_fact(self):
+        base = {'20-knowledge/아침 준비.md': note('1번 창고에서 원두 두 봉지를 가져온다.')}
+        moved = '이제 원두는 1번 창고가 아니라 3번 창고에 둔다.'
+        self.assertTrue(self.named(base, {'20-knowledge/창고.md': note(moved)}))
+        many = {f'20-knowledge/가져온 글 {number}.md': note(moved) for number in range(stale.MAX_NOTES)}
+        self.assertEqual(self.named(base, {**many, '20-knowledge/창고.md': note(moved)}), [])
+        long = '\n'.join([moved, *(f'가져온 줄 {number}번' for number in range(stale.MAX_CHANGED_LINES))])
+        self.assertEqual(self.named(base, {'20-knowledge/창고.md': note(long)}), [])
+
+    def test_the_hint_stays_short(self):
+        line = '원두는 1번 창고 선반에서 가져온다.'
+        base = {'20-knowledge/원두 보관.md': note('원두는 1번 창고 선반에 둔다.'),
+                **{f'20-knowledge/순서 {number}.md': note('\n'.join([line + ' ' + '가' * number] * 3)) for number in range(9)}}
+        found = self.named(base, {'20-knowledge/원두 보관.md': note('원두는 3번 창고 선반에 둔다.')})
+        self.assertLessEqual(len(found), stale.MAX_SHOWN)
+        self.assertLessEqual(max(sum(path == other for other, _n in found) for path, _n in found), stale.MAX_SHOWN_PER_NOTE)
+        text = stale.message([('n/a.md', 3, '가' * 500), ('n/b.md', 4, 'x\x1b[31m\u202ey')], lambda line: False)
+        self.assertLess(max(map(len, text.splitlines())), 200)
+        self.assertTrue(all(ch.isprintable() for ch in text.replace('\n', '')))
+
+
+class CommitTests(unittest.TestCase):
+    """The commit check with a real git."""
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which('git') is None:
+            raise unittest.SkipTest('git is not installed')
+
+    def setUp(self):
+        isolate_git(self)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.vault = Path(folder.name) / 'vault'
+        self.git('init', '-q', '--template=', str(self.vault), at=Path(folder.name))
+        for key, value in {'user.name': 'Fixture', 'user.email': 'fixture@example.invalid', 'core.autocrlf': 'false',
+                           'maintenance.auto': 'false', 'gc.auto': '0'}.items():
+            self.git('config', key, value)
+        self.write({**OTHERS, '20-knowledge/원두 보관.md': note('원두는 1번 창고 선반에 둔다.'),
+                    '20-knowledge/아침 준비.md': note('1번 창고에서 원두 두 봉지를 가져온다.'),
+                    '90-assets/메모.md': note('원두는 1번 창고 선반에 있다.')})
+        self.config()
+        self.git('commit', '-q', '-m', 'first')
+
+    def git(self, *args, at=None):
+        return subprocess.run(['git', *args], cwd=at or self.vault, check=True, capture_output=True, timeout=120).stdout
+
+    def write(self, files):
+        for path, text in files.items():
+            target = self.vault / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(text.encode('utf-8'))
+        self.git('add', '--', *files)
+
+    def config(self, **more):
+        self.write({'00-meta/vault-config.json': json.dumps(
+            {'required_keys': ['title'], 'enums': {}, 'deny_zones': ['90-assets'], **more})})
+
+    def commit_check(self, code=0):
+        stream = io.StringIO()
+        with mock.patch.object(sys, 'argv', ['vault_healthcheck.py', '--staged', '--vault', str(self.vault)]), \
+                contextlib.redirect_stderr(stream):
+            self.assertEqual(health.main(), code, stream.getvalue())
+        return stream.getvalue()
+
+    def move(self, **fields):
+        self.write({'20-knowledge/원두 보관.md': note('원두는 3번 창고 선반에 둔다.', **fields)})
+
+    def test_the_commit_goes_on_and_names_the_line(self):
+        self.move()
+        output = self.commit_check()
+        self.assertIn(HINT, output)
+        self.assertIn('  20-knowledge/아침 준비.md:6 — 1번 창고에서 원두 두 봉지를 가져온다.\n', output)
+        self.assertNotIn('90-assets', output)       # a closed folder is not read
+        self.write({'20-knowledge/아침 준비.md': note('3번 창고에서 원두 두 봉지를 가져온다.')})
+        self.assertNotIn(HINT, self.commit_check())     # both notes agree again
+
+    def test_a_blocked_commit_and_a_merge_get_no_hint(self):
+        self.move()
+        self.write({'20-knowledge/제목 없음.md': 'no front matter\n'})
+        self.assertNotIn(HINT, self.commit_check(1))
+        self.git('rm', '-q', '--cached', '20-knowledge/제목 없음.md')
+        self.assertIn(HINT, self.commit_check())
+        with mock.patch.object(health, '_merged_heads', return_value=[self.git('rev-parse', 'HEAD').decode().strip()]):
+            self.assertNotIn(HINT, self.commit_check())
+
+    def test_it_can_be_switched_off(self):
+        self.move()
+        for value, code in ((True, 0), (False, 0), ('yes', 1)):
+            self.config(skip_stale_lines=value)
+            with self.subTest(value=value):
+                self.assertEqual(HINT in self.commit_check(code), value is False)
+
+    def test_what_cannot_be_read_gives_no_hint_and_stops_nothing(self):
+        self.move()
+        with mock.patch.object(health, '_blob_contents', side_effect=health.HealthcheckError('gone')) as read, \
+                mock.patch.object(health._IndexBlobs, '_contents', lambda blobs, oids: iter(
+                    [self.git('cat-file', 'blob', oid) for oid in oids])):
+            self.assertNotIn(HINT, self.commit_check())
+        read.assert_called_once()
+        with mock.patch.object(health, 'vault_stale_lines', None):      # an older copy in a vault
+            self.assertNotIn(HINT, self.commit_check())
+
+    def test_a_line_with_a_secret_is_named_without_its_text(self):
+        value = 'ghp_' + 'a1B2c3D4e5' * 4
+        self.write({'20-knowledge/아침 준비.md': note(f'1번 창고에서 원두 두 봉지를 가져온다. {value}')})
+        self.git('commit', '-q', '-m', 'second')
+        self.move()
+        output = self.commit_check()
+        self.assertIn('  20-knowledge/아침 준비.md:6 — (비밀 값으로', output)
+        self.assertNotIn(value, output)
+
+
+if __name__ == '__main__':
+    unittest.main()
