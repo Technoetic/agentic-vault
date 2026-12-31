@@ -245,9 +245,9 @@ them being bypassed in a way the documentation does not describe is still welcom
   are stripped, credential lines and private-key blocks
   are redacted (since 0.51.0; a block also behind quote, list, table or label marks or
   behind the same text on every line, one without an end line as far as its lines look
-  like key text, and key text above an end line that has no start), a word that looks like
-  a value on the first line below a label the filter knows, or in a table below or beside
-  one, is redacted too ([which words count](docs/reliability.md)), and a note
+  like key text, and key text above an end line that has no start), the first line below
+  a label the filter knows, or a table row below or beside one, is redacted too when it
+  holds a word that looks like a value ([which words count](docs/reliability.md)), and a note
   line that starts with one of the hook's own section headers gets the prefix
   `[note line, not a hook header] ` (since 0.52.1; first tagged in the unpublished
   0.52.0 candidate). Visual homoglyphs (such as Cyrillic/Greek confusables) remain outside
