@@ -506,7 +506,7 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 현재 버전은 **v0.92.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.92.0.md)에 있다. 두 문서의 합계가 같아도 항목별 수량이 바뀌었는지 [표와 중복 후보](docs/integrity-interop.md#reviewing-tables-and-overlapping-candidates)에서 확인할 수 있다. [자료 시점 검토](docs/review-planning.md#source-observations)에서는 마지막 확인이 실패해도 직전 성공 시각을 볼 수 있다. 검색을 끝내지 못한 경우와 검색 결과가 없는 경우를 구분한다. 원본이 바뀌면 먼저 읽을 문장을 알려 준다. 발췌문에서 빠진 단어를 보려면 [검색어 대조](docs/memory-patterns.md#발췌문에서-빠진-검색어-확인)를 켠다. 선택형 MCP 도구(`--enable-overlay-tools`)도 검색 범위를 함께 표시한다. 잘못된 인자에는 기존 `bad_parameter` 오류를 반환한다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
 
-git 볼트의 healthcheck 스탬프는 `engine=0.92.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가진다. `/vault-upgrade`는 스탬프 번호가 아니라 내용을 비교한다. 이전 버전이 넣은 뒤 고치지 않은 파일은 새 파일로 바꾸고, 스탬프의 버전 글자만 다른 파일은 묻지 않고 그대로 둔다. 직접 고친 파일은 허락 없이 덮어쓰지 않는다.
+git 볼트의 healthcheck 스탬프는 `engine=0.92.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가진다. `/vault-upgrade`는 스탬프 번호만 보지 않고 내용을 비교한다. 이전 버전이 넣은 뒤 고치지 않은 파일은 새 파일로 바꾸고, 스탬프의 버전 글자만 다른 파일은 묻지 않고 그대로 둔다. 직접 고친 파일은 허락 없이 덮어쓰지 않는다.
 
 아래 Codex와 Antigravity 설치 명령은 v0.92.0 태그를 지정한다. Claude Code의 GitHub 설치 명령은 기본 브랜치를 사용한다. Claude Code에서도 같은 버전을 고정하려면 [v0.92.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.92.0)을 풀어 방법 3으로 설치한다.
 
@@ -611,7 +611,7 @@ python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PA
 | `00-meta/scripts/`의 검사기·git 훅·선택형 어댑터 | 노트와 git 기록 |
 | `.claude/rules/vault-*.md`와 자동으로 만든 `AGENTS.md` | `00-meta/`의 설정·인계·로그·교훈 대장과 `00-meta/.agentic-vault/`의 기록 |
 | 설치 기록 파일과 그 때문에 비게 된 폴더 | `CLAUDE.md`와 `.claude/settings.json` |
-| 이 저장소의 git 설정 `core.hooksPath`(값이 `00-meta/scripts/git-hooks`이고, `git worktree`로 만든 다른 폴더가 함께 쓰지 않을 때만) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
+| 이 저장소의 git 설정 `core.hooksPath`(값이 `00-meta/scripts/git-hooks`이고, `git worktree`로 연결된 다른 폴더가 함께 쓰지 않을 때만) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
 
 `.claude/settings*.json`의 훅에 이름이 나오는 스크립트는 지우지 않고 알려 준다. 그 훅을 먼저 지우고 다시 실행한다. 예약 작업, 다른 스크립트, 볼트 밖의 설정이 부르는지는 알 수 없으므로 직접 확인한다. git 설정을 남기거나 지우지 못한 파일이 있으면 이유와 다음에 할 일을 출력한다. 지운 뒤에는 커밋할 때 노트를 검사하지 않고 원격 push도 막지 않는다. `CLAUDE.md`에서는 `agentic-vault:begin`부터 `agentic-vault:end`까지를 직접 지운다. git 볼트라면 지운 내용을 커밋한다.
 

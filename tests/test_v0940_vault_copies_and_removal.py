@@ -958,7 +958,7 @@ class CommandTextTests(VaultCase):
 
     def test_the_documents_describe_the_comparison_and_the_certificate(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("스탬프 번호가 아니라 내용을 비교한다", readme)
+        self.assertIn("스탬프 번호만 보지 않고 내용을 비교한다", readme)
         removal = readme.split("\n## 제거하기\n", 1)[1].split("\n## ", 1)[0]
         guide = (ROOT / "docs/codex.md").read_text(encoding="utf-8")
         for text in (removal, guide):
