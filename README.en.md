@@ -15,7 +15,8 @@ should use the same notes, or if you want to read and correct what is remembered
 
 You do not need it if you work alone, use only Claude Code, have short projects and nobody wants to
 read the notes. The memory that is built into Claude Code is enough for that. You may leave it on when
-you use a vault, too. If the two differ, follow the vault.
+you use a vault, too. If the two differ, follow the vault. Compared with a few written rules in a small
+vault, the plugin did not give more right answers, and it cost more.
 
 ## What you need
 
@@ -34,14 +35,9 @@ Type these two lines into the input box of Claude Code. The number behind `#` pi
 /plugin install agentic-vault@agentic-vault
 ```
 
-In a terminal the same is:
-
-```sh
-claude plugin marketplace add Technoetic/agentic-vault#v0.93.0
-claude plugin install agentic-vault@agentic-vault
-```
-
-Then restart Claude Code. Version 2.1.295 or newer is recommended.
+In a terminal, `claude plugin marketplace add Technoetic/agentic-vault#v0.93.0` and
+`claude plugin install agentic-vault@agentic-vault` do the same. Then restart Claude Code.
+Version 2.1.295 or newer is recommended.
 
 ### Codex
 
@@ -86,23 +82,26 @@ leads through it in Korean and English.
 | `/vault-day` | writes into the journal note of the day |
 | `/vault-trace` | follows one keyword through the notes over time |
 | `/vault-recall` | searches the notes and names path and line number; read-only |
-| `/vault-doctor` | shows whether the notes can be loaded at the start and what to do next; read-only |
+| `/vault-doctor` | shows whether the notes can be loaded at the start and what to do next; read-only, unless you ask it to delete the files of the plugin |
 | `/vault-harden` | runs one of the extra tools, for example for sources or lessons |
 | `/vault-lint` | checks the whole vault, repairs serious problems and asks about the rest |
-| `/vault-session-end` | writes the handoff, one log line and the decisions, then commits on this computer |
+| `/vault-session-end` | writes the handoff, one log line and the decisions; with git it then commits on this computer |
 | `/vault-upgrade` | brings the files that the plugin copied into a vault to the installed version |
 
 ## What it writes
 
-In the vault:
-
 - the folders from `00-meta/` to `90-assets/`, the settings in `00-meta/vault-config.json` and the system notes;
 - the rules in `.claude/rules/vault-*.md`, a part of `CLAUDE.md`, and `AGENTS.md` for the other programs;
-- with git: the check and its hooks in `00-meta/scripts/` and the git setting `core.hooksPath`;
-- a report of the check, and small records about sessions in `00-meta/.agentic-vault/`.
+- with git: `.gitignore`, the check and its hooks in `00-meta/scripts/`, and the git setting `core.hooksPath`;
+- if you agree: a block on reading some folders in `.claude/settings.json`, and the scripts and hooks of the
+  optional tools in `00-meta/scripts/` and `.claude/settings.local.json`;
+- the install record `00-meta/.vault-install-state.json`, a report of the check, and small records about
+  sessions in `00-meta/.agentic-vault/`.
 
-Outside the vault there is the plugin itself in the plugin folder of your program, and a backup folder
-if you name one and agree to run the backup.
+All of this is in the vault; only the git setting belongs to a larger repository when the vault is a folder
+inside one. Outside the vault there are the plugin in the plugin folder of your program, the backup or output
+folders that you name, and empty marker files in the temporary folder of the system. The Antigravity hooks and
+the optional lesson hook make these so that they do not do the same thing twice.
 
 ## What it does not do
 
@@ -124,8 +123,8 @@ that you agree to.
   meaning. In a very large vault it skips the rest of the notes and tells you how many.
 - The commit check can be passed by, for example with `git commit --no-verify`, with `git rebase`, or by a
   program that does not run git hooks. `/vault-lint` checks everything afterwards.
-- Text that looks like a password or a key is hidden when the notes are loaded at the start, but only in
-  known forms, and not in search results. Do not write secrets into notes.
+- When notes are loaded at the start, passwords and keys are hidden only in known forms, for example after
+  `password:` or with the beginning `ghp_`. Search results hide nothing. Do not write secrets into notes.
 - The small record that is written when a session is closed can be missing, without a message.
 - Backups do not run by themselves. A backup on the same disk does not help when the disk breaks.
 - Only the newest version gets corrections, security fixes included.
@@ -146,14 +145,18 @@ vaults: run `/vault-upgrade` in each of them.
 
 ## Remove
 
-First clean the vault, then remove the plugin. In the folder of the plugin or of this repository, run:
+First clean the vault, then remove the plugin, because the command that cleans the vault is part of the
+plugin. The simple way: type `/vault-doctor` in the vault and ask it to delete the files of the plugin. It
+shows the list first. Or run this in a copy of this repository, with the path of your vault instead of `PATH`:
 
 ```sh
 python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PATH" --format text
 ```
 
-It only shows what it would delete and what it keeps. Add `--apply` to do it. Your notes and the git
-history stay. Then delete the lines from `agentic-vault:begin` to `agentic-vault:end` in `CLAUDE.md`.
+It only shows what it would delete and what it keeps. Add `--apply` to do it. Your notes, the settings and
+the git history stay. A script that a hook in `.claude/settings*.json` still uses stays, too: delete that
+hook and run the command again. Then delete the lines from `agentic-vault:begin` to `agentic-vault:end` in
+`CLAUDE.md`, and commit if the vault uses git.
 
 - Claude Code: `claude plugin uninstall agentic-vault@agentic-vault`, then `claude plugin marketplace remove agentic-vault`
 - Codex: `codex plugin marketplace remove agentic-vault-local`
@@ -161,10 +164,7 @@ history stay. Then delete the lines from `agentic-vault:begin` to `agentic-vault
 
 ## More in English
 
-- [SECURITY.md](SECURITY.md): how to report a problem, and the known limits
-- [Recall read scope](docs/recall-scope.md) and [capacity](docs/capacity.md): how much is read
-- [Note lifecycle](docs/note-lifecycle.md), [handoff folding](docs/handoff-fold.md) and
-  [commits in a shared folder](docs/concurrent-commits.md)
-- [AGENTS.md](AGENTS.md): rules for people who change this repository
-
-License: [MIT](LICENSE)
+[Reporting a problem and known limits](SECURITY.md) · [recall read scope](docs/recall-scope.md) ·
+[capacity](docs/capacity.md) · [note lifecycle](docs/note-lifecycle.md) · [handoff folding](docs/handoff-fold.md) ·
+[commits in a shared folder](docs/concurrent-commits.md) · [rules for changing this repository](AGENTS.md) ·
+[license: MIT](LICENSE)

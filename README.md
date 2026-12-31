@@ -54,7 +54,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 
 | 입력 | 산출 |
 |:---|:---|
-| `/vault-init 연구볼트` | 표준 폴더(말단 폴더 19개) + 설정 파일 `vault-config.json` + 시스템 노트(프로젝트 이름을 함께 주면 인계·할 일·결정 노트도) + 에이전트가 지킬 규칙(rules 6종 + `CLAUDE.md` + `AGENTS.md`). git을 켜면 커밋 검사에 필요한 파일 16개(약 0.51MB)도 볼트에 복사하고 첫 커밋을 만든다. git 이름이나 메일이 하나라도 비어 있으면 그 전에 무엇을 넣을지 묻는다 |
+| `/vault-init 연구볼트` | 표준 폴더(말단 폴더 19개) + 설정 파일 `vault-config.json` + 시스템 노트(프로젝트 이름을 함께 주면 인계·할 일·결정 노트도) + 에이전트가 지킬 규칙(rules 6종 + `CLAUDE.md` + `AGENTS.md`). git을 켜면 커밋 검사에 필요한 파일 16개(약 0.5MB)도 볼트에 복사하고 첫 커밋을 만든다. git 이름이나 메일이 하나라도 비어 있으면 그 전에 무엇을 넣을지 묻는다 |
 | `/vault-session-start` | handoff → hot → index 순서로 직전 상태 복원 + 4항목 브리핑(다시 해 볼 작업이 있으면 한 줄 추가) |
 | `/vault-ingest 보고서.md` | 소스 1건 → 원자 노트 분해 + 위키링크 + 기존 노트 갱신 + index 등록 + `[ingest]` 로그 |
 | `/vault-process-inbox` | `10-inbox/` 대기열 정제 → 영구 지식 병합 → 원본 `_processed/` 격리 |
@@ -508,7 +508,7 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 git 볼트의 healthcheck 스탬프는 `engine=0.93.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 스탬프가 번들 원본보다 낮고 내용도 다른 파일만 교체 대상으로 본다. 스탬프의 버전 글자만 다른 파일은 묻지 않고 그대로 둔다.
 
-아래 설치 명령은 모두 v0.93.0을 지정한다. Claude Code에서 `#v0.93.0`을 떼고 등록하면 저장소의 기본 브랜치를 쓴다. 파일로 받아 두려면 [v0.93.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.93.0)을 풀어 방법 3으로 설치한다.
+GitHub에서 받는 아래 설치 명령은 모두 v0.93.0을 지정한다. Claude Code에서 `#v0.93.0`을 떼고 등록하면 저장소의 기본 브랜치를 쓴다. 폴더 경로로 설치하면(방법 3, Antigravity 로컬 설치) 그 폴더에 든 버전이 설치된다. 파일로 받아 두려면 [v0.93.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.93.0)을 풀어 방법 3으로 설치한다.
 
 [v0.93.0 검증 기록](docs/verification/v0.93.0.md)에서 검증 범위와 게시 조건을 확인할 수 있다. 최종 CI와 자산 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)). 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
 
@@ -516,7 +516,7 @@ git 볼트의 healthcheck 스탬프는 `engine=0.93.0`이다. 선택형 deny zon
 
 ### 방법 1 — Claude에게 자연어로 부탁 (가장 자연스러움)
 
-Claude Code 대화창에 “agentic-vault 플러그인을 깔아줘. Technoetic/agentic-vault 레포에 있어.”라고 말하면 Claude가 방법 2의 두 명령을 안내한다.
+Claude Code 대화창에 “agentic-vault 플러그인을 깔아줘. Technoetic/agentic-vault 레포에 있어.”라고 부탁한다. 모델이 답하므로 매번 같지는 않다. 알려 주거나 실행하려는 명령이 `#v0.93.0`까지 방법 2와 같은지 먼저 확인한다.
 
 ### 방법 2 — 슬래시 명령 직접 입력
 
@@ -608,7 +608,7 @@ python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PA
 |:---|:---|
 | `00-meta/scripts/`의 검사기·git 훅·선택형 어댑터 | 노트와 git 기록 |
 | `.claude/rules/vault-*.md`와 자동으로 만든 `AGENTS.md` | `00-meta/`의 설정·인계·로그·교훈 대장과 `00-meta/.agentic-vault/`의 기록 |
-| 설치 기록 파일과 그 때문에 비게 된 폴더 | `CLAUDE.md`와 `.claude/settings.json` |
+| 설치 기록 파일과 그 때문에 비게 된 폴더 | `CLAUDE.md`·`.gitignore`·`.claude/settings.json`·`.claude/settings.local.json` |
 | git 설정 `core.hooksPath`(값이 `00-meta/scripts/git-hooks`일 때만) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
 
 `.claude/settings*.json`의 훅이 아직 쓰는 스크립트는 지우지 않고 이름을 알려 준다. 그 훅을 먼저 지우고 다시 실행한다. 지운 뒤에는 커밋할 때 노트를 검사하지 않고 원격 push도 막지 않는다. `CLAUDE.md`에서는 `agentic-vault:begin`부터 `agentic-vault:end`까지를 직접 지운다. git 볼트라면 지운 내용을 커밋한다.
@@ -664,7 +664,7 @@ claude                 # 또는 agy (Antigravity CLI)
 /vault-init 연구볼트
 ```
 
-명령은 프로젝트 이름, git을 켤지, 백업 폴더를 둘지, 읽기 차단과 선택형 도구를 넣을지를 하나씩 묻고 승인한 것만 켠다.
+명령은 프로젝트 이름, git을 켤지, 백업 폴더를 둘지, 읽기 차단과 선택형 도구를 넣을지를 하나씩 묻고 승인한 것만 켠다. 폴더·노트·규칙 말고도 설치 기록 `00-meta/.vault-install-state.json`을 쓴다. git을 켜면 `.gitignore`와 git 설정 `core.hooksPath`도 쓴다(볼트가 더 큰 저장소의 하위 폴더면 그 저장소의 설정이다). 읽기 차단은 `.claude/settings.json`에, 선택형 도구의 훅은 `.claude/settings.local.json`에 넣는다. 볼트 밖에 남는 것은 호스트의 플러그인 폴더에 든 플러그인, 사용자가 정한 백업·출력 폴더, 운영체제 임시 폴더의 빈 표시 파일이다. 표시 파일은 Antigravity 훅과 선택형 교훈 단서 훅이 같은 일을 두 번 하지 않으려고 만든다.
 
 ### 매 세션 사이클
 
@@ -782,7 +782,7 @@ full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·�
 
 SessionStart 훅으로 돌 때는 리포트를 똑같이 쓰되, 치명 이슈나 설정 오류가 있어도 0으로 끝낸다. 요약 한 줄은 챙길 일이 있을 때만 대화에 전한다: 치명 이슈, 세션 종료 누락 의심, 읽기 실패, 따라가지 않은 링크, 동기화 충돌 이름, checkpoint 이후 바뀐 노트, 알 수 없는 설정 키, 끝내지 못한 검사. 그 밖의 관리성 이슈만 있으면 대화에는 아무 말도 하지 않으므로 리포트에서 본다.
 
-무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 커밋 검사에 필요한 파일 16개(약 0.51MB)만 볼트의 `00-meta/scripts/`에 복사하고 `core.hooksPath`로 활성화한다. 검사기 쪽 13개와 `assets/git-hooks/`의 훅 3개이며, 커밋할 때는 볼트에 있는 이 사본이 돈다. 예전 버전이 더 복사해 둔 파일은 `/vault-upgrade`가 목록을 보여 주고 지울지 한 번 묻는다.
+무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 커밋 검사에 필요한 파일 16개(약 0.5MB)만 볼트의 `00-meta/scripts/`에 복사하고 `core.hooksPath`로 활성화한다. 검사기 쪽 13개와 `assets/git-hooks/`의 훅 3개이며, 커밋할 때는 볼트에 있는 이 사본이 돈다. 예전 버전이 더 복사해 둔 파일은 `/vault-upgrade`가 목록을 보여 주고 지울지 한 번 묻는다.
 
 pre-commit은 스테이징된 노트의 프런트매터·필수 키·Enum·YAML 위키링크와 삭제·개명 백링크를 Git index 기준으로 검사하며, Python이나 설치된 검사기가 없거나 검사 중 오류가 나도 fail-closed로 차단한다. 차단할 때는 파일과 줄, 틀린 값에 쓸 수 있는 값, 다음에 할 일을 적는다. `git merge`가 만드는 커밋은 pre-merge-commit이 같은 검사로 막는다. 볼트가 더 큰 저장소의 하위 폴더면 그 볼트의 노트만 검사한다. pre-push는 네트워크 원격(https·ssh·git 프로토콜·UNC 경로) push를 차단하되 같은 머신의 bare 미러처럼 절대 경로로 지정한 로컬 원격은 허용하고 상대 경로 원격은 막는다.
 
@@ -873,7 +873,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | **세션을 닫을 때의 기록이 빠질 수 있다.** 남기지 못해도 알리지 않는다 | 다음 대화가 읽을 인계는 `/vault-session-end`로 남긴다 |
 | **검색은 낱말이 겹치는 노트만 찾는다.** `/vault-recall`은 노트 20,000개, 합계 256 MiB, 파일 하나에 512 KiB까지 읽고 나머지는 건너뛴다 | 건너뛴 노트 수를 결과에서 알린다. 다른 말로 다시 묻거나 `recall.priority_paths`에 먼저 읽을 폴더를 적는다 |
 | **커밋 검사를 거치지 않는 길이 있다.** `git commit --no-verify`, 바꾼 `core.hooksPath`, `git cherry-pick`·`git rebase`·`git revert`·`git am`, fast-forward 병합, git 훅을 실행하지 않는 다른 프로그램이다 | 그 뒤에 `/vault-lint`로 볼트 전체를 검사한다. 꼭 막아야 하면 원격 CI나 서버 정책을 따로 둔다 |
-| **비밀을 가리는 기능은 정해 둔 모양만 알아본다.** 이름표도 알려진 앞머리도 없는 비밀번호와 키, 목록에 없는 서비스의 키, 다른 이름표나 다른 언어 뒤에 적은 값, 쪼개거나 base64·hex로 바꾼 값, 그림과 첨부 파일 속의 값은 놓친다. 세션 시작 때 넣는 글에는 쓰지만 검색 결과에는 쓰지 않는다 | 비밀은 노트에 적지 않는다. 밖으로 보내는 글은 직접 읽고 경로·개인정보·비밀을 뺀다([보안 정책](SECURITY.md)) |
+| **비밀을 가리는 기능은 정해 둔 모양만 알아본다.** `비밀번호:`·`password:`·`API_KEY=` 같은 이름표 뒤에 적은 영문·숫자 값(네 글자 이상)과 `ghp_`·`sk-`·`AKIA`처럼 알려진 앞머리로 시작하는 키는 가린다. “현관 번호는 4711”처럼 둘 다 없는 값, 목록에 없는 서비스의 키, 다른 이름표나 다른 언어 뒤에 적은 값, 쪼개거나 base64·hex로 바꾼 값, 그림과 첨부 파일 속의 값은 놓친다. 세션 시작 때 넣는 글에는 쓰지만 검색 결과에는 쓰지 않는다 | 비밀은 노트에 적지 않는다. 밖으로 보내는 글은 직접 읽고 경로·개인정보·비밀을 뺀다([보안 정책](SECURITY.md)) |
 | **볼트는 이 컴퓨터에만 두는 것이 기본이다(로컬 전용).** git 볼트의 pre-push 훅이 네트워크 원격 push를 막는다. 볼트가 더 큰 저장소의 하위 폴더면 그 저장소 전체의 push를 막는다 | 원격에 올려야 하면 기밀을 뺀 브랜치를 만들고 `git push --no-verify`로 직접 푼다 |
 | **백업은 저절로 돌지 않는다.** `backup_target`이 비어 있으면 권하지도 않는다. 같은 디스크에 둔 백업은 디스크가 고장 나면 함께 잃는다 | 다른 디스크나 다른 곳의 폴더를 적고, `/vault-session-end`가 물을 때 실행한다 |
 | **파일이 제자리에 있는지는 검사하지 않는다**(볼트 루트에 잘못 둔 파일 등) | 규칙(`.claude/rules/`)에 글로만 적혀 있다 |
