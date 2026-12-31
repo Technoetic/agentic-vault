@@ -1,4 +1,4 @@
-"""Texts of /vault-session-end and of the lessons and mistakes templates.
+"""Texts of /vault-session-end, its details document and the lessons and mistakes templates.
 
 They tell an agent when a lesson or a mistakes entry may be retired, how a promotion draft states its scope
 and reason, who reads the outputs of the session end, when a remote push is allowed, how work a model could not do
@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'skills/agentic-vault/scripts'))
 
 SESSION_END = ROOT / 'commands/vault-session-end.md'
+DETAILS = ROOT / 'docs/session-end-details.md'
 SESSION_START = ROOT / 'commands/vault-session-start.md'
 LESSONS = ROOT / 'assets/templates/lessons.md'
 MISTAKES = ROOT / 'assets/templates/mistakes.md'
@@ -55,7 +56,7 @@ class CautionTextTests(unittest.TestCase):
         self.assertTrue(delta.RETIRED_CELL.fullmatch(cell))
 
     def test_promotion_draft_states_scope_reason_source(self):
-        lines = [line for line in read(SESSION_END).splitlines() if '승격 초안은 실행 가능한 조항으로 써라' in line]
+        lines = [line for line in read(DETAILS).splitlines() if '승격 초안은 실행 가능한 조항으로 써라' in line]
         self.assertEqual(len(lines), 1)
         for literal in ('적용 범위', '이유', '출처', '전에 확인받는다', '의도한 차단'):
             with self.subTest(literal=literal):
@@ -65,7 +66,7 @@ class CautionTextTests(unittest.TestCase):
         self.assertIn('호스트의 effort(추론 강도) 설정으로 조절한다', lines[0])
 
     def test_retire_reason_is_offered_with_approval(self):
-        intro = between(read(SESSION_END), '## 5. 교훈 루프', '`00-meta/lessons.md`가 존재하면')
+        intro = between(read(DETAILS), '## 승격 적용과 은퇴', '## 장기 기억 커밋')
         for literal in ('RETIRE에 선택형 `reason`과 `date`(`YYYY-MM-DD`)를 함께 넘기면',
                         '이번 세션에서 확인했을 때만 제안하고', '사용자 승인 뒤에 적용한다', 'RETIRE는 삭제하지 않는다.'):
             with self.subTest(literal=literal):
@@ -89,22 +90,29 @@ class SessionEndTextTests(unittest.TestCase):
     def test_reader_paragraph_keeps_required_identifiers(self):
         lines, index = self.reader_paragraph()
         paragraph = lines[index]
-        for literal in ('그대로 적고', 'anchor', '`status`·`reason`·`lock`', '`current`'):
+        for literal in ('그대로 적고', 'anchor', '상태 값'):
             with self.subTest(literal=literal):
                 self.assertIn(literal, paragraph)
+        # The values of the rare cases are named where those cases are described.
+        details = [line for line in read(DETAILS).splitlines() if '`status`·`reason`·`lock`' in line]
+        self.assertEqual(len(details), 1)
+        for literal in ('그대로 적고', '`current`', '작업 ID·기록 ID'):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, details[0])
         self.assertNotIn('내부 ID와 저장소 내부 용어는 쓰지 말고', read(SESSION_END))
 
     def test_remote_push_bullet_states_the_exception_without_absolute(self):
         text = read(SESSION_END)
         self.assertNotIn('원격 push는 절대 금지', text)
         commit = between(text, '## 7. git 커밋', '## 8. 백업 권고')
-        for literal in ('기밀 점검 후 명시 승인한 경우에만', '기밀 포함 여부를 먼저 경고하라',
-                        'pre-push 훅이 로컬 경로 원격은 허용한다'):
+        for literal in ('기밀 점검 후 명시 승인한 경우에만', '기밀 포함 여부를 먼저 경고하라'):
             with self.subTest(literal=literal):
                 self.assertIn(literal, commit)
+        self.assertNotIn('원격 push는 절대 금지', read(DETAILS))
+        self.assertIn('pre-push 훅은 로컬 경로 원격은 허용하고', read(DETAILS))
 
     def test_model_limit_is_recorded_at_the_end_and_offered_at_the_start(self):
-        ends = [line for line in read(SESSION_END).splitlines() if '`모델 한계: <모델 이름>, <YYYY-MM-DD>`' in line]
+        ends = [line for line in read(DETAILS).splitlines() if '`모델 한계: <모델 이름>, <YYYY-MM-DD>`' in line]
         self.assertEqual(len(ends), 1)
         for literal in ('§3의 각 항목에는 중단 사유와 재개 조건을 적어라',
                         '필요한 자료·도구·권한이 있는데도 결과가 완료 기준에 닿지 못한 경우',
@@ -129,7 +137,7 @@ class SessionEndTextTests(unittest.TestCase):
                 self.assertNotIn('모델 한계:', template)
 
     def test_solved_or_declined_retry_is_not_offered_again(self):
-        ends = [line for line in read(SESSION_END).splitlines() if '`재시도 거절: <지금 모델 이름>, <YYYY-MM-DD>`' in line]
+        ends = [line for line in read(DETAILS).splitlines() if '`재시도 거절: <지금 모델 이름>, <YYYY-MM-DD>`' in line]
         self.assertEqual(len(ends), 1)
         for literal in ('**끝났으면** §3에서 빼고 §1에 적어라. tasks 노트의 Blocked에도 있으면 그 줄을 Done으로 옮겨라.',
                         '그 줄의 `모델 한계:` 바로 앞에', '같은 모델로는 다시 제안하지 않게 하라',

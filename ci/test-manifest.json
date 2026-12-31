@@ -157,6 +157,7 @@
     "test_v0930_commit_process_count",
     "test_v0930_session_hooks",
     "test_v0940_guards",
+    "test_v0940_lighter_sessions",
     "test_vault_adapters",
     "test_vault_assembly",
     "test_vault_bundle",
