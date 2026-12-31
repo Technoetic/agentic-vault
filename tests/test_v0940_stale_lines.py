@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
@@ -225,7 +226,7 @@ class NamedLinesTests(unittest.TestCase):
                 self.assertEqual(self.shown(f'{self.LINE} {word}'), stale.HIDDEN)
         for word in ('opinion', 'spin', 'pinned', 'shipping', 'PWA', 'hot_max_tokens', '핀셋', 'passage', 'OPINION', 'spins', '핀란드', '준비 번호'):
             with self.subTest(word):
-                self.assertIn(word, self.shown(f'{self.LINE} {word}'))
+                self.assertNotEqual(self.shown(f'{self.LINE} {word}'), stale.HIDDEN)
 
     def both(self, text, change=''):
         """What the two lists show of a line behind the same words: the lines with the former value and the closest notes."""
@@ -242,31 +243,51 @@ class NamedLinesTests(unittest.TestCase):
 
     def test_what_may_be_a_code_is_not_shown_beside_any_word(self):
         for text, shown in (
-                ('도어락 4821', '도어락 ***'), ('금고 48213이다.', '금고 ***.'), ('login: haneul2024', 'login: ***'), ('OTP 482139', 'OTP ***'),
-                ('라이선스 KX91-22QF', '라이선스 ***'), ('4821397 현관', '*** 현관'), ('문은 “a1b2c3”', '문은 “***”'), ('문은 **4821**이다', '문은 *******이다'),
-                ('[[4821]] 문', '[[***]] 문'), ('앞문 p@ss 뒷문 atlas!door', '앞문 *** 뒷문 ***'), ('문 !@#$', '문 ***'), ('문:4821', '***'),
-                ('금고 4 8 2 1', '금고 *** *** *** ***'), ('금고 4 8 2 3번', '금고 *** *** *** ***'), ('금고 4-8-2-1', '금고 ***'), ('금고 48 21', '금고 *** ***'),
-                ('금고 4, 8, 2', '금고 ***, ***, ***'), ('금고 48-21-35', '금고 ***'), ('금고 4→8→2', '금고 ***'), ('전화 010-1234-5678', '전화 ***'),
-                ('전화 02 123 4567', '전화 *** *** ***'), ('전화 010.1234.5678', '전화 ***'), ('문 ４８２１', '문 ***'), ('문 48\u200b21', '문 ***'),
-                ('문 48:21', '문 ***'), ('문 하늘48', '문 ***'), ('문 ab12', '문 ***'),
-                # What follows the number is a particle or another word, not a unit.
-                ('문 4821로 연다', '문 *** 연다'), ('문 4821도 된다', '문 *** 된다'), ('문 4821만 누른다', '문 *** 누른다'), ('문 4821일 때', '문 *** 때'),
-                ('문 4821대로', '문 ***'), ('문 4821 원두', '문 *** 원두'), ('문 4821 원하는 때', '문 *** 원하는 때'), ('문 4821 일요일', '문 *** 일요일'),
-                ('문 4821 in the back', '문 *** in the back')):
+                ('도어락 4821', '도어락 ***'), ('금고 48213이다.', '금고 ***이다.'), ('login: haneul2024', 'login: ***'), ('OTP 482139', 'OTP ***'),
+                ('라이선스 KX93-22QF', '라이선스 ***'), ('4823395 현관', '*** 현관'), ('문은 “a3b2c4”', '문은 “***”'), ('문은 **4823**이다', '문은 *******이다'),
+                ('[[4823]] 문', '[[***]] 문'), ('앞문 p@ss 뒷문 atlas!door', '앞문 *** 뒷문 ***'), ('문:4823', '문:***'), ('문 하늘48', '문 ***'),
+                ('금고 4 8 2 3', '금고 *** *** *** ***'), ('금고 4 8 2 3번', '금고 *** *** *** ***번'), ('금고 4-8-2-3', '금고 ***'), ('금고 48 23', '금고 *** ***'),
+                ('금고 4, 8, 2', '금고 ***, ***, ***'), ('금고 4→8→2', '금고 ***'), ('금고 K 4 M 8', '금고 K *** M ***'), ('금고 4번 8번 2번', '금고 ***번 ***번 ***번'),
+                ('금고 48 — 23', '금고 *** — ***'), ('전화 010-2234-5678', '전화 ***'), ('전화 02 223 4567', '전화 *** *** ***'), ('문 ab32', '문 ***'),
+                ('문 ４８２３', '문 ***'), ('문 ④⑧②③', '문 ***'), ('문 ٤٨٢٣', '문 ***'), ('문 48\u200b23', '문 ***'), ('문 4\u31648\u31642', '문 *********'),
+                ('문 ｐａｓｓ２', '문 ***'), ('문 at\u200blas', '문 ***'), ('금고 blue-horse-lamp', '금고 ***'), ('금고 sun.river/door', '금고 ***'), ('금고 sun_river', '금고 ***'),
+                ('금고 qw|er', '금고 ***'), ('금고 ' + 'abcdefghij' * 3, '금고 ***'),
+                # What follows a number says nothing about it: 엔 is 에는 as well as yen.
+                ('문 4823엔 안 열린다', '문 ***엔 안 열린다'), ('문 4823원', '문 ***원'), ('문 48.23', '문 ***'), ('문 48:23', '문 ***'), ('문 v4.8.23', '문 ***'),
+                ('점검일 2026. 12. 30.', '점검일 ***. ***. ***.'), ('9월 5일 오후 2시, 3층', '***월 ***일 오후 ***시, ***층')):
             with self.subTest(text):
                 self.assertEqual(self.both(text), shown)
 
-    def test_ordinary_numbers_stay(self):
-        for text in ('2층 3칸, 12개', '9:30에 연다', '9:00~18:00', '2026-12-30(수) 14:00', '5월 12일', '2026년 5월', '5/12에 연다', '12,000원', '3000원부터', '120만 원', '1200 원',
-                     '302호', '15%', '12.5%로', '1200mm', '30x40cm', '300ml', '$29 a month', '$1,200 for 30 days', '300 people', '3-5일', '10~12개', '손님 120명',
-                     '1시간30분', '오전 9시', 'v0.94.0부터', 'Python 3.10', 'ADR-012에서', 'M-161', 'A4 용지', 'B2', '[[ADR-012|결정]]을', '[[원두#자리]]의', '**3번**으로',
-                     '원두(3봉지)', '24°C', '7pm', '2nd floor', '365일', '끝났다!', "Dana O'Brien", 'snake_case', 'https://example.com/guide', '원두 → 봉투'):
+    def test_words_and_their_signs_stay(self):
+        for text in ('끝났다! (예비)', '**선반**으로', '[[원두 보관|자리]]의', '원두/봉투', 'the back door is closed.', "it doesn't open", 'A동 B열', '| 문 | 없음 |',
+                     '`봉투`와 "상자"', '원두 → 봉투', '문의: Robin Hale', '\u6771\u4eac \u0421\u043a\u043b\u0430\u0434'):
             with self.subTest(text):
                 self.assertEqual(self.both(text), text)
 
     def test_what_the_commit_shows_itself_is_shown_elsewhere(self):
-        self.assertEqual(self.both('버스 7016번, 표 48213으로, 문 9917', '버스는 7016번이고 표는 48213이다.'), '버스 7016번, 표 48213으로, 문 ***')
-        self.assertEqual(self.both('표 48213', '비밀번호는 48213이다.'), '표 ***')
+        change = '버스는 7016번, 값은 12,000원, 기계는 SM-7421이고 표는 48 23이다.'
+        for text, shown in (('버스 7016번, 문 9917', '버스 7016번, 문 ***'), ('12000원과 12,000원', '12000원과 12,000원'), ('SM-7421에는 얇은 봉투', 'SM-7421에는 얇은 봉투'),
+                            ('sm-7421(구형)', 'sm-7421(구형)'), ('48 23 25', '48 23 ***'), ('SM-7421B', '***')):
+            with self.subTest(text):
+                self.assertEqual(self.both(text, change), shown)
+        self.assertEqual(self.both('표 48233', '비밀번호는 48233이다.'), '표 ***')
+
+    def test_no_digit_comes_out_that_the_commit_does_not_show(self):
+        signs = ['4', '8', '23', 'a', 'Bc', 'q', '문', '하늘', ' ', ' ', '-', '.', ',', '/', '@', '!', '_', '*', '[[', ']]', '|', '(', ')', '`', '~', '\u200b', '\u3164', '\u0301',
+                 '\uff14', '\u2463', '\u2167', '\u0664', '\u20e3', '\u00bd', '\uff41', '\u24d0', '엔', '번', ':', '→', '\u00a0', '\u2019', "'"]
+        chance = random.Random(94)
+        for _ in range(3000):
+            text = ''.join(chance.choices(signs, k=chance.randint(1, 14)))
+            shown = stale._masked(text, {'4'})
+            for piece in shown.split('***'):
+                self.assertLessEqual({unicodedata.normalize('NFKC', ch) for ch in piece if unicodedata.category(ch)[0] == 'N'}, {'4'}, (text, shown))
+                self.assertNotRegex(unicodedata.normalize('NFKC', piece), r'[A-Za-z][@!_/.,|:-]+[A-Za-z]', (text, shown))
+
+    def test_the_masking_reads_a_line_once(self):
+        # A pattern that starts again at every letter needs minutes for these.
+        for part, shown in (('가', '가' * 60_000), ('a!', '***!'), ('가1', '***' * 60_000), ('가a', '가a' * 60_000), ('- ', '- ' * 60_000), ('a_', '***_')):
+            with self.subTest(part):
+                self.assertEqual(stale._masked(part * 60_000, set()), shown)
 
     def test_a_line_above_the_word_is_shown(self):
         self.assertEqual(self.shown(f'{self.LINE}\n\n비밀번호는 창고 주인이 안다.'), '1번 창고 원두 자물쇠는 ***')
@@ -535,14 +556,14 @@ class CommitTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertNotIn(HINT, done.stderr)
 
-    def test_a_line_with_a_secret_is_named_without_its_text(self):
+    def test_a_secret_in_a_named_line_is_not_printed(self):
         value = 'ghp_' + 'a1B2c3D4e5' * 4
         self.write({'20-knowledge/아침 준비.md': note(f'1번 창고에서 원두 두 봉지를 가져온다. {value}')})
         self.git('commit', '-q', '-m', 'second')
         self.move()
         output = self.commit_check()
-        self.assertIn(f'  20-knowledge/아침 준비.md:6 — {stale.HIDDEN}\n', output)
-        self.assertNotIn(value, output)
+        self.assertIn('  20-knowledge/아침 준비.md:6 — “1번 창고에서 원두 두 봉지를 가져온다. ***”\n', output)
+        self.assertNotIn(value[:8], output)
 
 
 if __name__ == '__main__':
