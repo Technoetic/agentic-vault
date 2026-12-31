@@ -150,7 +150,7 @@ class CommandSafeguardTests(_TextCase):
 
     def test_long_term_memory_asks_first(self) -> None:
         text = sections(read(COMMAND))["6. 장기 기억 커밋 (선택 단계)"]
-        self.assertRegex(text, r"전에[^.]*사용자에게")
+        self.assertRegex(text, r"저장 전에 사용자에게 확인받아라|보여 주고 물어")
 
     def test_commit_and_push(self) -> None:
         self.assert_has(("(`-A` 금지)", "비밀 파일은 그대로 두라", "구역 밖 상위 폴더(예: `git add 10-inbox`)로 스테이징",
@@ -169,7 +169,7 @@ class CommandSafeguardTests(_TextCase):
 
     def test_backup_waits_for_the_user(self) -> None:
         text = sections(read(COMMAND))["8. 백업 권고 (backup_target 설정 시)"]
-        self.assertRegex(text, r"사용자(?: 확인 없이|가 동의|가 승인)")
+        self.assert_has(("확인 없이 실행하지 마라",), text)
 
     def test_ordinary_steps_are_complete(self) -> None:
         self.assert_has(("지어낸 약어나 임시 이름은 풀어 쓰고", "▶ NEXT", "**완료 기준**", "중단 사유와 재개 조건", "`updated`",
@@ -243,8 +243,8 @@ class MovedTextTests(_TextCase):
             "사용자 승인 뒤에 적용한다", "`vault_lesson_delta`의 RETIRE는 삭제하지 않는다.", "`vault_lesson_metrics.py record`",
             "현재 사용자에게 허용된 기록 범위에서만 수행하며 v1 영수증·대상 노트를 이 도구로 변경하지 않는다"),
         "장기 기억 커밋": (
-            "핵심 결정·교훈·블로커", "신뢰도 50% 초과", "3~5문장으로 압축하라", "`[anchor: <git rev-parse --short HEAD>]`",
-            "사용자 확인은 명령 문서 6단계를 따른다"),
+            "핵심 결정·교훈·블로커를 명령 문서 6단계대로 사용자에게 확인받은 뒤에만 저장하라", "신뢰도 50% 초과", "3~5문장으로 압축하라",
+            "`[anchor: <git rev-parse --short HEAD>]`"),
         "같은 폴더의 다른 세션": (
             "`vault_state.patch_note`", "공유 인덱스 전체를 트리로 쓰므로", "--path <상대경로>=<sha256>", "`<상대경로>=absent`",
             "파일을 다시 읽어 내 내용인지 확인한 뒤 새 해시로 호출하라", "남의 내용을 올리게 된다", "hot·handoff·log·index는 기본으로 거부된다",
