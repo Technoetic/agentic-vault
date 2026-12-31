@@ -245,7 +245,7 @@ class SnapshotTests(unittest.TestCase):
         counts = json.loads(result.stdout)
         self.assertEqual(counts, {
             "included_files": 2, "included_deny_zone_files": 1, "excluded_files": 2,
-            "linked_worktrees_skipped": 0, "git_history": "none",
+            "links_skipped": 0, "linked_worktrees_skipped": 0, "git_history": "none",
         })
         manifest = backup.verify_snapshot(self.create())
         self.assertEqual(counts["included_files"], len(manifest["files"]))
@@ -303,7 +303,7 @@ class SnapshotTests(unittest.TestCase):
         self.make_external_link(self.vault / "node_modules", directory=True)
         preview = self.cli("--preview", "--vault", self.vault)
         self.assertEqual(preview.returncode, 1)
-        self.assertNotIn("node_modules", preview.stderr)
+        self.assertIn('"node_modules"', preview.stderr)
         self.assertNotIn(str(self.vault), preview.stderr)
         with self.assertRaises((ValueError, OSError)):
             backup.create_backup(self.vault, self.target)
