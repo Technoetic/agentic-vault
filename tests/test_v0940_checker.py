@@ -573,7 +573,7 @@ class SecretInCommitTests(unittest.TestCase):
         self.assertEqual((list(notes), incomplete), ([f'{number}.md' for number in (0, 1, 2, 3, 4, 5, 6, 8)], True))
         entries = [(f'{number:05}.md', '9', '0') for number in range(10_002)]
         notes, incomplete = health._read_warning_notes(self.CONFIG, entries, Blobs(), {'10001.md'})
-        self.assertEqual((list(notes)[9_999:], incomplete), (['09999.md', '10001.md'], True))
+        self.assertEqual((list(notes)[9_998:], incomplete), (['09998.md', '10001.md'], True))
 
     def test_the_explanation_says_what_a_commit_leaves_behind(self):
         found = {'code': 'egress-secret', 'issue_id': 'x', 'severity': 'warning'}

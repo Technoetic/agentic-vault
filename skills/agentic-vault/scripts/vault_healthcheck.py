@@ -3174,7 +3174,7 @@ def _removed_names(changes: list[StagedChange]) -> dict[str, str]:
 
 
 def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]], blobs: _IndexBlobs,
-                        committed: set[str]) -> tuple[dict[str, str], bool]:
+                        committed: set[str] | frozenset[str] = frozenset()) -> tuple[dict[str, str], bool]:
     """The index notes the warnings are made from, as path to text, and whether one was left out.
 
     Inventory metadata is filtered BEFORE blob size/content reads. SHA-selected
@@ -3185,10 +3185,10 @@ def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]], blobs
     exclude = {str(x).casefold() for x in config.get("exclude_dirs", [])}
     selected: dict[str, str] = {}
     incomplete = False
-    for path, oid, stage in entries:
+    for path, oid, stage in sorted(entries, key=lambda entry: entry[0] not in committed):
         if is_denied(path, *deny_rules) or any(part.casefold() in exclude for part in path.split("/")):
             continue
-        if stage != "0" or len(selected) >= 10_000 and path not in committed:
+        if stage != "0" or len(selected) >= 10_000:
             incomplete = True
             continue
         selected[path] = oid
@@ -3202,7 +3202,7 @@ def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]], blobs
         total += sizes[oid]
     blobs.keep(selected.values())
     notes: dict[str, str] = {}
-    for path, oid in selected.items():
+    for path, oid in sorted(selected.items()):
         try:
             notes[path] = blobs.kept[oid].decode("utf-8-sig")
         except UnicodeError:
