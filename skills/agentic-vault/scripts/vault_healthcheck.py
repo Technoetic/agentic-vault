@@ -727,8 +727,9 @@ def _explain_size_limit(findings: list[dict], notes: dict[str, str],
         "details": {}}]
 
 
-def _without_found_links(findings: list[dict], notes: dict[str, str]) -> list[dict]:
-    """Drop "no note there" where the link names a note but for letter case or Unicode form, as Obsidian reads it."""
+def _without_found_links(findings: list[dict], notes: dict[str, str], config: dict) -> list[dict]:
+    """Drop "no note there" where the link names a note but for letter case or Unicode form, as Obsidian
+    reads it, and check the heading of such a link in the note it names."""
     def folded(path: str) -> str:
         return "/".join(map(fold_path_part, posixpath.normpath(path).split("/"))).removesuffix(".md")
 
@@ -736,9 +737,38 @@ def _without_found_links(findings: list[dict], notes: dict[str, str]) -> list[di
         link = finding["details"].get("target", "")
         return posixpath.join(posixpath.dirname(finding["path"]), link) if link.startswith(("./", "../")) else link.lstrip("/")
 
-    missing = [x for x in findings if x["code"] == "missing-link-path"]
-    known = set(map(folded, notes)) if missing else set()
-    return [x for x in findings if x["code"] != "missing-link-path" or folded(target(x)) not in known]
+    known: dict[str, list[str]] = {}
+    for path in notes if any(x["code"] == "missing-link-path" for x in findings) else ():
+        known.setdefault(folded(path), []).append(path)
+    kept: list[dict] = []
+    spelled: dict[str, dict[int, dict[str, str]]] = {}  # note, line, target as written: the path it names
+    for x in findings:
+        named = known.get(folded(target(x))) if x["code"] == "missing-link-path" else None
+        if named is None:
+            kept.append(x)
+        elif len(named) == 1 and x["path"] in notes:
+            spelled.setdefault(x["path"], {}).setdefault(x["line"], {})[x["details"]["target"]] = named[0]
+    return [*kept, *_missing_anchors(spelled, notes, config)] if spelled else kept
+
+
+def _missing_anchors(spelled: dict[str, dict[int, dict[str, str]]], notes: dict[str, str], config: dict) -> list[dict]:
+    """What the extension check says about the headings of these links once each is written with the
+    path of its note. It reads copies that hold no other link on these lines. A heading written with code
+    or with the heading above it is left out: that check does not find it, but Obsidian does."""
+    asked = {path: notes[path] for lines in spelled.values() for names in lines.values() for path in names.values()}
+    sources = {}
+    for source, lines in spelled.items():
+        rows = notes[source].splitlines(keepends=True)
+        for line, names in lines.items():
+            def exact(link: re.Match) -> str:
+                path = names.get(link[1].strip()) if link[2] else None
+                return "[" + link[1] if path is None else "[[" + ("../" * source.count("/") or "./") + path
+            rows[line - 1] = re.sub(r"\[\[([^\]\n|#]*)(?=(#[^\]\n#`]*\])?)", exact, rows[line - 1])
+        sources[source + ".md"] = source
+        asked[source + ".md"] = "".join(rows)
+    return [make_warning(x["code"], sources[x["path"]], x["line"], x["message"], details=x["details"])
+            for x in analyze_notes(asked, config, consumer_paths=set(sources))
+            if x["code"] == "missing-anchor" and x["line"] in spelled[sources[x["path"]]]]
 
 
 def extension_warnings(notes: dict[str, str], config: dict, *, input_complete: bool = True,
@@ -747,7 +777,7 @@ def extension_warnings(notes: dict[str, str], config: dict, *, input_complete: b
     promotion = _validated_warning_policy(config)
     if not _EXTENSIONS_AVAILABLE:
         return [_extension_unavailable_warning()]
-    findings = _without_found_links(analyze_notes(notes, config, consumer_paths=consumer_paths), notes)
+    findings = _without_found_links(analyze_notes(notes, config, consumer_paths=consumer_paths), notes, config)
     if not promotion["promoted_codes"]:  # a promoted code needs the complete scan, so its gap stays visible
         findings = _explain_size_limit(findings, notes, consumer_paths)
     if not input_complete:
@@ -2505,7 +2535,9 @@ _FM_PLAIN_STOP_RE = re.compile(r":(?=[ \t]|$)|(?<=[ \t])#")  # what ends an unqu
 _FM_TIGHT_KEY_RE = re.compile(r"[^:]*[^:\d]:[^/]")  # `key:value`, unlike 10:30 and https://
 _FM_LONE_LINE = ("키도 목록 항목도 아닌 줄이다. 키의 콜론이나 목록의 - 뒤에 빈칸을 넣고, "
                  "윗줄에서 이어지는 글이면 그 키보다 더 들여쓴다")
-_FM_MERGE_RE = re.compile(r"<{7}|={7}|>{7}|\|{7}")  # what git leaves in a note when it cannot merge two versions
+# What git leaves in a note when it cannot merge two versions: exactly seven, then a name or the line end.
+_FM_MERGE_RE = re.compile(r"(?:<{7}|={7}|>{7}|\|{7})(?!\S)")
+_FM_MERGE = "끝내지 않은 병합의 표시다. 두 쪽 가운데 남길 줄만 두고 표시 줄을 모두 지운다"
 _FM_FLOW_PAIRS = {"]": "[", "}": "{"}
 
 
@@ -2950,6 +2982,36 @@ def _frontmatter_line_numbers(text: str, fm: str) -> list[int]:
     return numbers
 
 
+_FM_BREAK_RE = re.compile(r"\s*(?:#{1,6}\s|$)")  # a blank line or a heading, which YAML reads as a comment
+
+
+def _required_key_re(required_keys) -> re.Pattern:
+    """A line that starts with one of these names and a colon, also without a blank behind the colon."""
+    return re.compile(r"[ \t]*[\"']?(?:" + ("|".join(map(re.escape, required_keys)) or "(?!)") + r")[\"']?[ \t]*:")
+
+
+def _first_body_row(lines: list[str], reading: FrontmatterReading, required_keys, errors) -> int | None:
+    """The first faulty line that is no key and stands below a blank line or a heading, if one such line
+    has the blank line or heading between itself and the key above it. The closing line may then have been
+    forgotten. Above the last required key it was not."""
+    keys = set(reading.key_lines.values())
+    required = _required_key_re(required_keys)
+    start = max((row for row, line in enumerate(lines) if required.match(line)), default=min(keys, default=len(lines)))
+    first = None
+    below = apart = False  # a blank line or a heading was seen at all, and since the last key
+    for row in range(start, len(lines)):
+        if row in keys:
+            apart = False
+        elif row in errors:
+            if below and first is None:
+                first = row
+            if apart:
+                return first
+        elif _FM_BREAK_RE.match(lines[row]):
+            below = apart = True
+    return None
+
+
 def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_keys,
                      enums: dict) -> dict[str, list[tuple]]:
     """The fatal problems of one front matter by kind, each starting with its line (0: none), for the
@@ -2962,14 +3024,19 @@ def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_k
     torn = [row for row in errors if _FM_MERGE_RE.match(lines[row])]
     for row in torn:  # one message for all marks of a merge that was not finished
         del errors[row]
+    body = _first_body_row(lines, reading, required_keys, errors)
+    if body is not None:  # one message for the body that was read as front matter
+        errors = {row: message for row, message in errors.items() if row <= body}
+        errors[body] = ("마지막 키 아래에 닫는 줄(`---`)이 빠졌는지 먼저 본다. 빠지지 않았으면 이 줄을 고친다. "
+                        + errors[body])
     if torn:
-        errors[torn[0]] = "끝내지 않은 병합의 표시다. 두 쪽 가운데 남길 줄만 두고 표시 줄을 모두 지운다"
+        errors[torn[0]] = _FM_MERGE
     problems: dict[str, list[tuple]] = {
         "yaml": [(numbers[row], f"{message}: `{lines[row].strip()}`") for row, message in sorted(errors.items())],
         "keys": [], "enum": [], "link": [(numbers[row], lines[row].strip()) for row in links]}
     absent = [] if reading.partial else [key for key in required_keys if key not in reading.values]
     if absent:
-        named = re.compile(r"[ \t]*[\"']?(?:" + "|".join(map(re.escape, absent)) + r")[\"']?[ \t]*:")
+        named = _required_key_re(absent)
         rows = [str(numbers[row]) for row, line in enumerate(lines) if named.match(line)]
         problems["keys"].append((0, ", ".join(absent) + (
             f" ({'·'.join(rows)}행에 그 이름이 있지만 맨 위 키로 읽히지 않는다. 들여쓰기, 콜론 뒤 빈칸, "
@@ -2984,10 +3051,21 @@ def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_k
     return problems
 
 
-def _missing_frontmatter(text: str) -> str:
-    """What to say about a note without front matter: nothing more, or that its closing line is missing."""
-    return (": 1행에서 열었지만 닫는 줄이 없다. 마지막 키 아래에 `---`만 적은 줄을 넣는다"
-            if re.match(r"---[ \t\r]*\n[ \t]*[^\s:#-][^:\n]*:", text) else "")
+def _missing_frontmatter(text: str, required_keys) -> str:
+    """What to say about a note without front matter: nothing more, or that its closing line is missing.
+    A body may start with a rule and a sentence that holds a colon. So line 2 has to be a key of one word,
+    or a required key stands before the first blank line."""
+    first, *lines = re.split(r"\n[ \t\r]*(?:\n|$)", text, maxsplit=1)[0].split("\n")
+    if first.rstrip() == "---" and (any(map(_required_key_re(required_keys).match, lines))
+                                    or lines and re.match(r"[ \t]*([\"']?)[^\W\d][\w-]*\1[ \t]*:(?!\S)", lines[0])):
+        return ": 1행에서 열었지만 닫는 줄이 없다. 마지막 키 아래에 `---`만 적은 줄을 넣는다"
+    return ""
+
+
+def _merge_mark_on_top(text: str) -> str:
+    """The message for a note that starts with a mark of an unfinished merge, above its front matter, or ""."""
+    first = text.partition("\n")[0].strip()
+    return f"{_FM_MERGE}: `{first}`" if _FM_MERGE_RE.match(first) else ""
 
 
 def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
@@ -2998,11 +3076,13 @@ def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
         return []
 
     fm, _body = split_frontmatter(text)
+    required_keys = config.get("required_keys", ())
     if fm is None:
-        return [f"스테이징 차단: {path} — 프런트매터 누락{_missing_frontmatter(text)}"]
+        torn = _merge_mark_on_top(text)
+        return [f"스테이징 차단: {path}:1 — 프런트매터 YAML 오류: {torn}" if torn else
+                f"스테이징 차단: {path} — 프런트매터 누락{_missing_frontmatter(text, required_keys)}"]
 
-    problems = _schema_problems(text, fm, read_frontmatter(fm), config.get("required_keys", ()),
-                                config.get("enums") or {})
+    problems = _schema_problems(text, fm, read_frontmatter(fm), required_keys, config.get("enums") or {})
     return [f"스테이징 차단: {_at_line(path, line)} — {message}" for line, message in (
         *((line, f"프런트매터 YAML 오류: {what}") for line, what in problems["yaml"]),
         *((line, f"필수 키 누락: {what}") for line, what in problems["keys"]),
@@ -3851,8 +3931,11 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         is_retired = False
 
         if fm is None:
-            if not exempt:
-                missing_fm.append(rel + _missing_frontmatter(text))
+            torn = _merge_mark_on_top(text)
+            if not exempt and torn:
+                yaml_errors.append(f"{rel}:1 → {torn}")
+            elif not exempt:
+                missing_fm.append(rel + _missing_frontmatter(text, required_keys))
         elif exempt:
             # 면제 구역에 프런트매터가 있어도 볼트 노트 스키마를 강요하지 않는다.
             # 예: .claude/commands/*.md 는 슬래시 명령 정의라 자체 스키마(description 등)를

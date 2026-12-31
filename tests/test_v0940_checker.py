@@ -90,8 +90,8 @@ class FullRun:
                 if line.startswith('- ') and line != '- 없음']
 
 
-def commit_errors(front, path='20-knowledge/n.md', **changes):
-    return health._staged_schema_errors(path, note(front), health.validate_config({**CONFIG, **changes}))
+def commit_errors(front, path='20-knowledge/n.md', body='본문\n', **changes):
+    return health._staged_schema_errors(path, note(front, body), health.validate_config({**CONFIG, **changes}))
 
 
 # front matter, line in the note, a part of the message. A YAML 1.1 parser stops at every one of them.
@@ -300,6 +300,50 @@ class MessageTests(unittest.TestCase):
         self.assertEqual(['병합' in error for error in commit_errors(f'{front}\nowner: @가')], [True, False])
         self.assertEqual(commit_errors(f'{GOOD}\nsummary: |\n  =======\n  글'), [])
 
+    def test_a_mark_of_an_unfinished_merge_on_the_first_line_gets_the_same_message(self):
+        config = health.validate_config(CONFIG)
+        torn = f'<<<<<<< HEAD\r\n{note()}=======\r\n{note()}>>>>>>> side\r\n'
+        self.assertEqual(health._staged_schema_errors('20-knowledge/n.md', torn, config), [
+            f'스테이징 차단: 20-knowledge/n.md:1 — 프런트매터 YAML 오류: 끝내지 않은 병합의 표시다. 두 쪽 가운데 남길 줄만 두고 표시 줄을 모두 지운다: `<<<<<<< HEAD`'])
+        for text in ('==========\n글\n', '<<<<<<<< 글\n', '>>>>>>>글\n'):
+            with self.subTest(text=text):
+                self.assertEqual(health._staged_schema_errors('20-knowledge/n.md', text, config),
+                                 ['스테이징 차단: 20-knowledge/n.md — 프런트매터 누락'])
+        run = FullRun({'20-knowledge/n.md': torn, '00-meta/index.md': index('n')})
+        self.assertEqual((run.section('1'), run.section('1b'), run.summary['critical']), (
+            [], [f'- 20-knowledge/n.md:1 → 끝내지 않은 병합의 표시다. 두 쪽 가운데 남길 줄만 두고 표시 줄을 모두 지운다: `<<<<<<< HEAD`'], 1))
+
+    def test_a_forgotten_closing_line_is_asked_for_first_when_a_rule_stands_in_the_body(self):
+        first = '마지막 키 아래에 닫는 줄(`---`)이 빠졌는지 먼저 본다'
+        body = '\n# 단가 회의\n\n오늘 단가를 정했다.\n\n- [ ] 첫째 일\n\n**둘째** 문단이다.'
+        errors = commit_errors(GOOD + '\n' + body)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(f'n.md:8 — 프런트매터 YAML 오류: {first}', errors[0])
+        self.assertTrue(errors[0].endswith('더 들여쓴다: `오늘 단가를 정했다.`'), errors)
+        self.assertEqual(commit_errors(GOOD, body=body), [])  # what the message asks for is the repair
+        for front, asked in ((f'{GOOD}\n\n둘째 줄', True), (f'{GOOD}\n# 제목\n둘째 줄', True),
+                             (f'{GOOD}\ntags:\n  - 가\n\n"인용" 글', True), (f'{GOOD}\n\ntags: [가]\n\n본문', True),
+                             (f'{GOOD}\n둘째 줄', False), (f'{GOOD}\n\ntags: [가]\n둘째 줄', False),
+                             (f'{GOOD}\n\ntags:\n  - @가', False), (f'{GOOD}\n\ntags: [가, 나', False),
+                             ('title: "가"\n\n# 분류\n둘째 줄\ntype: concept\nstatus: active', False),
+                             ('title: "가"\ntype: concept\n\nstatus:active', False),
+                             (f'{GOOD}\n\n<<<<<<< HEAD\ntags: [가]\n=======\ntags: [나]\n>>>>>>> side', False)):
+            with self.subTest(front=front):
+                errors = commit_errors(front)
+                self.assertTrue(errors)
+                self.assertEqual([first in error for error in errors], [asked] + [False] * (len(errors) - 1), errors)
+
+    def test_a_body_that_starts_with_a_rule_has_no_front_matter_to_close(self):
+        config = health.validate_config(CONFIG)
+        for lines, opened in (('오늘 정한 일은 다음과 같다: 첫째', False), ('10:30 회의', False), ('https://example.invalid 참고', False),
+                              ('**참석**: 홍길동', False), ('1. 첫째: 둘', False), ('# 회의\n참석: 홍길동', False), ('글\n\ntitle: 가', False),
+                              ('title:가', True), ('# 처음\ntitle: 가', True), ('tags:\n  - 가', True), ('"created" : 2026', True)):
+            with self.subTest(lines=lines):
+                errors = health._staged_schema_errors('20-knowledge/n.md', f'---\n{lines}\n본문\n', config)
+                self.assertEqual(len(errors), 1)
+                self.assertTrue(errors[0].endswith('닫는 줄이 없다. 마지막 키 아래에 `---`만 적은 줄을 넣는다' if opened
+                                                   else '— 프런트매터 누락'), errors)
+
     def test_front_matter_without_its_closing_line_is_named_as_such(self):
         opened = ('---\ntitle: "가"\n본문\n', '---\ntitle: "가"\n...\n본문\n', '---\ntitle: "가"\n ---\n본문\n',
                   '---\r\ntitle: "가"\r\n본문\r\n')
@@ -377,6 +421,27 @@ class LinkTests(unittest.TestCase):
                     found = health.extension_warnings({**notes, '20-knowledge/n.md': note(body=f'[[{link}]]\n')}, CONFIG)
                     self.assertEqual([x['severity'] for x in found if x['code'] == 'missing-link-path'],
                                      ['fatal' if promoted else 'warning'] * missing)
+
+    def test_a_missing_heading_is_named_through_a_folder_in_another_letter_case(self):
+        notes = {'20-knowledge/Guide/API.md': note(body='## 있는 절\n\n글 ^b1\n\n## 절 `코드`\n'), 'API.md': note(), 'Top.md': note()}
+        for links, missing in (('[[20-knowledge/guide/api#없는 절]]', ['없는 절']), ('[[./guide/api#^b2|별칭]]', ['^b2']),
+                               ('| [[/20-knowledge/Guide/API#없는 절\\|별칭]] |', ['없는 절']), ('[[../top#없는 절]]', ['없는 절']),
+                               ('[[20-knowledge/guide/api#없는 절]] [[20-knowledge/Guide/API#없는 절]]', ['없는 절'] * 2),
+                               # Links that work, and links that the check never looked into.
+                               ('[[20-knowledge/guide/api#있는 절]] [[./guide/api#^b1]]', []), ('[[20-knowledge/guide/api]] [[#없는 절', []),
+                               ('| [[20-knowledge/guide/api#있는 절\\|별칭]] |', []), ('`[[20-knowledge/guide/api#없는 절]]` [[./guide/api]]', []),
+                               ('```\n[[20-knowledge/guide/api#없는 절]]\n```\n[[./guide/api#있는 절]] [[API#없는 절]]', []),
+                               ('[[./guide/api#절 `코드`]] [[./guide/api#있는 절#아래 절]]', [])):
+            with self.subTest(links=links):
+                found = health.extension_warnings({**notes, '20-knowledge/n.md': note(body=links + '\n')}, CONFIG)
+                found = [x for x in found if x['code'] in ('missing-anchor', 'missing-link-path')]
+                self.assertEqual([x['details'].get('anchor') for x in found], missing)
+                for x in found:  # the same finding as for the link in the spelling of the note
+                    self.assertEqual((x['code'], x['path']), ('missing-anchor', '20-knowledge/n.md'))
+                    self.assertIn(x['details']['target'], notes)
+        exact, other = ([x for x in health.extension_warnings({**notes, 'n.md': note(body=f'[[{link}#없는 절]]')}, CONFIG)]
+                        for link in ('20-knowledge/Guide/API', '20-knowledge/GUIDE/api'))
+        self.assertEqual(exact, other)
 
     def test_only_a_target_that_ends_like_a_file_is_an_attachment(self):
         dead = self.linked('n', '[[n]]', '![[그림.png]]', '[[자료.7z]]', '[[영상.mp4]]', '[[회의 12.31]]', '[[없는 노트\\|별칭]]')[0]
