@@ -741,6 +741,7 @@ WARNING_HELP = {
     "egress-korean-id": "주민등록번호처럼 보이는 숫자가 있다. 밖으로 보내기 전에 확인한다",
     "egress-secret": "비밀번호나 키처럼 보이는 값이 있다. 밖으로 보내기 전에 확인한다",
     "egress-url-secret": "주소 안에 토큰이나 비밀번호로 보이는 값이 있다. 밖으로 보내기 전에 확인한다",
+    "lint-extension-unavailable": "볼트에 설치된 검사기는 확장 경고를 보지 않는다. 확장 경고까지 보려면 /vault-lint를 쓴다",
     "invalid-date": "날짜 칸이 비었거나 YYYY-MM-DD가 아니거나 없는 날짜다",
     "lint-incomplete": "이 절의 검사가 끝까지 돌지 못했다. 읽지 못한 노트나 너무 많은 결과가 원인일 수 있다",
     "missing-anchor": "링크의 # 뒤에 적은 제목이나 블록 표시가 그 노트에 없다",
@@ -770,8 +771,9 @@ WARNING_HELP = {
 
 def warning_help_lines(findings: list[dict]) -> list[str]:
     """One Korean line for each warning code among the findings."""
-    return [f"  [{code}] {WARNING_HELP[code]}"
-            for code in sorted({x["code"] for x in findings}) if code in WARNING_HELP]
+    helps = {x["code"]: WARNING_HELP.get(x["issue_id"]) or WARNING_HELP.get(x["code"])
+             for x in findings if x["severity"] != "info"}
+    return [f"  [{code}] {text}" for code, text in sorted(helps.items()) if text]
 
 
 def _ensure_vault_path(vault: Path, path: Path, label: str, deny_zones=()) -> Path:
@@ -885,6 +887,34 @@ def git_executable() -> str | None:
     return None
 
 
+# A folder's own git configuration can name programs that git starts: core.fsmonitor for a command that
+# reads the index, gpg.program through log.showSignature for a log. A check that runs by itself must
+# start none of them.
+_GIT_SETTINGS = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
+
+
+def _vault_in_tree(vault: Path) -> tuple[Path, str]:
+    """Where git runs for the commit check, and the vault's folder below that place ("" or "notes/").
+
+    git starts a hook at the top of the working tree and names the index, and in a linked tree the
+    repository, by paths that hold only there. Without a hook the top is found from the vault, and also
+    when a program set those variables itself and runs the check from another folder.
+    """
+    inner = os.path.realpath(vault)
+    tops = [_git_toplevel(inner)]
+    if os.environ.get("GIT_DIR") or os.environ.get("GIT_INDEX_FILE"):
+        here = os.path.realpath(os.curdir)
+        # The tree of a repository that is kept elsewhere (--git-dir) has no .git to find.
+        tops.insert(0 if _git_toplevel(here) == here else 1, here)
+    for top in tops:
+        if top and Path(inner).is_relative_to(top):
+            prefix = "".join(f"{part}/" for part in Path(inner).relative_to(top).parts)
+            if sys.platform == "darwin":
+                prefix = unicodedata.normalize("NFC", prefix)  # as git keeps names there
+            return Path(top) if prefix else vault, prefix
+    return vault, ""
+
+
 def _run_git_bytes(
     vault: Path,
     *args: str,
@@ -897,8 +927,8 @@ def _run_git_bytes(
         if executable is None:
             raise FileNotFoundError("git was not found on PATH")
         result = subprocess.run(
-            [executable, "-c", "core.quotepath=false", *args],
-            cwd=vault,
+            [executable, *_GIT_SETTINGS, *args],
+            cwd=_vault_in_tree(vault)[0],
             input=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -925,26 +955,31 @@ def staged_markdown_pathspecs(
     config: dict,
     *,
     exclude_generated_referrers: bool = False,
+    prefix: str = "",
 ) -> tuple[str, ...]:
-    """Return index-only Markdown pathspecs with policy zones pruned by Git."""
+    """Return index-only Markdown pathspecs with policy zones pruned by Git.
+
+    prefix is the vault's folder in the working tree, as _vault_in_tree gives it.
+    """
     if not isinstance(config, dict):
         raise HealthcheckError("validated config must be an object")
 
-    pathspecs = [":(top,glob,icase)**/*.md",
-                 f":(exclude,top,glob,icase){ENGINE_RUNTIME_RELPATH}/**"]
+    under = _escape_git_glob(prefix)
+    pathspecs = [f":(top,glob,icase){under}**/*.md",
+                 f":(exclude,top,glob,icase){under}{ENGINE_RUNTIME_RELPATH}/**"]
     deny_zones = sorted(set(config.get("deny_zones") or ()))
     exclude_dirs = sorted(set(config.get("exclude_dirs") or ()))
     for path in deny_zones:
         if "/" in path:
             pathspecs.append(
-                f":(exclude,top,glob){_escape_git_glob(path)}/**"
+                f":(exclude,top,glob){under}{_escape_git_glob(path)}/**"
             )
         else:
             pathspecs.append(
-                f":(exclude,glob)**/{_escape_git_glob(path)}/**"
+                f":(exclude,glob){under}**/{_escape_git_glob(path)}/**"
             )
     pathspecs.extend(
-        f":(exclude,glob)**/{_escape_git_glob(name)}/**"
+        f":(exclude,glob){under}**/{_escape_git_glob(name)}/**"
         for name in exclude_dirs
     )
 
@@ -957,7 +992,7 @@ def staged_markdown_pathspecs(
             effective_health_report,
         }
         pathspecs.extend(
-            f":(exclude,top,literal){path}"
+            f":(exclude,top,literal){prefix}{path}"
             for path in sorted(generated)
             if path
         )
@@ -977,7 +1012,13 @@ def _decode_git_path(value: bytes, label: str) -> str:
 
 
 def load_staged_config(vault: Path) -> dict:
-    data = _run_git_bytes(vault, "show", f":{CONFIG_RELPATH}")
+    path = _vault_in_tree(vault)[1] + CONFIG_RELPATH
+    try:
+        data = _run_git_bytes(vault, "show", f":{path}")
+    except HealthcheckError as exc:
+        raise HealthcheckError(
+            f"커밋할 내용에서 볼트 설정 {path}을 읽지 못했다. git이 추적하지 않는 파일이면 git add로 넣는다 — {exc}"
+        ) from exc
     try:
         raw = json.loads(data.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -990,13 +1031,18 @@ _RAW_CHANGE_RE = re.compile(rb":[0-7]{6} [0-7]{6} ([0-9a-f]{40}|[0-9a-f]{64})"
                             rb" ([0-9a-f]{40}|[0-9a-f]{64}) ([A-Z][0-9]*)")
 
 
-def list_staged_changes(vault: Path, config: dict) -> list[StagedChange]:
+def list_staged_changes(vault: Path, config: dict, merged: str = "") -> list[StagedChange]:
+    """How the notes in the index differ from HEAD, or from merged, a commit that _merged_heads named."""
     if not isinstance(config, dict):
         raise HealthcheckError("validated config must be an object")
+    prefix = _vault_in_tree(vault)[1]
     data = _run_git_bytes(
         vault,
-        "diff", "--cached", "--raw", "--no-abbrev", "-z", "--find-renames",
-        "--diff-filter=ACMRD", "--", *staged_markdown_pathspecs(config),
+        "diff", "--cached", "--raw", "--no-abbrev", "-z", "--find-renames", "--diff-filter=ACMRD",
+        *([f"--relative={prefix}"] if prefix else []), *([merged] if merged else []),
+        "--", *staged_markdown_pathspecs(config, prefix=prefix),
+        # An id in the environment can come from a merge in another repository: git does not know it.
+        allowed_returncodes=(0, 128) if merged else (0,),
     )
     if not data:
         return []
@@ -1128,7 +1174,7 @@ class _IndexBlobs:
             try:
                 text = data.decode("utf-8-sig")
             except UnicodeDecodeError as exc:
-                raise HealthcheckError(f"staged file is not valid UTF-8: {path}") from exc
+                raise HealthcheckError(f"UTF-8이 아닌 노트: {path}. 편집기에서 인코딩을 UTF-8로 바꿔 다시 저장한다") from exc
             yield text
 
 HANGUL_RE = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣ]")
@@ -1136,12 +1182,6 @@ HANGUL_RE = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣ]")
 # session-end 계약이 handoff 상단에 쓰는 앵커 줄 형식 (스킬 §anchor 참조).
 # 템플릿 자리값 `(없음)`도 받는다 — 그때 group(1)은 None이다.
 ANCHOR_RE = re.compile(r"\*\*기준 커밋\(anchor\):\*\*\s*`(?:([0-9a-fA-F]{7,40})|\(없음\))`")
-
-
-# A folder's own git configuration can name programs that git starts: core.fsmonitor for a command that
-# reads the index, gpg.program through log.showSignature for a log. A check that runs by itself must
-# start none of them.
-_GIT_SETTINGS = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
 
 
 def _git(vault: Path, *args: str, strip: bool = True) -> str | None:
@@ -1729,7 +1769,7 @@ LOG_ENTRY_RE = re.compile(r"^- (\d{4}-\d{2}-\d{2})(?:\s+[\d:]+)?\s*\|[^|]*\|\s*(
 # 뒤쪽에 있는 줄은 항목이 아니다.
 LOG_START_RE = re.compile(
     r"([-*+][ \t]+)?[*_]{0,3}(\d{4})[ \t]?[-/.년][ \t]?(\d{1,2})[ \t]?[-/.월][ \t]?(\d{1,2})(?!\d)")
-LOG_BARE_TAIL_RE = re.compile(r"[*_일]{0,4}[ \t]*[\d:]*[ \t]*\|")
+LOG_BARE_TAIL_RE = re.compile(r"[*_일]{0,4}[ \t\d:]*\|")
 LOG_FENCE_RE = re.compile(r"[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 LOG_TAG_RE = re.compile(r"^\[([\w-]+)\]")  # 본문 맨 앞의 [op] 태그
 # 확장자가 붙은 링크 대상 판별 (자산 임베드 [[image.png]] 등). 숫자뿐인 끝(회의 2026.12.31)은 확장자가 아니다
@@ -2739,10 +2779,11 @@ def _decode_nul_paths(data: bytes, label: str) -> list[str]:
 
 def _index_entries(vault: Path, config: dict, label: str) -> list[tuple[str, str, str]]:
     """(path, blob id, stage) of the Markdown notes in the index; a merge conflict has stages 1-3."""
+    prefix = _vault_in_tree(vault)[1]
     data = _run_git_bytes(
         vault,
         "ls-files", "--stage", "-z", "--",
-        *staged_markdown_pathspecs(config),
+        *staged_markdown_pathspecs(config, prefix=prefix),
     )
     entries: list[tuple[str, str, str]] = []
     for record in _decode_nul_paths(data, label):
@@ -2750,7 +2791,8 @@ def _index_entries(vault: Path, config: dict, label: str) -> list[tuple[str, str
         fields = metadata.split()
         if not separator or len(fields) != 3 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", fields[1]):
             raise HealthcheckError("malformed git index list")
-        entries.append((path, fields[1], fields[2]))
+        if path.startswith(prefix):  # the pathspec also takes a folder that differs in case only
+            entries.append((path[len(prefix):], fields[1], fields[2]))
     return entries
 
 
@@ -2829,34 +2871,50 @@ def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
 
 def _grep_index_backlink_paths(vault: Path, config: dict) -> list[str]:
     """Conservatively list index blobs containing any wikilink opener."""
+    prefix = _vault_in_tree(vault)[1]
     data = _run_git_bytes(
         vault,
         "grep", "--cached", "-z", "-l", "-I", "-F", "-e", "[[",
-        "--", *staged_markdown_pathspecs(config, exclude_generated_referrers=True),
+        "--", *staged_markdown_pathspecs(config, exclude_generated_referrers=True, prefix=prefix),
         allowed_returncodes=(0, 1),
     )
-    return _decode_nul_paths(data, "staged backlink path")
+    return [path[len(prefix):] for path in _decode_nul_paths(data, "staged backlink path")
+            if path.startswith(prefix)]
 
 
-def _index_blob_wikilink_targets(
-    text: str,
-    note_stem_candidates: set[str],
-) -> set[str]:
-    """Return staged note targets from the text of one index blob, excluding code contexts."""
-    clean_text = INLINE_CODE_RE.sub("", CODE_FENCE_RE.sub("", text))
-    targets: set[str] = set()
-    for raw_target in wikilink_targets(clean_text):
-        raw_stem = raw_target.split("/")[-1].strip()
-        if raw_stem.lower().endswith(".md"):
-            raw_stem = raw_stem[:-3].strip()
-        target = (
-            raw_stem
-            if raw_stem in note_stem_candidates
-            else normalize_link_target(raw_target)
-        )
+def _index_blob_wikilink_targets(text: str, known: set[str]) -> dict[str, int]:
+    """The folded note names one index blob links to outside code, each with its first line."""
+    targets: dict[str, int] = {}
+    for raw_target, line in _wikilink_lines(text).items():
+        target = normalize_link_target(raw_target, known)
         if target is not None:
-            targets.add(target)
+            targets.setdefault(fold_path_part(target), line)
     return targets
+
+
+def _merged_heads(vault: Path) -> list[str]:
+    """The commits besides HEAD that the commit being made will have as parents.
+
+    git merge names them in the environment of its hook and writes MERGE_HEAD only later; the commit
+    that ends a merge with conflicts finds them in that file.
+    """
+    heads = [name[len("GITHEAD_"):].lower() for name in os.environ if name.startswith("GITHEAD_")]
+    if not heads:
+        top = str(_vault_in_tree(vault)[0])
+        git_dir = os.environ.get("GIT_DIR") or gitfile_target(top) or ".git"
+        heads = (_small_text(os.path.join(top, git_dir, "MERGE_HEAD")) or "").split()
+    return [head for head in heads if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head)]
+
+
+def _removed_names(changes: list[StagedChange]) -> dict[str, str]:
+    """The names of deleted and renamed notes, by their folded form."""
+    names: dict[str, str] = {}
+    for change in changes:
+        old = _posix_markdown_stem(change.old_path or change.path)
+        if old and (change.status == "D" or change.status == "R" and fold_path_part(old) != fold_path_part(
+                _posix_markdown_stem(change.path))):
+            names[fold_path_part(old)] = old
+    return names
 
 
 def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]],
@@ -2905,7 +2963,9 @@ def staged_extension_warnings(notes: dict[str, str], config: dict, changes: list
     commit.
     """
     if not _EXTENSIONS_AVAILABLE:
-        return [_extension_unavailable_warning()]
+        # The checker that /vault-init copies into a vault runs alone: nothing is missing there.
+        return [{**_extension_unavailable_warning(), "severity": "info",
+                 "message": "이 커밋 검사는 확장 경고를 보지 않는다. 확장 경고는 /vault-lint가 본다."}]
     if incomplete:
         # A skipped target is unknown, so absence of its path is not evidence.
         # Other findings over the originals actually read remain warning-only.
@@ -2913,8 +2973,8 @@ def staged_extension_warnings(notes: dict[str, str], config: dict, changes: list
     else:
         findings = extension_warnings(notes, config)
     changed_paths = {x.path for x in changes if x.status in "ACMR"}
-    return [x for x in findings if x["code"] == "lint-incomplete" or x["path"] in changed_paths
-            or x["details"].get("target") in changed_paths]
+    return [x for x in findings if x["code"] == "lint-incomplete" or x["severity"] == "info"
+            or x["path"] in changed_paths or x["details"].get("target") in changed_paths]
 
 
 def _staged_growth_budgets(config: dict, *, collecting_warnings: bool) -> dict[str, int]:
@@ -2985,24 +3045,22 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
 
     changes = list_staged_changes(vault, config)
     errors: list[str] = []
-    deleted_stems: set[str] = set()
     growth_budgets = _staged_growth_budgets(
         config, collecting_warnings=warning_diagnostics is not None)
 
-    for change in changes:
-        if change.status == "D":
-            deleted_stems.add(_posix_markdown_stem(change.path))
-        elif change.status == "R" and change.old_path is not None:
-            old_stem = _posix_markdown_stem(change.old_path)
-            if old_stem != _posix_markdown_stem(change.path):
-                deleted_stems.add(old_stem)
+    removed = _removed_names(changes)
+    # In a merge HEAD's side may have deleted a note that the other side has and newly links to.
+    removed_before: dict[str, str] = {}
+    for head in _merged_heads(vault):
+        removed_before.update(_removed_names(list_staged_changes(vault, config, head)))
+    gone = {**removed_before, **removed}
 
     warns = _EXTENSIONS_AVAILABLE and (
         warning_diagnostics is not None or bool(_validated_warning_policy(config)["promoted_codes"]))
     entries: list[tuple[str, str, str]] = []
-    if deleted_stems or warns:
+    if gone or warns:
         entries = _index_entries(
-            vault, config, "staged Markdown path" if deleted_stems else "staged warning inventory")
+            vault, config, "staged Markdown path" if gone else "staged warning inventory")
     blobs = _IndexBlobs(vault)
     notes: dict[str, str] = {}
     incomplete = False
@@ -3017,28 +3075,22 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
             _check_staged_growth(vault, change, text, growth_budgets[change.path], config,
                                  errors, warning_diagnostics)
 
-    if deleted_stems:
-        result_stems = {_posix_markdown_stem(path) for path, _oid, _stage in entries}
-        note_stem_candidates = deleted_stems | result_stems
-        stems_to_check = sorted(
-            stem for stem in deleted_stems
-            if stem and stem not in result_stems
-        )
-        referrers_by_target: dict[str, set[str]] = {}
-        if stems_to_check:
-            oids = {path: oid for path, oid, stage in entries if stage == "0"}
-            referrers = _grep_index_backlink_paths(vault, config)
-            if not oids.keys() >= set(referrers):
-                raise HealthcheckError("the Git index changed during the check")
-            for referrer, text in zip(referrers, blobs.texts([(path, oids[path]) for path in referrers])):
-                for target in _index_blob_wikilink_targets(text, note_stem_candidates):
-                    referrers_by_target.setdefault(target, set()).add(referrer)
-        for stem in stems_to_check:
-            for referrer in sorted(referrers_by_target.get(stem, ())):
-                errors.append(
-                    f"스테이징 차단: {referrer} — 삭제·개명된 노트 '{stem}' "
-                    "백링크가 남아 있음"
-                )
+    known: set[str] = set()
+    if gone:
+        known = {fold_path_part(_posix_markdown_stem(path)) for path, _oid, _stage in entries}
+        gone = {name: stem for name, stem in gone.items() if name not in known}
+    if gone:
+        known |= gone.keys()
+        oids = {path: oid for path, oid, stage in entries if stage == "0"}
+        referrers = _grep_index_backlink_paths(vault, config)
+        if not oids.keys() >= set(referrers):
+            raise HealthcheckError("the Git index changed during the check")
+        changed = {change.path for change in staged}
+        for referrer, text in zip(referrers, blobs.texts([(path, oids[path]) for path in referrers])):
+            for name, line in _index_blob_wikilink_targets(text, known).items():
+                if name in gone and (name in removed or referrer in changed):
+                    errors.append(f"스테이징 차단: {_at_line(referrer, line)} — 삭제·개명된 노트 '{gone[name]}' "
+                                  "백링크가 남아 있음")
 
     promotion = _validated_warning_policy(config)
     if warning_diagnostics is not None or promotion["promoted_codes"]:
@@ -3052,24 +3104,23 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
 def _fenced_lines(lines: list[str]) -> set[int]:
     """Indices of the lines of ``` and ~~~ fences, the fence lines included. An opening that nothing
     closes counts as text, so that it cannot hide the entries below it."""
+    fences = {index: (found[1][0], len(found[1]), not found[2].strip())
+              for index, line in enumerate(lines) if (found := LOG_FENCE_RE.match(line))}
+    longest = {"`": 0, "~": 0}  # of the closing fences below the line
+    closed = set()
+    for index, (char, size, bare) in reversed(fences.items()):
+        if size <= longest[char]:
+            closed.add(index)
+        if bare:
+            longest[char] = max(longest[char], size)
     fenced: set[int] = set()
-    unclosed: dict[str, int] = {}  # shortest opening known to stay open: a longer one stays open too
-    index = 0
-    while index < len(lines):
-        opening = LOG_FENCE_RE.match(lines[index])
-        if opening:
-            char, size = opening[1][0], len(opening[1])
-            if size < unclosed.get(char, size + 1):
-                for end in range(index + 1, len(lines)):
-                    closing = LOG_FENCE_RE.match(lines[end])
-                    if (closing and closing[1][0] == char and len(closing[1]) >= size
-                            and not closing[2].strip()):
-                        fenced.update(range(index, end + 1))
-                        index = end
-                        break
-                else:
-                    unclosed[char] = size
-        index += 1
+    opened: tuple[int, str, int] | None = None
+    for index, (char, size, bare) in fences.items():
+        if opened is None:
+            opened = (index, char, size) if index in closed else None
+        elif bare and char == opened[1] and size >= opened[2]:
+            fenced.update(range(opened[0], index + 1))
+            opened = None
     return fenced
 
 

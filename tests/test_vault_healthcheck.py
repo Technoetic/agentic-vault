@@ -1337,9 +1337,9 @@ class StagedGateTests(unittest.TestCase):
             errors,
             sorted(
                 [
-                    "스테이징 차단: 20-knowledge/RefOne.md — 삭제·개명된 노트 'A' 백링크가 남아 있음",
-                    "스테이징 차단: 20-knowledge/RefOne.md — 삭제·개명된 노트 'B' 백링크가 남아 있음",
-                    "스테이징 차단: 20-knowledge/RefTwo.md — 삭제·개명된 노트 'A' 백링크가 남아 있음",
+                    "스테이징 차단: 20-knowledge/RefOne.md:6 — 삭제·개명된 노트 'A' 백링크가 남아 있음",
+                    "스테이징 차단: 20-knowledge/RefOne.md:6 — 삭제·개명된 노트 'B' 백링크가 남아 있음",
+                    "스테이징 차단: 20-knowledge/RefTwo.md:6 — 삭제·개명된 노트 'A' 백링크가 남아 있음",
                 ]
             ),
         )

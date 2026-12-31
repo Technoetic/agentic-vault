@@ -763,9 +763,9 @@ full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·�
 
 검사에는 다음 한계가 있다.
 
-- `git cherry-pick`·`git rebase`·`git revert`·`git am`과 fast-forward 병합에는 git이 이 훅을 실행하지 않는다. 그 뒤에는 `/vault-lint`나 `python 00-meta/scripts/vault_healthcheck.py --vault .`로 볼트 전체를 검사한다.
+- `git cherry-pick`·`git rebase`·`git revert`·`git am`과 fast-forward 병합은 이 훅을 거치지 않은 커밋을 남길 수 있다. 그 뒤에는 `/vault-lint`나 `python 00-meta/scripts/vault_healthcheck.py --vault .`로 볼트 전체를 검사한다.
 - 프런트매터는 표준 라이브러리만으로 만든 작은 판독기가 읽는다. 위 표에 적은 네 가지 밖의 YAML 오류(예: `@`로 시작하는 값)는 알리지 않는다.
-- 확장 경고 가운데 비밀 값 검사는 노트 256개 또는 2 MiB까지만 보고, 출처 검사는 노트가 256개를 넘으면 하지 않는다. 이 한도에 걸리면 몇 개를 봤는지 §15에 한 줄로 적고 이슈로 세지 않는다.
+- 확장 경고 가운데 비밀 값 검사는 노트 256개 또는 2 MiB까지만 보고, 출처 검사는 노트가 256개를 넘으면 하지 않는다. 이 한도에 걸리면 몇 개를 봤는지 §15에 한 줄로 적고 이슈로 세지 않는다. 치명으로 올린 경고 코드가 있으면 검사가 끝나지 않았다는 경고를 그대로 남긴다.
 - 볼트가 더 큰 저장소의 하위 폴더면 pre-push는 그 저장소 전체의 네트워크 push를 막는다.
 
 또한 handoff 상단의 **기준 커밋(anchor)** 줄이 "이 handoff가 반영하는 볼트 시점"을 git 해시로 고정한다. `/vault-session-end`가 갱신하고, `/vault-session-start`가 `anchor..HEAD`로 조사할 변경 범위를 정한다. 변경 해석과 요약의 정확성은 모델과 사용자의 확인이 필요하다. 같은 anchor 패턴으로 장기 기억 MCP의 `[anchor: <해시>]`를 볼트 이력과 대조하고, `/vault-trace`는 `git log -S`로 기록 날짜의 어긋남을 조사한다.
