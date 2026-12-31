@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 from pathlib import Path
 import re
@@ -50,6 +51,14 @@ def _python_files(*folders: str) -> list[Path]:
     return sorted(path for folder in folders for path in (ROOT / folder).rglob("*.py"))
 
 
+def _engine(name: str):
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.remove(str(SCRIPTS))
+
+
 def _run(arguments: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-B", *arguments], cwd=cwd, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, encoding="utf-8", timeout=180, check=False)
@@ -77,15 +86,28 @@ class ContextGuardTextTests(unittest.TestCase):
                     self.assertNotIn(removed, text)
 
     def test_guide_states_the_limits_of_the_code(self) -> None:
-        sys.path.insert(0, str(SCRIPTS))
-        try:
-            import vault_context_guard
-        finally:
-            sys.path.remove(str(SCRIPTS))
+        vault_context_guard = _engine("vault_context_guard")
         mebibyte = 1024 * 1024
         guide = _folded(_read("docs/revocation-egress.md"))
         self.assertIn(f"at most {vault_context_guard.MAX_FILE_BYTES // mebibyte} MiB for one note and "
                       f"{vault_context_guard.MAX_BINDING_BYTES // mebibyte} MiB in total", guide)
+
+    def test_guide_names_every_reader_of_the_withdrawal_registry(self) -> None:
+        names = {"session_start": "| SessionStart ", "vault_assembly": "`vault_assembly.extract/assemble`",
+                 "vault_context_guard": "`ContextGuard`", "vault_links": "`vault_links.propose_links`",
+                 "vault_memory": "`vault_memory.compile_units`", "vault_okf": "| New selected OKF exports |",
+                 "vault_ontology": "| `vault_ontology` capture and check, `vault_ontology_query` lookups |",
+                 "vault_procedures": "`vault_procedures.lookup`", "vault_recall": "| Lexical, BM25, ",
+                 "vault_retrieval": "| Lexical, BM25, "}
+        readers = {path.stem for path in _python_files("hooks", "scripts", "skills", "assets")
+                   if "vault_revocation.RevocationPolicy" in _imports(path)}
+        self.assertEqual(readers, set(names))
+        guide = _read("docs/memory-revocation.md")
+        for module, name in names.items():
+            with self.subTest(module=module):
+                self.assertIn(name, guide)
+        # The skill points at the table and does not call it complete.
+        self.assertNotIn("엔진 기능뿐", _read("skills/agentic-vault/SKILL.md"))
 
 
 class MemoryServerTests(unittest.TestCase):
@@ -155,6 +177,29 @@ class SecuritySummaryTests(unittest.TestCase):
             with self.subTest(literal=literal):
                 self.assertIn(literal, self.summary)
 
+    def test_hidden_text_sentences_match_the_code(self) -> None:
+        hidden = _engine("vault_hidden_text")
+        item = _folded(self.security).split("**SessionStart text hygiene is not an injection defence.**", 1)[1]
+        named = set()
+        for first, last in re.findall(r"`U\+([0-9A-F]+)`(?:–`U\+([0-9A-F]+)`)?", item.split("while preserving", 1)[0]):
+            named.update(range(int(first, 16), int(last or first, 16) + 1))
+        every = "".join(map(chr, range(sys.maxunicode + 1)))
+        self.assertEqual(named, set(map(ord, "".join(hidden._DANGEROUS_INVISIBLE_RE.findall(every)))))
+        line = next(line for line in self.summary.splitlines() if "보이지 않는 유니코드 문자" in line)
+        self.assertIn("위 영어 항목(SessionStart text hygiene)이 지운다고 적은 것만 지운다", line)
+        stays = re.findall(r"`U\+([0-9A-F]+)`", line)
+        self.assertGreaterEqual(len(stays), 4)
+        for code in stays:
+            with self.subTest(code=code):
+                sample = f"a{chr(int(code, 16))}b"
+                self.assertEqual(hidden._strip_invisible_smuggling(sample), sample)
+        self.assertIn("글자색이나 CSS 클래스로 가린 글은 남는다", self.summary)
+        for markup, shown in (("<!-- MARK -->", False), ('<span style="display:none">MARK</span>', False),
+                              ('<span style="color:#ffffff">MARK</span>', True),
+                              ('<span class="hidden">MARK</span>', True)):
+            with self.subTest(markup=markup):
+                self.assertEqual("MARK" in hidden._strip_hidden_markup(f"before {markup} after\n"), shown)
+
     def test_policy_and_guide_agree_about_the_antigravity_hooks(self) -> None:
         limits = _section(self.security, "## Known limitations")
         guide = _read("docs/antigravity.md")
@@ -177,8 +222,9 @@ class MarketplaceTextTests(unittest.TestCase):
         release = text[text.index(" Release v") + 1:]
         self.assertTrue(release.endswith("."))
         self.assertNotIn(". ", release)
-        for fact in ("Claude Code, Codex and Antigravity CLI", "Python 3.10 or later", "no packages", "no network",
-                     "pattern-based", "--no-verify", "docs/releases/"):
+        for fact in ("Claude Code, Codex and Antigravity CLI", "only after you trust it in /hooks",
+                     "in Antigravity CLI its effect is unconfirmed", "Python 3.10 or later", "Git Bash on Windows",
+                     "no packages", "no network", "pattern-based", "--no-verify", "docs/releases/"):
             with self.subTest(fact=fact):
                 self.assertIn(fact, text)
 
@@ -191,11 +237,7 @@ class MarketplaceTextTests(unittest.TestCase):
 
 class CommandTextTests(unittest.TestCase):
     def test_upgrade_names_missing_keys_that_the_template_has(self) -> None:
-        sys.path.insert(0, str(SCRIPTS))
-        try:
-            import vault_healthcheck
-        finally:
-            sys.path.remove(str(SCRIPTS))
+        vault_healthcheck = _engine("vault_healthcheck")
         template = json.loads(_read("assets/templates/vault-config.json"))
         line = next(line for line in _read("commands/vault-upgrade.md").splitlines()
                     if line.startswith("1. **vault-config 일반 누락 키 보충**"))
