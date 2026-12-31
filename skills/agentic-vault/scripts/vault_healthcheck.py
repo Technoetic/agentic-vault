@@ -43,6 +43,10 @@ exit 2로 끝난다.
   2 = 명령줄에 준 --vault 경로가 없거나 폴더가 아님, --require-vault 인데 볼트 설정이 없음,
       또는 인자 오류
 
+훅으로 실행할 때(hooks/run_python_hook.sh가 환경 변수 AGENTIC_VAULT_HOOK=1을 준다):
+  요약 줄은 챙길 일이 있을 때만 JSON 한 줄에 담아 stdout에 내고, 치명 이슈나 설정 오류가 있어도
+  0으로 끝낸다. 뒤에서 도는 훅의 보통 출력은 대화에 들어가지 않기 때문이다. 리포트는 똑같이 쓴다.
+
 사용법:
   python vault_healthcheck.py [--vault <볼트 루트>] [--output <리포트 경로>] [--require-vault]
                               [--json-summary] [--worktree-heads]
@@ -113,6 +117,13 @@ ENGINE_VERSION = "0.92.0"
 HEALTHCHECK_SUMMARY_SCHEMA = "agentic-vault/healthcheck-summary/v1"
 CONFIG_RELPATH = "00-meta/vault-config.json"
 ENGINE_RUNTIME_RELPATH = "00-meta/.agentic-vault/runtime"
+HOOK_ENVIRONMENT = "AGENTIC_VAULT_HOOK"  # set to 1 by hooks/run_python_hook.sh
+# Fixed text: the error line on stderr can quote a path or a value of the configuration.
+HOOK_FAILURE = (
+    "[vault-healthcheck] 볼트 검사를 끝내지 못해 이번 세션의 검사 결과가 없다. "
+    "설정(00-meta/vault-config.json)이 잘못됐거나 노트·리포트 파일을 읽고 쓸 수 없을 때 생긴다. "
+    "이 사실을 사용자에게 알리고, /vault-doctor나 /vault-lint로 원인을 찾자고 제안한다."
+)
 DEFAULT_FRONTMATTER_ROOTS = (
     "00-meta", "20-knowledge", "30-journal", "40-people", "50-projects",
 )
@@ -257,17 +268,17 @@ def unknown_config_keys(raw: object) -> list[tuple[str, str | None]]:
     return found
 
 
-def config_key_display(name: str) -> str:
+def config_key_display(name: str, limit: int = 80) -> str:
     """A configuration key name as one quoted line that always encodes as UTF-8.
 
-    Cut to 80 characters (then `…`); a double quote and a backslash get a
+    Cut to `limit` characters (then `…`); a double quote and a backslash get a
     backslash in front, and every control, format, surrogate, private-use,
     unassigned or line/paragraph separator character (categories Cc, Cf, Cs,
     Co, Cn, Zl, Zp) is written as backslash-u and four lowercase hex digits
     (backslash-U and eight above U+FFFF). Other characters, Hangul included,
     stay readable, and the result holds no line break or bidirectional control.
     """
-    text = name[:80] + "…" if len(name) > 80 else name
+    text = name[:limit] + "…" if len(name) > limit else name
     out: list[str] = []
     for char in text:
         if char in '"\\':
@@ -1924,6 +1935,9 @@ def sync_name_warnings(vault: Path, entries: list[Path], config: dict) -> tuple[
 
 # vault_state.write_checkpoint names and shapes these runtime records.
 CHECKPOINT_NAME_RE = re.compile(r"checkpoint-[0-9a-f]{32}\.json")
+GUARD_NAME_RE = re.compile(r"lock-[0-9a-f]{64}\.json\.guard")
+LEFT_OVER_GUARD_SECONDS = 3600
+MAX_SHOWN_GUARDS = 5
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 _CHECKPOINT_KEYS = frozenset({"version", "session_sha256", "config_sha256",
                               "sources", "events", "pending_references"})
@@ -2079,6 +2093,37 @@ def _latest_checkpoint(vault: Path, config: dict) -> tuple[str, str, str, list[d
     if best is None:
         return None
     return best[1], best[2], best[3], best[4]
+
+
+def left_over_guards(vault: Path, deny_zones=()) -> list[str]:
+    """One report line, not counted as an issue, that names guard files older than an hour.
+
+    A writer holds a guard for a moment. One that a killed process leaves never
+    expires, on purpose (vault_state._guard), so only a person can remove it.
+    """
+    runtime = vault / ENGINE_RUNTIME_RELPATH
+    names: list[str] = []
+    try:
+        _ensure_vault_path(vault, runtime, "engine runtime", deny_zones)
+        with os.scandir(runtime) as listing:
+            for entry in listing:
+                if GUARD_NAME_RE.fullmatch(entry.name) is None:
+                    continue
+                try:
+                    age = datetime.now().timestamp() - entry.stat(follow_symlinks=False).st_mtime
+                except OSError:
+                    continue
+                if age > LEFT_OVER_GUARD_SECONDS:
+                    names.append(entry.name)
+    except (OSError, HealthcheckError):
+        return []
+    if not names:
+        return []
+    shown = ", ".join(f"`{name}`" for name in sorted(names)[:MAX_SHOWN_GUARDS])
+    more = f" 외 {len(names) - MAX_SHOWN_GUARDS}개" if len(names) > MAX_SHOWN_GUARDS else ""
+    return [f"- 참고(이슈로 세지 않음): 한 시간 넘게 남은 잠금 파일 {len(names)}개 — {shown}{more}. "
+            "강제로 끊긴 프로그램이 남긴 것으로 보이며, 이 잠금을 쓰는 기록이나 편집(그 세션의 종료 기록 등)은 계속 막힌다. "
+            f"이 볼트를 쓰는 세션과 도구를 모두 끝낸 뒤 `{ENGINE_RUNTIME_RELPATH}/`에서 이 파일만 지우면 풀린다."]
 
 
 def checkpoint_drift_warnings(vault: Path, config: dict) -> list[dict]:
@@ -2711,6 +2756,15 @@ def run_positive_control() -> tuple[bool, list[dict[str, object]]]:
     return all(bool(item["caught"]) for item in checks), checks
 
 
+def hook_answer(text: str) -> str:
+    """One line of JSON that makes a host add text to the conversation.
+
+    Claude Code takes nothing else from the stdout of an asynchronous hook. The
+    line is ASCII, so no console encoding can break it.
+    """
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="볼트 무결성 검증 엔진 (agentic-vault)")
     ap.add_argument("--vault",
@@ -2740,6 +2794,7 @@ def main() -> int:
         ap.error("--exclude-retired는 --staged와 함께 쓸 수 없다(full 모드 전용)")
     if args.positive_control and args.staged:
         ap.error("--positive-control은 --staged와 함께 쓸 수 없다(full 모드 전용)")
+    args.hook = os.environ.get(HOOK_ENVIRONMENT) == "1" and not (args.staged or args.json_summary)
 
     # The summary of a run that checks no notes; _main fills it as it returns.
     summary: dict[str, object] = {
@@ -2753,6 +2808,11 @@ def main() -> int:
     if args.json_summary:
         summary["exit_code"] = rc
         print(json.dumps(summary, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
+    if args.hook and summary["status"] in ("checked", "error"):
+        if summary["status"] == "error":
+            print(hook_answer(HOOK_FAILURE))
+        # A host may drop the JSON of a hook that ends with another code.
+        return 0
     return rc
 
 
@@ -3123,12 +3183,23 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                     and not is_rule_doc(p)
                     and incoming.get(p.stem, 0) == 0 and p.stem not in hub_stems
                     and p not in orphans]
+    # 인덱스를 못 읽었으면 인덱스만 가리키는 노트까지 고아로 보이므로 이 판정을 하지 않는다.
+    orphan_skip_note: str | None = None
+    if index_rel in consumer_paths and index_rel not in approved_note_texts:
+        orphans, semi_orphans = [], []
+        orphan_skip_note = "- 검사 생략 (인덱스 노트를 읽지 못함 — §14)"
+
+    def count_unreadable(rel: str, error: OSError) -> None:
+        """Name a note that a section below cannot read under section 14, once."""
+        if all(seen.casefold() != rel.casefold() for seen, _ in unreadable):
+            unreadable.append((rel, f"{type(error).__name__}: {error}"))
 
     # --- 인덱스 미등록 ----------------------------------------------------------
     unindexed: list[str] = []
     index_phantom_links: list[str] = []
     index_skip_note: str | None = None
     index_path = (vault / index_rel) if index_rel else None
+    idx_text: str | None = None
     if index_path is not None and index_path.is_file():
         try:
             idx_text = CODE_FENCE_RE.sub(
@@ -3137,6 +3208,12 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         except HealthcheckError as e:
             print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
             return 1
+        except OSError as e:
+            count_unreadable(index_rel, e)
+            index_skip_note = "- 검사 생략 (인덱스 노트를 읽지 못함 — §14)"
+    else:
+        index_skip_note = "- 검사 생략 (config의 index_note 미설정 또는 파일 없음)"
+    if idx_text is not None:
         idx_links = set()
         for raw_target in wikilink_targets(idx_text):
             base = normalize_link_target(raw_target)
@@ -3168,8 +3245,6 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                     continue
             if p.stem not in idx_links:
                 unindexed.append(rel)
-    else:
-        index_skip_note = "- 검사 생략 (config의 index_note 미설정 또는 파일 없음)"
 
     # --- SSOT 사실 모순: 같은 패턴에서 서로 다른 값이 2개 이상 = 결정론 누수 ------
     fact_conflicts: list[tuple[str, dict[str, list[str]]]] = [
@@ -3189,6 +3264,9 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         except HealthcheckError as e:
             print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
             return 1
+        except OSError as e:
+            count_unreadable(log_rel, e)
+            log_skip_note = "- 검사 생략 (로그 노트를 읽지 못함 — §14)"
     else:
         log_skip_note = "- 검사 생략 (config의 log_note/log_tags 미설정 또는 파일 없음)"
 
@@ -3206,6 +3284,9 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         except HealthcheckError as e:
             print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
             return 1
+        except OSError as e:
+            count_unreadable(rel_posix(Path(e.filename or rules_path), vault), e)
+            rules_skip_note = "- 검사 생략 (rules 파일이나 CLAUDE.md를 읽지 못함 — §14)"
     else:
         rules_skip_note = f"- 검사 생략 ({rules_dir_rel}/ 없음 — v0.6+ 3층 계약 미설치 볼트)"
 
@@ -3234,6 +3315,9 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         except HealthcheckError as e:
             print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
             return 1
+        except OSError as e:
+            count_unreadable(rel, e)
+            continue
         n_tokens = estimate_tokens(note_text)
         if n_tokens > budget:
             injection_over.append((rel, n_tokens, budget))
@@ -3244,13 +3328,18 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     except (TypeError, ValueError):
         drift_threshold = 0
         warnings.append("anchor_drift_threshold 값이 정수가 아님 — 검사 생략.")
+    handoff_rel = norm_cfg_path(cfg.get("handoff_note")) or ""
     try:
         drift_summary, drift_lines = scan_anchor_drift(
-            vault, norm_cfg_path(cfg.get("handoff_note")) or "", drift_threshold, cfg.get("deny_zones")
+            vault, handoff_rel, drift_threshold, cfg.get("deny_zones")
         )
     except HealthcheckError as e:
         print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
         return 1
+    except OSError as e:
+        count_unreadable(handoff_rel, e)
+        drift_summary, drift_lines = None, ["- 검사 생략 (handoff 노트를 읽지 못함 — §14)"]
+    drift_lines += left_over_guards(vault, cfg.get("deny_zones"))
 
     # 링크·정션으로 건너뛴 경로 — deny zone 안은 원래 검사 대상이 아니므로 보고하지 않는다.
     link_skipped = sorted({
@@ -3366,10 +3455,10 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         *([f"- {f} → [[{t}]]" for f, t in dead_links] or ["- 없음"]),
         "",
         f"## 6. 고아 노드 — 관리성 ({len(orphans)})",
-        *([f"- {rel_posix(p, vault)}" for p in orphans] or ["- 없음"]),
+        *([f"- {rel_posix(p, vault)}" for p in orphans] or [orphan_skip_note or "- 없음"]),
         "",
         f"## 6b. 준고아 — 어디서도 참조되지 않음 — 관리성 ({len(semi_orphans)})",
-        *([f"- {rel_posix(p, vault)}" for p in semi_orphans] or ["- 없음"]),
+        *([f"- {rel_posix(p, vault)}" for p in semi_orphans] or [orphan_skip_note or "- 없음"]),
         "",
         f"## 6c. 인덱스 미등록 — {index_rel or 'index'} 에 위키링크 없음 — 관리성 ({len(unindexed)})",
         *(([index_skip_note] if index_skip_note else None)
@@ -3510,12 +3599,17 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                        if checkpoint_change_count else "")
     unknown_key_note = (f" ⚠️알 수 없는 설정 키 {len(unknown_keys)}건(§0)"
                         if unknown_keys else "")
-    print(f"[vault-healthcheck] '{vault_name}' 노트 {len(targets)}개 검사, "
-          f"이슈 {total_issues}건(치명 {critical}건) → {out}{drift_note}{read_note}{link_note}"
-          f"{sync_note}{checkpoint_note}{unknown_key_note}")
+    line = (f"[vault-healthcheck] '{vault_name}' 노트 {len(targets)}개 검사, "
+            f"이슈 {total_issues}건(치명 {critical}건) → {out}{drift_note}{read_note}{link_note}"
+            f"{sync_note}{checkpoint_note}{unknown_key_note}")
     # Counts only. Evidence reads skipped by the byte budget are not read
     # failures; linked worktree copies are skipped on purpose.
     evidence_skipped = sum(reason in EVIDENCE_BUDGET_REASONS for _rel, reason in unreadable)
+    if not args.hook:
+        print(line)
+    elif (critical or drift_summary or len(unreadable) > evidence_skipped or link_skipped
+          or sync_name_count or checkpoint_change_count or unknown_keys):
+        print(hook_answer(line))
     # validate_config accepted the policy, so every "fatal" level is promoted.
     policy_levels = (cfg.get("warning_policy") or {}).get("levels") or {}
     summary.update({
