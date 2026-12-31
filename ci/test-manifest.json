@@ -155,6 +155,7 @@
     "test_v0910_citation_review",
     "test_v0920_review_diagnostics",
     "test_v0930_commit_process_count",
+    "test_v0940_checker",
     "test_vault_adapters",
     "test_vault_assembly",
     "test_vault_bundle",
