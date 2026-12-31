@@ -229,7 +229,7 @@ class CliTests(unittest.TestCase):
 
     def run_cli(self, operation, raw):
         return subprocess.run([sys.executable, str(MODULE), operation], input=raw,
-                              capture_output=True, cwd=ROOT, timeout=15)
+                              capture_output=True, cwd=ROOT, timeout=120)
 
     def test_prepare_and_review_use_strict_stdin_json(self):
         record = source(text="Fact\x1b[2J\n한글")

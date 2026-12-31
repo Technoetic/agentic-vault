@@ -45,7 +45,7 @@ class OntologyCliTests(unittest.TestCase):
 
     def run_cli(self, *args):
         return subprocess.run([sys.executable, str(CLI), '--vault', str(self.vault), *args],
-                              capture_output=True, timeout=15)
+                              capture_output=True, timeout=120)
 
     def capture(self):
         result = self.run_cli('capture', '--input', '00-meta/ontology/declarations.json')

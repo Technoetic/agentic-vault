@@ -241,7 +241,7 @@ class KoreanMemoryEvaluationTests(unittest.TestCase):
     def test_cli_default_is_offline_synthetic_and_replay_is_explicit(self):
         api = self.api()
         result = subprocess.run([sys.executable, str(SCRIPT)], cwd=ROOT, capture_output=True, text=True,
-                                encoding="utf-8", timeout=60)
+                                encoding="utf-8", timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["mode"], "synthetic_control")

@@ -159,9 +159,10 @@ dependencies: `python -m pip install -r requirements-dev.txt`, then
 The evaluation smoke commands are the other steps of the `unittest` job in the workflow file.
 
 Tests do not assert on elapsed time, write nothing inside the repository, and build vaults and git
-repositories in temporary folders. Use `tests/_git_env.py` to keep a developer's git settings out of test
-repositories, and switch off git's automatic maintenance (`maintenance.auto=false`, `gc.auto=0`) in a test
-repository that another test copies.
+repositories in temporary folders. A time limit for a started program only ends a hang: give it 120 seconds,
+because on a busy computer the start of Python or git alone can take more than ten. Use `tests/_git_env.py`
+to keep a developer's git settings out of test repositories, and switch off git's automatic maintenance
+(`maintenance.auto=false`, `gc.auto=0`) in a test repository that another test copies.
 
 ### How much to test and review
 

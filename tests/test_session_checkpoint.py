@@ -51,7 +51,7 @@ class CheckpointTests(unittest.TestCase):
         raw = event if isinstance(event, str) else json.dumps(event)
         return subprocess.run([sys.executable, str(HOOK), '--vault', str(cwd or self.vault),
                                *arguments], input=raw, capture_output=True, text=True,
-                              encoding='utf-8', timeout=10)
+                              encoding='utf-8', timeout=120)
 
     def records(self):
         return list((self.vault / RUNTIME).glob('checkpoint-*.json'))
@@ -125,7 +125,7 @@ class CheckpointTests(unittest.TestCase):
         # v0.48.0: vault_state.EVENTS gains Antigravity CLI's Stop, so the --event
         # choices list it too (a documented change of the default --help output).
         usage = subprocess.run([sys.executable, str(HOOK), '--help'], capture_output=True, text=True,
-                               encoding='utf-8', timeout=10)
+                               encoding='utf-8', timeout=120)
         self.assertEqual(usage.returncode, 0)
         self.assertIn('{PreCompact,SessionEnd,Stop}', usage.stdout)
         result = self.run_hook({'hook_event_name': 'Stop', 'session_id': 'claude-stop'}, arguments=('--event', 'Stop'))
@@ -273,7 +273,7 @@ class CheckpointTests(unittest.TestCase):
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True) for _ in range(2)]
         outputs = [worker.communicate(json.dumps({'hook_event_name': 'PreCompact',
-                                                  'session_id': 'same'}), timeout=10)
+                                                  'session_id': 'same'}), timeout=120)
                    for worker in workers]
         self.assertTrue(all(output == ('', '') for output in outputs), outputs)
         saved = json.loads(self.records()[0].read_text())

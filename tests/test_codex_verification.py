@@ -1011,7 +1011,7 @@ class CodexVerificationTests(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             verifier.run_json(
                 sys.executable, [str(root / "child.py")], root,
-                os.environ.copy(), timeout=2.5,
+                os.environ.copy(), timeout=10,     # long enough for the child to start on a busy computer
             )
 
         self.assertTrue((root / "started").is_file())

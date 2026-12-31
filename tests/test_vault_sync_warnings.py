@@ -191,7 +191,7 @@ class DefaultOutputGoldenTests(unittest.TestCase):
             vault = build_vault(Path(temporary), self.golden["files"], self.golden["config"])
             run = subprocess.run(
                 [sys.executable, str(SCRIPTS / "vault_healthcheck.py"), "--vault", str(vault)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
             report = (vault / self.golden["report_path"]).read_text(encoding="utf-8")
         expected = self.golden["cases"]["clean"]["expected"]
         self.assertEqual(run.returncode, expected["exit"])
@@ -630,7 +630,7 @@ class StagedModeTests(unittest.TestCase):
 
             def git(*args: str) -> None:
                 subprocess.run(["git", *args], cwd=vault, check=True, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, timeout=30)
+                               stderr=subprocess.PIPE, timeout=120)
 
             git("init", "-q")
             config = {"required_keys": ["title"], "enums": {}, "frontmatter_roots": ["20-knowledge"],
@@ -645,7 +645,7 @@ class StagedModeTests(unittest.TestCase):
             git("add", "00-meta/vault-config.json", "20-knowledge/A.md")
             run = subprocess.run([sys.executable, str(SCRIPTS / "vault_healthcheck.py"),
                                   "--vault", str(vault), "--staged"],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
                                  check=False)
         self.assertEqual(run.returncode, 0, run.stderr.decode("utf-8", "replace"))
         for code in SYNC_CODES:

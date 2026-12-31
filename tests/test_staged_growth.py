@@ -42,7 +42,7 @@ class StagedGrowthTests(unittest.TestCase):
         self.git('config', 'core.autocrlf', 'false')
 
     def git(self, *args):
-        result = subprocess.run(['git', *args], cwd=self.repo, capture_output=True, timeout=30)
+        result = subprocess.run(['git', *args], cwd=self.repo, capture_output=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
@@ -305,7 +305,7 @@ class StagedGrowthTests(unittest.TestCase):
         shutil.copy2(SCRIPTS / 'vault_healthcheck.py', alone / 'vault_healthcheck.py')
         result = subprocess.run(
             [sys.executable, '-B', str(alone / 'vault_healthcheck.py'), '--vault', str(self.repo),
-             '--staged'], capture_output=True, text=True, encoding='utf-8', timeout=60)
+             '--staged'], capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('[staged-token-growth]', result.stderr)
 
@@ -315,7 +315,7 @@ class StagedGrowthTests(unittest.TestCase):
         self.git('add', '-A')
         blocked = subprocess.run(
             [sys.executable, '-B', str(alone / 'vault_healthcheck.py'), '--vault', str(self.repo),
-             '--staged'], capture_output=True, text=True, encoding='utf-8', timeout=60)
+             '--staged'], capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(blocked.returncode, 1, blocked.stderr)
         self.assertIn('over_budget', blocked.stderr)
 

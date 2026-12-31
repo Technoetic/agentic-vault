@@ -42,7 +42,7 @@ class MemoryReliabilityExampleTests(unittest.TestCase):
     def test_cli_outputs_checked_json_and_success_exit(self):
         self.assertTrue(SCRIPT.is_file(), 'source-bound example CLI is missing')
         result = subprocess.run([sys.executable, '-X', 'utf8', str(SCRIPT)],
-                                capture_output=True, text=True, encoding='utf-8', timeout=60)
+                                capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertTrue(report['ok'])

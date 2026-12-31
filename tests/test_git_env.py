@@ -26,7 +26,7 @@ class IsolationTests(unittest.TestCase):
 
     def signing(self, env):
         return subprocess.run(["git", "config", "--get", "commit.gpgsign"], cwd=self.base, env=env,
-                              capture_output=True, timeout=30, check=False).stdout.strip()
+                              capture_output=True, timeout=120, check=False).stdout.strip()
 
     def test_a_global_signing_setting_reaches_git_without_the_isolation(self):
         env = {**os.environ, "GIT_CONFIG_GLOBAL": str(self.hostile)}
@@ -52,7 +52,7 @@ class IsolationTests(unittest.TestCase):
 
     def test_the_ceiling_hides_a_repository_above_the_folder(self):
         subprocess.run(["git", "init", "-q"], cwd=self.base, env=git_environment(), check=True,
-                       capture_output=True, timeout=30)
+                       capture_output=True, timeout=120)
         inner = self.base / "outer" / "inner"
         inner.mkdir(parents=True)
         with mock.patch.dict(os.environ, {}):
@@ -60,7 +60,7 @@ class IsolationTests(unittest.TestCase):
             isolate_git(case, ceiling=self.base / "outer")
             self.addCleanup(case.doCleanups)
             found = subprocess.run(["git", "rev-parse", "--git-dir"], cwd=inner, capture_output=True,
-                                   timeout=30, check=False)
+                                   timeout=120, check=False)
         self.assertNotEqual(found.returncode, 0)
 
 

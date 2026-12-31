@@ -128,7 +128,7 @@ class VaultInitCleanlinessTests(unittest.TestCase):
                 _scaffold_vault(vault, project_name=project)
                 proc = subprocess.run(
                     [sys.executable, "-X", "utf8", str(HEALTHCHECK), "--vault", str(vault), "--json-summary"],
-                    capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=30,
+                    capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 summary = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -151,7 +151,7 @@ class VaultInitCleanlinessTests(unittest.TestCase):
                             sys.executable, "-X", "utf8", str(HEALTHCHECK),
                             "--vault", str(target), "--worktree-heads", "--json-summary",
                         ],
-                        capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=20,
+                        capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120,
                     )
                     self.assertEqual(proc.returncode, expected_rc, proc.stderr)
                     summary = json.loads(proc.stdout.strip().splitlines()[-1])
@@ -180,14 +180,14 @@ class VaultInitCleanlinessTests(unittest.TestCase):
                 help_proc = subprocess.run(
                     [sys.executable, "-X", "utf8", str(bundle / script_name), "--help"],
                     capture_output=True, text=True, encoding="utf-8",
-                    env=env_no_plugin, stdin=subprocess.DEVNULL, timeout=15,
+                    env=env_no_plugin, stdin=subprocess.DEVNULL, timeout=120,
                 )
                 self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
 
             doc_no_plugin = subprocess.run(
                 [sys.executable, "-X", "utf8", str(bundle / "vault_doctor.py"), "--vault", str(vault), "--format", "json"],
                 capture_output=True, text=True, encoding="utf-8",
-                env=env_no_plugin, stdin=subprocess.DEVNULL, timeout=15,
+                env=env_no_plugin, stdin=subprocess.DEVNULL, timeout=120,
             )
             self.assertEqual(doc_no_plugin.returncode, 2)
             self.assertEqual(json.loads(doc_no_plugin.stdout)["reason_code"], "session_hook_not_bundled")
@@ -196,7 +196,7 @@ class VaultInitCleanlinessTests(unittest.TestCase):
             doc_with_plugin = subprocess.run(
                 [sys.executable, "-X", "utf8", str(bundle / "vault_doctor.py"), "--vault", str(vault), "--format", "json"],
                 capture_output=True, text=True, encoding="utf-8",
-                env=env_with_plugin, stdin=subprocess.DEVNULL, timeout=15,
+                env=env_with_plugin, stdin=subprocess.DEVNULL, timeout=120,
             )
             self.assertEqual(doc_with_plugin.returncode, 0, doc_with_plugin.stderr)
             self.assertIn(json.loads(doc_with_plugin.stdout)["status"], ("ready", "degraded"))

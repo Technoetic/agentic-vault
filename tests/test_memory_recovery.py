@@ -73,7 +73,7 @@ class MemoryRecoveryTests(unittest.TestCase):
                         [sys.executable, str(ROOT / "hooks/session_start.py"), *arguments],
                         cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
                         capture_output=True, text=True,
-                        encoding="utf-8", timeout=15, check=False,
+                        encoding="utf-8", timeout=120, check=False,
                     )
                     self.assertEqual(injection.returncode, 0, injection.stderr)
                     self.assertIn("Current approved build: 42", injection.stdout)
@@ -85,7 +85,7 @@ class MemoryRecoveryTests(unittest.TestCase):
                  "--vault", str(restored), "--query", "pipeline rollback build",
                  "--max-tokens", "200", "--format", "json"],
                 cwd=root, env=codex_environment, capture_output=True, text=True,
-                encoding="utf-8", timeout=15,
+                encoding="utf-8", timeout=120,
                 check=False,
             )
             self.assertEqual(retrieval.returncode, 0, retrieval.stderr)

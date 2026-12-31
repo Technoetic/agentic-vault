@@ -217,7 +217,7 @@ class HeaderLineHookTests(unittest.TestCase):
     def run_hook(self, *arguments: str, stdin: bytes) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run([sys.executable, "hooks/session_start.py", *arguments], cwd=self.plugin,
                               input=stdin, env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              timeout=60, check=False)
+                              timeout=120, check=False)
 
     def session(self, source: str) -> str:
         """What the default (Claude Code and Codex) path writes for one event source."""
@@ -370,7 +370,7 @@ class HeaderLineHookTests(unittest.TestCase):
             [sys.executable, str(self.plugin / "skills" / "agentic-vault" / "scripts" / "vault_doctor.py"),
              "--vault", str(self.vault), "--format", "json"],
             cwd=self.plugin, env=self.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=60, check=False)
+            stderr=subprocess.PIPE, timeout=120, check=False)
 
         self.assert_defused(output, (FIXED_HEADER, HOT_HEADER, "  " + HANDOFF_HEADER))
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
@@ -416,7 +416,7 @@ class HeaderLineHookTests(unittest.TestCase):
             [sys.executable, str(self.plugin / "skills" / "agentic-vault" / "scripts" / "vault_doctor.py"),
              "--vault", str(self.vault), "--format", "json"],
             cwd=self.plugin, env=self.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=60, check=False)
+            stderr=subprocess.PIPE, timeout=120, check=False)
 
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         self.assertNotIn(FAKE_TOKEN, output)
@@ -453,7 +453,7 @@ class HeaderLineHookTests(unittest.TestCase):
             [sys.executable, str(self.plugin / "skills" / "agentic-vault" / "scripts" / "vault_doctor.py"),
              "--vault", str(self.vault), "--format", "json"],
             cwd=self.plugin, env=self.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=60, check=False)
+            stderr=subprocess.PIPE, timeout=120, check=False)
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         report = json.loads(doctor.stdout.decode("utf-8"))
         units = len(output.encode("utf-16-le")) // 2
@@ -505,7 +505,7 @@ class HeaderLineHookTests(unittest.TestCase):
             [sys.executable, str(self.plugin / "skills" / "agentic-vault" / "scripts" / "vault_doctor.py"),
              "--vault", str(self.vault), "--format", "json"],
             cwd=self.plugin, env=self.env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=60, check=False)
+            stderr=subprocess.PIPE, timeout=120, check=False)
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         report = json.loads(doctor.stdout.decode("utf-8"))
         startup_out = self.session("startup")

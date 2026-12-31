@@ -369,7 +369,7 @@ class WarningCliTests(unittest.TestCase):
 
     def git(self, *args):
         result = subprocess.run(['git', *args], cwd=self.vault, capture_output=True, text=True,
-                                encoding='utf-8', errors='replace', timeout=20)
+                                encoding='utf-8', errors='replace', timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
@@ -377,11 +377,11 @@ class WarningCliTests(unittest.TestCase):
         self.write('00-meta/vault-config.json', json.dumps(self.config))
         return subprocess.run([sys.executable, str(SCRIPTS / 'vault_healthcheck.py'), '--vault',
                                str(self.vault), *args], capture_output=True, text=True,
-                              encoding='utf-8', errors='replace', timeout=30)
+                              encoding='utf-8', errors='replace', timeout=120)
 
     def current_certificate_cli(self):
         result = subprocess.run([sys.executable, str(SCRIPTS / 'vault_warning_policy.py'), '--certificate'],
-                                capture_output=True, text=True, encoding='utf-8', timeout=30)
+                                capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
@@ -565,7 +565,7 @@ class WarningCliTests(unittest.TestCase):
         self.write('20-knowledge/a.md', 'Plain content')
         self.write('00-meta/vault-config.json', json.dumps(self.config))
         result = subprocess.run([sys.executable, str(copied), '--vault', str(self.vault)],
-                                capture_output=True, text=True, encoding='utf-8', timeout=30)
+                                capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(result.returncode, 1)
         self.assertNotIn('Traceback', result.stderr)
         report = self.vault / '00-meta/health-report.md'
@@ -574,7 +574,7 @@ class WarningCliTests(unittest.TestCase):
         self.config['warning_policy'] = {'levels': {'invalid-date': 'fatal'}}
         self.write('00-meta/vault-config.json', json.dumps(self.config))
         result = subprocess.run([sys.executable, str(copied), '--vault', str(self.vault)],
-                                capture_output=True, text=True, encoding='utf-8', timeout=30)
+                                capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(result.returncode, 1)
         self.assertIn('promotion', result.stderr)
 
@@ -586,7 +586,7 @@ class WarningCliTests(unittest.TestCase):
         self.write('20-knowledge/a.md', '---\ntitle: Fine\n---')
         self.write('00-meta/vault-config.json', json.dumps(self.config))
         result = subprocess.run([sys.executable, str(copied), '--vault', str(self.vault)],
-                                capture_output=True, text=True, encoding='utf-8', timeout=30)
+                                capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('lint-incomplete', (self.vault / '00-meta/health-report.md').read_text(encoding='utf-8'))
 

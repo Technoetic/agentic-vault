@@ -80,7 +80,7 @@ class IndexFoldTests(unittest.TestCase):
         before = self.inventory()
         result = subprocess.run([sys.executable, str(SCRIPT), '--vault', str(self.vault),
                                  '--input', '00-meta/fold.json', *extra],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         self.assertEqual(self.inventory(), before)
         return result
 

@@ -121,7 +121,7 @@ class LessonMetricsTests(unittest.TestCase):
         self.write('00-meta/observation.json', json.dumps(self.data()).encode())
         run = subprocess.run([sys.executable, str(SCRIPT), '--vault', str(self.vault),
                               'record', '--proposal-id', self.proposal_id, '--input',
-                              '00-meta/observation.json'], capture_output=True, text=True, timeout=30)
+                              '00-meta/observation.json'], capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         result = json.loads(run.stdout)
         self.assertEqual(result['proposal_id'], self.proposal_id)
@@ -260,7 +260,7 @@ class LessonMetricsTests(unittest.TestCase):
                    '--proposal-id', self.proposal_id, '--input', '00-meta/observation.json']
         first = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         second = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        outputs = [first.communicate(timeout=30), second.communicate(timeout=30)]
+        outputs = [first.communicate(timeout=120), second.communicate(timeout=120)]
         self.assertEqual(sorted([first.returncode, second.returncode]), [0, 2], outputs)
         self.assertEqual(self.summary()['counts']['observations'], 1)
         self.assertEqual(self.call(self.proposals, 'inspect', self.proposal_id)['status'], 'proposed')

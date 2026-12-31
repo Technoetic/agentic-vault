@@ -385,7 +385,7 @@ class RunCostsTests(unittest.TestCase):
         secret = 'sk-' + 'z' * 48
         child = subprocess.run([sys.executable, '-X', 'utf8', str(native.SCRIPTS / 'vault_run_costs.py'),
             '--vault', str(self.vault), 'inspect', '--' + secret], capture_output=True,
-            text=True, encoding='utf-8', timeout=15)
+            text=True, encoding='utf-8', timeout=120)
         self.assertEqual(child.returncode, 2)
         self.assertEqual(json.loads(child.stdout), dict(ok=False, error='invalid_cli_arguments'))
         self.assertNotIn(secret, child.stdout + child.stderr)

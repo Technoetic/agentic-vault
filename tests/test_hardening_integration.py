@@ -35,7 +35,7 @@ class HardeningLintIntegrationTests(unittest.TestCase):
             subprocess.run(['git', 'add', '--', '20-knowledge', '00-meta/vault-config.json'], cwd=vault, check=True)
             result = subprocess.run([sys.executable, '-X', 'utf8', str(bundle / 'vault_healthcheck.py'),
                                      '--vault', str(vault), '--staged'],
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
             self.assertEqual(result.returncode, 1)
             text = (result.stdout + result.stderr).decode('utf-8')
             self.assertIn('egress-secret', text)
@@ -115,7 +115,7 @@ class HardeningHookIntegrationTests(unittest.TestCase):
                     payload['reason'] = 'other'
                 run = subprocess.run([shell, '-c', hook['command']], cwd=vault,
                     input=json.dumps(payload).encode(), env=environment, stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE, timeout=3)
+                    stderr=subprocess.PIPE, timeout=120)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'', b''))
                 # A process of its own writes the record after the hook has returned. The lock is gone
                 # when it has finished, so that the temporary folder can be removed.

@@ -114,7 +114,7 @@ def run(arguments: list[str], cwd: Path, env: dict[str, str] | None = None,
     return subprocess.run(
         [sys.executable, "-X", "utf8", "-B", *arguments], cwd=cwd, env=env,
         input='{"source":"startup"}', stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace", check=False, timeout=60,
+        text=True, encoding="utf-8", errors="replace", check=False, timeout=120,
     )
 
 

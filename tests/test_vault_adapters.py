@@ -1160,7 +1160,7 @@ def _browser_running() -> bool:
               "-not $_.Path -or (Get-Item -LiteralPath $_.Path).VersionInfo.ProductName -eq 'Aside' }).Count")
     try:
         out = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
-                             capture_output=True, timeout=60).stdout
+                             capture_output=True, timeout=120).stdout
     except (OSError, TypeError, subprocess.SubprocessError):
         return True  # unknown: treat as running so the launch-path tests skip
     return (out or b"").strip() not in (b"", b"0")

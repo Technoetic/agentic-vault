@@ -165,7 +165,7 @@ class AntigravityHookCase(unittest.TestCase):
         script = f"hooks/{name}" if cwd is None else str(self.plugin / "hooks" / name)
         return subprocess.run([sys.executable, script, *arguments], input=stdin,
                               cwd=self.plugin if cwd is None else cwd, env=env or self.env(),
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
 
     def start(self, stdin: bytes, *arguments: str, **options) -> subprocess.CompletedProcess[bytes]:
         return self.run_hook("session_start.py", "--host", "antigravity", *arguments, stdin=stdin, **options)
@@ -226,14 +226,14 @@ class AntigravityHookCase(unittest.TestCase):
                                   stderr=subprocess.PIPE)
         worker.stdout.close()
         worker.stdout = None  # communicate() must not read the pipe closed above
-        _, stderr = worker.communicate(raw, timeout=60)
+        _, stderr = worker.communicate(raw, timeout=120)
         return worker.returncode, stderr
 
     @staticmethod
     def together(workers: list[subprocess.Popen], raw: bytes) -> list[tuple[bytes, bytes]]:
         """Give every worker its event at the same time, as when Antigravity CLI starts all handlers."""
         with ThreadPoolExecutor(max_workers=len(workers)) as pool:
-            return list(pool.map(lambda worker: worker.communicate(raw, timeout=60), workers))
+            return list(pool.map(lambda worker: worker.communicate(raw, timeout=120), workers))
 
     def records(self, vault: Path | None = None) -> list[Path]:
         return sorted(((vault or self.vault) / RUNTIME).glob("checkpoint-*.json"))
@@ -382,7 +382,7 @@ class AntigravitySessionStartTests(AntigravityHookCase):
         workers = [subprocess.Popen([sys.executable, "hooks/session_start.py", "--host", "antigravity"],
                                     cwd=self.plugin, env=self.env(), stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(3)]
-        outputs = [worker.communicate(raw, timeout=60) for worker in workers]
+        outputs = [worker.communicate(raw, timeout=120) for worker in workers]
 
         self.assertEqual([worker.returncode for worker in workers], [0, 0, 0])
         self.assertEqual([error for _, error in outputs], [b"", b"", b""])
@@ -662,7 +662,7 @@ class AntigravityStopTests(AntigravityHookCase):
         workers = [subprocess.Popen([sys.executable, "hooks/session_checkpoint.py", "--host", "antigravity"],
                                     cwd=self.plugin, env=self.env(), stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(3)]
-        outputs = [worker.communicate(raw, timeout=60) for worker in workers]
+        outputs = [worker.communicate(raw, timeout=120) for worker in workers]
 
         self.assertEqual([worker.returncode for worker in workers], [0, 0, 0])
         self.assertEqual(outputs, [(EMPTY, b"")] * 3)

@@ -122,7 +122,7 @@ class SessionStartTests(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             check=False,
-            timeout=10,
+            timeout=120,
         )
 
     def run_hook_bytes(self, *, codex: bool = False) -> subprocess.CompletedProcess[bytes]:
@@ -135,7 +135,7 @@ class SessionStartTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
-            timeout=30,
+            timeout=120,
         )
 
     def emitted(self) -> str:
@@ -165,7 +165,7 @@ class SessionStartTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, str(SESSION_HOOK), '--vault', str(self.vault)],
             input=payload, capture_output=True, text=True, encoding='utf-8',
-            cwd=REPO_ROOT, timeout=10,
+            cwd=REPO_ROOT, timeout=120,
         )
 
     def test_compact_group_reinjects_without_healthcheck(self):
@@ -585,7 +585,7 @@ class SessionStartTests(unittest.TestCase):
                 [sys.executable, str(SESSION_HOOK), *arguments], cwd=REPO_ROOT,
                 env=self.hook_env(codex=False, claude_project_dir=None),
                 input=b'{"source":"startup"}', stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                check=False, timeout=30,
+                check=False, timeout=120,
             )
 
         default = run()
@@ -1538,7 +1538,7 @@ class HookWiringTests(unittest.TestCase):
                 stderr=subprocess.PIPE,
                 text=True,
                 check=False,
-                timeout=10,
+                timeout=120,
             )
 
             self.assertEqual(result.returncode, 7)
@@ -1660,7 +1660,7 @@ class HiddenMarkupSanitizationTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=10,
+                timeout=120,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("<!-- av-v0580-anchor -->", proc.stdout)
@@ -1771,7 +1771,7 @@ class HiddenMarkupSanitizationTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=10,
+                timeout=120,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Real handoff.", proc.stdout)

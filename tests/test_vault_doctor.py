@@ -80,7 +80,7 @@ class VaultDoctorTests(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             check=False,
-            timeout=10,
+            timeout=120,
         )
 
     def run_hook(self) -> subprocess.CompletedProcess[str]:
@@ -95,7 +95,7 @@ class VaultDoctorTests(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             check=False,
-            timeout=10,
+            timeout=120,
         )
 
     def run_hook_bytes(self) -> bytes:
@@ -108,7 +108,7 @@ class VaultDoctorTests(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
-            timeout=30,
+            timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")

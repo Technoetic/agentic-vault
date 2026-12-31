@@ -243,10 +243,10 @@ class InstructionBudgetTests(unittest.TestCase):
         self.write('AGENTS.md', 'instruction\n')
         self.write('00-meta/vault-config.json', json.dumps(self.config))
         command = [sys.executable, str(DOCTOR), '--vault', str(self.vault), '--format', 'json']
-        legacy = subprocess.run(command, capture_output=True, encoding='utf8', timeout=15)
+        legacy = subprocess.run(command, capture_output=True, encoding='utf8', timeout=120)
         self.assertEqual(legacy.returncode, 0, legacy.stderr)
         self.assertNotIn('instructions', json.loads(legacy.stdout))
-        opted = subprocess.run(command + ['--instructions'], capture_output=True, encoding='utf8', timeout=15)
+        opted = subprocess.run(command + ['--instructions'], capture_output=True, encoding='utf8', timeout=120)
         self.assertEqual(opted.returncode, 0, opted.stderr)
         report = json.loads(opted.stdout)
         self.assertEqual(report['instructions']['totals']['characters'], 12)

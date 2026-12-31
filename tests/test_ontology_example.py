@@ -18,7 +18,7 @@ class OntologyExampleTests(unittest.TestCase):
             shutil.copytree(ROOT / 'tests/fixtures/ontology_contracts', vault)
             def run(*args):
                 result = subprocess.run([sys.executable, str(CLI), '--vault', str(vault), *args],
-                                        capture_output=True, timeout=15)
+                                        capture_output=True, timeout=120)
                 return result, json.loads(result.stdout)
             capture, registry = run('capture', '--input', '00-meta/ontology/declarations.json')
             self.assertEqual(capture.returncode, 0, registry)

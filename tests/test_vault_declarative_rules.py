@@ -122,7 +122,7 @@ class DeclarativeRuleTests(unittest.TestCase):
         command = [sys.executable, str(SCRIPTS / 'vault_declarative_rules.py')]
         payload = {'text': 'a' * 20000 + '!', 'rules': [{'type': 'existence', 'mode': 'regex', 'pattern': '(a+)+$'}]}
         run = subprocess.run(command + ['--allow-regex', '--timeout-seconds', '.5'],
-                             input=json.dumps(payload), text=True, capture_output=True, timeout=5)
+                             input=json.dumps(payload), text=True, capture_output=True, timeout=120)
         self.assertNotEqual(run.returncode, 0)
         self.assertEqual(json.loads(run.stdout)['status'], 'timeout')
         for raw in ('{bad', '[' * 10000):

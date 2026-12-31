@@ -63,7 +63,7 @@ class SkillRoutingCliTests(unittest.TestCase):
 
     def run_cli(self, *arguments, environment=None):
         return subprocess.run([sys.executable, str(CLI), *map(str, arguments)],
-                              cwd=ROOT, capture_output=True, timeout=20, env=environment)
+                              cwd=ROOT, capture_output=True, timeout=120, env=environment)
 
     def evaluate(self, *extra):
         return self.run_cli('evaluate', '--catalog', self.catalog_path,

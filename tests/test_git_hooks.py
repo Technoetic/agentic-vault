@@ -103,7 +103,7 @@ class PreCommitHookTests(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             check=False,
-            timeout=30,
+            timeout=120,
         )
 
     def test_precommit_propagates_checker_failure(self) -> None:
@@ -325,7 +325,7 @@ class HookAssetContractTests(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             check=False,
-            timeout=30,
+            timeout=120,
         )
 
     def test_prepush_classifies_platform_independent_remotes_without_uname(self) -> None:
@@ -432,7 +432,7 @@ class HookAssetContractTests(unittest.TestCase):
                     encoding="utf-8",
                     errors="replace",
                     check=False,
-                    timeout=30,
+                    timeout=120,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
 

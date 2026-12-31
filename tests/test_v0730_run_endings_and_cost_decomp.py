@@ -419,7 +419,7 @@ class CostBreakdownAndDecompositionTests(unittest.TestCase):
         child = subprocess.run(
             [sys.executable, '-X', 'utf8', str(native.SCRIPTS / 'vault_run_costs.py'),
              '--vault', str(self.vault), 'decompose', b_v1['id'], c_v1['id'], '--pricing', secret],
-            capture_output=True, text=True, encoding='utf-8', timeout=15,
+            capture_output=True, text=True, encoding='utf-8', timeout=120,
         )
         self.assertEqual(child.returncode, 2)
         self.assertNotIn(secret, child.stdout + child.stderr)

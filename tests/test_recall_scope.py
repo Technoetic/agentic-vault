@@ -612,7 +612,7 @@ class KeyedReportPathTests(unittest.TestCase):
                      ("worktree", "add", "-q", f"{mark}5/a copy", "-b", "copy")):
             subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
                             "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", *args],
-                           cwd=cls.vault, capture_output=True, timeout=60, check=True)
+                           cwd=cls.vault, capture_output=True, timeout=120, check=True)
         cls.key = root / "report.key"
         cls.key.write_bytes(b"k" * 32)
 

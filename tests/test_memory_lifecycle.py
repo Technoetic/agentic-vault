@@ -157,13 +157,13 @@ class LifecycleTests(unittest.TestCase):
     def test_cli_json_and_generic_errors_never_echo_user_input(self):
         self.assertIsNotNone(subject(), 'cross-process lifecycle evaluator missing')
         good = subprocess.run([sys.executable, str(SCRIPT), '--max-tokens', '0'],
-                              capture_output=True, text=True, timeout=90)
+                              capture_output=True, text=True, timeout=120)
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertEqual(json.loads(good.stdout)['schema_version'], 1)
         for args in (['--control', 'PRIVATE-SENTINEL'], ['--max-tokens', '-1'],
                      ['--vault', str(ROOT)], ['--worker', 'PRIVATE-SENTINEL']):
             bad = subprocess.run([sys.executable, str(SCRIPT), *args],
-                                 capture_output=True, text=True, timeout=20)
+                                 capture_output=True, text=True, timeout=120)
             self.assertEqual(bad.returncode, 1)
             self.assertEqual(json.loads(bad.stdout), {'error': 'lifecycle_evaluation_invalid'})
             self.assertEqual(bad.stderr, '')
@@ -180,7 +180,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertIsNotNone(subject(), 'cross-process lifecycle evaluator missing')
         code = 'import sys; print(sys.flags.isolated, sys.flags.dont_write_bytecode)'
         result = subprocess.run([sys.executable, *subject().WORKER_FLAGS, '-c', code], capture_output=True,
-                                text=True, timeout=20, env=subject()._environment())
+                                text=True, timeout=120, env=subject()._environment())
         self.assertEqual((result.returncode, result.stderr), (0, ''))
         self.assertEqual(result.stdout.split(), ['1', '1'])
 
@@ -203,7 +203,7 @@ class LifecycleTests(unittest.TestCase):
                   json.dumps(envelope)[:-1] + ',"control":"bounded"}', 'x' * 8193]
         for payload in inputs:
             result = subprocess.run([sys.executable, '-I', str(SCRIPT), '--_lifecycle-worker'],
-                                    input=payload, capture_output=True, text=True, timeout=20)
+                                    input=payload, capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(json.loads(result.stdout), {'error': 'lifecycle_evaluation_invalid'})
             self.assertEqual(result.stderr, '')
@@ -222,7 +222,7 @@ class LifecycleTests(unittest.TestCase):
             payload = dict(root=str(root), nonce=nonce, role='repair', case='ascii',
                            control='bounded', max_tokens=1500)
             result = subprocess.run([sys.executable, '-I', str(SCRIPT), '--_lifecycle-worker'],
-                                    input=json.dumps(payload), capture_output=True, text=True, timeout=20)
+                                    input=json.dumps(payload), capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(json.loads(result.stdout), {'error': 'lifecycle_evaluation_invalid'})
             self.assertEqual(result.stderr, '')
@@ -249,7 +249,7 @@ class LifecycleTests(unittest.TestCase):
             payload = dict(root=str(root), nonce=nonce, role='repair', case='ascii',
                            control='bounded', max_tokens=1500)
             result = subprocess.run([sys.executable, '-I', str(SCRIPT), '--_lifecycle-worker'],
-                                    input=json.dumps(payload), capture_output=True, text=True, timeout=20)
+                                    input=json.dumps(payload), capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(json.loads(result.stdout), {'error': 'lifecycle_evaluation_invalid'})
             self.assertEqual(result.stderr, '')
@@ -269,7 +269,7 @@ class LifecycleTests(unittest.TestCase):
             payload = dict(root=str(root), nonce=nonce, role='wrong-1', case='ascii',
                            control='bounded', max_tokens=1500)
             result = subprocess.run([sys.executable, '-I', str(SCRIPT), '--_lifecycle-worker'],
-                                    input=json.dumps(payload), capture_output=True, text=True, timeout=20)
+                                    input=json.dumps(payload), capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(json.loads(result.stdout), {'error': 'lifecycle_evaluation_invalid'})
             self.assertEqual(result.stderr, '')

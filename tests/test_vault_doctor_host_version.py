@@ -410,7 +410,7 @@ class HostVersionCliTests(HostVersionTestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
-            timeout=30,
+            timeout=120,
         )
 
     def test_default_output_bytes_match_the_pre_option_doctor(self) -> None:

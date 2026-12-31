@@ -594,7 +594,7 @@ class ParallelRunnerManifestAndFailOnSkipTests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=60,
+            timeout=120,
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)

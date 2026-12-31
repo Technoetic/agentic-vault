@@ -101,7 +101,7 @@ def git(cwd: Path, *args: str) -> str:
         ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
          "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main",
          "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
-        cwd=cwd, env=git_environment(), capture_output=True, encoding="utf-8", timeout=60, check=False)
+        cwd=cwd, env=git_environment(), capture_output=True, encoding="utf-8", timeout=120, check=False)
     if result.returncode:
         raise AssertionError(f"git {args[0]} failed: {result.stderr}")
     return result.stdout
@@ -129,7 +129,7 @@ def report_of(vault: Path, script: Path, base: Path) -> str:
     report = base / "report.md"
     result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script), "--vault", str(vault),
                              "--output", str(report)],
-                            capture_output=True, encoding="utf-8", timeout=60, check=False)
+                            capture_output=True, encoding="utf-8", timeout=120, check=False)
     if result.returncode:
         raise AssertionError(result.stdout + result.stderr)
     return report.read_text(encoding="utf-8")
@@ -351,7 +351,7 @@ class WalkTests(Lab):
         result = subprocess.run(
             [sys.executable, "-B", "-X", "utf8", str(SCRIPTS / "vault_recall.py"), "--vault", str(self.vault),
              "--query", "needle", "--limit", "50", "--format", "json"],
-            capture_output=True, encoding="utf-8", timeout=60, check=False)
+            capture_output=True, encoding="utf-8", timeout=120, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
 
@@ -434,7 +434,7 @@ class WalkTests(Lab):
             result = subprocess.run(
                 [sys.executable, "-B", "-X", "utf8", str(SCRIPTS / "backup_vault.py"), "--vault", str(self.vault),
                  "--target", str(self.base / "backups")],
-                capture_output=True, encoding="utf-8", timeout=60, check=False)
+                capture_output=True, encoding="utf-8", timeout=120, check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return result.stdout.splitlines()
         self.assertEqual(len(run()), 1)
@@ -495,7 +495,7 @@ class ResolverTests(Lab):
         result = subprocess.run(
             [sys.executable, "-B", "-X", "utf8", str(SCRIPTS / "vault_evidence.py"), "--vault", str(self.vault),
              "snapshot", "--task", "T-1", "--objective", "check", "--artifact", self.held],
-            capture_output=True, encoding="utf-8", timeout=60, check=False)
+            capture_output=True, encoding="utf-8", timeout=120, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unsafe_path", result.stdout)
         self.assertNotIn("_processed", result.stdout)

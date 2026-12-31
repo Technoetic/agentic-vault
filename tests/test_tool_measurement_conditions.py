@@ -635,7 +635,7 @@ class RepeatAgreementTests(unittest.TestCase):
         for extra in ([], ['--repeats', '1'], ['--repeats', '6']):
             with self.subTest(extra=extra):
                 result = subprocess.run([sys.executable, str(SCRIPTS / 'evaluate_tool_matrix.py'), '--repeat-agreement']
-                                        + extra, capture_output=True, text=True, timeout=60)
+                                        + extra, capture_output=True, text=True, timeout=120)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn('--repeat-agreement', result.stderr)
                 self.assertEqual(result.stdout, '')
@@ -646,7 +646,7 @@ class RepeatAgreementTests(unittest.TestCase):
             result = subprocess.run([sys.executable, str(SCRIPTS / 'evaluate_tool_matrix.py'),
                                      '--request-language', 'ko', '--instruction-language', 'en', '--condition', 'clean',
                                      '--repeats', '3', '--seed', '41', '--repeat-agreement', '--no-prompt-cache',
-                                     '--slot-snapshots', '--receipt-out', str(target)], capture_output=True, timeout=60)
+                                     '--slot-snapshots', '--receipt-out', str(target)], capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             report = json.loads(result.stdout.decode('utf-8'))
             self.assertEqual(report, json.loads(target.read_text(encoding='utf-8')))
@@ -693,7 +693,7 @@ class DefaultEquivalenceTests(unittest.TestCase):
 
     def test_default_matrix_cli_equals_the_v0240_golden(self):
         result = subprocess.run([sys.executable, str(SCRIPTS / 'evaluate_tool_matrix.py')],
-                                capture_output=True, timeout=60)
+                                capture_output=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertSameOutput(normalized_matrix(json.loads(result.stdout.decode('utf-8'))), self.expected)
 

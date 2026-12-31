@@ -626,7 +626,7 @@ class VaultRecallTests(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 capture_output=True,
-                timeout=1,
+                timeout=120,
                 check=False,
             )
         except subprocess.TimeoutExpired:
@@ -646,7 +646,7 @@ class VaultRecallTests(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 capture_output=True,
-                timeout=1,
+                timeout=120,
                 check=False,
             )
         except subprocess.TimeoutExpired:

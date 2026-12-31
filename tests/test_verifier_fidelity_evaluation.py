@@ -158,7 +158,7 @@ class EvaluatorTests(unittest.TestCase):
         table = done.stdout.decode('utf-8')
         for name in EXPECTED:
             self.assertIn(name, table)
-        done = subprocess.run([sys.executable, '-B', str(SCRIPT), '--nope-secret'], capture_output=True, timeout=30)
+        done = subprocess.run([sys.executable, '-B', str(SCRIPT), '--nope-secret'], capture_output=True, timeout=120)
         self.assertEqual(done.returncode, 2)
         self.assertNotIn(b'nope-secret', done.stdout + done.stderr)
         self.assertEqual(json.loads(done.stdout), {'ok': False, 'error': 'invalid_arguments'})

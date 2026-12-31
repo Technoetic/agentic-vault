@@ -733,7 +733,7 @@ class MappedDrivePushTests(unittest.TestCase):
             return subprocess.run(
                 [posix_shell(), "-c", 'PATH=$1; hook=$2; set -- origin "$3"; . "$hook"', "pre-push-test",
                  tools_path, (ROOT / "assets/git-hooks/pre-push").as_posix(), url],
-                input="", capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+                input="", capture_output=True, encoding="utf-8", errors="replace", timeout=120)
 
     def test_a_network_drive_is_refused_on_windows_and_a_local_one_is_not(self) -> None:
         for system in ("MINGW64_NT-10.0-26200", "MSYS_NT-10.0-26200"):

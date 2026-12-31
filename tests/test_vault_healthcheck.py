@@ -427,7 +427,7 @@ class CliModeTests(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             check=False,
-            timeout=30,
+            timeout=120,
         )
 
     def symlink_or_skip(

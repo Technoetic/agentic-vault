@@ -33,7 +33,7 @@ class FirstHandoffTutorialTests(unittest.TestCase):
                 args = [str(folder) if arg == "DEMO_FOLDER" else arg for arg in args]
                 result = subprocess.run([sys.executable, *args], cwd=ROOT, env=env,
                                         stdin=subprocess.DEVNULL, capture_output=True,
-                                        text=True, encoding="utf-8", timeout=60)
+                                        text=True, encoding="utf-8", timeout=120)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stderr, "")
                 return result.stdout.strip()
@@ -64,7 +64,7 @@ class FirstHandoffTutorialTests(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, "-B", str(ROOT / "scripts" / "first_handoff.py"), "--help"],
                 cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                text=True, encoding="utf-8", timeout=30, check=False,
+                text=True, encoding="utf-8", timeout=120, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("--dir", result.stdout)
@@ -76,7 +76,7 @@ class FirstHandoffTutorialTests(unittest.TestCase):
             first = subprocess.run(
                 [sys.executable, "-B", str(ROOT / "scripts" / "first_handoff.py"), "--dir", str(target)],
                 cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True,
-                text=True, encoding="utf-8", timeout=30, check=False,
+                text=True, encoding="utf-8", timeout=120, check=False,
             )
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertEqual(Path(first.stdout.strip()).resolve(), target.resolve())
@@ -86,7 +86,7 @@ class FirstHandoffTutorialTests(unittest.TestCase):
             second = subprocess.run(
                 [sys.executable, "-B", str(ROOT / "scripts" / "first_handoff.py"), "--dir", str(target)],
                 cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True,
-                text=True, encoding="utf-8", timeout=30, check=False,
+                text=True, encoding="utf-8", timeout=120, check=False,
             )
             self.assertEqual(second.returncode, 2)
             self.assertIn("not empty", second.stderr)

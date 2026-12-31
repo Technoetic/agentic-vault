@@ -59,7 +59,7 @@ class RevocationConsumerTests(unittest.TestCase):
     def hook(self, source="startup"):
         return subprocess.run([sys.executable, "-B", str(ROOT / "hooks/session_start.py"),
                                "--vault", str(self.vault)], input=json.dumps({"source": source}),
-                              text=True, encoding="utf-8", capture_output=True, timeout=20)
+                              text=True, encoding="utf-8", capture_output=True, timeout=120)
 
     def unit(self, line, quote, value):
         return {"subject": "Device", "predicate": "mode", "value": value,

@@ -1307,7 +1307,7 @@ class ProcessContractTests(unittest.TestCase):
         elif vault is not None:
             env["CLAUDE_PROJECT_DIR"] = vault
         return subprocess.run([sys.executable, "-X", "utf8", "-I", str(GUARD)], input=stdin,
-                              capture_output=True, env=env, timeout=60)
+                              capture_output=True, env=env, timeout=120)
 
     def payload(self, tool: str, tool_input: dict) -> bytes:
         return json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
@@ -1595,7 +1595,7 @@ class RefusalRecoveryGuidanceTests(unittest.TestCase):
                 ).encode("utf-8")
                 return subprocess.run(
                     [sys.executable, "-X", "utf8", "-I", str(GUARD)],
-                    input=stdin, capture_output=True, env=env, timeout=60,
+                    input=stdin, capture_output=True, env=env, timeout=120,
                 )
 
             deny_proc = run_payload("Read", {"file_path": str(vault / "90-assets" / "spec.pdf")})

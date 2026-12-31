@@ -249,7 +249,7 @@ class LessonCueEffectsTests(unittest.TestCase):
                 "test_demo_and_cli_are_deterministic_and_explicitly_scripted")]
             run = subprocess.run([sys.executable, "-m", "unittest", *selected],
                                  cwd=ROOT / "tests", env=environment,
-                                 text=True, capture_output=True, timeout=30)
+                                 text=True, capture_output=True, timeout=120)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_linked_parent_is_refused_but_canonical_owned_file_is_readable(self):
@@ -271,7 +271,7 @@ class LessonCueEffectsTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "^unsafe_input_path$"):
                 self.ev.load_trials(path)
         run = subprocess.run([sys.executable, str(SCRIPT), "--input", "PRIVATE_MISSING.json"],
-                             text=True, capture_output=True, timeout=15)
+                             text=True, capture_output=True, timeout=120)
         self.assertEqual(run.returncode, 2)
         self.assertNotIn("PRIVATE_MISSING", run.stdout + run.stderr)
         self.assertNotIn("Traceback", run.stdout + run.stderr)
@@ -333,14 +333,14 @@ class LessonCueEffectsTests(unittest.TestCase):
         self.assertGreater(report["provenance_counts"]["scripted"], 0)
         self.assertEqual(report, self.ev.evaluate_trials(self.ev.demo_pack()))
         run = subprocess.run([sys.executable, str(SCRIPT), "--json"], capture_output=True,
-                             text=True, timeout=15)
+                             text=True, timeout=120)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout), report)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "trial.json"
             path.write_text(json.dumps(fixture()), encoding="utf-8")
             run = subprocess.run([sys.executable, str(SCRIPT), "--input", str(path), "--json"],
-                                 capture_output=True, text=True, timeout=15)
+                                 capture_output=True, text=True, timeout=120)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(json.loads(run.stdout)["provenance_counts"]
                              ["caller_reported_actual_host"], 3)
@@ -383,7 +383,7 @@ class LessonCueEffectsTests(unittest.TestCase):
 
     def test_explicit_empty_input_path_refuses_without_running_demo(self):
         run = subprocess.run([sys.executable, str(SCRIPT), "--input=", "--json"],
-                             capture_output=True, text=True, timeout=15)
+                             capture_output=True, text=True, timeout=120)
         self.assertEqual(run.returncode, 2)
         self.assertEqual(run.stdout, "")
         self.assertIn("unsafe_input_path", run.stderr)

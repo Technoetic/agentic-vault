@@ -147,7 +147,7 @@ class HealthcheckPathTests(_PathCase):
         result = subprocess.run(
             [sys.executable, "-X", "utf8", "-B", str(HEALTHCHECK), "--vault", str(self.missing)],
             cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            encoding="utf-8", errors="replace", check=False, timeout=60,
+            encoding="utf-8", errors="replace", check=False, timeout=120,
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stdout, "")
@@ -178,7 +178,7 @@ class HealthcheckPathTests(_PathCase):
                 [sys.executable, "-X", "utf8", "-B", str(HEALTHCHECK), "--vault", str(vault),
                  *options],
                 cwd=vault, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                encoding="utf-8", errors="replace", check=False, timeout=60,
+                encoding="utf-8", errors="replace", check=False, timeout=120,
             ))
         plain, required = results
         self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)

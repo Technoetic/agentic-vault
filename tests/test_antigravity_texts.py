@@ -153,7 +153,7 @@ def _tagged_skill(tag: str) -> str:
     try:
         completed = subprocess.run(
             [git, "show", f"refs/tags/{tag}:skills/agentic-vault/SKILL.md"],
-            cwd=ROOT, capture_output=True, timeout=60,
+            cwd=ROOT, capture_output=True, timeout=120,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise unittest.SkipTest(f"cannot compare with {tag}: git show failed ({type(exc).__name__})") from None
