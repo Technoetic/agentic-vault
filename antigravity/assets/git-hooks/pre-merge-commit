@@ -1,0 +1,10 @@
+#!/bin/sh
+# agentic-vault:hook engine=0.8.2
+# git merge가 만드는 커밋에는 pre-commit이 돌지 않는다. 옆에 있는 pre-commit으로 똑같이 검사한다.
+
+HOOK="$(dirname "$0")/pre-commit"
+[ -f "$HOOK" ] || {
+  echo "🚫 [pre-merge-commit] 옆에 pre-commit이 없어 병합을 막았습니다: $HOOK — /vault-upgrade가 다시 설치합니다." >&2
+  exit 1
+}
+. "$HOOK"

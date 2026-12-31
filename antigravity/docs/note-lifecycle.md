@@ -15,6 +15,10 @@ python skills/agentic-vault/scripts/vault_lifecycle.py --vault <vault> check [--
 - `status: superseded` — preserves an earlier edition unchanged while pointing readers to its replacement.
   - `superseded_by`: wikilink (`"[[Replacement Note]]"`) or allowed vault-relative path to the superseding note.
 
+Both values must be listed in `enums.status` of the vault's `00-meta/vault-config.json`. The configuration of a
+new vault lists them. A vault set up earlier may accept only `active`, `draft` and `archive`: the health check and
+the commit check then report the note as an Enum violation (fatal) and name this setting; add the value there.
+
 ## Warning codes & cascade report
 
 - Output schema: `agentic-vault/lifecycle-audit/v1` (`authority`: `lifecycle_audit_only`).

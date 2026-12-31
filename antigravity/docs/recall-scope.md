@@ -3,8 +3,28 @@
 `vault_recall.py` reads Markdown notes under fixed budgets. On a large vault the
 reader can stop before it reaches notes that matter. This page describes the two
 optional settings that widen or steer the read, and the diagnostics that say what
-was not read. Without the `recall` block the reader, the ranking and every limit
-behave as before.
+was not read.
+
+| Limit of one search | `--backend auto` (the `/vault-recall` default) | `lexical`, `bm25`, `hybrid` |
+|---|---|---|
+| Notes | 20,000 | 2,000 |
+| Bytes of all notes | 256 MiB, or `recall.max_total_read_bytes` if that is larger | 16 MiB, or `recall.max_total_read_bytes` |
+| Bytes of one note | 512 KiB | 512 KiB |
+| Folder entries | 20,000 | 20,000 |
+
+`auto` reads every note once and holds the text in memory until the search ends. The MCP
+server searches with `auto` too, but shows only the first 64 MiB of notes. When a
+limit cuts something, text output adds a `recall left out: ...` line with the number of
+notes and the setting that helps: `recall.priority_paths` puts the named folders in
+front, `recall.max_total_read_bytes` raises the byte limit. In JSON the numbers are
+`omitted_file_limit` and `omitted_total_byte_limit`.
+
+The notes that a search returns are read a second time to check that they did not
+change. That reading has a budget of its own, so a found note is never left out for lack
+of bytes; what it reads past the search budget is counted in `verification_bytes_read`.
+The report of the health check (`health_report` in the configuration) is not searched.
+A vault path so long that the system cannot open the configuration returns
+`status=vault_path_too_long`.
 
 ## Optional settings
 
@@ -18,7 +38,7 @@ template, and `vault-upgrade` does not add them.
 
 | Key | Value | Effect |
 |---|---|---|
-| `recall.max_total_read_bytes` | Integer from 512 KiB (one file) to 1 GiB. Absent: 16 MiB | Replaces the total read budget of one recall call |
+| `recall.max_total_read_bytes` | Integer from 512 KiB (one file) to 1 GiB. Absent: 16 MiB, for `auto` 256 MiB | Replaces the total read budget of one recall call; `auto` uses it only when it is larger than 256 MiB |
 | `recall.priority_paths` | Up to 32 vault-relative file or folder paths without a trailing slash, 1,024 characters each. Absent: none | Reads the covered notes first and prefers them in score ties |
 
 A wrong type, an out-of-range number, an unknown key inside the block, or a priority
@@ -29,8 +49,8 @@ path and no value. `vault_links.py` reports the same status through recall.
 
 ### `recall.max_total_read_bytes`
 
-The same value governs every read of one call: the lexical reader, the advanced
-retrieval reader, source rechecks, query-mapping reads and the evaluator's note
+The same value governs the search reads of one call: the lexical reader, the advanced
+retrieval reader, query-mapping reads and the evaluator's note
 scan. `diagnostics.limits.total_read_bytes` shows the value in force.
 
 The per-file limit (`MAX_FILE_BYTES`, 512 KiB) is not a setting. Raising it would
@@ -71,6 +91,29 @@ count in `diagnostics.limits.priority_paths`, and advanced `diagnostics.ranking`
 that final score ties use it. Whether a given list improves
 results on a given vault is not measured here: compare it on labeled queries with
 [`evaluate_recall.py`](memory-evaluation.md).
+
+## Marks of old notes
+
+The source line of a passage says what the note's frontmatter says about the note:
+
+| Frontmatter | Mark |
+|---|---|
+| `status: superseded` or `superseded_by` | `[Source: path:line] (대체됨 → successor)` |
+| `status: withdrawn` | `[Source: path:line] (철회됨)` |
+| `status: archive` | `[Source: path:line] (보관)` |
+
+Every backend and the MCP server show the marks. Under `auto` such a note keeps 0.8 of
+its score, so a current note with similar words comes first. The score stays whole when
+the call gives `--as-of` or the question names a year (`19xx`, `20xx`).
+
+## Size of the `auto` result
+
+By default the JSON of `auto` describes the returned notes and the scope of the search.
+`--diagnostics full` (`full_diagnostics=True`) adds `diagnostics.temporal` for every note
+read (up to 50), the counters of options that were not used, and per match `scores`,
+`ranks`, `source.quote`, `graph`, `review_status` and `source_authority`. By default
+`diagnostics.query_expansion` also stops after three ambiguous aliases, three notes of each
+(`source_count` is their number) and three errors. The other backends always return all of it.
 
 ## Scope diagnostics
 
@@ -163,7 +206,7 @@ python skills/agentic-vault/scripts/vault_recall.py --vault "C:/vault" --query "
 python skills/agentic-vault/scripts/vault_recall.py --vault "C:/vault" --query "release integrity" --max-untrusted-results 1 --format json
 ```
 
-- `--origin-occupancy` (`origin_occupancy=True`) reads the root frontmatter `content_origin` of each returned note and attaches `diagnostics.origin_occupancy` (`schema: "agentic-vault/origin-occupancy/v1"`): sources and snippet characters per label (`own`, `unlabeled`, `forwarded`, `url`, `via_bot`, `unrecognized`), `untrusted_sources`, `untrusted_source_share` and `untrusted_snippet_char_share`. Each match gains `content_origin`. The order of the matches, their snippets and the context text are the same as without the flag. The flag runs recall on the advanced path, like `--channel-scores`: each match also carries that path's fields (`source`, `scores`, `ranks`, `temporal`, `graph`), and each returned note is read a second time to check its bytes. That second read counts toward `recall.max_total_read_bytes`, so a call close to that budget can return fewer matches than the same call without the flag.
+- `--origin-occupancy` (`origin_occupancy=True`) reads the root frontmatter `content_origin` of each returned note and attaches `diagnostics.origin_occupancy` (`schema: "agentic-vault/origin-occupancy/v1"`): sources and snippet characters per label (`own`, `unlabeled`, `forwarded`, `url`, `via_bot`, `unrecognized`), `untrusted_sources`, `untrusted_source_share` and `untrusted_snippet_char_share`. Each match gains `content_origin`. The order of the matches, their snippets and the context text are the same as without the flag. The flag runs recall on the advanced path, like `--channel-scores`: each match also carries that path's fields (`source`, `scores`, `ranks`, `temporal`, `graph`), and each returned note is read a second time to check its bytes.
 - `--max-untrusted-results N` (`max_untrusted_results=N`, an integer from 0 to 50) lets at most N notes whose label is `forwarded`, `url`, `via_bot` or `unrecognized` take part in a call. The first N such direct matches in final rank order keep their place. Every later one is passed over, and the freed places go to the next `own` or `unlabeled` candidates. A passed-over note is also no seed, origin or target of `--expand-links`, and link expansion adds no note of a capped label that was not already a direct match, so a call with fewer than N such direct matches does not fill the rest through links. `diagnostics.temporal` lists no note of a capped label, and from v0.77.1 neither does `near_keys` of `--miss-diagnostics`: when the cap keeps a note out of that list, `not_answered` gains `capped_origin_notes_not_listed`, and when the only notes that matched were passed over by the cap, `why` is `filtered_by_origin_cap`. The flag implies the report. A value outside the range returns `invalid_options`.
 - `diagnostics.origin_occupancy.cap` gives `displaced`, up to 50 `displaced_paths` and `link_targets_withheld`. `displaced` counts every capped direct match the selection walk passed before the result was full. It can be larger than the number of places that changed, because the walk goes further down the list than a call without the cap. `link_targets_withheld` counts the distinct notes link expansion did not follow for the cap.
 - A label counts as `unrecognized`, and is capped, when the key appears twice, is quoted, indented, written with a space before the colon or in another case, follows a separator other than CR or LF on the same line, holds anything but one of the four known values, or sits in frontmatter that does not close within its first 128 lines. Frontmatter longer than that reads `unrecognized` even when it labels itself `own`. Only CR and LF end a frontmatter line for this reader. A note with no frontmatter, or with closed frontmatter that has no `content_origin`, is `unlabeled` and is not capped.

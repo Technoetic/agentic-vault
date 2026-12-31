@@ -829,6 +829,8 @@ macOS/Linux도 같은 명령에 해당 OS의 절대경로를 쓴다. 설치 후 
 자동 복원을 사용하려면 `/hooks`에서 이 플러그인의 SessionStart 정의를 검토하고
 신뢰한다. 설치만으로 훅을 신뢰하지 않는다. 정의가 바뀌면 다시 검토해야 한다.
 주입 훅은 hot/handoff를 읽고, 비동기 건강 검사 훅은 설정된 보고서 파일을 쓴다.
+건강 검사 훅은 챙길 일이 있을 때만 요약 한 줄을 JSON(`additionalContext`)으로 낸다. Codex가 비동기 훅의
+이 줄을 대화에 넣는지는 확인하지 않았으므로, Codex에서는 보고서 파일을 본다.
 신뢰 전에도 아래의 명시적 `session-start` 요청으로 복원할 수 있다.
 [Codex 훅 공식 문서](https://learn.chatgpt.com/docs/hooks)
 

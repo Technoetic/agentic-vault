@@ -19,6 +19,7 @@ import json
 import math
 import re
 import stat
+import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -65,12 +66,18 @@ MAX_NGRAM_QUERY_TERMS = 128
 # Precomposed Hangul syllables U+AC00..U+D7A3. Jamo and other scripts are not split.
 _HANGUL_FIRST, _HANGUL_LAST = chr(0xAC00), chr(0xD7A3)
 _HANGUL_SEGMENT = re.compile(f"[{_HANGUL_FIRST}-{_HANGUL_LAST}]+|[^{_HANGUL_FIRST}-{_HANGUL_LAST}]+")
+# The shares used by backend="auto". The ranking of the measured question sets does
+# not change for a title share of 0.25 to 0.5 or a retired share of 0.5 to 0.9.
+TITLE_SHARE = 0.5
+HEADING_SHARE = 0.5
+RETIRED_SHARE = 0.8
+_ASKED_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 _ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\Z")
 _FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$")
 _LINK = re.compile(r"\[\[([^\[\]\n]{1,512})\]\]")
 _TEMPORAL_FIELDS = {"valid_from", "valid_until", "checked_at", "superseded_by"}
-_RETIRED_LIFECYCLE_STATUSES = frozenset({"withdrawn", "superseded"})
+_RETIRED_LIFECYCLE_STATUSES = frozenset({"withdrawn", "superseded", "archive"})
 # Statuses that drop a source when an explicit as_of is given. "annotate_only"
 # is an evaluation control: it keeps such sources with the same annotation.
 TEMPORAL_REJECTED_STATUSES = ("invalid", "expired", "not_yet_valid", "superseded", "supersession_unknown", "withdrawn")
@@ -213,6 +220,8 @@ def _metadata(text: str) -> dict:
                     lifecycle_status = "withdrawn"
                 elif raw_status == "superseded" and lifecycle_status != "withdrawn":
                     lifecycle_status = "superseded"
+                elif raw_status == "archive" and lifecycle_status is None:
+                    lifecycle_status = "archive"
                 continue
             if name != name.casefold() and name.casefold() in _TEMPORAL_FIELDS:
                 errors.append("nonstandard_temporal_key")
@@ -458,6 +467,135 @@ def _bm25_passage(doc: dict, match: dict, phrase: str, query_terms, tokenize=Non
             match["snippet"] = _legacy._snippet(line, phrase, query_terms)
 
 
+def _folded(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def _question_units(query_terms) -> list[tuple[str, re.Pattern | None]]:
+    """What backend="auto" counts: overlapping syllable pairs of Hangul, any other word whole.
+
+    A Korean particle, an ending or another spacing changes the edge of a word
+    and leaves most of its pairs, so ``점검을``, ``점검주기`` and ``점검 주기`` still
+    meet. A single syllable counts only as a word of its own; behind a number or
+    a Latin word it is a particle or a counter (``2024년``). A word of four or
+    more Latin letters also counts where a longer word begins with it (``backups``).
+    """
+    units: dict[str, re.Pattern | None] = {}
+    for term in query_terms:
+        segments = _HANGUL_SEGMENT.findall(term)
+        for segment in segments:
+            hangul = _HANGUL_FIRST <= segment[0] <= _HANGUL_LAST
+            if hangul and len(segment) > 1:
+                units.update((segment[index:index + 2], None) for index in range(len(segment) - 1))
+            elif not hangul or len(segments) == 1:
+                beside = r"[^\W_]" if hangul else rf"[^\W_{_HANGUL_FIRST}-{_HANGUL_LAST}]"
+                open_end = len(segment) >= 4 and segment.isascii() and segment.isalpha()
+                units[segment] = re.compile(f"(?<!{beside}){re.escape(segment)}" + ("" if open_end else f"(?!{beside})"))
+    return list(units.items())[:MAX_NGRAM_QUERY_TERMS]
+
+
+def _count_units(folded: str, units) -> dict[str, int]:
+    counts = {}
+    for unit, word in units:
+        if unit in folded:
+            count = folded.count(unit) if word is None else len(word.findall(folded))
+            if count:
+                counts[unit] = count
+    return counts
+
+
+def _rank_units(documents: dict, units) -> tuple[dict, dict, dict]:
+    """BM25 of each note over the units of the question, the weight of each unit, and the titles.
+
+    The file name is part of the text, a unit in the file name or title adds
+    TITLE_SHARE of its weight, and a note is as long as it has characters.
+    """
+    found, lengths = {}, {}
+    for rel, doc in documents.items():
+        if not doc["text"].strip():
+            continue
+        text = _folded(f"{Path(rel).stem}\n{doc['text']}")
+        lengths[rel] = len(text)
+        if counts := _count_units(text, units):
+            found[rel] = counts
+    average = sum(lengths.values()) / len(lengths) if lengths else 1.0
+    spread = Counter(unit for counts in found.values() for unit in counts)
+    weights = {unit: math.log(1 + (len(lengths) - notes + 0.5) / (notes + 0.5)) for unit, notes in spread.items()}
+    scores, titles = {}, {}
+    for rel, counts in found.items():
+        titles[rel] = _legacy._title(documents[rel]["text"].splitlines(), Path(rel).stem)[0]
+        named = _count_units(_folded(f"{Path(rel).stem}\n{titles[rel]}"), units)
+        length = 1.2 * (1 - 0.75 + 0.75 * lengths[rel] / average)
+        scores[rel] = sum(weights[unit] * (count * 2.2 / (count + length) + (TITLE_SHARE if unit in named else 0.0))
+                          for unit, count in counts.items())
+    return scores, weights, titles
+
+
+def _cite_units(doc: dict, match: dict, units, weights: dict) -> None:
+    """Cite the line that holds most of the question, by the weights that ranked the note.
+
+    A heading adds HEADING_SHARE of its units to every line of its section. Code,
+    headings and frontmatter are cited only when no line of the body holds a unit.
+    """
+    lines = doc["text"].splitlines()
+    frontmatter = bool(lines and lines[0].strip() == "---")
+    fenced = False
+    sections: list[tuple[int, frozenset]] = []  # enclosing headings: (level, units in this heading or above it)
+    best: dict[bool, tuple | None] = {True: None, False: None}
+    for number, line in enumerate(lines, 1):
+        body = False
+        counts = _count_units(_folded(line), units)
+        if frontmatter:
+            frontmatter = number == 1 or line.strip() != "---"
+        elif line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced:
+            marks = line.lstrip(" ")
+            if _legacy._heading_label(line) is None:
+                body = True
+            elif len(line) - len(marks) <= 3 and marks.startswith("#"):
+                # Deeper lines are indented code, such as a shell comment, and open no section.
+                level = len(marks) - len(marks.lstrip("#"))
+                while sections and sections[-1][0] >= level:
+                    sections.pop()
+                sections.append((level, frozenset(counts).union(sections[-1][1] if sections else ())))
+        if not counts:
+            continue
+        above = sections[-1][1] if body and sections else ()
+        value = (sum(weights[unit] for unit in counts)
+                 + HEADING_SHARE * sum(weights[unit] for unit in above if unit not in counts))
+        if best[body] is None or value > best[body][0] + 1e-9:
+            best[body] = (value, number, line, max(counts, key=weights.get))
+    if chosen := best[True] or best[False]:
+        match.update(line=chosen[1], snippet=_legacy._snippet(chosen[2], chosen[3], ()))
+
+
+def _brief_diagnostics(diagnostics: dict, returned: list[dict], unlisted: set[str], unused: list[str]) -> None:
+    """Keep what belongs to the returned notes and to the scope; full_diagnostics=True keeps the rest.
+
+    ``unlisted`` names returned notes that diagnostics.temporal must not list, ``unused``
+    the counters of options that this call did not use.
+    """
+    diagnostics["temporal"] = [{"path": match["path"], **match["temporal"]}
+                               for match in returned if match["path"] not in unlisted]
+    for key in unused:
+        diagnostics.pop(key, None)
+    expansion = diagnostics.get("query_expansion", {})
+    expansion.pop("limits", None)
+    expansion["ambiguities"] = [{**entry, "source_paths": entry["source_paths"][:3], "source_count": len(entry["source_paths"])}
+                                for entry in expansion.get("ambiguities", [])[:3]]
+    expansion["errors"] = expansion.get("errors", [])[:3]
+    for key in ("method", "assurance"):
+        expansion.get("inventory_verification", {}).pop(key, None)
+    for match in returned:
+        # The quote is the snippet once more, and every match carries the same two labels.
+        for key in ("scores", "ranks", "review_status", "source_authority"):
+            match.pop(key, None)
+        match["source"].pop("quote", None)
+        if not match["graph"]:
+            del match["graph"]
+
+
 def _ranked_paths(scores: dict, priority=(), *, order_evidence=(), corroborated=()) -> list[str]:
     """Break score ties by explicit step order, then by configured priority (final results only)."""
     return sorted(scores, key=lambda path: (
@@ -669,6 +807,29 @@ def _same_policy_stamp(vault: Path, expected: tuple) -> bool:
         return _stamp(resolve_note_path(vault, _legacy.CONFIG_RELPATH)) == expected
     except (ValueError, OSError):
         return False
+
+
+def _same_file(path: Path, expected: tuple) -> bool:
+    """The file at a path that resolve_note_path returned earlier is still the same one, unchanged."""
+    try:
+        return _stamp(path) == expected
+    except (ValueError, OSError):
+        return False
+
+
+def _drop_unsafe_folders(vault: Path, documents: dict, deny, diagnostics) -> None:
+    """Check the folders of the notes that were read once more, and drop the notes of one that became a link."""
+    folders = defaultdict(list)
+    for rel in documents:
+        folders[rel.rpartition("/")[0]].append(rel)
+    for folder, members in folders.items():
+        try:
+            resolve_note_path(vault, folder or _legacy.CONFIG_RELPATH, deny if folder else ())
+        except (ValueError, OSError):
+            for rel in members:
+                del documents[rel]
+            diagnostics["skipped_unsafe"] += len(members)
+            _legacy._omit(diagnostics, "unsafe_path")
 
 
 def _decode_numeric_escapes(text: str) -> str:
@@ -1073,7 +1234,7 @@ def _abstention_gate(ranked: list[dict], withheld_out: set, dropped: set,
         "note": "the gate reads the two strongest channel signals, never the fused rank; thresholds are the caller's calibration",
     }
 
-def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None, abstain_margin=None, abstain_floor=None, lineage_tags=False, lineage_gate=False, lineage_approve=(), include_blast_radius=False, corroboration_boost=False, skeletonize_siblings=False, _withheld_paths=()) -> dict:
+def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None, abstain_margin=None, abstain_floor=None, lineage_tags=False, lineage_gate=False, lineage_approve=(), include_blast_radius=False, corroboration_boost=False, skeletonize_siblings=False, full_diagnostics=False, _withheld_paths=()) -> dict:
     """Retrieve source-bound review context; explicit temporal bounds are half-open.
 
     as_of: ISO date (UTC midnight) or zoned ISO datetime. checked_at is an
@@ -1085,8 +1246,13 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     external_candidates: <=50 path strings/path+rank mappings, {candidates:[]},
     or a vault-relative <=64KiB JSON sidecar. Other provider fields are ignored.
     excluded_sources only adds deny scope. Links use literal unique filenames.
-    backend="auto" enables local query expansion. It chooses hybrid with
-    Hangul bigrams for Korean or mixed queries and lexical otherwise.
+    backend="auto" enables local query expansion and reads every note up to
+    MAX_AUTO_FILES and MAX_AUTO_READ_BYTES. It ranks with one BM25 over whole
+    words and Hangul syllable pairs (_question_units) and cites the line that
+    holds most of them. A replaced, withdrawn or archived note keeps
+    RETIRED_SHARE of its score, unless as_of is given or the question names a
+    year. Its diagnostics cover the returned notes and the scope only;
+    full_diagnostics=True adds every note read and the scores of each match.
     lexical_ngrams: None (default, unchanged output) or "hangul2". "hangul2"
     ranks the same eligible notes with a separate in-memory BM25 over Hangul
     syllable bigrams and adds rrf_bm25_hangul2 to the RRF sum of the bm25 and
@@ -1142,7 +1308,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         and abstain_margin is None and abstain_floor is None
         and lineage_tags is False and lineage_gate is False and lineage_approve in ((), [])
         and include_blast_radius is False and corroboration_boost is False
-        and skeletonize_siblings is False and not _withheld_paths
+        and skeletonize_siblings is False and type(full_diagnostics) is bool and not _withheld_paths
     ):
         return _legacy._legacy_recall(
             vault, query, limit, max_tokens,
@@ -1188,6 +1354,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 or type(corroboration_boost) is not bool
                 or type(skeletonize_siblings) is not bool):
             raise ValueError("graph-recall option flags must be booleans")
+        if type(full_diagnostics) is not bool:
+            raise ValueError("full_diagnostics flag must be a boolean")
         if not isinstance(lineage_approve, (tuple, list)) or len(lineage_approve) > _legacy.MAX_RESULTS:
             raise ValueError("invalid lineage approval list")
         for value in lineage_approve:
@@ -1220,12 +1388,15 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         normalized = _legacy._normalize(query[:_legacy.MAX_QUERY_CHARS])
         if re.search("[가-힣]", normalized):
             lexical_ngrams = "hangul2"
-        backend = "hybrid" if lexical_ngrams else "lexical"
+        backend = "bm25"
         expand_query = True
-        diagnostics.update(requested_backend="auto", backend=backend)
+        diagnostics.update(requested_backend="auto", backend=backend,
+                           ranking="BM25 over words and Hangul syllable pairs, file name and title included")
+        if lexical_ngrams:
+            diagnostics["lexical_ngrams"] = lexical_ngrams
     # Only an explicit, valid non-default value adds fields; the default output is unchanged.
-    ngram_active = lexical_ngrams is not None and backend != "lexical"
-    if lexical_ngrams is not None:
+    ngram_active = lexical_ngrams is not None and backend != "lexical" and not automatic
+    if lexical_ngrams is not None and not automatic:
         diagnostics["lexical_ngrams"] = lexical_ngrams
         diagnostics["lexical_ngram_channel"] = {
             "status": "active" if ngram_active else "ignored_lexical_backend",
@@ -1251,8 +1422,12 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     try:
         # Bind the bootstrap to a mark taken before reading/parsing. A mark
         # captured after the read could accidentally bless a replacement.
-        policy_stamp = _stamp(resolve_note_path(safe_vault, _legacy.CONFIG_RELPATH))
-    except (ValueError, OSError):
+        config_path = resolve_note_path(safe_vault, _legacy.CONFIG_RELPATH)
+        policy_stamp = _stamp(config_path)
+    except (ValueError, OSError) as exc:
+        if _legacy._config_path_too_long(safe_vault, exc):
+            _legacy._omit(diagnostics, "config_path_too_long")
+            return _invalid(diagnostics, "vault_path_too_long")
         return _invalid(diagnostics, "invalid_config")
     config = _legacy._read_config(safe_vault, diagnostics)
     if config is None:
@@ -1291,6 +1466,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                                         directory_sink=bind_mark, listing_sink=bind_listing)
     else:
         paths = _legacy._markdown_paths(safe_vault, deny, exclude, diagnostics)
+    paths = _legacy._without_health_report(paths, config)
     if _withheld_paths:
         withheld_folded = {
             _fold_relpath(item)
@@ -1305,18 +1481,23 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     complete_names = diagnostics["search_complete"]
     paths = _legacy._read_order(paths, priority)
     candidate_paths = [rel for rel, _ in paths]
-    if len(paths) > _legacy.MAX_FILES:
-        diagnostics["omitted_file_limit"] = len(paths) - _legacy.MAX_FILES
+    limits = diagnostics["limits"]
+    if automatic:
+        limits.update(files=_legacy.MAX_AUTO_FILES,
+                      total_read_bytes=max(_legacy.MAX_AUTO_READ_BYTES, limits["total_read_bytes"]))
+    if len(paths) > limits["files"]:
+        diagnostics["omitted_file_limit"] = len(paths) - limits["files"]
         _legacy._omit(diagnostics, "file_count_limit")
-        paths = paths[:_legacy.MAX_FILES]
-    total_limit = diagnostics["limits"]["total_read_bytes"]
+        paths = paths[:limits["files"]]
+    total_limit = limits["total_read_bytes"]
     documents = {}
     for index, (rel, path) in enumerate(paths):
-        if not _same_policy_stamp(safe_vault, policy_stamp):
+        if not _same_file(config_path, policy_stamp):
             return _policy_changed(diagnostics)
         diagnostics["files_considered"] += 1
         try:
-            resolve_note_path(safe_vault, rel, deny)
+            # The walk checked the folder. The note itself is checked before and after its
+            # bytes are read, its folder again below, and the whole path before it is returned.
             before = _stamp(path)
             if diagnostics["bytes_read"] + min(before[2], _legacy.MAX_FILE_BYTES + 1) > total_limit:
                 diagnostics["omitted_total_byte_limit"] += len(paths) - index
@@ -1325,10 +1506,6 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             original_bytes = []
             text = _legacy._read_markdown(path, diagnostics, rel, raw_sink=original_bytes.append)
             if text is None:
-                continue
-            resolve_note_path(safe_vault, rel, deny)
-            if before != _stamp(path):
-                _legacy._omit(diagnostics, "source_changed")
                 continue
             # UTF-8 notes are decoded without a BOM for ranking. Hash the raw
             # stable bytes, not normalized snippets or metadata guesses.
@@ -1349,6 +1526,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         except (ValueError, OSError):
             diagnostics["skipped_unsafe"] += 1
             _legacy._omit(diagnostics, "unsafe_path")
+    _drop_unsafe_folders(safe_vault, documents, deny, diagnostics)
     lineage_state = _lineage_state(documents, filenames, lineage_approve) if lineage_wanted else None
     lineage_gated = set()
     if lineage_gate:
@@ -1402,14 +1580,21 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         query_terms = tuple(expansion["terms"])
         diagnostics["query_terms_used"] = len(query_terms)
     if automatic:
-        # Original terms only. Particle variants help choose a passage, never
-        # a new document or alias target.
-        stems = tuple(_query_expansion._without_particle(term) for term in original_terms)
-        passage_terms = tuple(dict.fromkeys((*query_terms, *stems)))[:_legacy.MAX_QUERY_TERMS]
-    rank_document = _query_expansion.rank_expanded if expand_query and not automatic else _legacy._rank_document
-    lexical_matches = {rel: match for rel, doc in eligible.items() if (match := rank_document(rel, doc["text"], phrase, query_terms)) is not None}
-    lexical_scores = {rel: match["score"] for rel, match in lexical_matches.items()}
-    bm25 = _bm25(eligible, query_terms) if backend != "lexical" else {}
+        units = _question_units(query_terms)
+        bm25, unit_weights, unit_titles = _rank_units(eligible, units)
+        lexical_matches = {rel: {"path": rel, "line": 0, "title": title[:_legacy.MAX_TITLE_CHARS], "snippet": ""}
+                           for rel, title in unit_titles.items()}
+        lexical_scores = {}
+        if temporal_time is None and not _ASKED_YEAR.search(phrase):
+            for rel in bm25:
+                metadata = eligible[rel]["metadata"]
+                if metadata["lifecycle_status"] or "superseded_by" in metadata["fields"]:
+                    bm25[rel] *= RETIRED_SHARE
+    else:
+        rank_document = _query_expansion.rank_expanded if expand_query else _legacy._rank_document
+        lexical_matches = {rel: match for rel, doc in eligible.items() if (match := rank_document(rel, doc["text"], phrase, query_terms)) is not None}
+        lexical_scores = {rel: match["score"] for rel, match in lexical_matches.items()}
+        bm25 = _bm25(eligible, query_terms) if backend != "lexical" else {}
     ngram_terms, ngram_scores = [], {}
     if ngram_active:
         # A separate view of the same eligible notes; no index survives this call.
@@ -1436,6 +1621,9 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         for rel in lexical_matches:
             if proof := _legacy._order_evidence(eligible[rel]["text"], step_order):
                 order_evidence[rel] = proof
+                if automatic:
+                    # Ahead of a similar note that names the same steps without their order.
+                    bm25[rel] /= RETIRED_SHARE
     lexical_ranks = {path: n for n, path in enumerate(_ranked_paths(lexical_scores, order_evidence=order_evidence), 1)}
     bm25_ranks = {path: n for n, path in enumerate(_ranked_paths(bm25, order_evidence=order_evidence), 1)}
     ngram_ranks = {path: n for n, path in enumerate(_ranked_paths(ngram_scores, order_evidence=order_evidence), 1)}
@@ -1449,7 +1637,9 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     for rel in candidates:
         doc = eligible[rel]
         match = dict(lexical_matches.get(rel) or _fallback(doc, phrase, query_terms))
-        if backend == "bm25" and rel in bm25:
+        if automatic:
+            pass  # cited below, when the note is returned
+        elif backend == "bm25" and rel in bm25:
             _bm25_passage(doc, match, phrase, query_terms)
         elif rel in ngram_scores and (backend == "bm25" or rel not in lexical_matches):
             # The bigram view scored this note and the active backend has no evidence line
@@ -1457,10 +1647,6 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             # lexical match (a word-token BM25 hit implies one). It may still hold an
             # external candidate rank, so cite a line holding those bigrams.
             _bm25_passage(doc, match, phrase, ngram_terms, tokenize=_hangul2_tokens)
-        if automatic:
-            # The winning channel can cite a heading or alias, even if a
-            # matching sentence exists. Check the body for all channels.
-            _query_expansion.rank_expanded(rel, doc["text"], phrase, passage_terms, match=match)
         if rel in order_evidence:
             match["line"], line = order_evidence[rel]
             match["snippet"] = _legacy._snippet(line, phrase, query_terms)
@@ -1481,7 +1667,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             match["score"] = sum(contributions[key] for key in rrf_keys)
         else:
             match["score"] = active[rel]
-        match.update({"scores": contributions, "ranks": ranks, "source": _source(doc, match), "temporal": doc["temporal"], "graph": [], "review_status": "needs_review", "source_authority": "unverified"})
+        match.update({"scores": contributions, "ranks": ranks, "source": None if automatic else _source(doc, match), "temporal": doc["temporal"], "graph": [], "review_status": "needs_review", "source_authority": "unverified"})
         matches[rel] = match
     # Under a cap the first N direct matches of a capped label, in final rank order, are the
     # only such notes that take part: the rest are no result, seed, link origin or link target.
@@ -1547,7 +1733,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                         matches[target] = match
                     if len(matches[target]["graph"]) < MAX_GRAPH_PROOFS and proof not in matches[target]["graph"]:
                         matches[target]["graph"].append(proof)
-                    if len(frontier) < _legacy.MAX_FILES and len(matches) < _legacy.MAX_FILES:
+                    if len(frontier) < limits["files"] and len(matches) < limits["files"]:
                         frontier.append((target, seed, depth + 1, (*visited, target)))
                 if links >= MAX_LINKS_PER_NOTE:
                     break
@@ -1674,24 +1860,30 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 if _legacy._classified_skip(relative_parts(rel, "source recheck"), deny, exclude) or _stamp(path) != documents[rel]["stamp"]:
                     raise ValueError("source changed")
                 if rel not in verified_hashes:
-                    remaining = total_limit - diagnostics["bytes_read"]
-                    if documents[rel]["stamp"][2] > remaining:
-                        raise OverflowError("source verification exceeds total read budget")
-                    raw, stable = _legacy._read_regular_bytes(path, min(_legacy.MAX_FILE_BYTES, remaining))
-                    diagnostics["bytes_read"] += len(raw)
+                    # A note that was found is not dropped because the search used up its bytes.
+                    # This reread has its own bound: the few notes behind the results, each up
+                    # to MAX_FILE_BYTES. Past the search budget it is counted on its own.
+                    raw, stable = _legacy._read_regular_bytes(path, _legacy.MAX_FILE_BYTES)
+                    within = diagnostics["bytes_read"] + len(raw) <= total_limit
+                    counter = "bytes_read" if within else "verification_bytes_read"
+                    diagnostics[counter] = diagnostics.get(counter, 0) + len(raw)
                     if not stable or _stamp(path) != documents[rel]["stamp"]:
                         raise ValueError("source changed while verifying")
                     verified_hashes[rel] = hashlib.sha256(raw).hexdigest()
                 if verified_hashes[rel] != documents[rel]["sha256"]:
                     raise ValueError("source content changed")
-        except OverflowError:
-            _legacy._omit(diagnostics, "source_verification_byte_limit")
-            dropped.append(match["path"])
-            continue
-        except (ValueError, OSError):
+        except (ValueError, OSError, OverflowError):
             _legacy._omit(diagnostics, "source_changed")
             dropped.append(match["path"])
             continue
+        if match["source"] is None:
+            doc = documents[match["path"]]
+            if not match["line"]:
+                _cite_units(doc, match, units, unit_weights)
+            if not match["line"]:
+                # Only the file name matched.
+                match.update(_fallback(doc, phrase, query_terms), score=match["score"])
+            match["source"] = _source(doc, match)
         selected.append(match)
         if len(selected) >= limit:
             break
@@ -1988,4 +2180,13 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             )
     if abstention_gate is not None:
         diagnostics["abstention_gate"] = abstention_gate
+    if automatic and not full_diagnostics:
+        unused = [] if expand_links else ["graph_ambiguous", "graph_unresolved", "graph_links_considered"]
+        if external_candidates is None:
+            unused += ["external_rejected", "external_bytes_read", "external_provider_status"]
+        if temporal_time is None:
+            unused.append("temporal_rejected")
+        capped = set() if max_untrusted_results is None else {
+            match["path"] for match in returned if match["content_origin"] in ORIGIN_UNTRUSTED_LABELS}
+        _brief_diagnostics(diagnostics, returned, capped, unused)
     return {"context": context, "matches": returned, "diagnostics": diagnostics}

@@ -9,13 +9,16 @@ Several engine paths refuse or skip a note above a fixed byte size. The shared n
 | `vault_state` note read: `patch_note`, `project_handoff` and other callers of `read_note` | 256 KiB | `vault_state.MAX_BYTES` | `input_too_large` |
 | `vault_state` result of an edit or projection | 256 KiB | `vault_state.MAX_BYTES` | `output_too_large` |
 | `project_handoff` task items | 128 items | `vault_state.MAX_ITEMS` | `too_many_items` |
-| Checkpoint source hash (PreCompact, SessionEnd) | 64 MiB | `vault_state.MAX_CHECKPOINT_SOURCE_BYTES` | `input_too_large` on the hook's stderr, exit code 0, no checkpoint written |
+| Checkpoint source hash (PreCompact, SessionEnd) | 64 MiB | `vault_state.MAX_CHECKPOINT_SOURCE_BYTES` | No checkpoint written, exit code 0, `input_too_large` on stderr (seen only when the script runs by hand) |
 | Session start injection read | 256 KiB | `session_start.MAX_NOTE_BYTES` | The note's head is injected; Doctor reports `source_byte_limit` |
 | `vault_recall` file | 512 KiB | `vault_recall.MAX_FILE_BYTES` | File skipped, listed in `oversized_files`, `search_complete` false |
 | `vault_recall` one search | 16 MiB | `vault_recall.MAX_TOTAL_READ_BYTES` | Later candidates skipped, `search_complete` false |
+| `vault_recall` one search with `--backend auto` | 20,000 notes, 256 MiB | `vault_recall.MAX_AUTO_FILES`, `vault_recall.MAX_AUTO_READ_BYTES` | Later candidates skipped, `search_complete` false |
 | `vault_index_fold` input | 512 KiB | `vault_index_fold.MAX_FILE_BYTES` | Preview is `incomplete` with `input_too_large` |
 
 An index over 512 KiB leaves search results and stops the fold preview that could shrink it, so an index has to be folded before it crosses that limit.
+
+For its warnings, the commit check (`vault_healthcheck.py --staged`) reads every Markdown note in the Git index outside the deny zones and excluded folders, up to 10,000 notes, 1 MB per note and 8 MB in total; a note past a limit is left out and the check prints `lint-incomplete`.
 
 Raising one limit does not clear the path behind it. `project_handoff` reads its sources first, then counts items, then measures its output.
 
@@ -24,6 +27,8 @@ Raising one limit does not clear the path behind it. `project_handoff` reads its
 `vault_state` read failures keep two codes: `input_too_large` and `file_changed_during_read`. Every other source failure stays `unsafe_or_changed_source`, including a missing file, a hard link and an operating system error. The codes carry no path, size or note text.
 
 The checkpoint hook always exits 0 and now names the failure on stderr, for example `agentic-vault: checkpoint unavailable (input_too_large)`. It prints a `vault_state` or evidence code and nothing else. Any other failure prints `unclassified_failure`, because other exception text can quote a path.
+
+At PreCompact and SessionEnd nobody sees that line. The host waits only briefly for these hooks, so `run_python_hook.sh` leaves the record to a separate process, discards its output and returns at once. The record can be missing without a word when the host stops the hook before that process has started, as on a computer that needs longer than that just to start a shell, or when the computer stops first. To see the code, run `hooks/session_checkpoint.py --vault /path/to/vault --event SessionEnd` with `{}` on standard input.
 
 ## Checkpoint read bound
 

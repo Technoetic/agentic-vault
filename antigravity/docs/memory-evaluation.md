@@ -748,7 +748,8 @@ python scripts/evaluate_recall.py --vault VAULT_PATH --goldset GOLDSET.json --co
   불완전으로 기록되어 `evaluation_errors`가 생기고 종료 코드 1이 된다. 라벨 풀이도 검색과 같은 순서(`recall.priority_paths`가
   있으면 그 경로가 앞)의 앞 2,000개
   노트만 대상으로 하므로, 그 뒤의 노트를 가리키는 라벨은 `incomplete_inventory`로 남고 파일 이름 일치도 꺼진다.
-  이 결과를 완전한 측정으로 읽지 않는다.
+  이 결과를 완전한 측정으로 읽지 않는다. `--backend auto`의 검색은 노트 20,000개·256 MiB까지 읽지만 라벨 풀이의
+  한도는 같다.
 
 ### 골드셋 만들기
 
