@@ -288,6 +288,35 @@ class MessageTests(unittest.TestCase):
                        '00-meta/index.md': index('n')})
         self.assertEqual(run.section(3), ['- 20-knowledge/n.md:4 → status: `진행중` (허용: active, draft, archive)'])
 
+    def test_the_marks_of_an_unfinished_merge_get_one_message(self):
+        front = ('<<<<<<< HEAD\ntitle: "가"\n||||||| base\ntitle: "다"\n=======\ntitle: "나"\n>>>>>>> side\n'
+                 'type: concept\nstatus: active')
+        errors = commit_errors(front)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].startswith(
+            '스테이징 차단: 20-knowledge/n.md:2 — 프런트매터 YAML 오류: 끝내지 않은 병합'), errors)
+        self.assertTrue(errors[0].endswith('`<<<<<<< HEAD`'), errors)
+        # Another fault beside them keeps its own message, and such a line inside a block text is no mark.
+        self.assertEqual(['병합' in error for error in commit_errors(f'{front}\nowner: @가')], [True, False])
+        self.assertEqual(commit_errors(f'{GOOD}\nsummary: |\n  =======\n  글'), [])
+
+    def test_front_matter_without_its_closing_line_is_named_as_such(self):
+        opened = ('---\ntitle: "가"\n본문\n', '---\ntitle: "가"\n...\n본문\n', '---\ntitle: "가"\n ---\n본문\n',
+                  '---\r\ntitle: "가"\r\n본문\r\n')
+        without = ('본문\n', '# 제목\n', '---\n\n본문\n', '---\n- 가\n')
+        config = health.validate_config(CONFIG)
+        for texts, end in ((opened, '마지막 키 아래에 `---`만 적은 줄을 넣는다'), (without, '프런트매터 누락')):
+            for text in texts:
+                with self.subTest(text=text):
+                    errors = health._staged_schema_errors('20-knowledge/n.md', text, config)
+                    self.assertEqual(len(errors), 1)
+                    self.assertTrue(errors[0].startswith('스테이징 차단: 20-knowledge/n.md — 프런트매터 누락'), errors)
+                    self.assertTrue(errors[0].endswith(end), errors)
+        run = FullRun({'20-knowledge/가.md': opened[0], '20-knowledge/나.md': without[0], '00-meta/index.md': index('가', '나')})
+        self.assertEqual([line.split(':')[0] for line in run.section('1')], ['- 20-knowledge/가.md', '- 20-knowledge/나.md'])
+        self.assertIn('닫는 줄이 없다', run.section('1')[0])
+        self.assertEqual(run.summary['critical'], 2)
+
     def test_a_missing_key_says_where_its_name_stands(self):
         self.assertEqual(commit_errors('title: "가"\n  type: concept\nstatus: active')[-1],
                          '스테이징 차단: 20-knowledge/n.md — 필수 키 누락: type (3행에 그 이름이 있지만 맨 위 키로 '
@@ -335,6 +364,18 @@ class LinkTests(unittest.TestCase):
                            ('그림.png', '[[그림.png]]')):
             with self.subTest(name=name, link=link):
                 self.assertEqual(self.linked(name, link), [[], [], [], []])
+
+    def test_a_folder_in_another_letter_case_or_unicode_form_is_no_missing_note(self):
+        notes = {'20-knowledge/Guide/API.md': note(), '20-knowledge/가/나 노트.md': note()}
+        for link, missing in (('20-knowledge/guide/api', 0), ('20-KNOWLEDGE/Guide/API.md', 0), ('./guide/api#절', 0),
+                              ('/20-knowledge/Guide/API', 0), (unicodedata.normalize('NFD', '20-knowledge/가/나 노트'), 0),
+                              ('20-knowledge/guide/ap', 1), ('guide/api', 1), ('20-knowledge/가/다 노트', 1), ('../guide/api', 1)):
+            for promoted in ([], ['missing-link-path']):
+                with self.subTest(link=link, promoted=promoted), mock.patch.object(
+                        health, '_validated_warning_policy', return_value={'promoted_codes': promoted}):
+                    found = health.extension_warnings({**notes, '20-knowledge/n.md': note(body=f'[[{link}]]\n')}, CONFIG)
+                    self.assertEqual([x['severity'] for x in found if x['code'] == 'missing-link-path'],
+                                     ['fatal' if promoted else 'warning'] * missing)
 
     def test_only_a_target_that_ends_like_a_file_is_an_attachment(self):
         dead = self.linked('n', '[[n]]', '![[그림.png]]', '[[자료.7z]]', '[[영상.mp4]]', '[[회의 12.31]]', '[[없는 노트\\|별칭]]')[0]
@@ -630,6 +671,19 @@ class GitTests(unittest.TestCase):
         self.git('ls-files')
         self.git('log', '-1', '--format=%cs', anchor)
         self.assertEqual(set(marker.read_text(encoding='utf-8').split()), {'fsmonitor', 'gpg'})
+
+    def test_a_commit_that_is_missing_is_not_fetched(self):
+        anchor = 'a' * 40
+        self.build(files={'20-knowledge/가 노트.md': note()})
+        write(self.top, {'00-meta/vault-config.json': settings(handoff_note='00-meta/handoff.md'),
+                         '00-meta/handoff.md': note(body=f'**기준 커밋(anchor):** `{anchor}`\n')})
+        marker = self.top.parent / 'started'
+        with (self.top / '.git' / 'config').open('a', encoding='utf-8', newline='\n') as stream:
+            stream.write(f'[core]\n\tsshCommand = "echo ssh >> \'{marker.as_posix()}\' #"\n'
+                         '[remote "origin"]\n\turl = ssh://made-up.invalid/a\n\tpromisor = true\n')
+        run_main(self.top)
+        self.assertIn(f'anchor `{anchor}`', (self.top / REPORT).read_text(encoding='utf-8'))
+        self.assertFalse(marker.exists(), 'the check started a program that .git/config names')
 
 
 if __name__ == '__main__':
