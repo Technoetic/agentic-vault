@@ -249,6 +249,17 @@ def _notes_notice(left_out: LeftOut | None) -> str:
     return "\n".join(lines)
 
 
+def _unread_budgets(config: dict, left_out: LeftOut | None) -> dict[str, int]:
+    """Token budgets of the handoff and the hot note that could not be read, by path key."""
+    if left_out is None:
+        return {}
+    return {
+        path_key: config[budget_key]
+        for path_key, budget_key in (("handoff_note", "handoff_max_tokens"), ("hot_note", "hot_max_tokens"))
+        if config[budget_key] and config[path_key] in left_out.unreadable
+    }
+
+
 def _output_cap(left_out: LeftOut | None) -> int:
     """The part of HOST_MAX_OUTPUT_CHARS that the sections may fill beside the notice."""
     notice = _notes_notice(left_out)
@@ -742,21 +753,31 @@ def _compact_extra_source(vault: Path, config: dict, key: str, fallback: str = '
     return None if text is None else SectionSource(key, _neutralize_header_lines(_redact_sensitive_lines(_strip_hidden_markup(_strip_invisible_smuggling(text)))), 0, truncated, value)
 
 
-def _compact_fixed_source(vault: Path, config: dict, sources: Sequence[SectionSource | None], *, revocations=None,
+def _tasks_fallback(handoff_path: str) -> str:
+    """The tasks note read when tasks_note is not set: 'Name tasks.md' beside 'Name handoff.md'."""
+    path = Path(handoff_path)
+    stem = path.stem
+    task_stem = stem[:-7] + 'tasks' if stem.endswith('handoff') else ''
+    return str(path.with_name(task_stem + '.md')).replace('\\', '/') if task_stem else ''
+
+
+def _compact_fixed_source(vault: Path, config: dict, sources: Sequence[SectionSource | None],
+                          unread: dict[str, int], *, revocations=None,
                           left_out: LeftOut | None = None) -> SectionSource | None:
-    total_budget = sum(source.token_budget for source in sources if source is not None)
+    total_budget = sum(source.token_budget for source in sources if source is not None) + sum(unread.values())
     if total_budget <= 0:
         return None
     handoff = sources[0]
     inspected = [source for source in sources if source is not None]
     tasks = None
     rules = None
-    if handoff is not None:
-        path = Path(handoff.source_path)
-        stem = path.stem
-        task_stem = stem[:-7] + 'tasks' if stem.endswith('handoff') else ''
-        fallback = str(path.with_name(task_stem + '.md')).replace('\\', '/') if task_stem else ''
-        tasks = _compact_extra_source(vault, config, 'tasks_note', fallback, revocations=revocations, left_out=left_out)
+    handoff_path = '' if handoff is None else handoff.source_path
+    if 'handoff_note' in unread:
+        # A handoff that cannot be read must not take the constraints and the blocked items with it.
+        handoff_path = config['handoff_note']
+    if handoff_path:
+        tasks = _compact_extra_source(vault, config, 'tasks_note', _tasks_fallback(handoff_path),
+                                      revocations=revocations, left_out=left_out)
         rules = _compact_extra_source(vault, config, 'constraints_note', revocations=revocations, left_out=left_out)
         inspected.extend(source for source in (tasks, rules) if source is not None)
     lines = ['Respect the current user scope and vault deny/exclude policy.',
@@ -805,7 +826,9 @@ def _fixed_block_fits(text: str, budget: int, output_cap: int) -> bool:
 
 def compose_compact_context(vault: Path, config: dict, sources: Sequence[SectionSource | None], *, revocations=None,
                             left_out: LeftOut | None = None) -> SessionContext:
-    fixed = _compact_fixed_source(vault, config, sources, revocations=revocations, left_out=left_out)
+    # Taken before the block reads the tasks and constraints notes, which can add to left_out.
+    unread = _unread_budgets(config, left_out)
+    fixed = _compact_fixed_source(vault, config, sources, unread, revocations=revocations, left_out=left_out)
     if fixed is None:
         return SessionContext(tuple(None for _ in sources), '')
     # The selected constraint block is atomic: ordinary note truncation would
@@ -817,6 +840,8 @@ def compose_compact_context(vault: Path, config: dict, sources: Sequence[Section
         print(COMPACT_BUDGET_DIAGNOSTIC, file=sys.stderr)
         return SessionContext(tuple(None for _ in sources), '')
     rendered = RenderedSection(fixed_text, False, False)
+    # Nothing else can use the budget of an unread note, so it pays first.
+    charge = max(0, charge - sum(unread.values()))
     remaining_sources = []
     for source in sources:
         if source is None:
