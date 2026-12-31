@@ -312,6 +312,8 @@ class SkillTextTests(unittest.TestCase):
         expected = _replace_once(self, expected, "`hot_note`를 핵심 결정·다음 행동이",
                                  "볼트 전체에 걸리는 것이 바뀌었거나 적힌 것이 틀리게 됐을 때만(`handoff_note`가 비었으면 매번) "
                                  "`hot_note`를 핵심 결정·다음 행동이")
+        expected = _replace_once(self, expected, "handoff·hot·log 갱신, 설정 시 백업 권고",
+                                 "handoff·log 갱신, 볼트 전체에 걸리는 것이 바뀌었으면 hot도, 설정 시 백업 권고")
         self.assertEqual(_replace_once(self, self.text, route, ""), expected)
 
     def test_citation_review_is_an_explicit_opt_in_before_the_development_check(self) -> None:

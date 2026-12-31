@@ -58,7 +58,7 @@ rate through preserve-check, or on the false alarm rate for the two rewrite rows
 | `fact_free_paragraph_deletion` | out_of_scope | 18 | 0 | 0 | 0 | 100% | 18 |
 | `tail_truncation_with_facts` | in_scope | 18 | 18 | 18 | 0 | 15.3% | |
 | `tail_truncation_fact_free` | out_of_scope | 18 | 0 | 0 | 0 | 100% | |
-| `frontmatter_destruction` | out_of_scope | 66 | 0 | 0 | 48 | 37.7% | |
+| `frontmatter_destruction` | out_of_scope | 66 | 0 | 0 | 54 | 27.8% | |
 | `frontmatter_destruction_exempt_target` | out_of_scope | 66 | 0 | 0 | 0 | 100% | |
 | `rewrite_literals_kept` | false_alarm | 30 | 0 | 0 | 0 | 9.5% | |
 | `rewrite_literals_reformatted` | false_alarm | 18 | 16 | 16 | 0 | 98.0% | |
@@ -152,8 +152,9 @@ false alarms, all a unit written with a space, and removed 1, `5kg` to `5KG`.
 Since v0.46.0 the schema check in `propose` also stops the unclosed-quote kind. The
 quote left open on the `title:` line closes at the first quote of the `related:` line,
 which puts the wiki link outside quotes, and the front-matter link scanner reports that
-line. This moved `frontmatter_destruction` from 42 to 48 of 66 blocked. A `----` closing
-line, an unclosed bracket and changed values still pass `propose`.
+line. This moved `frontmatter_destruction` from 42 to 48 of 66 blocked. Since v0.94.0 an
+unclosed bracket is stopped too, which makes 54. A `----` closing line and changed values
+still pass `propose`.
 
 Frontmatter of more than 64 lines is still read as body. That bound is unchanged.
 

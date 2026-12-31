@@ -46,7 +46,7 @@ description: 기존 볼트를 현재 엔진 기능으로 업그레이드 — 레
    - **내용이 동일**(`identical`): `이미 있음(건너뜀)`.
    - **로컬 수정**(`differs`·`modified_by_user`)과 **스탬프 없음**(`not_ours`·`user_owned`·`missing_engine_stamp`): 원본과의 diff를 보여주되 **자동 덮어쓰기 금지**이며 기존 파일을 유지한다. 사용자가 diff를 보고 명시 승인한 파일만 `--replace-changed <경로>`를 붙여 교체한다. 검사기 쪽 파일이 하나라도 이렇게 남으면 버전이 섞이지 않도록 명령이 아무것도 복사하지 않는다.
    - **설치 버전이 높음**(`newer`): 신버전 또는 별도 배포본으로 보고 절대 다운그레이드하지 않는다. 기존 파일을 유지하고 플러그인 갱신을 안내한다.
-   - 복사: 위 `copy-check`를 `--apply --format text`로 다시 실행한다. 한 파일이라도 쓰지 못하면 바꾼 파일을 모두 되돌리고 그 파일을 알려 준다. 종료 코드가 0이 아니면 이유를 보고하고 hooksPath를 활성화하지 않는다.
+   - 복사: 위 `copy-check`를 `--apply --format text`로 다시 실행한다. 한 파일이라도 쓰지 못하면 바꾼 파일을 되돌리고, 그 파일과 되돌리지 못한 파일을 알려 준다. 종료 코드가 0이 아니면 이유를 보고하고 hooksPath를 활성화하지 않는다.
    - 파일 처리가 끝나면 `git config --get core.hooksPath`로 유효값을 본다. 맞는 값은 `00-meta/scripts/git-hooks`이고, `git rev-parse --show-prefix`가 빈 줄이 아니면(볼트가 더 큰 저장소의 하위 폴더) 앞에 그 출력을 붙인 값이다. 맞으면 유지하고, 없으면 사용자 확인 후 `git config core.hooksPath <맞는 값>`을 실행한다. **다른 값**이면 보여주고 교체할지 **명시적 확인**을 받아라. 물을 때 저장소 전체의 네트워크 push가 막히고 `.git/hooks`의 훅은 돌지 않는다고 알려라. 승인 없이는 그대로 유지한다.
    - 효과 1줄 안내: "pre-commit은 설치된 staged 검사기의 결과를 그대로 반영하고 Python·검사기 부재 시 fail-closed, pre-merge-commit은 `git merge`가 만드는 커밋에 같은 검사, pre-push는 네트워크 push 차단(로컬 미러 허용)". 세 훅은 로컬 강제 장치이며 `--no-verify`로 명시 우회할 수 있다.
 4. **handoff anchor**: `handoff_note`가 설정돼 있고 그 파일 제목 아래에 "기준 커밋(anchor)" 줄이 없으면 삽입하라 — git 볼트면 `git rev-parse --short HEAD` 값으로, 아니면 `(없음)`으로.

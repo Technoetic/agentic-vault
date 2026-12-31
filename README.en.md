@@ -124,7 +124,7 @@ that you agree to.
   no handoff. In a folder inside the vault, Claude Code and Codex get one line that says so.
 - The model writes the summaries. They can be wrong or incomplete, so read the handoff yourself.
 - The search finds notes that share words with your question. It does not find other words with the same
-  meaning. In a very large vault it skips the rest of the notes and tells you how many.
+  meaning. In a very large vault it skips the rest of the notes and tells you so.
 - The commit check can be skipped, for example with `git commit --no-verify`, with `git rebase`, or by a
   program that does not run git hooks. Run `/vault-lint` to check the whole vault afterwards.
 - When notes are loaded at the start, passwords and keys are hidden only in known forms, for example after
@@ -160,7 +160,7 @@ python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PA
 It only shows what it would delete and what it keeps. Add `--apply` to do it. Your notes, the settings and
 the git history stay. A script that a hook in `.claude/settings*.json` still uses stays, too: delete that
 hook and run the command again. Then delete the lines from `agentic-vault:begin` to `agentic-vault:end` in
-`CLAUDE.md`, and commit if the vault uses git.
+`CLAUDE.md`, with Aside also those from `agentic-vault:adapter aside begin` to its `end`, and commit if the vault uses git.
 
 - Claude Code: `claude plugin uninstall agentic-vault@agentic-vault`, then `claude plugin marketplace remove agentic-vault`
 - Codex: `codex plugin marketplace remove agentic-vault-local`

@@ -102,7 +102,7 @@ The source line of a passage says what the note's frontmatter says about the not
 
 | Frontmatter | Mark |
 |---|---|
-| `status: superseded` or `superseded_by` | `[Source: path:line] (대체됨 → successor)` |
+| `status: superseded` or `superseded_by` | `[Source: path:line] (대체됨 → successor)`; only `(대체됨)` when `superseded_by` is missing or holds a path with `/` |
 | `status: withdrawn` | `[Source: path:line] (철회됨)` |
 | `status: archive` | `[Source: path:line] (보관)` |
 

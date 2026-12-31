@@ -99,7 +99,7 @@ except ModuleNotFoundError as _extension_import_error:
     _EXTENSIONS_AVAILABLE = False
 try:
     # After a commit that changes a fact, the commit check names lines that may still say the old one.
-    # A vault that got its copy of the checker before v0.94.0 has no such module and gets no hint.
+    # A vault with an older copy of the checker has no such module and gets no hint.
     from secret_filter import contains_sensitive
     import vault_stale_lines
 except Exception:       # missing or damaged: a hint never stops a commit

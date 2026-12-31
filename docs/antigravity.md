@@ -210,10 +210,10 @@ Unix 설치본의 git 훅 실행 권한(`+x`) 보존을 실행한다. Windows An
 - agy가 훅 오류를 `/hooks` UI나 `--log-file`로 지정한 별도 경로에 실제로 남는지는 확인하지 않았다. 다만 기본 로그 경로(`~/.gemini/antigravity/cli.log`)에는 Windows 실사용에서 훅 오류가 기록됨을 확인했다.
 
 macOS·Linux·Windows의 무로그인 패키지 검사·격리 설치는 3-OS CI에서 확인하며, `agy 1.5.25`에서는 macOS·Linux 설치본의
-`assets/git-hooks/pre-commit`·`pre-push` 실행 권한 보존도 CI에서 확인한다(그 밖의 판이나 압축 해제 환경에서 실행 권한을 보존하는지는
+`assets/git-hooks/pre-commit`·`pre-merge-commit`·`pre-push` 실행 권한 보존도 CI에서 확인한다(그 밖의 판이나 압축 해제 환경에서 실행 권한을 보존하는지는
 보장하지 않는다). macOS·Linux에서 이 패키지의 `vault-init`·`vault-upgrade`
-스킬로 볼트에 넣은 git 훅(`00-meta/scripts/git-hooks/pre-commit`·`pre-push`)이 커밋과 push 때 돌지 않으면, git은
-실행 권한이 없는 훅을 건너뛰므로 두 파일에 `chmod +x`로 실행 권한을 준다.
+스킬로 볼트에 넣은 git 훅(`00-meta/scripts/git-hooks/pre-commit`·`pre-merge-commit`·`pre-push`)이 커밋·병합·push 때 돌지 않으면, git은
+실행 권한이 없는 훅을 건너뛰므로 세 파일에 `chmod +x`로 실행 권한을 준다.
 
 ## agy 판
 

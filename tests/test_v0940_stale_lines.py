@@ -430,7 +430,9 @@ class CommitTests(unittest.TestCase):
 
     def test_a_damaged_copy_of_the_module_stops_nothing(self):
         self.move()
-        copy = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        copy = Path(folder.name)
         for name in COMMIT_CHECK_FILES:
             shutil.copy(SCRIPTS / name, copy)
         for name, text in {'cut off': 'def stale_lines(notes,', 'other program': 'raise SystemError("no")\n', 'empty': ''}.items():

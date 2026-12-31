@@ -110,7 +110,7 @@ jobs:
           trap 'rm -rf "${tmp_home}"' EXIT
           HOME="${tmp_home}" XDG_CONFIG_HOME="" "${AGY_BIN}" plugin install "${PWD}/antigravity"
           installed="${tmp_home}/.gemini/config/plugins/agentic-vault"
-          for rel in assets/git-hooks/pre-commit assets/git-hooks/pre-push; do
+          for rel in assets/git-hooks/pre-commit assets/git-hooks/pre-merge-commit assets/git-hooks/pre-push; do
             test -x "${installed}/${rel}"
             echo "exec-bit preserved: ${rel}"
           done
