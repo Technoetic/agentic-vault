@@ -14,7 +14,7 @@
 <!-- md-viz:start:session-lifecycle -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/art/session-lifecycle-dark.svg">
-  <img src="docs/art/session-lifecycle.svg" width="640" alt="agentic-vault 한 세션의 흐름: 시작 주입, 작업과 커밋 게이트, 종료 인계. 세션 시작 시 hooks/session_start.py가 hot.md와 handoff.md를 9,500자 상한 안에서 자동 주입한다. 작업 중 /vault-ingest로 20-knowledge/ 원자 노트와 위키링크를 쓰면 git pre-commit이 프런트매터와 따옴표를 검사해 누락 시 exit 1로 막는다. 종료 시 /vault-session-end가 handoff.md 기준 커밋과 log.md를 갱신하고 vault_healthcheck.py 치명 0건(exit 0)으로 다음 세션을 준비한다">
+  <img src="docs/art/session-lifecycle.svg" width="640" alt="agentic-vault 한 세션의 흐름: 시작 주입, 작업과 커밋 게이트, 종료 인계. 세션 시작 시 hooks/session_start.py가 hot.md와 handoff.md를 9,500자 상한 안에서 자동 주입한다. 작업 중 /vault-ingest로 20-knowledge/ 원자 노트와 위키링크를 쓰면 git pre-commit이 프런트매터와 따옴표를 검사해 누락 시 exit 1로 막는다. 종료 시 /vault-session-end가 handoff.md 기준 커밋과 log.md를 갱신해 커밋한다. 볼트 전체는 /vault-lint가 vault_healthcheck.py로 점검하며 치명 0건이면 exit 0으로 끝난다">
 </picture>
 <!-- md-viz:end:session-lifecycle -->
 

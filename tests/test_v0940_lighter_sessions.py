@@ -155,7 +155,10 @@ class CommandSafeguardTests(_TextCase):
     def test_commit_and_push(self) -> None:
         self.assert_has(("(`-A` 금지)", "비밀 파일은 그대로 두라", "구역 밖 상위 폴더(예: `git add 10-inbox`)로 스테이징",
                          "**수정한 뒤** 재시도하라 — `--no-verify` 우회 금지", "로컬 경로 미러 원격", "실패하면 보고만 하라",
-                         "기밀 점검 후 명시 승인한 경우에만", "기밀 포함 여부를 먼저 경고하라"),
+                         "기밀 점검 후 명시 승인한 경우에만", "기밀 포함 여부를 먼저 경고하라",
+                         # A correction and the log line of a saved memory follow the closing commit; three commits
+                         # after the anchor look like a session that was not closed.
+                         "또 커밋할 때는 anchor도 지금 HEAD로 바꿔 올려라"),
                         sections(read(COMMAND))["7. git 커밋 (볼트가 git 저장소인 경우)"])
 
     def test_every_commit_is_checked_for_staged_files_of_others(self) -> None:
@@ -337,7 +340,8 @@ class RuleTextTests(_TextCase):
         line = next(line for line in rule("workflow").splitlines() if "**사용자가 알려 준 것은 그때부터 유효하다.**" in line)
         # "9번대로": dated notes stay as they are here too.
         self.assertTrue(line.startswith("10. ") and "\n9. **옛 노트 함께 고치기:**" in rule("workflow"))
-        self.assert_has(("날짜·이유와 함께 볼트에 사실로 적어라", "추측·계획·전달받은 글은 그렇다고 적고", "프로그램 자체 메모리에만 적지 마라",
+        self.assert_has(("날짜·이유와 함께 볼트에 사실로 적어라", "추측·계획·전달받은 글은 그렇다고 적고", "비밀번호·키는 보관한 곳만 적고",
+                         "프로그램 자체 메모리에만 적지 마라",
                          "`미확인`이라 하지 말고 9번대로 고친다", "사용자의 말끼리 어긋날 때만 되묻는다"), line)
 
     def test_rules_do_not_repeat_each_other(self) -> None:

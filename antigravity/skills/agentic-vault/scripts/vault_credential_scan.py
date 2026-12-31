@@ -717,7 +717,7 @@ _ARMOR_FIELD = re.compile(
 _LEFT_OUT = re.compile(
     r"[(\[<{]*(?:(?:이하|중간)?생략|중략|snip|truncated|omitted|[.\u22ef]+)[)\]>}]*",
     re.IGNORECASE)
-_KEY_TOKEN = re.compile(r"[A-Za-z0-9+/]+={0,3}")
+_KEY_TOKEN = re.compile(r"[A-Za-z0-9+/]+={0,3}|(?:[0-9A-Fa-f]{2}:){7,}(?:[0-9A-Fa-f]{2})?")
 # A run as long as a line of a key file; behind a "." it is part of an address.
 _KEY_RUN = re.compile(r"(?<![A-Za-z0-9+/.])[A-Za-z0-9+/]{40,}")
 _PLAIN_WORD = re.compile(r"[a-z]*(?:[A-Z][a-z]+)*|[A-Z]+")
@@ -852,11 +852,12 @@ def _key_cell(cell: str, least: int) -> bool | None:
         return None
     if _LEFT_OUT.fullmatch("".join(cell.split())):
         return True if "." in cell or "\u22ef" in cell else None
-    *label, last = cell.rstrip(" .\u22ef").split() or [""]
+    words = cell.rstrip(" .\u22ef").split() or [""]
+    *label, last = words
     if all(map(str.isdigit, label)):
         label = []      # line numbers
     if label and not label[-1].endswith((":", "=")):
-        return False
+        return _in_groups(words, least)
     token = re.sub(r"\.{2,}|\u22ef", "", last)
     shortened = token != last or cell.endswith((".", "\u22ef"))
     if not _KEY_TOKEN.fullmatch(token):
@@ -872,6 +873,18 @@ def _key_cell(cell: str, least: int) -> bool | None:
             len(token) >= least and (least < 8 or _kinds(token) > 1)
             or 3 < len(word) < len(token))
     return True if _kinds(token) > 1 else None
+
+
+def _in_groups(words: list[str], least: int) -> bool:
+    """Whether the words are key text in groups of one length (MIIE vQIB ADAN), behind three other words at most."""
+    first = len(words) - 1
+    while first and len(words[first - 1]) == len(words[-2]) >= len(words[-1]):
+        first -= 1
+    groups = words[first:]
+    text = "".join(groups)
+    return (first < 4 and _kinds(text) == 3 and all(map(_KEY_TOKEN.fullmatch, groups))
+            and (len(text) >= 32 or least < 8 and (len(groups) > 1 or text.endswith("=")))
+            and any(not group.isdigit() and not _PLAIN_WORD.fullmatch(group) for group in groups))
 
 
 def _starts_with_key(lines: list[str], places: range, mark: _Mark) -> bool:
@@ -977,7 +990,7 @@ _NO_VALUE = re.compile(
     r"|[a-z_][\w.-]*=[^=].*|[a-z][a-z0-9+.-]*://.*"
     r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:\.{1,2}|~)?/.*|[a-z]:[\\/].*|\\\\.*"
     r"|(?:[\w-]+\.)+(?-i:[a-z]{2,10})(?::\d+)?(?:/.*)?"
-    r"|(?=[^/]*/)(?-i:(?:[A-Z]?[a-z]*|[A-Z]+)\d*(?:[/._-](?:[A-Z]?[a-z]*|[A-Z]+)\d*)*)"
+    r"|(?=[^/]*/)(?-i:(?:[A-Z]?[a-z]+|[A-Z]*)\d*(?:[/._-](?:[A-Z]?[a-z]+|[A-Z]*)\d*)*)"
     r"|[\w./\\-]*[\w-]\.(?:(?-i:[a-z]{2,10})|pdf|docx?|xlsx?|pptx?|hwpx?|png|jpe?g|zip)"
     r"|\d{4}[-./]\d{1,2}[-./]\d{1,2}(?:t.*)?|\d{1,2}:\d{2}(?::\d{2})?"
     r"|(?:19|20)\d{2}-\d{1,2}|\d{1,2}-[a-z]{3}-\d{2,4}|\d{1,2}[-~]\d{1,3}"

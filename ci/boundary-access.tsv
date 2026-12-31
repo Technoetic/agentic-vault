@@ -18,6 +18,7 @@ skills/agentic-vault/scripts/vault_doctor.py	_found_only_in_current_directory	en
 skills/agentic-vault/scripts/vault_doctor.py	_load_hook	dynamic_exec	1	lazy-sibling-import	Load bundled hooks/session_start.py by fixed relative path for read-only diagnostics
 skills/agentic-vault/scripts/vault_doctor.py	_resolve_repo_root	env	1	host-config-resolve	Read CLAUDE_PLUGIN_ROOT to locate plugin metadata for diagnostics
 skills/agentic-vault/scripts/vault_doctor.py	_run_host_version	subprocess	1	host-cli-readonly	Run bounded read-only host CLI --version probe when explicitly requested
+skills/agentic-vault/scripts/vault_healthcheck.py	_git	env	1	git-readonly	Pass the environment on to git with an empty GIT_ALLOW_PROTOCOL, so that git fetches no missing commit
 skills/agentic-vault/scripts/vault_healthcheck.py	_git	subprocess	1	git-readonly	Run read-only git inspection for staged check and worktree heads
 skills/agentic-vault/scripts/vault_healthcheck.py	_main	env	1	host-config-resolve	Read CLAUDE_PROJECT_DIR as fallback vault directory when --vault is omitted
 skills/agentic-vault/scripts/vault_healthcheck.py	_merged_heads	env	2	git-readonly	Read GITHEAD_* and GIT_DIR, which git sets for its hooks, to learn the other parents of a merge

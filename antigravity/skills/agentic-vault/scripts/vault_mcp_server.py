@@ -294,6 +294,22 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     return result, redactions
 
 
+def _masked_line(line: str) -> str:
+    """One line of a note with its secrets redacted, before recall cuts a piece out of it.
+
+    A secret that only the normalized text shows redacts a short line whole, as
+    in _clean_text. Of a long line the normalized text is used, so that the rest
+    of it can still be shown. The shown piece passes _clean_text afterwards.
+    """
+    masked = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
+    normalized = masked if masked.isascii() else secret_filter._normalized(masked)
+    if not secret_filter.SENSITIVE.search(normalized):
+        return masked
+    if len(line) <= _legacy.MAX_SNIPPET_CHARS:
+        return REDACTION_MARKER
+    return secret_filter.SENSITIVE.sub(REDACTION_MARKER, normalized)
+
+
 def _cap_text(text: str, max_chars: int, max_bytes: int) -> tuple[str, bool]:
     """Bound text by characters and UTF-8 bytes, marking truncation."""
     truncated = False
@@ -1054,27 +1070,27 @@ class VaultMcpServer:
                 if _has_cred_block(rel_p, fail_on_overflow=False):
                     mcp_withheld.add(rel_p)
 
-        if config is not None and (use_graph_opts or mcp_withheld):
-            result = _retrieval.retrieve(
-                self._vault,
-                values["query"],
-                values["limit"],
-                RECALL_MAX_TOKENS,
-                expand_links=values["expand_links"],
-                include_blast_radius=values["include_blast_radius"],
-                corroboration_boost=values["corroboration_boost"],
-                skeletonize_siblings=values["skeletonize_siblings"],
-                _withheld_paths=tuple(sorted(mcp_withheld)),
-                backend="auto",
-            )
-        else:
-            result = _legacy.recall(
-                self._vault,
-                values["query"],
-                values["limit"],
-                RECALL_MAX_TOKENS,
-                backend="auto",
-            )
+        masked_lines: list[str] = []
+
+        def _mask(line: str) -> str:
+            masked = _masked_line(line)
+            if masked != line:
+                masked_lines.append(masked)
+            return masked
+
+        result = _retrieval.retrieve(
+            self._vault,
+            values["query"],
+            values["limit"],
+            RECALL_MAX_TOKENS,
+            expand_links=values["expand_links"],
+            include_blast_radius=values["include_blast_radius"],
+            corroboration_boost=values["corroboration_boost"],
+            skeletonize_siblings=values["skeletonize_siblings"],
+            _withheld_paths=tuple(sorted(mcp_withheld)),
+            _mask_line=_mask,
+            backend="auto",
+        )
         diagnostics = result["diagnostics"]
         status = diagnostics.get("status", "unavailable")
         if status != "ok":
@@ -1110,6 +1126,8 @@ class VaultMcpServer:
                 str(match.get("snippet", "")), markdown=False,
                 max_chars=1_000, max_bytes=4_096)
             redactions += count
+            if masked_lines:
+                redactions += str(match.get("snippet", "")).count(REDACTION_MARKER)
             entry: dict = {
                 "path": path,
                 "line": match.get("line"),
@@ -1156,6 +1174,8 @@ class VaultMcpServer:
             # Derive overlap only from post-policy, post-redaction output.
             _legacy._annotate_snippet_coverage(matches, values["query"])
         raw_context = result["context"]
+        if masked_lines and not dropped:
+            redactions += raw_context.count(REDACTION_MARKER)
         if dropped:
             parts_ctx = []
             for m in matches:

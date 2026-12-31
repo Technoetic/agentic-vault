@@ -1065,7 +1065,11 @@ def _write_together(vault: Path, contents: Mapping[str, tuple[bytes, int]]) -> d
             if _read_regular_bytes(vault, rel)[0] != content:
                 raise InstallStateError("copy_differs_after_writing")
     except (InstallStateError, OSError) as exc:
-        return {"path": rel, "error": _error_text(exc), "not_restored": undo()}
+        failed = {"path": rel, "error": _error_text(exc), "not_restored": undo()}
+        length = len(str((vault / rel).parent)) + 34  # with the name of the temporary file
+        if os.name == "nt" and isinstance(exc, FileNotFoundError) and length > 259:
+            failed["path_length"] = length
+        return failed
     except BaseException:
         undo()
         raise
@@ -1683,6 +1687,25 @@ def copy_commit_check(vault: Path, *, apply: bool = False, replace_changed: Sequ
     }
 
 
+def _named_script(paths: Iterable[str]) -> re.Pattern[str]:
+    """Finds the names of these scripts, unless they stand behind the plugin's own folder."""
+    names = "|".join(re.escape(rel.rpartition("/")[2].removesuffix(".py")) for rel in sorted(paths))
+    return re.compile(rf"(?<!skills/agentic-vault/scripts/)(?<![\w-])(?:{names})(?![\w-])", re.IGNORECASE)
+
+
+def _named_in_mcp_json(vault: Path, files: list[dict]) -> list[str]:
+    """Engine scripts that a server in .mcp.json starts, when scripts are to be removed. They are only reported."""
+    if not any(item["action"] == "remove" and item["path"].endswith(".py") for item in files):
+        return []
+    try:
+        servers = json.loads(_read_regular_bytes(vault, ".mcp.json")[0] or b"{}")["mcpServers"].values()
+        text = json.dumps([[server.get("command"), server.get("args")] for server in servers], ensure_ascii=False)
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return []  # no file, or none that a host could start a server from
+    text = re.sub(r"\\+", "/", text)
+    return [item["path"] for item in files if item["path"].endswith(".py") and _named_script([item["path"]]).search(text)]
+
+
 def _files_used_by_hooks(vault: Path) -> dict[str, str]:
     """Engine scripts that a Claude Code hook of the vault still names, with the files they need.
 
@@ -1692,8 +1715,7 @@ def _files_used_by_hooks(vault: Path) -> dict[str, str]:
     """
     used: dict[str, str] = {}
     engine = {HEALTHCHECK_REL, *_engine_copies()}
-    names = "|".join(re.escape(rel.rpartition("/")[2].removesuffix(".py")) for rel in sorted(engine))
-    named = re.compile(rf"(?<!skills/agentic-vault/scripts/)(?<![\w-])(?:{names})(?![\w-])", re.IGNORECASE)
+    named = _named_script(engine)
     for settings in _SETTINGS_RELS:
         data, state = _read_regular_bytes(vault, settings)
         if state == "missing":
@@ -1837,6 +1859,7 @@ def remove_unneeded(vault: Path, *, apply: bool = False, remove_changed: Sequenc
     ] if _check_safe_vault_dir(resolved, SCRIPTS_REL)[1] == "dir" else []
     files = _plan_removal(resolved, present, manifest, remove_changed)
     removable = [item["path"] for item in files if item["action"] == "remove"]
+    in_mcp = _named_in_mcp_json(resolved, files)
     removed: list[str] = []
     pruned_dirs: list[str] = []
     record = "unchanged" if manifest is not None else "none"
@@ -1854,6 +1877,7 @@ def remove_unneeded(vault: Path, *, apply: bool = False, remove_changed: Sequenc
         "files": [{key: item[key] for key in ("path", "found", "action")} for item in files],
         "removable": removable,
         "removable_if_named": [item["path"] for item in files if item["can_be_named"]],
+        "named_in_mcp_json": in_mcp,
         "removed": removed,
         "preserved": [{"path": item["path"], "reason": item["found"]} for item in files if item["action"] == "keep"],
         "pruned_dirs": pruned_dirs,
@@ -1902,7 +1926,8 @@ def _plan_hooks_path(vault: Path) -> dict:
     ``action`` is ``would_unset`` only for the exact value that /vault-init puts into the repository's own
     configuration (the hook folder as seen from the top of the repository), and only while no other working
     folder of the repository runs hooks with it. Any other
-    setting is ``kept`` with a ``reason`` and the ``command`` that unsets it; ``unknown`` says that git gave no answer.
+    setting is ``kept`` with a ``reason``, and with the ``command`` that unsets it when it points here or is the value
+    of earlier versions for a folder that does not exist; ``unknown`` says that git gave no answer.
     """
     plan: dict = {"value": None, "points_here": False, "action": "none", "reason": None, "command": None, "other_folders": []}
     top = _git_text(vault, "rev-parse", "--show-toplevel")
@@ -1916,20 +1941,24 @@ def _plan_hooks_path(vault: Path) -> dict:
     scope, origin, value = setting
     folder = Path(top.rstrip("\r\n"))
     plan.update(value=value, points_here=_same_folder(folder / value, vault / HOOKS_REL), action="kept", reason="points_elsewhere")
-    if not plan["points_here"]:
-        return plan
+    if not plan["points_here"] and (value != HOOKS_REL or os.path.lexists(folder / value)):
+        return plan  # the value of another tool or of another vault
     listed = (_git_text(vault, "worktree", "list", "--porcelain") or "").splitlines()
     others = [Path(line.removeprefix("worktree ")) for line in listed if line.startswith("worktree ")]
     plan["other_folders"] = [
         other.as_posix() for other in others
         if os.path.isdir(other) and not _same_folder(other, folder) and os.path.isdir(other / value)
     ]
+    if not plan["points_here"] and plan["other_folders"]:
+        return plan
     own = _own_hooks_paths(vault)
     place = "--local"
     if scope in ("global", "system", "worktree"):
         reason, place = scope, f"--{scope}"
     elif value not in own:
         reason, place = "other_file", f'--file "{origin}"'
+    elif not plan["points_here"]:
+        reason = None
     elif own != [(_git_text(vault, "rev-parse", "--show-prefix") or "").rstrip("\r\n") + HOOKS_REL]:
         reason = "other_value"
     elif plan["other_folders"]:
@@ -1937,7 +1966,7 @@ def _plan_hooks_path(vault: Path) -> dict:
     else:
         reason = None
         plan["action"] = "would_unset"
-    plan.update(reason=reason, command=f"git config {place} --unset-all core.hooksPath")
+    plan.update(reason=reason if plan["points_here"] else "folder_missing", command=f"git config {place} --unset-all core.hooksPath")
     return plan
 
 
@@ -1987,6 +2016,8 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
     removable = [item["path"] for item in files if item["action"] == "remove"]
     # Everything that can fail is read before the first file goes.
     foreign = _foreign_files(resolved, {item["path"] for item in files})
+    retired = [RETIRED_COMMAND_REL] if _check_safe_vault_path(resolved, RETIRED_COMMAND_REL)[1] != "missing" else []
+    in_mcp = _named_in_mcp_json(resolved, files)
     hooks_path = _plan_hooks_path(resolved)
     removed: list[str] = []
     pruned_dirs: list[str] = []
@@ -2020,9 +2051,11 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
         "files": [
             *({key: item[key] for key in ("path", "found", "action")} for item in files),
             *({"path": rel, "found": "not_ours", "action": "keep"} for rel in foreign),
+            *({"path": rel, "found": "retired_command", "action": "keep"} for rel in retired),
         ],
         "removable": removable,
         "removable_if_named": [item["path"] for item in files if item["can_be_named"]],
+        "named_in_mcp_json": in_mcp,
         "removed": removed,
         "preserved": [
             {"path": item["path"], "reason": item["found"]} for item in files if item["action"] == "keep"
@@ -2055,6 +2088,7 @@ _FOUND_TEXT = {
     "modified_by_user": "기록한 뒤 내용이 바뀜",
     "missing_engine_stamp": "엔진 표시(engine=)가 지워짐",
     "not_ours": "플러그인 파일이 아님",
+    "retired_command": "이전 버전이 복사하던 명령 파일. 고쳤을 수 있어 남기며, 쓰지 않으면 직접 삭제",
     "user_owned": "사용자 파일",
     "not_managed_surface": "플러그인이 설치하는 자리가 아님",
     "called_by_settings": ".claude/settings*.json의 훅에 이름이 나오는 스크립트와 함께 쓰는 파일. 그 훅을 먼저 지우고 다시 실행",
@@ -2068,6 +2102,7 @@ _FOUND_TEXT = {
 # Why core.hooksPath is not unset.
 _KEPT_SETTING_TEXT = {
     "points_elsewhere": "이 볼트의 훅 폴더를 가리키지 않아",
+    "folder_missing": "저장소 맨 위에 없는 폴더를 가리키지만 이 플러그인의 이전 버전이 적었는지 알 수 없어",
     "global": "이 저장소가 아니라 전역(global) 설정에 있어",
     "system": "이 저장소가 아니라 시스템(system) 설정에 있어",
     "worktree": "작업 폴더별(worktree) 설정에 있어",
@@ -2100,11 +2135,16 @@ def copy_check_text(report: dict) -> list[str]:
     lines += _file_lines("그대로 두는 파일", kept)
     failed = report["failed"] or {}
     left = failed.get("not_restored", [])
+    too_long = "path_length" in failed
+    cause = (f"쓸 파일의 경로가 {failed.get('path_length')}자여서 Windows의 기본 제한 259자를 넘습니다" if too_long else
+             failed.get("error", "").removeprefix("os_error:"))
     lines += {
         "not_copied": [
-            f"{failed.get('path')}에 쓰지 못했습니다({failed.get('error', '').removeprefix('os_error:')}). "
+            f"{failed.get('path')}에 쓰지 못했습니다({cause}). "
             + ("먼저 바꾼 아래 파일은 되돌리지 못해 버전이 섞여 있습니다." if left else "볼트의 파일은 복사하기 전과 같습니다."),
             *(f"    - {rel}" for rel in left),
+            "볼트를 전체 경로가 200자보다 짧은 폴더로 옮기거나 Windows의 긴 경로 지원(LongPathsEnabled)을 켜고 같은 명령을 "
+            "다시 실행하세요." if too_long else
             "읽기 전용이거나 다른 프로그램이 쓰는 중인지 확인하고 같은 명령을 다시 실행하세요.",
         ],
         "up_to_date": ["모두 이 플러그인의 내용과 같습니다. 할 일이 없습니다."],
@@ -2130,7 +2170,8 @@ def copy_check_text(report: dict) -> list[str]:
 
 def removal_text(report: dict) -> list[str]:
     if report["status"] == "refused":
-        return [f"기록 파일 {STATE_REL}을 믿을 수 없어 아무것도 지우지 않았습니다({report['reason_code']})."]
+        return [f"기록 파일 {STATE_REL}을 믿을 수 없어 아무것도 지우지 않았습니다({report['reason_code']}).",
+                "이 기록 파일을 지우고 같은 명령을 다시 실행하세요. 기록이 없어도 내용을 고친 파일은 남깁니다."]
     applied = report["applied"]
     finds = {item["path"]: item["found"] for item in report["files"]}
     kept = [
@@ -2142,6 +2183,10 @@ def removal_text(report: dict) -> list[str]:
     lines = lines or ["지운 파일이 없습니다." if applied else "지울 파일이 없습니다."]
     if report["pruned_dirs"]:
         lines.append("비어서 지운 폴더: " + ", ".join(report["pruned_dirs"]))
+    if report["named_in_mcp_json"]:
+        lines.insert(0, f"볼트의 .mcp.json에 이름이 나오는 엔진 파일: {', '.join(report['named_in_mcp_json'])}. "
+                     + ("엔진 파일을 지웠으므로" if report["removed"] else "지우면") + " 이 파일을 실행하는 MCP 서버가 시작되지 "
+                     "않을 수 있습니다. 계속 쓰려면 .mcp.json의 경로를 플러그인 폴더의 같은 파일로 바꾸세요.")
     lines += _file_lines("남는 파일", kept)
     if report["removable_if_named"]:
         lines.append("  내용이 다른 파일도 지우려면 파일마다 --remove-changed <경로>를 붙입니다: "
@@ -2172,6 +2217,11 @@ def _after_removal_text(after: dict, applied: bool) -> list[str]:
         lines.append("원격 push를 막지 않습니다." if applied else "지우면 원격 push를 막지 않습니다.")
     hooks_path = after["hooks_path"]
     value, command = hooks_path["value"], hooks_path["command"]
+    warning = ""
+    if hooks_path["reason"] == "folder_missing":
+        warning = " 이 설정이 있으면 .git/hooks의 훅이 실행되지 않습니다."
+        if not command.startswith(("git config --local ", "git config --worktree ")):
+            warning += " 다른 저장소에도 적용될 수 있으니 다른 볼트가 쓰지 않을 때만 지우세요."
     lines += {
         "unset": [f"이 저장소의 git 설정 core.hooksPath({value})를 지웠습니다."],
         "would_unset": [f"이 저장소의 git 설정 core.hooksPath({value})도 지웁니다."],
@@ -2179,7 +2229,7 @@ def _after_removal_text(after: dict, applied: bool) -> list[str]:
         "unknown": [f"git을 실행하지 못했거나 저장소를 읽지 못해 git 설정 core.hooksPath를 확인하지 못했습니다. 값이 {HOOKS_REL}이면 "
                     f"직접 지우세요: {command}"],
         "kept": [f"git 설정 core.hooksPath({value})는 {_KEPT_SETTING_TEXT.get(hooks_path['reason'])} 그대로 둡니다."
-                 + (f" 직접 지우려면: {command}" if command else "")],
+                 + warning + (f" 직접 지우려면: {command}" if command else "")],
     }.get(hooks_path["action"], [])
     if hooks_path["other_folders"]:
         shared = "이 볼트의 훅 파일을 함께 쓰던 다른 작업 폴더도 커밋을 검사하지 않습니다"

@@ -80,16 +80,17 @@ PreCompact/SessionEnd checkpoint는 별도 프로세스가 ignored runtime에 �
 
 ## 7. git 커밋 (볼트가 git 저장소인 경우)
 
-- `git add <변경파일>` 후 커밋하라(`-A` 금지). `.gitignore`가 제외하는 바이너리·비밀 파일은 그대로 두라.
+- `git add <변경파일>` 후 커밋하라(`-A` 금지). `.gitignore`가 제외하는 비밀 파일은 그대로 두라.
 - deny zone으로 옮긴 파일은 구역 밖 상위 폴더(예: `git add 10-inbox`)로 스테이징하라.
 - 커밋은 인덱스 전체를 올린다. 직전에 `git status`로 이번 세션 변경분만 스테이징됐는지 확인하고, 남의 것이 있으면 커밋하지 말고 「같은 폴더의 다른 세션」을 따르라.
 - 훅이 커밋을 차단하면 지적된 노트를 **수정한 뒤** 재시도하라 — `--no-verify` 우회 금지.
+- 또 커밋할 때는 anchor도 지금 HEAD로 바꿔 올려라.
 - 로컬 경로 미러 원격(예: `mirror`)이 있으면 커밋 후 push로 갱신하고, 실패하면 보고만 하라.
 - **⚠️ 원격(네트워크) push는 사용자가 기밀 점검 후 명시 승인한 경우에만 한다.** 지시받았을 때도 기밀 포함 여부를 먼저 경고하라.
 
 ## 8. 백업 권고 (backup_target 설정 시)
 
-`backup_target`이 비어 있지 않으면 아래 명령을 §9 보고에 적고 지금 실행할지 물어라. 확인 없이 실행하지 마라.
+아래 명령을 §9 보고에 적고 지금 실행할지 물어라. 확인 없이 실행하지 마라.
 
 ```
 python "<PLUGIN_ROOT>/skills/agentic-vault/scripts/backup_vault.py" --vault .

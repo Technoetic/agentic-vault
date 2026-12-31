@@ -255,6 +255,25 @@ class MarketplaceTextTests(unittest.TestCase):
                          {VERSION})
         self.assertNotRegex(guide, r"설치 ref는 v[\d.]+을 가리킨다")
 
+    def test_codex_section_of_this_version_names_what_exists(self) -> None:
+        section = _read("docs/codex.md").split(f"\n## v{VERSION} ", 1)[1].split("\n## ", 1)[0]
+        for call in re.findall(r"`\$([^`]+)`", section):
+            with self.subTest(call=call):
+                skill, _, task = call.partition(" ")
+                self.assertEqual(skill, "agentic-vault:agentic-vault")
+                self.assertTrue((ROOT / "commands" / f"vault-{task.split()[0]}.md").is_file())
+        # Only the full health check judges the lines of the log.
+        self.assertNotRegex(section, r"commit check[^.]*\blog\b")
+
+    def test_session_picture_leaves_the_full_check_to_vault_lint(self) -> None:
+        alternative = re.search(r'<img src="docs/art/session-lifecycle\.svg"[^>]* alt="([^"]+)"', _read("README.md"))[1]
+        for name in ("session-lifecycle.svg", "session-lifecycle-dark.svg"):
+            with self.subTest(picture=name):
+                described = re.search(r"<desc>(.+?)</desc>", _read(f"docs/art/{name}"), re.DOTALL)[1]
+                self.assertIn(described.rstrip("."), alternative)
+        self.assertNotIn("vault_healthcheck.py", _read("commands/vault-session-end.md"))
+        self.assertIn("볼트 전체는 /vault-lint가 vault_healthcheck.py로 점검", alternative)
+
 
 class CommandTextTests(unittest.TestCase):
     def test_upgrade_names_missing_keys_that_the_template_has(self) -> None:
@@ -321,7 +340,7 @@ class CommandTextTests(unittest.TestCase):
 
     def test_session_end_backup_command_runs_as_printed(self) -> None:
         section = _section(_read("commands/vault-session-end.md"), "## 8. 백업 권고 (backup_target 설정 시)")
-        self.assertIn("`backup_target`이 비어 있지 않으면 아래 명령을 §9 보고에 적고", section)
+        self.assertIn("아래 명령을 §9 보고에 적고 지금 실행할지 물어라. 확인 없이 실행하지 마라.", section)
         self.assertIn("`Snapshot: <폴더>` 줄이 없으면 백업되지 않은 것이니 출력을 그대로 알려라", section)
         commands = re.findall(r"(?m)^python .+$", section)
         self.assertEqual(len(commands), 1)

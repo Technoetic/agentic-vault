@@ -75,6 +75,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import stat
 import subprocess
@@ -726,13 +727,27 @@ def _explain_size_limit(findings: list[dict], notes: dict[str, str],
         "details": {}}]
 
 
+def _without_found_links(findings: list[dict], notes: dict[str, str]) -> list[dict]:
+    """Drop "no note there" where the link names a note but for letter case or Unicode form, as Obsidian reads it."""
+    def folded(path: str) -> str:
+        return "/".join(map(fold_path_part, posixpath.normpath(path).split("/"))).removesuffix(".md")
+
+    def target(finding: dict) -> str:
+        link = finding["details"].get("target", "")
+        return posixpath.join(posixpath.dirname(finding["path"]), link) if link.startswith(("./", "../")) else link.lstrip("/")
+
+    missing = [x for x in findings if x["code"] == "missing-link-path"]
+    known = set(map(folded, notes)) if missing else set()
+    return [x for x in findings if x["code"] != "missing-link-path" or folded(target(x)) not in known]
+
+
 def extension_warnings(notes: dict[str, str], config: dict, *, input_complete: bool = True,
                        consumer_paths: set[str] | None = None) -> list[dict]:
     """Reusable warning entry point; certified promotion is disabled on incomplete input."""
     promotion = _validated_warning_policy(config)
     if not _EXTENSIONS_AVAILABLE:
         return [_extension_unavailable_warning()]
-    findings = analyze_notes(notes, config, consumer_paths=consumer_paths)
+    findings = _without_found_links(analyze_notes(notes, config, consumer_paths=consumer_paths), notes)
     if not promotion["promoted_codes"]:  # a promoted code needs the complete scan, so its gap stays visible
         findings = _explain_size_limit(findings, notes, consumer_paths)
     if not input_complete:
@@ -1217,9 +1232,11 @@ def _git(vault: Path, *args: str, strip: bool = True) -> str | None:
         executable = git_executable()
         if executable is None:
             return None
+        # 빈 GIT_ALLOW_PROTOCOL: 없는 커밋을 찾다가 폴더의 git 설정이 적은 원격에서 받아 오지 않게 한다.
         r = subprocess.run([executable, *_GIT_SETTINGS, *args],
                            cwd=vault, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=15)
+                           encoding="utf-8", errors="replace", timeout=15,
+                           env={**os.environ, "GIT_ALLOW_PROTOCOL": ""})
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode != 0:
@@ -2488,6 +2505,7 @@ _FM_PLAIN_STOP_RE = re.compile(r":(?=[ \t]|$)|(?<=[ \t])#")  # what ends an unqu
 _FM_TIGHT_KEY_RE = re.compile(r"[^:]*[^:\d]:[^/]")  # `key:value`, unlike 10:30 and https://
 _FM_LONE_LINE = ("키도 목록 항목도 아닌 줄이다. 키의 콜론이나 목록의 - 뒤에 빈칸을 넣고, "
                  "윗줄에서 이어지는 글이면 그 키보다 더 들여쓴다")
+_FM_MERGE_RE = re.compile(r"<{7}|={7}|>{7}|\|{7}")  # what git leaves in a note when it cannot merge two versions
 _FM_FLOW_PAIRS = {"]": "[", "}": "{"}
 
 
@@ -2938,11 +2956,16 @@ def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_k
     commit message and the report alike."""
     lines, numbers = fm.splitlines(), _frontmatter_line_numbers(text, fm)
     links = unquoted_frontmatter_link_lines(fm)
-    linked = set(links)
+    errors = dict(reading.errors)
+    for row in links:  # a line whose link needs quotes gets that message only
+        errors.pop(row, None)
+    torn = [row for row in errors if _FM_MERGE_RE.match(lines[row])]
+    for row in torn:  # one message for all marks of a merge that was not finished
+        del errors[row]
+    if torn:
+        errors[torn[0]] = "끝내지 않은 병합의 표시다. 두 쪽 가운데 남길 줄만 두고 표시 줄을 모두 지운다"
     problems: dict[str, list[tuple]] = {
-        # A line whose link needs quotes gets that message only.
-        "yaml": [(numbers[row], f"{message}: `{lines[row].strip()}`")
-                 for row, message in reading.errors if row not in linked],
+        "yaml": [(numbers[row], f"{message}: `{lines[row].strip()}`") for row, message in sorted(errors.items())],
         "keys": [], "enum": [], "link": [(numbers[row], lines[row].strip()) for row in links]}
     absent = [] if reading.partial else [key for key in required_keys if key not in reading.values]
     if absent:
@@ -2961,6 +2984,12 @@ def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_k
     return problems
 
 
+def _missing_frontmatter(text: str) -> str:
+    """What to say about a note without front matter: nothing more, or that its closing line is missing."""
+    return (": 1행에서 열었지만 닫는 줄이 없다. 마지막 키 아래에 `---`만 적은 줄을 넣는다"
+            if re.match(r"---[ \t\r]*\n[ \t]*[^\s:#-][^:\n]*:", text) else "")
+
+
 def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
     policy = VaultPolicy.from_config(config)
     if not any(_is_at_or_below(path, root) for root in policy.frontmatter_roots):
@@ -2970,7 +2999,7 @@ def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
 
     fm, _body = split_frontmatter(text)
     if fm is None:
-        return [f"스테이징 차단: {path} — 프런트매터 누락"]
+        return [f"스테이징 차단: {path} — 프런트매터 누락{_missing_frontmatter(text)}"]
 
     problems = _schema_problems(text, fm, read_frontmatter(fm), config.get("required_keys", ()),
                                 config.get("enums") or {})
@@ -3823,7 +3852,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
 
         if fm is None:
             if not exempt:
-                missing_fm.append(rel)
+                missing_fm.append(rel + _missing_frontmatter(text))
         elif exempt:
             # 면제 구역에 프런트매터가 있어도 볼트 노트 스키마를 강요하지 않는다.
             # 예: .claude/commands/*.md 는 슬래시 명령 정의라 자체 스키마(description 등)를
