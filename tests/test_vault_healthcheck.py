@@ -32,9 +32,28 @@ StagedChange = healthcheck.StagedChange
 VaultPolicy = healthcheck.VaultPolicy
 list_staged_changes = healthcheck.list_staged_changes
 load_staged_config = healthcheck.load_staged_config
-read_index_text = healthcheck.read_index_text
 validate_config = healthcheck.validate_config
 validate_staged = getattr(healthcheck, "validate_staged", None)
+
+
+def raw_change(status: str, *paths: str) -> bytes:
+    """One record of `git diff --cached --raw --no-abbrev -z`."""
+    header = f":100644 100644 {'1' * 40} {'2' * 40} {status}"
+    return "".join(f"{field}\0" for field in (header, *paths)).encode("utf-8")
+
+
+@contextlib.contextmanager
+def recorded_reads():
+    """Collect the paths of the notes whose text the staged check asks for."""
+    paths: list[str] = []
+    real_texts = healthcheck._IndexBlobs.texts
+
+    def texts(blobs: object, notes: list[tuple[str, str]]):
+        paths.extend(path for path, _oid in notes)
+        return real_texts(blobs, notes)
+
+    with mock.patch.object(healthcheck._IndexBlobs, "texts", texts):
+        yield paths
 
 
 class ConfigAndGitIndexTests(unittest.TestCase):
@@ -119,32 +138,18 @@ class ConfigAndGitIndexTests(unittest.TestCase):
 
         self.assertEqual(load_staged_config(self.repo)["required_keys"], ["title"])
 
-    def test_read_index_text_wins_over_dirty_worktree_for_space_and_korean_path(self) -> None:
+    def test_index_text_wins_over_dirty_worktree_for_space_and_korean_path(self) -> None:
         self.write_config()
         self.write("20-knowledge/새 노트.md", "staged 내용\n")
         self.git("add", "00-meta/vault-config.json", "20-knowledge/새 노트.md")
         self.write("20-knowledge/새 노트.md", "dirty 내용\n")
 
-        self.assertEqual(read_index_text(self.repo, "20-knowledge/새 노트.md"), "staged 내용\n")
+        changes = list_staged_changes(self.repo, load_staged_config(self.repo))
+        texts = healthcheck._IndexBlobs(self.repo).texts([(x.path, x.oid) for x in changes])
+        self.assertEqual([x.path for x in changes], ["20-knowledge/새 노트.md"])
+        self.assertEqual(list(texts), ["staged 내용\n"])
 
-    def test_read_index_text_preserves_git_path_in_show_argument(self) -> None:
-        completed = subprocess.CompletedProcess(
-            ["git"], 0, stdout=b"staged content\n", stderr=b""
-        )
-        paths = (
-            r"20-knowledge/literal\name.md",
-            " leading directory/note with trailing space.md ",
-        )
-
-        for path in paths:
-            with self.subTest(path=path), mock.patch.object(
-                healthcheck.subprocess, "run", return_value=completed
-            ) as run:
-                self.assertEqual(read_index_text(self.repo, path), "staged content\n")
-                command = run.call_args.args[0]
-                self.assertEqual(command[-2:], ["show", f":{path}"])
-
-    def test_name_status_z_parses_actual_add_modify_rename_delete(self) -> None:
+    def test_raw_diff_z_parses_actual_add_modify_rename_delete(self) -> None:
         self.write_config()
         self.write("20-knowledge/수정 노트.md", self.valid_note("수정 노트", "before"))
         self.write("20-knowledge/이전 노트.md", self.valid_note("이전 노트", "rename payload"))
@@ -167,8 +172,8 @@ class ConfigAndGitIndexTests(unittest.TestCase):
         )
         self.assertIn(StagedChange("D", "20-knowledge/삭제 노트.md"), changes)
 
-    def test_name_status_z_parses_copy_record(self) -> None:
-        output = b"C087\x0020-knowledge/old note.md\x0020-knowledge/new note.md\x00"
+    def test_raw_diff_z_parses_copy_record(self) -> None:
+        output = raw_change("C087", "20-knowledge/old note.md", "20-knowledge/new note.md")
         completed = subprocess.CompletedProcess(["git"], 0, stdout=output, stderr=b"")
 
         with mock.patch.object(healthcheck.subprocess, "run", return_value=completed):
@@ -179,14 +184,18 @@ class ConfigAndGitIndexTests(unittest.TestCase):
             [StagedChange("C", "20-knowledge/new note.md", "20-knowledge/old note.md")],
         )
 
-    def test_name_status_z_preserves_literal_backslash_in_git_path(self) -> None:
-        output = b"A\x0020-knowledge/literal\\name.md\x00"
+    def test_raw_diff_z_preserves_every_character_of_a_git_path(self) -> None:
+        paths = (
+            r"20-knowledge/literal\name.md",
+            " leading directory/note with trailing space.md ",
+        )
+        output = b"".join(raw_change("A", path) for path in paths)
         completed = subprocess.CompletedProcess(["git"], 0, stdout=output, stderr=b"")
 
         with mock.patch.object(healthcheck.subprocess, "run", return_value=completed):
             changes = list_staged_changes(self.repo, validate_config(self.base_config()))
 
-        self.assertEqual(changes, [StagedChange("A", r"20-knowledge/literal\name.md")])
+        self.assertEqual(changes, [StagedChange("A", path) for path in paths])
 
     def test_unborn_head_lists_staged_additions(self) -> None:
         self.write_config()
@@ -294,7 +303,7 @@ class ConfigAndGitIndexTests(unittest.TestCase):
         timeout = subprocess.TimeoutExpired(["git"], timeout=30)
         with mock.patch.object(healthcheck.subprocess, "run", side_effect=timeout):
             with self.assertRaisesRegex(HealthcheckError, "git"):
-                read_index_text(self.repo, "20-knowledge/note.md")
+                healthcheck._blob_contents(self.repo, ["1" * 40])
 
     def test_staged_config_deletion_is_error(self) -> None:
         self.write_config()
@@ -1034,7 +1043,8 @@ class StagedGateTests(unittest.TestCase):
         )
         self.write("20-knowledge/B.md", "---\nstatus: active\n---\n")
         self.git("add", "20-knowledge/B.md")
-        copied = StagedChange("C", "20-knowledge/B.md", "20-knowledge/A.md")
+        oid = self.git("rev-parse", ":20-knowledge/B.md").stdout.strip()
+        copied = StagedChange("C", "20-knowledge/B.md", "20-knowledge/A.md", oid)
 
         with mock.patch.object(healthcheck, "list_staged_changes", return_value=[copied]):
             errors = self.staged_errors()
@@ -1292,20 +1302,14 @@ class StagedGateTests(unittest.TestCase):
         )
         self.git("rm", "20-knowledge/one/A.md", "20-knowledge/one/B.md")
         git_calls: list[tuple[str, ...]] = []
-        read_paths: list[str] = []
         real_run = healthcheck._run_git_bytes
-        real_read = healthcheck.read_index_text
 
         def record_git(vault: Path, *args: str, **kwargs: object) -> bytes:
             git_calls.append(args)
             return real_run(vault, *args, **kwargs)
 
-        def record_read(vault: Path, path: str) -> str:
-            read_paths.append(path)
-            return real_read(vault, path)
-
         with mock.patch.object(healthcheck, "_run_git_bytes", side_effect=record_git), \
-             mock.patch.object(healthcheck, "read_index_text", side_effect=record_read):
+             recorded_reads() as read_paths:
             errors = self.staged_errors()
 
         self.assertEqual(errors, [])
@@ -1325,14 +1329,8 @@ class StagedGateTests(unittest.TestCase):
             }
         )
         self.git("rm", "20-knowledge/A.md", "20-knowledge/B.md")
-        read_paths: list[str] = []
-        real_read = healthcheck.read_index_text
 
-        def record_read(vault: Path, path: str) -> str:
-            read_paths.append(path)
-            return real_read(vault, path)
-
-        with mock.patch.object(healthcheck, "read_index_text", side_effect=record_read):
+        with recorded_reads() as read_paths:
             errors = self.staged_errors()
 
         self.assertEqual(
@@ -1447,27 +1445,21 @@ class StagedGateTests(unittest.TestCase):
         self.write("20-knowledge/_archive/비밀.md", "invalid staged secret [[A]]\n")
         self.write("nested/node_modules/Hidden.md", "invalid staged excluded [[A]]\n")
         self.git("add", "-A")
-        index_paths = healthcheck._index_markdown_paths(
-            self.repo, load_staged_config(self.repo)
+        entries = healthcheck._index_entries(
+            self.repo, load_staged_config(self.repo), "index"
         )
         self.assertFalse(
-            any("_archive" in path or "node_modules" in path for path in index_paths)
+            any("_archive" in path or "node_modules" in path for path, _oid, _stage in entries)
         )
         calls: list[tuple[str, ...]] = []
-        read_paths: list[str] = []
         real_run = healthcheck._run_git_bytes
-        real_read = healthcheck.read_index_text
 
         def record_git(vault: Path, *args: str, **kwargs: object) -> bytes:
             calls.append(args)
             return real_run(vault, *args, **kwargs)
 
-        def record_read(vault: Path, path: str) -> str:
-            read_paths.append(path)
-            return real_read(vault, path)
-
         with mock.patch.object(healthcheck, "_run_git_bytes", side_effect=record_git), \
-             mock.patch.object(healthcheck, "read_index_text", side_effect=record_read):
+             recorded_reads() as read_paths:
             errors = self.staged_errors()
 
         self.assertEqual(errors, [])
@@ -1498,15 +1490,9 @@ class StagedGateTests(unittest.TestCase):
         self.git("add", "-A")
 
         config = load_staged_config(self.repo)
-        index_paths = healthcheck._index_markdown_paths(self.repo, config)
-        read_paths: list[str] = []
-        real_read = healthcheck.read_index_text
+        index_paths = [entry[0] for entry in healthcheck._index_entries(self.repo, config, "index")]
 
-        def record_read(vault: Path, path: str) -> str:
-            read_paths.append(path)
-            return real_read(vault, path)
-
-        with mock.patch.object(healthcheck, "read_index_text", side_effect=record_read):
+        with recorded_reads() as read_paths:
             errors = validate_staged(self.repo, config)
 
         self.assertTrue(excluded_paths.isdisjoint(index_paths))
