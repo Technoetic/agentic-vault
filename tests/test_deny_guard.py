@@ -51,7 +51,7 @@ V0310_TEMPLATE_SHA256 = {
 }
 # The config template pins the default policy without optional retired integrations.
 CONFIG_TEMPLATE_SHA256 = {
-    "assets/templates/vault-config.json": "acfb8cb11957919bbf3e2a7df4079b980985f9dc6f3c31fe8a06ec3eb3d76e47",
+    "assets/templates/vault-config.json": "9029eb700891e0754796db02550c887fadb77a77aa26b79d52656f688ccb82f2",
 }
 _LOADED: dict = {}
 

@@ -910,7 +910,7 @@ class GeneratorRefusalTests(unittest.TestCase):
                 self.assertIn("100644", found[0])
                 self.assertIn("100755", found[0])
                 self.assertIn(f"git update-index --chmod=+x {copy}", found[0])
-        self.assertEqual(len([line for line in lines if line.startswith("mode differs:")]), 2, lines)
+        self.assertEqual(len([line for line in lines if line.startswith("mode differs:")]), len(hooks), lines)
         self.assertFalse([line for line in lines if line.startswith(("differs:", "only in", "missing from"))])
         self.assertTrue(lines[-1].startswith("git modes: compared "), lines)
         self.assertTrue(lines[-1].endswith("; run the git update-index commands above there"), lines)
