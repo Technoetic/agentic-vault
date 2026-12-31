@@ -367,7 +367,7 @@ def evaluate(fixture: Path, *, max_tokens: int = 1500, advanced: bool = False,
         # Assess only actual rendered text. Sources that were found but omitted
         # by a context budget do not cover claims. Attribution labels are not
         # factual passages and cannot satisfy path-shaped claim labels.
-        context_text = recall_module._normalize(re.sub(r'^\[Source: .*\]\s*$', '', result['context'], flags=re.MULTILINE))
+        context_text = recall_module._normalize(re.sub(r'^\[Source: .*\](?: \(.*\))?\s*$', '', result['context'], flags=re.MULTILINE))
         covered = [claim for claim in item['required_claims'] if recall_module._normalize(claim) in context_text]
         diagnostics = result["diagnostics"]
         complete = diagnostics["status"] == "ok" and diagnostics["search_complete"]
@@ -1103,7 +1103,7 @@ def _twin_row(recall_module, vault: Path, row: dict, removed: list, *, top_k: in
     if outcome == 'returned_candidates':
         residual = [path for path in retrieved if path in claim_pool]
         # Same rule as evaluate(): rendered context only, attribution labels removed.
-        context_text = recall_module._normalize(re.sub(r'^\[Source: .*\]\s*$', '', result['context'],
+        context_text = recall_module._normalize(re.sub(r'^\[Source: .*\](?: \(.*\))?\s*$', '', result['context'],
                                                        flags=re.MULTILINE))
         covered = [claim for claim in row['required_claims']
                    if (normalized := recall_module._normalize(claim)) and normalized in context_text]

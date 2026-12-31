@@ -31,7 +31,7 @@ MAX_CORPUS_BYTES = 8 * 1024 * 1024
 ASSERTION_FIELDS = {"entity", "attribute", "value", "scope", "condition", "source"}
 PUBLIC_FIELDS = {"entity", "attribute", "scope", "condition"}
 CONTROLS = ("good", "wrong", "stale", "unconditional")
-_SOURCE = re.compile(r"^\[Source: (.+?)(?::[0-9]+)?\]$")
+_SOURCE = re.compile(r"^\[Source: (.+?)(?::[0-9]+)?\](?: \(.*\))?$")
 
 
 def _retrieval_module():

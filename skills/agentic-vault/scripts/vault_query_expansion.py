@@ -117,10 +117,15 @@ def verify_inventory(vault, documents, directories, *, deny=(), exclude=()):
                            'same-name recreation and preserved marks can evade checks; point-in-time checks, not a lock; '
                            'initial source hashes do not certify current inventory bytes'}
     budget = recall.MAX_DIRECTORY_ENTRIES
+    folders = {}
     try:
         for rel, doc in sorted(documents.items()):
             parts = relative_parts(rel, 'alias inventory member')
-            path = resolve_note_path(vault, rel, deny)
+            folder = '/'.join(parts[:-1])
+            if folder not in folders:
+                # Every component above the note, once per folder; its own mark follows for each note.
+                folders[folder] = resolve_note_path(vault, folder, deny) if folder else vault
+            path = folders[folder] / parts[-1]
             if recall._classified_skip(parts, deny, exclude) or inventory_mark(path) != doc['stamp']:
                 raise ValueError('alias inventory changed')
             result['documents_checked'] += 1
@@ -305,6 +310,8 @@ def _expand_documents(vault, query, documents, *, mapping=None, deny=(), exclude
         result['alias_documents_considered'] += 1
         try:
             aliases = _aliases(doc['text'])
+            if not aliases:
+                continue
             title = recall._title(doc['text'].splitlines(), Path(rel).stem)[0]
             replacement = (Path(rel).stem + ' ' + title)[:MAX_VALUE_CHARS]
             for alias in aliases:

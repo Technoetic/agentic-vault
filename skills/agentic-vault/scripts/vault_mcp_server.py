@@ -1054,6 +1054,7 @@ class VaultMcpServer:
                 corroboration_boost=values["corroboration_boost"],
                 skeletonize_siblings=values["skeletonize_siblings"],
                 _withheld_paths=tuple(sorted(mcp_withheld)),
+                backend="auto",
             )
         else:
             result = _legacy.recall(
@@ -1061,6 +1062,7 @@ class VaultMcpServer:
                 values["query"],
                 values["limit"],
                 RECALL_MAX_TOKENS,
+                backend="auto",
             )
         diagnostics = result["diagnostics"]
         status = diagnostics.get("status", "unavailable")
@@ -1104,6 +1106,12 @@ class VaultMcpServer:
                 "score": match.get("score"),
                 "snippet": snippet,
             }
+            mark, count, _ = _clean_capped(
+                _legacy._retired_mark(match), markdown=False,
+                max_chars=512, max_bytes=2_048)
+            redactions += count
+            if mark:
+                entry["mark"] = mark
             if values["include_blast_radius"]:
                 if not vis_complete:
                     if match.get("blast_radius"):
@@ -1140,7 +1148,8 @@ class VaultMcpServer:
         if dropped:
             parts_ctx = []
             for m in matches:
-                line_ctx = f"{m['path']}: {m['snippet']}"
+                mark_ctx = f" ({m['mark']})" if m.get("mark") else ""
+                line_ctx = f"{m['path']}{mark_ctx}: {m['snippet']}"
                 deps = m.get("blast_radius") or []
                 if deps:
                     dep_str = ", ".join(

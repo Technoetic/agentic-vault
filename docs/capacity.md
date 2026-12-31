@@ -13,6 +13,7 @@ Several engine paths refuse or skip a note above a fixed byte size. The shared n
 | Session start injection read | 256 KiB | `session_start.MAX_NOTE_BYTES` | The note's head is injected; Doctor reports `source_byte_limit` |
 | `vault_recall` file | 512 KiB | `vault_recall.MAX_FILE_BYTES` | File skipped, listed in `oversized_files`, `search_complete` false |
 | `vault_recall` one search | 16 MiB | `vault_recall.MAX_TOTAL_READ_BYTES` | Later candidates skipped, `search_complete` false |
+| `vault_recall` one search with `--backend auto` | 20,000 notes, 256 MiB | `vault_recall.MAX_AUTO_FILES`, `vault_recall.MAX_AUTO_READ_BYTES` | Later candidates skipped, `search_complete` false |
 | `vault_index_fold` input | 512 KiB | `vault_index_fold.MAX_FILE_BYTES` | Preview is `incomplete` with `input_too_large` |
 
 An index over 512 KiB leaves search results and stops the fold preview that could shrink it, so an index has to be folded before it crosses that limit.

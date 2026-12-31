@@ -1080,7 +1080,10 @@ class CallerPreconditionTests(unittest.TestCase):
         # Advanced recall titles a candidate without a lexical match, or a note reached through a link,
         # in vault_retrieval._fallback; --expand-query titles alias replacements in _expand_documents
         # (without a mapping it reads no file, so the vault argument is unused).
-        for name, text in (('recall title value', front + body), ('recall heading label', plain + body)):
+        aliases = 'aliases: ["beta"]\n'
+        units = vault_retrieval._question_units(['alpha'])
+        for name, text in (('recall title value', front.replace('---\n', '---\n' + aliases, 1) + body),
+                           ('recall heading label', '---\n' + aliases + '---\n' + plain + body)):
             doc = {'path': 'n.md', 'text': text, 'sha256': '0' * 64}
             with self.subTest(pair=name, caller='_fallback'), recorded(self, PAIR[name]) as calls:
                 vault_retrieval._fallback(doc, 'alpha', ['alpha'])
@@ -1088,8 +1091,16 @@ class CallerPreconditionTests(unittest.TestCase):
             with self.subTest(pair=name, caller='_expand_documents'), recorded(self, PAIR[name]) as calls:
                 vault_query_expansion._expand_documents(ROOT, 'alpha', {'n.md': doc})
             self.assertGreater(len(calls), len(BOUNDARIES))
+            # backend="auto" titles every note that holds a unit of the question and reads headings to cite a line.
+            with self.subTest(pair=name, caller='_rank_units'), recorded(self, PAIR[name]) as calls:
+                vault_retrieval._rank_units({'n.md': doc}, units)
+            self.assertGreater(len(calls), len(BOUNDARIES))
+        with recorded(self, PAIR['recall heading label']) as calls:
+            vault_retrieval._cite_units({'text': plain + body}, {}, units, {'alpha': 1.0})
+        self.assertGreater(len(calls), len(BOUNDARIES))
         driven = {('vault_recall', '_rank_document'), ('vault_query_expansion', 'rank_expanded'),
-                  ('vault_retrieval', '_fallback'), ('vault_query_expansion', '_expand_documents')}
+                  ('vault_retrieval', '_fallback'), ('vault_query_expansion', '_expand_documents'),
+                  ('vault_retrieval', '_rank_units'), ('vault_retrieval', '_cite_units')}
         # Every shipped function that names a recall title helper is one of the callers driven above,
         # so a new caller fails here until it is driven through recorded() too.
         callers = set()

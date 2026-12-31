@@ -314,6 +314,7 @@ class EveryResolverIsChecked(unittest.TestCase):
         ("vault_query_expansion.py", "verify_inventory"): WALKED,
         ("vault_query_expansion.py", "expand_query"): WALKED,
         ("vault_retrieval.py", "retrieve"): WALKED,  # an external candidate must also be in the walked set
+        ("vault_retrieval.py", "_drop_unsafe_folders"): WALKED,
         ("vault_doctor.py", "diagnose"): CONFIG,
         ("vault_memory.py", "_Policy._config"): CONFIG,
         ("vault_state.py", "_Policy.__init__"): CONFIG,

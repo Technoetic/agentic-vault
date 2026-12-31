@@ -284,16 +284,17 @@ class ScopeLabelTests(VaultCase):
                 self.assertGreaterEqual(diagnostics["skipped_denied"], 2)
                 self.assertNotIn("90-assets/hidden.md", self.paths(result))
 
-    def test_verification_budget_drop_names_the_dropped_note(self):
+    def test_verification_has_its_own_budget_and_drops_no_found_note(self):
         self.write("20-knowledge/a.md", "needle one " + "x" * 50 + "\n")
         self.write("20-knowledge/b.md", "needle two " + "x" * 50 + "\n")
         with mock.patch.object(recall, "MAX_TOTAL_READ_BYTES", 140):
             result = recall.recall(self.vault, "needle", backend="bm25")
         diagnostics = result["diagnostics"]
-        self.assertIn("source_verification_byte_limit", diagnostics["omissions"])
-        self.assertEqual(result["matches"], [])
-        self.assertEqual(diagnostics["omitted_paths_sample"], ["20-knowledge/a.md", "20-knowledge/b.md"])
-        self.assertEqual(diagnostics["answer_state"], "not_enough_scope")
+        self.assertEqual(diagnostics["omissions"], [])
+        self.assertEqual(sorted(self.paths(result)), ["20-knowledge/a.md", "20-knowledge/b.md"])
+        self.assertEqual((diagnostics["bytes_read"], diagnostics["verification_bytes_read"]), (124, 124))
+        self.assertEqual(diagnostics["omitted_paths_sample"], [])
+        self.assertEqual(diagnostics["answer_state"], "matches")
 
     def test_policy_change_publishes_no_sample(self):
         self.fill(3, folder="20-knowledge", pad=100)

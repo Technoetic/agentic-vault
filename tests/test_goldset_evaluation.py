@@ -18,7 +18,7 @@ import sys
 import tempfile
 import unittest
 from collections import Counter
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -163,6 +163,24 @@ def capture_default_outputs(module, root: Path) -> list[dict]:
     return rows
 
 
+@contextmanager
+def no_marks():
+    """v0.94.0 writes the state of an old note behind its source label, which lengthens the context.
+
+    Without these marks the pinned digests keep proving every other field.
+    """
+    load = evaluator._load_recall_module
+
+    def plain():
+        module = load()
+        module._RETIRED_MARKS = {}
+        return module
+
+    with mock.patch.object(evaluator, "_load_recall_module", plain), \
+            mock.patch.dict(load()._advanced_retrieval._legacy._RETIRED_MARKS, clear=True):
+        yield
+
+
 def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -170,7 +188,7 @@ def sha256_text(value: str) -> str:
 class DefaultOutputTests(unittest.TestCase):
     def test_fixture_runs_without_new_options_keep_v0240_output(self):
         golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, no_marks():
             observed = capture_default_outputs(evaluator, Path(temporary))
         self.assertEqual([row["name"] for row in observed], [row["name"] for row in golden["cases"]])
         for expected, actual in zip(golden["cases"], observed):
@@ -963,7 +981,7 @@ def dict_keys(value) -> list[str]:
 
 class PlainRedactionCompatibilityTests(unittest.TestCase):
     def test_plain_redact_output_is_unchanged_apart_from_the_added_fields(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, no_marks():
             for name, args, expected in PLAIN_REDACT_CASES:
                 with self.subTest(fixture=name):
                     fixture = lf_fixture_copy(name, Path(temporary))
