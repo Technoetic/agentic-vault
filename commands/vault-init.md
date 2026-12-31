@@ -115,7 +115,9 @@ python -c "import pathlib; [pathlib.Path(d).mkdir(parents=True, exist_ok=True) f
 
 ## 6. git init 제안
 
-- 이미 git 리포지토리면 이 단계를 생략하라.
+- 이미 git 리포지토리면(`git rev-parse --show-prefix`가 오류 없이 끝나면) `git init`과 첫 커밋은 건너뛰고, 아래 무결성 게이트를 켤지만 물어라. 예라고 답하지 않으면 켜지 말고 커밋 검사가 없다고 보고하라.
+  - 물을 때 함께 알려라: 켜면 **저장소 전체**에 걸린다. 네트워크 push가 모두 막히고, `.git/hooks`에 있던 훅은 돌지 않으며, 볼트 설정이 커밋되기 전에는 다른 커밋도 막힌다(켠 뒤 볼트 파일을 커밋할지 물어라).
+  - 그 출력이 빈 줄이 아니면(예: `notes/`) 볼트는 더 큰 저장소의 하위 폴더다. git은 훅을 저장소 맨 위부터 찾으므로 아래 3의 `core.hooksPath` 값 앞에 그 출력을 붙여라(예: `notes/00-meta/scripts/git-hooks`). 붙이지 않으면 오류 없이 검사만 빠진다.
 - 아니면 "로컬 git 버전관리를 켤까요? (권장 — 노트를 잘못 편집했을 때의 유일한 복구 수단)"을 물어라.
 - **승인 시**: `git init` → 아래 내용으로 `.gitignore` 생성 → 지금까지 생성한 파일만 스테이징해 초기 커밋(`-A` 남발 금지, 기존 무관 파일 포함 주의):
 
@@ -143,7 +145,7 @@ __pycache__/
 - **git 무결성 게이트 설치** (git을 켠 경우에만): 아래 순서를 지켜 엔진과 훅을 설치하라. 앞 단계가 실패하면 뒤 단계를 실행하지 않는다.
   1. `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_install_state.py" copy-check --vault . --apply --format text`를 실행한다. 커밋 검사에 필요한 파일만 복사하고, 쓴 내용을 다시 읽어 원본과 대조한다. 종료 코드가 0이 아니면 출력한 이유를 보고하고 활성화하지 않은 채 fail-closed로 중단한다. 다른 스크립트를 손으로 더 복사하지 마라.
   2. 이 명령은 검사기 `${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py`와 검사기가 불러오는 파일을 먼저 `00-meta/scripts/`에 쓰고(검사기는 `00-meta/scripts/vault_healthcheck.py`), 그 뒤에만 `${CLAUDE_PLUGIN_ROOT}/assets/git-hooks/`의 `pre-commit`·`pre-merge-commit`·`pre-push`를 `00-meta/scripts/git-hooks/`에 쓴다. LF 줄바꿈, `engine=` 스탬프, 훅의 실행 권한도 명령이 지킨다. `00-meta/.agentic-vault/runtime/`와 `__pycache__/` 줄은 기존 `.gitignore`에도 없을 때만 추가한다.
-  3. `git config --get core.hooksPath`의 유효 설정을 확인한다. 값이 없으면 `git config core.hooksPath 00-meta/scripts/git-hooks`로 활성화하고, 이미 같은 값이면 유지한다. **다른 `core.hooksPath` 값**이 있으면 그 값을 보여주고 교체해도 되는지 **명시적 확인**을 받은 경우에만 위 활성화 명령을 실행한다. 거부하거나 답이 불명확하면 기존 값을 유지한다.
+  3. `git config --get core.hooksPath`의 유효 설정을 확인한다. 값이 없으면 `git config core.hooksPath 00-meta/scripts/git-hooks`(하위 폴더 볼트는 위에서 앞부분을 붙인 값)로 활성화하고, 이미 같은 값이면 유지한다. **다른 `core.hooksPath` 값**이 있으면 그 값을 보여주고 교체해도 되는지 **명시적 확인**을 받은 경우에만 위 활성화 명령을 실행한다. 거부하거나 답이 불명확하면 기존 값을 유지한다.
 - 설치 효과를 한 줄로 안내하라: pre-commit은 설치된 Python staged 검사기로 Git index의 프런트매터·YAML 위키링크·삭제 백링크를 검사하고 검사기의 종료 코드를 그대로 반환하며, 검사기나 Python이 없으면 fail-closed로 차단한다. pre-merge-commit은 `git merge`가 만드는 커밋을 같은 검사로 막는다. pre-push는 기존 로컬 전용 정책대로 원격 push를 차단한다(세 훅 모두 `--no-verify` 명시 우회 가능).
 
 ## 7. 검증 (healthcheck)

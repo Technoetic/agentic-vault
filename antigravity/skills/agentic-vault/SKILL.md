@@ -51,7 +51,7 @@ description: "Use when working in an agentic-vault directory with Claude Code, C
 |---|---|
 | `/vault-init` | 새 디렉토리를 볼트로 초기화할 때 (디렉토리 골격 + vault-config.json + 템플릿, 1회) |
 | `/vault-session-start` | 세션 시작 시 — 검증·예산 적용된 hot/handoff와 index로 상태 복원·브리핑 |
-| `/vault-session-end` | 세션 종료 시 — handoff·hot·log 갱신, 설정 시 백업 권고 |
+| `/vault-session-end` | 세션 종료 시 — handoff·log 갱신, 볼트 전체에 걸리는 것이 바뀌었으면 hot도, 설정 시 백업 권고 |
 | `/vault-day` | 오늘의 사건·생각을 데일리 노트(`30-journal/`)에 위키링크와 함께 기록 |
 | `/vault-ingest` | 소스 문서 1건을 원자 노트로 분해해 지식 레이어에 통합 (LLM Wiki 패턴) |
 | `/vault-process-inbox` | `10-inbox/` 수집 대기열을 일괄 정제·병합하고 원본을 격리 |
