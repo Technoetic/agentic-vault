@@ -20,7 +20,9 @@ skills/agentic-vault/scripts/vault_doctor.py	_resolve_repo_root	env	1	host-confi
 skills/agentic-vault/scripts/vault_doctor.py	_run_host_version	subprocess	1	host-cli-readonly	Run bounded read-only host CLI --version probe when explicitly requested
 skills/agentic-vault/scripts/vault_healthcheck.py	_git	subprocess	1	git-readonly	Run read-only git inspection for staged check and worktree heads
 skills/agentic-vault/scripts/vault_healthcheck.py	_main	env	1	host-config-resolve	Read CLAUDE_PROJECT_DIR as fallback vault directory when --vault is omitted
+skills/agentic-vault/scripts/vault_healthcheck.py	_merged_heads	env	2	host-config-resolve	Read the GITHEAD_ names and GIT_DIR that git sets for a merge hook to find the merged commits
 skills/agentic-vault/scripts/vault_healthcheck.py	_run_git_bytes	subprocess	1	git-readonly	Read staged blob bytes from local git index without shell expansion
+skills/agentic-vault/scripts/vault_healthcheck.py	_vault_in_tree	env	2	host-config-resolve	Read GIT_DIR and GIT_INDEX_FILE that git sets for a hook to find the tree being committed
 skills/agentic-vault/scripts/vault_healthcheck.py	git_executable	env	1	path-lookup	Search PATH entries to locate absolute git binary
 skills/agentic-vault/scripts/vault_healthcheck.py	main	env	1	host-config-resolve	Read AGENTIC_VAULT_HOOK to answer in the form of a hook when hooks/run_python_hook.sh runs it
 skills/agentic-vault/scripts/vault_hook_wiring.py	diagnose_hook_wiring	env	1	host-config-resolve	Read CLAUDE_PLUGIN_ROOT to verify registered hook script paths
