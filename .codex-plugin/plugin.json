@@ -1,6 +1,6 @@
 {
   "name": "agentic-vault",
-  "version": "0.92.0",
+  "version": "0.93.0",
   "description": "Shared Markdown memory, bounded session context, source-attributed recall and verified backups for Codex and Claude Code.",
   "author": {
     "name": "전문준"
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "Agentic Vault",
     "shortDescription": "Shared file-based memory for Codex and Claude Code.",
-    "longDescription": "Agentic Vault keeps handoffs, decisions and source notes in plain Markdown for Claude Code, Codex and Antigravity CLI. A new session starts with the last handoff, search returns note paths and line numbers, and an optional commit check stops notes with broken front matter. It needs Python 3.10 or later and no packages; its hooks and engine scripts use no network. It writes notes, settings, a health report and run records inside the vault, and backup copies in a folder that you name. Limits: masking is pattern-based and can miss a secret, and git hooks are local gates that --no-verify skips. Release notes are in docs/releases/ of the repository. Release v0.92.0 adds optional checks for table quantities by key, overlapping duplicate candidates and recorded source observations.",
+    "longDescription": "Agentic Vault keeps handoffs, decisions and source notes in plain Markdown for Claude Code, Codex and Antigravity CLI. A new session starts with the last handoff, search returns note paths and line numbers, and an optional commit check stops notes with broken front matter. It needs Python 3.10 or later and no packages; its hooks and engine scripts use no network. It writes notes, settings, a health report and run records inside the vault, and backup copies in a folder that you name. Limits: masking is pattern-based and can miss a secret, and git hooks are local gates that --no-verify skips. Release notes are in docs/releases/ of the repository. Release v0.93.0 checks vault commits with a fixed number of git starts, writes the record of a closing session in a process of its own and says so in the conversation when a handoff could not be loaded.",
     "developerName": "Technoetic",
     "category": "Productivity",
     "capabilities": [

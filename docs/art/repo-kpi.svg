@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="413" viewBox="0 0 640 413" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
 <!-- md-viz kpi light -->
 <title>외부 패키지 0개로 명령 12종과 엔진 스크립트 82개를 구동한다</title>
-<desc>외부 패키지 0개로 명령 12종과 엔진 스크립트 82개를 구동한다. 태그 v0.92.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용. 슬래시 명령: 12, Antigravity 스킬 13개; 템플릿 + 규칙: 15+6, .claude/rules/ 설치; 엔진 스크립트: 82, skills/.../scripts/; 시험 모듈: 224, tests/test_*.py; CI 매트릭스: 9, OS 3종 × Python 3종; 외부 패키지: 0, 표준 라이브러리만</desc>
+<desc>외부 패키지 0개로 명령 12종과 엔진 스크립트 82개를 구동한다. 태그 v0.93.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용. 슬래시 명령: 12, Antigravity 스킬 13개; 템플릿 + 규칙: 15+6, .claude/rules/ 설치; 엔진 스크립트: 82, skills/.../scripts/; 시험 모듈: 226, tests/test_*.py; CI 매트릭스: 9, OS 3종 × Python 3종; 외부 패키지: 0, 표준 라이브러리만</desc>
 <rect x="0.75" y="0.75" width="638.5" height="411.5" rx="12" fill="#ffffff"/>
 <text x="20" y="39.52" font-size="24" fill="#1f2328" font-weight="600">외부 패키지 0개로 명령 12종과 엔진 스크립트 82개를</text>
 <text x="20" y="69.52" font-size="24" fill="#1f2328" font-weight="600">구동한다</text>
-<text x="20" y="94.64" font-size="18" fill="#59636e">태그 v0.92.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용</text>
+<text x="20" y="94.64" font-size="18" fill="#59636e">태그 v0.93.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용</text>
 <rect x="20" y="115" width="192" height="132" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1"/>
 <text x="34" y="144.64" font-size="18" fill="#59636e">슬래시 명령</text>
 <text x="34" y="182.36" font-size="32" fill="#1f2328" font-weight="600">12</text>
@@ -21,7 +21,7 @@
 <text x="442" y="206.64" font-size="18" fill="#59636e">skills/.../scripts/</text>
 <rect x="20" y="259" width="192" height="132" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1"/>
 <text x="34" y="288.64" font-size="18" fill="#59636e">시험 모듈</text>
-<text x="34" y="326.36" font-size="32" fill="#1f2328" font-weight="600">224</text>
+<text x="34" y="326.36" font-size="32" fill="#1f2328" font-weight="600">226</text>
 <text x="34" y="350.64" font-size="18" fill="#59636e">tests/test_*.py</text>
 <rect x="224" y="259" width="192" height="132" fill="#f6f8fa" rx="10" stroke="#d1d9e0" stroke-width="1"/>
 <text x="238" y="288.64" font-size="18" fill="#59636e">CI 매트릭스</text>
