@@ -694,45 +694,57 @@ def masked_line_reasons(text: str,
 # masked_line_reasons() never releases a doubtful line, so one quoted header
 # hides the rest of a note. A session start has to keep that rest, so the two
 # functions below follow the lines instead. private_key_blocks() takes a
-# block from its header through its footer, whatever quote, list, table or
-# label mark stands in front of them, and a block without a footer only as
-# far as the lines look like key text. values_below_labels() finds a value on
-# the line after its label. The shared filter decides which header and which
-# label count; no second list of them is kept here.
+# block from its header through its footer, whatever marks stand around its
+# lines, and a block without a footer only as far as the lines look like key
+# text. values_below_labels() finds a value on the line after its label. The
+# shared filter decides which header and which label count; no second list
+# of them is kept here.
 
 _DASHES = "-\u2010-\u2015\u2212"    # typographic replacement writes these
-_DASH_PAIR = re.compile(f"[{_DASHES}]{{2}}")
+_DASH_PAIR = re.compile(f"[{_DASHES}\ufe58\ufe63\uff0d]{{2}}")
 _BOUNDARY = re.compile(
     f"[{_DASHES}]{{2,5}}[ \t]{{0,3}}(begin|end)[ \t]{{1,3}}"
-    f"([^{_DASHES}\n]{{1,60}}?)[ \t]{{0,3}}[{_DASHES}]{{2,5}}")
-_INLINE_TAG = re.compile(r"</?[A-Za-z][^<>\n]{0,200}>")
+    f"([^{_DASHES}\n]{{1,60}}?)[ \t]{{0,3}}[{_DASHES}]{{2,5}}", re.IGNORECASE)
+_INLINE_TAG = re.compile(r"</?[A-Za-z](?:(?!--)[^<>\n]){0,200}>")
 _LINE_MARKS = re.compile(
-    r"(?:[\s>|*+#\"'`~_\\\u2010-\u2015\u2022\u2023\u25aa\u25e6\u00b7-]"
-    r"|(?:\(?(?:\d{1,6}|[A-Za-z])[.):]|//|[:;])(?=\s)"
-    r"|\[[ xX]?\]|\[![^\]\n]{1,40}\][+-]?|\[\^[^\]\n]{1,40}\]:)+")
+    r"(?:[\s>|*+#\"'`~_\\-]|[^\w\s\x00-\x7f]"
+    r"|(?:\(?(?:\d{1,6}|[ivxIVX]{1,7}|[A-Za-z\uac00-\ud7a3])[.):]|//|[:;])(?=\s)"
+    r"|\[[^\]\w]?\]|\[[xX]\]|\[![^\]\n]{1,40}\][+-]?|\[\^[^\]\n]{1,40}\]:)+")
+_NUMBERS = re.compile(r"\d+")
 _KEY_FIELD = re.compile(r"(?:proc-type|dek-info)\s*:", re.IGNORECASE)
 _ARMOR_FIELD = re.compile(
     r"(?:version|comment|hash|charset|messageid)\s*:", re.IGNORECASE)
 _LEFT_OUT = re.compile(
-    r"[(\[<{]*(?:(?:이하)?생략|중략|snip|truncated|omitted|[.\u22ef]+)[)\]>}]*",
+    r"[(\[<{]*(?:(?:이하|중간)?생략|중략|snip|truncated|omitted|[.\u22ef]+)[)\]>}]*",
     re.IGNORECASE)
-_KEY_TOKEN = re.compile(r"[A-Za-z0-9+/_-]+={0,3}")
-_PLAIN_WORD = re.compile(r"[A-Za-z]?[a-z]+|[A-Z]+")
+_KEY_TOKEN = re.compile(r"[A-Za-z0-9+/]+={0,3}")
+# A run as long as a line of a key file; behind a "." it is part of an address.
+_KEY_RUN = re.compile(r"(?<![A-Za-z0-9+/.])[A-Za-z0-9+/]{40,}")
+_PLAIN_WORD = re.compile(r"[a-z]*(?:[A-Z][a-z]+)*|[A-Z]+")
+_KEY_GAP = 5    # lines of text that can stand between two parts of a key
+
+
+def _plain(line: str) -> str:
+    """The line as fold() reads it, but with its letter case."""
+    return secret_filter._normalized(_html.unescape(line)).translate(IGNORABLES)
 
 
 def _shown(line: str) -> str:
-    """The line as fold() reads it, but with its letter case and no tags."""
-    return _INLINE_TAG.sub("", secret_filter._normalized(
-        _html.unescape(line)).translate(IGNORABLES))
+    """The same line without its tags."""
+    return _INLINE_TAG.sub("", _plain(line))
+
+
+def _unmarked(text: str) -> str:
+    """The text without the marks in front of it."""
+    marks = _LINE_MARKS.match(text)
+    return text[marks.end():] if marks else text
 
 
 def _bare(text: str) -> str:
     """The text without the marks in front of it and behind it."""
-    marks = _LINE_MARKS.match(text)
-    if marks:
-        text = text[marks.end():]
+    text = _unmarked(text)
     while True:
-        text = text.rstrip(" \t\r\n\"'`|,;*~+\\")
+        text = text.rstrip(" \t\r\n\"'`|,;*~+\\\u2018\u2019\u201c\u201d")
         if text[-2:] not in ("\\n", "\\r"):
             return text
         text = text[:-2]
@@ -745,46 +757,95 @@ def _names_private_key(words: str) -> bool:
             or _canonical_tail(_squash(words, False)) is not None)
 
 
-def _key_marks(line: str) -> list[tuple[str, str | None]]:
-    """Every private-key boundary of the line as (verb, what is before it).
+class _Mark(NamedTuple):
+    """A private-key boundary and what stands around it on its line."""
 
-    The second item is "" when only line marks or key text stand before the
-    boundary, ":" after a label or in a later table cell, None in prose.
-    """
+    verb: str
+    frame: str | None    # "" behind line marks or key text, ":" behind a label
+    #                      or in a later table cell, None in prose
+    before: str          # the text around it, which the other lines of the
+    after: str           # block can have as well: "0" for a number, no spaces
+    told: bool           # set as code or followed by words: an explanation
+
+
+def _key_marks(line: str) -> list[_Mark]:
+    """Every private-key boundary of the line."""
     if not _DASH_PAIR.search(line) and "&" not in line:
         return []
     marks = []
-    text = _shown(line).casefold()
+    text = _shown(line)
+    start = 0
     for found in _BOUNDARY.finditer(text):
-        if not _names_private_key(found[2]):
+        if not _names_private_key(found[2].casefold()):
             continue
-        before = text[:found.start()]
+        before, after = text[start:found.start()], text[found.end():found.end() + 80]
+        start = found.end()
         rest = _bare(before)
         frame = None
-        if not rest or rest.isdigit() or _key_text(rest, False):
+        if not rest or rest.isdigit() or _key_text(rest):
             frame = ""
         elif before.rstrip().endswith("|") or rest.rstrip("([{ ").endswith(
                 (":", "=", ">")):
             frame = ":"
-        marks.append((found[1], frame))
+        told = (before.endswith("`") and after.startswith("`") or any(
+            map(str.isalpha, _bare(re.sub(r"\\[nrt]", " ", after)))))
+        before, after = ("".join(_NUMBERS.sub("0", side).split())
+                         for side in (_unmarked(before), after))
+        marks.append(_Mark(found[1].casefold(), frame, before, after, told))
     return marks
 
 
-def _key_text(line: str, follows: bool) -> bool | None:
+def _between(line: str, mark: _Mark) -> str:
+    """The line without the marks that also stand around the boundary."""
+    text = _past(_unmarked(_plain(line)), mark.before)
+    return _past(text[::-1], mark.after[::-1])[::-1]
+
+
+def _past(text: str, marks: str) -> str:
+    """The text behind such marks, or all of it when others stand there."""
+    place = 0
+    for char in marks:
+        while text[place:place + 1].isspace():
+            place += 1
+        start = place
+        while char == "0" and text[place:place + 1].isdigit():
+            place += 1
+        place += char != "0" and text[place:place + 1] == char
+        if place == start:
+            return text
+    return text[place:]
+
+
+def _kinds(token: str) -> int:
+    return (any(map(str.isupper, token)) + any(map(str.islower, token))
+            + any(map(str.isdigit, token)))
+
+
+def _has_full_line(text: str) -> bool:
+    """Whether a full line of a key stands in the text, whatever is around it."""
+    return any(_kinds(run) == 3
+               for run in _KEY_RUN.findall(_plain(text).replace("\\", "")))
+
+
+def _key_text(line: str, least: int = 16, mark: _Mark | None = None) -> bool | None:
     """Whether a line looks like the text of a key.
 
     None is a line that only counts between two such lines: a blank line, an
-    armor field, a remark that something was left out. ``follows`` says that
-    the line directly before belonged to the key; its last line can be short.
+    armor field, a remark that something was left out. ``least`` is the
+    length from which a word that stands alone counts. ``mark`` is a boundary
+    of the block; the marks around it can stand around every line.
     """
-    kinds = [_key_cell(cell, follows)
-             for cell in map(_bare, _shown(line).split("|")) if cell]
+    if _has_full_line(line):
+        return True
+    text = _between(line, mark) if mark else _plain(line)
+    kinds = [_key_cell(cell, least)
+             for cell in map(_bare, _INLINE_TAG.sub("", text).split("|")) if cell]
     if True in kinds:
         return True
     return False if False in kinds else None
 
 
-def _key_cell(cell: str, follows: bool) -> bool | None:
+def _key_cell(cell: str, least: int) -> bool | None:
     if _KEY_FIELD.match(cell):
         return True
     if _ARMOR_FIELD.match(cell):
@@ -792,107 +853,161 @@ def _key_cell(cell: str, follows: bool) -> bool | None:
     if _LEFT_OUT.fullmatch("".join(cell.split())):
         return True if "." in cell or "\u22ef" in cell else None
     *label, last = cell.rstrip(" .\u22ef").split() or [""]
-    if len(label) == 1 and label[0].isdigit():
-        label = []      # a line number
+    if all(map(str.isdigit, label)):
+        label = []      # line numbers
     if label and not label[-1].endswith((":", "=")):
         return False
     token = re.sub(r"\.{2,}|\u22ef", "", last)
     shortened = token != last or cell.endswith((".", "\u22ef"))
-    # No base64 alphabet has both "/" and "-" or "_": that is a path.
-    if not _KEY_TOKEN.fullmatch(token) \
-            or "/" in token and ("-" in token or "_" in token):
+    if not _KEY_TOKEN.fullmatch(token):
         return False
-    if shortened or follows and not label and len(token) < 16:
+    if shortened:
         return len(token) > 1 and (
-            not _PLAIN_WORD.fullmatch(token) or shortened and token.isupper())
+            token.isupper() or not _PLAIN_WORD.fullmatch(token))
     if len(token) < 16:
-        return False
-    kinds = (any(map(str.isupper, token)) + any(map(str.islower, token))
-             + any(map(str.isdigit, token)))
-    return True if kinds > 1 else None
+        word = token.rstrip("=")
+        if label or len(word) < 2:
+            return False
+        return token.endswith("==") or not _PLAIN_WORD.fullmatch(word) and (
+            len(token) >= least and (least < 8 or _kinds(token) > 1)
+            or 3 < len(word) < len(token))
+    return True if _kinds(token) > 1 else None
+
+
+def _starts_with_key(lines: list[str], places: range, mark: _Mark) -> bool:
+    """Whether the first of these lines that is not blank or a remark is key text."""
+    for place in places:
+        kind = _key_text(lines[place], 16, mark)
+        if kind is not None:
+            return kind
+    return False
 
 
 def private_key_blocks(lines: list[str]) -> dict[int, tuple[int, bool]]:
     """First line -> (last line, has a footer) of every private-key block.
 
-    A header closes at the next footer that is not mentioned in prose, unless
-    another header comes first. All lines between them belong to the block
-    when both stand as in a key file, or when one of them is key text; a note
-    that only explains the two lines loses its header line and no more.
+    A header closes at the next footer, unless another header comes first:
+    when key text touches one of the two, or when both stand alike or as in
+    a key file. A note that only explains the two lines loses its header line
+    and no more. Without a footer a block goes as far as its lines look like
+    key text, and a full line of key text soon after that opens the next part.
+    Key text above a footer without a header is a block as well.
     """
     marks = [(index, found) for index, line in enumerate(lines)
              if (found := _key_marks(line))]
     blocks: dict[int, tuple[int, bool]] = {}
     stop = 0
     for position, (first, found) in enumerate(marks):
-        if first < stop or all(verb == "end" for verb, _ in found):
+        if first < stop:
             continue
-        last = first
-        for index, following in marks[position + 1:]:
-            if found[-1][0] == "end":
-                break
-            if following[0] == ("end", None):
+        if all(mark.verb == "end" for mark in found):
+            start, unread = first, False
+            for index in range(first - 1, stop - 1, -1):
+                kind = _key_text(lines[index], 2 if start == first else 16, found[0])
+                if kind:
+                    start = index
+                elif kind is False:
+                    if unread or start < first \
+                            or len(_between(lines[index], found[0]).split()) > 2:
+                        break
+                    unread = True   # can be the short last line of the key
+            if any(map(_has_full_line, lines[start:first + 1])):
+                blocks[start] = first, True
+                stop = first + 1
+            continue
+        last, mark, below = first, found[-1], None
+        place = position + 1
+        while place < len(marks) and marks[place][1][0].verb == "end":
+            index, following = marks[place]
+            place += 1
+            if mark.verb == "end":
+                continue        # closed; the next header is still to be found
+            end = following[0]
+            if below is None:
+                below = _starts_with_key(lines, range(last + 1, index), mark)
+            if below or _starts_with_key(lines, range(index - 1, last, -1), mark) \
+                    or not mark.told and (mark.before == end.before
+                                          or mark.frame is not None and end.frame == ""):
+                last, mark, below = index, following[-1], None
+        limit = marks[place][0] if place < len(marks) else len(lines)
+        closed = mark.verb == "end"
+        start, stop, passed, least = first, last + 1, 0, 16 if closed else 8
+        for index in range(stop, limit):
+            if not passed:
+                kind = _key_text(lines[index], least if index == stop else 16, mark)
+                if kind:
+                    stop, least = index + 1, 2
+                if kind is not False:
+                    continue
+            elif _has_full_line(lines[index]):
+                blocks[start] = stop - 1, False
+                start, stop, passed, least = index, index + 1, 0, 2
                 continue
-            if following[0][0] == "begin" or not (
-                    found[-1][1] is not None and following[0][1] == ""
-                    or any(_key_text(line, False)
-                           for line in lines[last + 1:index])):
+            passed += bool(lines[index].strip(" \t\r\n>"))
+            if closed or passed > _KEY_GAP or _BOUNDARY.search(_shown(lines[index])):
                 break
-            last, found = index, following
-        stop = last + 1
-        for index in range(stop, len(lines)):
-            kind = _key_text(lines[index], stop == index)
-            if kind is False:
-                break
-            if kind:
-                stop = index + 1
-        blocks[first] = (stop - 1, found[-1][0] == "end")
+        blocks[start] = stop - 1, closed
     return blocks
 
 
 # A value that every label pattern of the shared filter accepts.
 _LABEL_PROBE = "Bearer Zq7x9Kw2Lm"
+_PASSWORD_LABEL = re.compile(
+    r"(?:password|passwd|비밀\s?번호|비번|패스워드)\Z", re.IGNORECASE)
+_STATEMENT = re.compile(
+    r"(?:if|elif|while|case|def|class|except|unless)\s|for\s.*\sin\s|with\s.*\sas\s")
 _RULE_CELL = re.compile(r"\s*:?-+:?\s*")
 _CELL_BORDER = re.compile(r"(?<!\\)\|")
 _NEW_BLOCK = re.compile(r"[\s>]*(?:#{1,6}\s|[-*+]\s+\[[ xX]\]\s)")
 _OPEN_FENCE = re.compile(r"[\s>*+-]*(?:`{3,}|~{3,})[^`]*")
 _UNDERLINE = re.compile(r"[\s>]*(?:={2,}|-{2,})\s*")
+_NOTE_TAG = re.compile(r"[\s>*+-]*#[^\W\d]")
 _MIXERS = frozenset("0123456789!@#$%^&*?~+")
+_JUMBLE = re.compile(r"\d[A-Za-z]+\d|[A-Za-z][!@#$%^*?~]+[A-Za-z]")
+_SYMBOL = re.compile(r"\w[!@#$%^&*?~+]")
+_NUMBER = re.compile(r"[\d!@#$%^&*?~+-]+")
 # Written where a value could stand, but none: hidden or open values,
-# placeholders and variables, addresses and paths, dates, versions, sizes and
-# identifiers, names of algorithms, and words of a schema or a status.
+# placeholders and variables, calls, addresses and paths, dates and ranges,
+# versions, sizes and identifiers, names of algorithms, and words of a schema
+# or a status.
 _NO_VALUE = re.compile(
-    r"[*x\u2022._?=~#-]+|<.*>|\[.*\]|\[\[.*|\{.*\}|\(.*\)|\w+\([^()]*\)"
+    r"[*x\u2022._?=~#-]+|<.*>|!?\[.*\]|!?\[\[.*|\{.*\}|\(.*\)|[\w.]+\(.*\)"
     r"|\$\{.*\}|\$\(.*\)|(?-i:\$[A-Z_][A-Z0-9_]*)|\$env:\w+|%\w+%"
     r"|(?:process|os|env|secrets|vars|config|settings)\.\S+"
     r"|[a-z_][\w.-]*=[^=].*|[a-z][a-z0-9+.-]*://.*"
     r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:\.{1,2}|~)?/.*|[a-z]:[\\/].*|\\\\.*"
-    r"|[\w./\\-]*[\w-]\.(?-i:[a-z]{2,10})"
+    r"|(?:[\w-]+\.)+(?-i:[a-z]{2,10})(?::\d+)?(?:/.*)?"
+    r"|(?=[^/]*/)(?-i:(?:[A-Z]?[a-z]*|[A-Z]+)\d*(?:[/._-](?:[A-Z]?[a-z]*|[A-Z]+)\d*)*)"
+    r"|[\w./\\-]*[\w-]\.(?:(?-i:[a-z]{2,10})|pdf|docx?|xlsx?|pptx?|hwpx?|png|jpe?g|zip)"
     r"|\d{4}[-./]\d{1,2}[-./]\d{1,2}(?:t.*)?|\d{1,2}:\d{2}(?::\d{2})?"
-    r"|v?\d+(?:\.\d+)+"
+    r"|(?:19|20)\d{2}-\d{1,2}|\d{1,2}-[a-z]{3}-\d{2,4}|\d{1,2}[-~]\d{1,3}"
+    r"|0\d{1,2}-\d{3,4}-\d{4}|(?:\d+[dhms]){2,}|\d+x\d+"
+    r"|v?\d+(?:\.\d+)+|v\d+(?:\.\d+)*(?:alpha|beta|rc|dev|pre|post)\d*"
     r"|[~<>]*(?:\d[\d.,]*[kmgtb]?[-~])?\d[\d.,]*"
     r"(?:[kmgtb]|[kmgt]i?b|bits?|bytes?|ms|s|sec|mins?|h"
     r"|hours?|d|days?|weeks?|months?|years?|chars?|tokens?|%|px)(?:/.*)?"
-    r"|(?-i:[A-Z]{1,6}-\d{1,5}|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)"
+    r"|(?-i:[A-Z]{1,6}(?:-\d{1,5})+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)"
+    r"|(?:pr|mr|gh|issue)#\d{1,6}|(?:ctrl|alt|shift|cmd|win|fn|option)\+.*"
     r"|(?:aes|aria|seed|lea)[-_]?(?:128|192|256)\S*|rsa[-_]?\d{3,4}"
-    r"|(?:hmac[-_]?)?sha[-_]?(?:1|2|3|224|256|384|512)(?:[-_/].*)?|md5"
-    r"|[hre]s(?:256|384|512)|p-\d{3}|(?:x|ed)(?:25519|448)|pbkdf2\S*"
-    r"|argon2\w*|[bs]crypt|chacha20\S*|blake[23]\w*|3des|tls\S*|wpa\d?\S*"
+    r"|(?:hmac[-_]?)?sha[-_]?(?:(?:224|256|384|512)\S*|[123](?:[-_/].*)?)|md5"
+    r"|[hre]s(?:256|384|512)|p-\d{3}|(?:x|ed)(?:25519|448)\w*|secp\d+[kr]\d\w*"
+    r"|pbkdf2\S*|argon2\w*|[bs]crypt(?:-\d+)?|x?(?:chacha|salsa)20\S*|blake[23]\w*|3des"
+    r"|tls\S*|wpa\d?\S*"
     r"|oauth\S*|base(?:32|58|64)\S*|utf[-_]?\d+|iso[-_]?\d+\S*|rfc[-_]?\d+"
     r"|1password|bitwarden|dashlane|keepass\w*|lastpass|vaultwarden"
     r"|none|null|nil|n/?a|tbd|todo|unset|empty|blank|undefined|nullable"
     r"|required|optional|string|text|number|integer|boolean|true|false"
     r"|hidden|redacted|masked|hashed|encrypted|unknown|same", re.IGNORECASE)
-_FIELD_NAME = re.compile(r"[a-z]+\d{0,3}(?:_[a-z]+\d{0,3})+")
 
 
 class _Label(NamedTuple):
     sure: bool       # a separator follows it, or it is a header cell
     strong: bool     # names a credential and nothing else
-    counted: bool    # "토큰" is also a unit of text
+    digits: bool     # a number alone can be its value
 
 
-_BESIDE = _Label(sure=False, strong=True, counted=False)
+_BESIDE = _Label(sure=False, strong=True, digits=True)
+_ANY_LABEL = _Label(sure=False, strong=False, digits=False)
 
 
 def _label(text: str, *, cell: bool = False) -> _Label | None:
@@ -901,49 +1016,77 @@ def _label(text: str, *, cell: bool = False) -> _Label | None:
     if len(text) > 200:
         return None
     text = _bare(re.sub(r"\s[|>][+-]?\d?\s*$", "", text))
-    separated = text.endswith((":", "="))
+    sure = cell or text.endswith((":", "="))
     text = text.rstrip(":= \t").rstrip(" \t*_~\"'`")
     short = len(text.split()) <= 4 and not any(c in ".,;!?" for c in text)
-    if not text or not (separated or short) \
+    if not text or not (sure or short) or _STATEMENT.match(text) \
             or not secret_filter._matches_sensitive(f"{text}: {_LABEL_PROBE}"):
         return None
     strong = secret_filter._CREDENTIAL_LABEL.search(text) is not None
-    return _Label(cell or separated, strong and short,
-                  not strong and text.endswith("토큰"))
+    # "토큰" also counts text, and a number beside an API key is a count.
+    return _Label(sure, strong and short, not text.endswith("토큰") and (
+        sure or _PASSWORD_LABEL.search(text) is not None))
 
 
-def _is_mixed(word: str) -> bool:
-    """ASCII letters with a digit or an inner symbol, and no known shape."""
-    return (word.isascii() and any(map(str.isalpha, word))
-            and (word[-1].isdigit() or not _MIXERS.isdisjoint(word[:-1]))
-            and not word.endswith(":") and not _NO_VALUE.fullmatch(word))
+def _is_jumbled(word: str) -> bool:
+    """Letters mixed with digits or symbols, not only a number behind a name."""
+    return any(map(str.isalpha, word)) and bool(
+        _JUMBLE.search(word) or _has_full_line(word)
+        or any(map(str.isdigit, word)) and _SYMBOL.search(word))
+
+
+def _is_secret(word: str, label: _Label) -> bool:
+    """Whether one ASCII word is a value for the label.
+
+    A jumbled word is one below every label, but needs eight characters where
+    the label also means something else ("암호" is a cipher, too). All other
+    words need more of the label: a number one that takes numbers; letters, or
+    a name with a number behind it, one that only names a credential. Without
+    a separator that last label takes no more than letters and digits in one
+    piece, such as summer2026.
+    """
+    if len(word) < 4 or not word.isascii() or word.endswith(":") \
+            or _NO_VALUE.fullmatch(word):
+        return False
+    if _is_jumbled(word):
+        return label.strong or len(word) >= 8
+    digits = sum(map(str.isdigit, word))
+    if not any(map(str.isalpha, word)):
+        return digits > 3 and _NUMBER.fullmatch(word) is not None and (
+            label.digits or label.strong and not word.replace("-", "").isdigit())
+    if not label.strong:
+        return False
+    return label.sure or digits > 0 and len(word) > 5 and word.isalnum() \
+        and not word.isupper()
 
 
 def _is_value(text: str, label: _Label, sibling: bool = False) -> bool:
     """Whether this text is a value for the label rather than a remark on it.
 
-    A value is one ASCII word: letters with digits or symbols below any
-    label; digits alone or letters alone only where the label leaves no doubt.
-    With a remark beside it, one of the first three words has to have eight
-    characters with letters and digits. ``sibling`` marks a line on the
-    level of the label, where "name: value" is the next field.
+    That is one word that _is_secret() takes. In a line of several words it
+    has to have eight characters with a digit, and to be a jumbled one of the
+    first three, or the one beside a name or a remark in parentheses.
+    ``sibling`` marks a line on the level of the label, where "name: value" is
+    the next field.
     """
-    words = [word.strip("\"'`,;") for word in _bare(_shown(text)).split()]
-    if len(words) > 1:
-        if not label.strong or not label.sure and words[1][:1].isalnum() \
-                or sibling and any(word.endswith((":", "="))
-                                   for word in words[:-1]):
-            return False
-        return any(len(word) >= 8 and any(map(str.isdigit, word))
-                   and _is_mixed(word) for word in words[:3])
-    word = words[0] if words else ""
-    if _is_mixed(word):
-        return len(word) >= (8 if label.counted else 4 if label.sure else 6) \
-            and (label.sure or not _FIELD_NAME.fullmatch(word))
-    if len(word) < 4 or not word.isascii() or word.endswith(":") \
-            or not label.sure or label.counted or _NO_VALUE.fullmatch(word):
+    words = [word.strip("\"'`,;\u2018\u2019\u201c\u201d")
+             for word in _bare(_shown(text)).split()]
+    if not words or not label.sure and _NOTE_TAG.match(text):
         return False
-    return word.isdigit() or label.strong and any(map(str.isalpha, word))
+    if len(words) == 1:
+        return _is_secret(words[0], label)
+    if not label.sure and words[1][:1].isalnum() or sibling and any(
+            word.endswith((":", "=")) for word in words[:-1]):
+        return False
+    alone = ""
+    if words[1].startswith("("):
+        alone = words[0]
+    elif len(words) == 2 and words[0].endswith((":", "=")) \
+            or len(words) == 3 and not words[1][:1].isalnum():
+        alone = words[-1]
+    return any(len(word) >= 8 and any(map(str.isdigit, word))
+               and _is_secret(word, label if word == alone else _ANY_LABEL)
+               for word in words[:3])
 
 
 def _cells(line: str) -> list[str]:
@@ -996,9 +1139,9 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
         if table or line.lstrip(" \t>").startswith("|"):
             for left, right in zip(cells, cells[1:]):
                 if not _MIXERS.isdisjoint(right) and _is_value(right, _BESIDE) \
-                        and (label := _label(left)) and label.strong:
+                        and (label := _label(left)) and _is_value(right, label):
                     found.setdefault(index, index)
-        if len(cells) > 1 or not line.strip():
+        if len(cells) > 1 or not line.strip(" \t\r\n>"):
             continue
         below = _next_line(lines, index)
         if below and _may_be_label(line, lines[below]) \
@@ -1017,7 +1160,7 @@ def _next_line(lines: list[str], index: int) -> int:
             continue
         if not fenced and _OPEN_FENCE.fullmatch(lines[below].rstrip()):
             fenced = True
-        elif lines[below].strip():
+        elif lines[below].strip(" \t\r\n>"):
             return below
     return 0
 

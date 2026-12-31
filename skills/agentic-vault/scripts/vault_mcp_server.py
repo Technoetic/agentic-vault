@@ -265,6 +265,10 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
         return WITHHELD_TEXT, redactions + 1
     masked = set(_scan.masked_line_reasons(text, cleaned))
     lines = visible.split("\n")
+    # The scanner starts at a header; key text above a footer that has none,
+    # or whose header was in a removed comment, goes here.
+    for first, (last, _closed) in _scan.private_key_blocks(lines).items():
+        masked.update(range(first, last + 1))
     # A value on the line after its label goes, and the label with it where
     # the two together would still read as a secret and withhold the note.
     for value, label in _scan.values_below_labels(lines).items():
