@@ -12,7 +12,8 @@ config와 파일 경로를 검증한다. 절대경로, `..`, 볼트 밖 경로, 
 그 사실과 다음 단계(`/vault-doctor`)를 적은 고정 문구만 대화에 넣는다. 설정과 경로는
 맞는데 노트 파일 하나를 읽을 수 없으면(다른 프로그램이 잡고 있음, 읽을 권한 없음)
 그 노트만 빼고 볼트 상대 경로를 알린다. 설정에 적은 handoff 파일이 없을 때도 그
-경로를 알린다. 볼트 식별 파일이 없으면 조용히 종료한다.
+경로를 알린다. 볼트 식별 파일이 없으면 조용히 종료한다. 다만 `hooks/hooks.json`의 훅은 볼트의
+하위 폴더(12단계까지)에서 연 세션에 볼트의 맨 위 폴더에서 열라는 한 줄을 넣는다.
 
 비동기 건강 검사도 config·일반 노트·index·rules를 읽고 보고서를 쓸 때 같은
 볼트 경계를 지킨다. 링크를 따라 외부 디렉터리를 읽지 않는다. 따라가지 않은 링크·정션은
@@ -229,7 +230,8 @@ Claude Code는 세션 기록을 보통 `~/.claude/projects/<프로젝트 경로�
     플러그인이나 볼트 설정의 훅이 실패하면 이 상태다. 실패 기록의 `command_mentions_session_start_py`는 `true`면 보통
     이 플러그인의 훅, `false`면 알아보지 못한 훅, `none`이면 명령이 없어 알 수 없다는 뜻이다(위 **훅 명령 값**).
     오류 문구는 출력하지 않으므로 원인은 그 훅 명령을 직접 실행하거나 디버그 로그(아래 절차)로 확인한다. 예를 들어
-    이 플러그인의 `run_python_hook.sh`는 SessionStart에서 Python 3.10 이상을 찾지 못하면 종료 코드 127로 끝난다.
+    이 플러그인의 `run_python_hook.sh`는 볼트에서 Python 3.10 이상을 찾지 못하면 비동기 건강 검사 훅을 종료 코드
+    127로 끝낸다. 인계를 넣는 훅은 그때 0으로 끝나고, 인계를 넣지 못했다는 한 줄을 대화에 넣는다.
   - `observed_ran`(`session_start_hook_recorded`, `none`): SessionStart 훅이 실행된 기록(`hook_success`)이 있다.
   - `observed_truncated`(`session_start_output_truncated`, `reduce_the_session_start_output_below_the_host_cap`): 그
     가운데 하나 이상이 호스트 상한(10,000자)을 넘어 잘렸다. 그 훅의 출력을 줄이는 것이 다음 조치다. 이 플러그인의
