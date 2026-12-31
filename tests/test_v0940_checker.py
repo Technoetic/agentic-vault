@@ -473,6 +473,14 @@ class LogTests(unittest.TestCase):
         self.assertEqual(self.scan(*entries)[0], [4, 5, 7, 8, 9, 10, 11, 12, 13])
         self.assertEqual(self.scan('- 2026-12-03 | 도우미 | [기타] 가'), ([], [4]))
 
+    def test_an_entry_before_the_day_in_the_settings_needs_no_tag(self):
+        log = note(body='- 2026-12-02 10:00 | 도우미 | 정리\n- 2026-12-01 10:00 | 도우미 | 정리\n- 2026-11-30 10:00 | 도우미 | 정리\n')
+        for day, lines in (('2026-12-01', [6, 7]), ('', [6, 7, 8])):
+            with self.subTest(day=day):
+                run = FullRun({'00-meta/log.md': log, '00-meta/index.md': index('log')},
+                              log_note='00-meta/log.md', log_tags=['ops'], log_tag_epoch=day)
+                self.assertEqual([int(re.search(r'(\d+)행', line)[1]) for line in run.section(9)], lines)
+
     def test_a_fence_that_stays_open_hides_nothing(self):
         self.assertEqual(self.scan('```', '- 2026-12-03 | 도우미 | 가')[0], [5])
 

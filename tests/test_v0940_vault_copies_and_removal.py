@@ -817,6 +817,20 @@ class RemovalTests(VaultCase):
         removal = (ROOT / "README.md").read_text(encoding="utf-8").split("\n## 제거하기\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn("설치 기록 파일(고친 파일을 포함해 남는 플러그인 파일이 없을 때. 함께 남으면 출력이 알려 준다)", removal)
 
+    def test_a_file_that_changes_between_the_plan_and_its_deletion_stays(self) -> None:
+        self.install()
+        real = state._plan_removal
+
+        def plan(*args) -> list[dict]:
+            files = real(*args)
+            self.append(CHECKER)
+            return files
+        with mock.patch.object(state, "_plan_removal", side_effect=plan):
+            report = state.uninstall_managed(self.vault, apply=True)
+        self.assertEqual((self.found(report)[CHECKER], report["reason_code"]), ("changed_before_unlink", "partly_removed"))
+        self.assertNotIn(CHECKER, report["removed"])
+        self.assertTrue((self.vault / CHECKER).read_bytes().endswith(b"# my own line\n"))
+
     def test_the_lines_of_claude_md_are_listed_and_not_edited(self) -> None:
         self.append("CLAUDE.md", "\nSee .claude/rules/vault-linking.md first.\nNothing here.\n")
         before = (self.vault / "CLAUDE.md").read_bytes()
