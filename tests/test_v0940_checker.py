@@ -501,6 +501,73 @@ class SizeTests(unittest.TestCase):
         self.assertEqual(codes, {'egress-incomplete', 'provenance-incomplete', 'lint-incomplete'})
 
 
+class SecretInCommitTests(unittest.TestCase):
+    """The notes of a commit are read for secrets on their own, wherever they stand in a large vault."""
+
+    CONFIG = health.validate_config(CONFIG)
+    SECRET = 'password: hunter2secret\n'
+
+    def staged(self, notes, changed):
+        """(path, line) of the secrets, and the remark on the size, for a commit of the changed notes."""
+        found = health.staged_extension_warnings(notes, self.CONFIG, [health.StagedChange('M', path) for path in changed],
+                                                 incomplete=False)
+        self.assertEqual(len({x['issue_id'] for x in found}), len(found))
+        self.assertLessEqual({x['severity'] for x in found}, {'info', 'warning'})
+        return ([(x['path'], x['line']) for x in found if x['code'] == 'egress-secret'],
+                ''.join(x['message'] for x in found if x['severity'] == 'info'))
+
+    def test_a_secret_is_named_at_every_place_of_the_path_order(self):
+        for count in (30, 257, 419):
+            notes = {f'20-knowledge/{number:03}.md': note() for number in range(count)}
+            for path in ('10-inbox/a.md', '20-knowledge/000.md', '20-knowledge/029.md', f'20-knowledge/{count - 1:03}.md',
+                         '50-projects/Cafe/Access.md'):
+                with self.subTest(count=count, path=path):
+                    vault = {**notes, path: note(body=self.SECRET)}
+                    self.assertEqual(self.staged(vault, [path])[0], [(path, 6)])
+                    self.assertEqual(self.staged(vault, ['20-knowledge/001.md'])[0], [])  # not of this commit
+
+    def test_the_remark_says_how_many_notes_of_the_commit_were_read(self):
+        notes = {f'n/{number:03}.md': note() for number in range(419)}
+        paths = list(notes)
+        for changed, read in ((paths[-1:], '비밀 값 검사는 이 커밋의 노트 1개 중 1개를 봤다. '),
+                              (paths[:300], '비밀 값 검사는 이 커밋의 노트 300개 중 256개를 봤다. '), ([], '')):
+            with self.subTest(changed=len(changed)):
+                self.assertEqual(self.staged(notes, changed), (
+                    [], f'노트가 많아 출처 검사는 419개 중 0개만 봤다. {read}검사 크기의 한도이며 고칠 것은 없다.'))
+        # The check stops at 127 findings, and a note above 256 KiB is not read.
+        found, remark = self.staged({**notes, **dict.fromkeys(paths[-200:], note(body=self.SECRET))}, paths[-200:])
+        self.assertEqual(found, [(path, 6) for path in paths[-200:-73]])
+        self.assertIn('이 커밋의 노트 200개 중 127개를 봤다', remark)
+        self.assertIn('이 커밋의 노트 2개 중 1개를 봤다', self.staged({**notes, paths[-1]: 'a' * 262_145}, paths[-2:])[1])
+
+    def test_the_signs_of_markdown_hide_no_label(self):
+        for line, named in (('**Password:** hunter2secret', True), ('DB_PASSWORD=hunter2secret', True),
+                            ('`password`: hunter2secret', True), ('~~secret~~: hunter2secret', True),
+                            ('ghp_' + 'a1B2' * 9, True), ('password: hunter2secret', True),
+                            ('password_reset=true', False), ('`비밀번호`: 관리자에게 묻는다', False), ('**Secret:** 없음', False),
+                            ('**Password:**\n\n비밀번호는 금고에 둔다', False), ('900101_1234567', False)):
+            with self.subTest(line=line):
+                notes = {'20-knowledge/n.md': note(body=f'글\n{line}\n')}
+                self.assertEqual(self.staged(notes, notes)[0], [('20-knowledge/n.md', 7)] * named)
+
+    def test_the_notes_of_the_commit_are_read_before_the_size_limit_of_the_vault_is_used_up(self):
+        class Blobs:
+            kept = {f'{number}': (b'a' * 990_000 if number < 9 else b'last') for number in range(10)}
+
+            def sizes(self, oids):
+                return {oid: len(self.kept[oid]) for oid in oids}
+
+            def keep(self, oids):
+                pass
+
+        entries = [(f'{number}.md', f'{number}', '0') for number in range(9)]
+        notes, incomplete = health._read_warning_notes(self.CONFIG, entries, Blobs(), {'8.md'})
+        self.assertEqual((list(notes), incomplete), ([f'{number}.md' for number in (0, 1, 2, 3, 4, 5, 6, 8)], True))
+        entries = [(f'{number:05}.md', '9', '0') for number in range(10_002)]
+        notes, incomplete = health._read_warning_notes(self.CONFIG, entries, Blobs(), {'10001.md'})
+        self.assertEqual((list(notes)[9_999:], incomplete), (['09999.md', '10001.md'], True))
+
+
 class EncodingTests(unittest.TestCase):
     def test_a_note_that_is_not_utf8_is_listed_with_the_reason_and_not_read(self):
         run = FullRun({'20-knowledge/옛 노트.md': note(body='본문 [[없는 노트]]\n').encode('cp949'),

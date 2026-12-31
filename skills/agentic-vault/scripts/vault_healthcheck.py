@@ -696,10 +696,11 @@ def _extra_check_reach(notes: dict[str, str]) -> int:
     return len(notes)
 
 
-def _explain_size_limit(findings: list[dict], notes: dict[str, str],
-                        consumer_paths: set[str] | None) -> list[dict]:
+def _explain_size_limit(findings: list[dict], notes: dict[str, str], consumer_paths: set[str] | None,
+                        committed: tuple[int, int] | None) -> list[dict]:
     """Put one finding of severity "info" in place of the "not everything was read" findings that
-    only come from the size of the vault: nothing in the notes can repair them."""
+    only come from the size of the vault: nothing in the notes can repair them. In a commit check
+    committed says how many notes of the commit the secret check read, and how many there are."""
     consumers = {path: text for path, text in notes.items()
                  if consumer_paths is None or path in consumer_paths}
     secret_reach = _extra_check_reach(consumers)
@@ -719,12 +720,16 @@ def _explain_size_limit(findings: list[dict], notes: dict[str, str],
     if not any(x["code"] in by_size for x in kept):
         kept = [x for x in kept if x["code"] != "lint-incomplete"
                 or x["details"].get("reasons") != ["extension input incomplete"]]
+    if committed is None:
+        reach = (f"노트가 많아 덧붙인 검사 둘은 일부만 봤다. 비밀 값 검사는 노트 {len(consumers):,}개 중 "
+                 f"{secret_reach:,}개, 출처 검사는 {len(notes):,}개 중 {source_reach:,}개를 봤다. ")
+    else:
+        reach = f"노트가 많아 출처 검사는 {len(notes):,}개 중 {source_reach:,}개만 봤다. "
+        if committed[1]:
+            reach += f"비밀 값 검사는 이 커밋의 노트 {committed[1]:,}개 중 {committed[0]:,}개를 봤다. "
     return [*kept, {
         "issue_id": "extra-check-size", "code": "extra-check-size", "severity": "info", "path": "", "line": 0,
-        "message": f"노트가 많아 덧붙인 검사 둘은 일부만 봤다. 비밀 값 검사는 노트 {len(consumers):,}개 중 "
-                   f"{secret_reach:,}개, 출처 검사는 {len(notes):,}개 중 {source_reach:,}개를 봤다. "
-                   "검사 크기의 한도이며 고칠 것은 없다.",
-        "details": {}}]
+        "message": reach + "검사 크기의 한도이며 고칠 것은 없다.", "details": {}}]
 
 
 def _without_found_links(findings: list[dict], notes: dict[str, str], config: dict) -> list[dict]:
@@ -772,14 +777,14 @@ def _missing_anchors(spelled: dict[str, dict[int, dict[str, str]]], notes: dict[
 
 
 def extension_warnings(notes: dict[str, str], config: dict, *, input_complete: bool = True,
-                       consumer_paths: set[str] | None = None) -> list[dict]:
+                       consumer_paths: set[str] | None = None, committed: tuple[int, int] | None = None) -> list[dict]:
     """Reusable warning entry point; certified promotion is disabled on incomplete input."""
     promotion = _validated_warning_policy(config)
     if not _EXTENSIONS_AVAILABLE:
         return [_extension_unavailable_warning()]
     findings = _without_found_links(analyze_notes(notes, config, consumer_paths=consumer_paths), notes, config)
     if not promotion["promoted_codes"]:  # a promoted code needs the complete scan, so its gap stays visible
-        findings = _explain_size_limit(findings, notes, consumer_paths)
+        findings = _explain_size_limit(findings, notes, consumer_paths, committed)
     if not input_complete:
         findings = [x for x in findings if x["code"] != "missing-link-path"]
         findings.append(make_warning("lint-incomplete", "", 0,
@@ -3141,13 +3146,13 @@ def _removed_names(changes: list[StagedChange]) -> dict[str, str]:
     return names
 
 
-def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]],
-                        blobs: _IndexBlobs) -> tuple[dict[str, str], bool]:
+def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]], blobs: _IndexBlobs,
+                        committed: set[str]) -> tuple[dict[str, str], bool]:
     """The index notes the warnings are made from, as path to text, and whether one was left out.
 
     Inventory metadata is filtered BEFORE blob size/content reads. SHA-selected
     reads keep size checks and originals bound even if another writer restages.
-    At most 10,000 notes, 1 MB/note and 8 MB total are consumed.
+    At most 10,000 notes, 1 MB/note and 8 MB total are consumed, the notes of this commit first.
     """
     deny_rules = build_deny_rules(config.get("deny_zones"))
     exclude = {str(x).casefold() for x in config.get("exclude_dirs", [])}
@@ -3156,13 +3161,13 @@ def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]],
     for path, oid, stage in entries:
         if is_denied(path, *deny_rules) or any(part.casefold() in exclude for part in path.split("/")):
             continue
-        if stage != "0" or len(selected) >= 10_000:
+        if stage != "0" or len(selected) >= 10_000 and path not in committed:
             incomplete = True
             continue
         selected[path] = oid
     sizes = blobs.sizes(selected.values())
     total = 0
-    for path, oid in sorted(selected.items()):
+    for path, oid in sorted(selected.items(), key=lambda item: (item[0] not in committed, item)):
         if sizes[oid] > 1_000_000 or total + sizes[oid] > 8_000_000:
             incomplete = True
             del selected[path]
@@ -3178,6 +3183,27 @@ def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]],
     return notes, incomplete
 
 
+# The signs that Markdown sets around words, as blanks: they stand between a label and its value
+# ("**Password:** x"), and the secret pattern takes "_" in DB_PASSWORD=x for a letter of the word.
+_MARKUP_AS_BLANKS = str.maketrans("*_`~", "    ")
+
+
+def _secrets_in_commit(notes: dict[str, str], config: dict) -> tuple[list[dict], int]:
+    """What the secret check says about the notes of this commit, and how many of them it read. They are
+    read on their own, so that notes that stand before them in a large vault do not use up its limit."""
+    try:
+        from vault_egress import analyze_notes as secret_warnings
+    except ImportError:
+        return [], 0
+    found = secret_warnings(notes, config)
+    read = _extra_check_reach(notes) - sum(x["code"] == "egress-incomplete" and bool(x["path"]) for x in found)
+    if len(found) > _EGRESS_FINDING_LIMIT and not found[-1]["path"]:  # it stopped at this many findings
+        read = min(read, sum(path <= found[-2]["path"] for path in notes))
+    plain = {path: text.translate(_MARKUP_AS_BLANKS) for path, text in notes.items()}
+    found += [x for x in secret_warnings(plain, config) if x["code"] == "egress-secret" and x["line"]]
+    return [x for x in found if x["path"]], read
+
+
 def staged_extension_warnings(notes: dict[str, str], config: dict, changes: list[StagedChange], *,
                               incomplete: bool) -> list[dict]:
     """Analyze approved immutable Git-index blobs, never dirty working files.
@@ -3190,15 +3216,17 @@ def staged_extension_warnings(notes: dict[str, str], config: dict, changes: list
         # The checker that /vault-init copies into a vault runs alone: nothing is missing there.
         return [{**_extension_unavailable_warning(), "severity": "info",
                  "message": "이 커밋 검사는 확장 경고를 보지 않는다. 확장 경고는 /vault-lint가 본다."}]
-    if incomplete:
-        # A skipped target is unknown, so absence of its path is not evidence.
-        # Other findings over the originals actually read remain warning-only.
-        findings = extension_warnings(notes, config, input_complete=False)
-    else:
-        findings = extension_warnings(notes, config)
     changed_paths = {x.path for x in changes if x.status in "ACMR"}
-    return [x for x in findings if x["code"] == "lint-incomplete" or x["severity"] == "info"
-            or x["path"] in changed_paths or x["details"].get("target") in changed_paths]
+    secrets, read = _secrets_in_commit({path: notes[path] for path in changed_paths if path in notes}, config)
+    # A skipped target is unknown, so absence of its path is not evidence.
+    # Other findings over the originals actually read remain warning-only.
+    findings = [x for x in extension_warnings(notes, config, input_complete=not incomplete,
+                                              committed=(read, len(changed_paths)))
+                if x["code"] == "lint-incomplete" or x["severity"] == "info"
+                or x["path"] in changed_paths or x["details"].get("target") in changed_paths]
+    known = {x["issue_id"] for x in findings}
+    findings += {x["issue_id"]: x for x in secrets if x["issue_id"] not in known}.values()
+    return sorted(findings, key=lambda x: (not x["path"], x["path"], x["line"], x["code"]))
 
 
 def _staged_growth_budgets(config: dict, *, collecting_warnings: bool) -> dict[str, int]:
@@ -3306,14 +3334,14 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
         # A note that moved into a deny zone under its name keeps its links: names count there, never text.
         entries = _index_entries(vault, {**config, "deny_zones": []} if gone else config,
                                  "staged Markdown path" if gone else "staged warning inventory")
+    staged = [change for change in changes if change.status in "ACMR"]
     blobs = _IndexBlobs(vault)
     notes: dict[str, str] = {}
     incomplete = False
     if warns:
         # Read first: the checks below find nearly every note they need among these.
-        notes, incomplete = _read_warning_notes(config, entries, blobs)
+        notes, incomplete = _read_warning_notes(config, entries, blobs, {change.path for change in staged})
 
-    staged = [change for change in changes if change.status in "ACMR"]
     for change, text in zip(staged, blobs.texts([(change.path, change.oid) for change in staged])):
         errors.extend(_staged_schema_errors(change.path, text, config))
         if change.path in growth_budgets:
