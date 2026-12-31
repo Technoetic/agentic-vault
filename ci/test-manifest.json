@@ -156,6 +156,7 @@
     "test_v0920_review_diagnostics",
     "test_v0930_commit_process_count",
     "test_v0930_session_hooks",
+    "test_v0940_guards",
     "test_vault_adapters",
     "test_vault_assembly",
     "test_vault_bundle",

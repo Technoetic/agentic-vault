@@ -137,6 +137,7 @@ python -c "import pathlib; [pathlib.Path(d).mkdir(parents=True, exist_ok=True) f
 *.zip
 ```
 
+- **첫 커밋의 이름·메일:** 커밋하기 전에 `git config user.name`과 `git config user.email`을 실행해 값이 있는지 확인하라. 하나라도 비어 있으면 로그인 계정·PC 사용자 이름·다른 저장소의 값을 스스로 가져다 쓰지 말고 무엇을 넣을지 사용자에게 물은 뒤, 답한 값을 이 볼트에만 설정하라(`git config user.name "<이름>"`, `git config user.email "<메일>"` — `--global`은 붙이지 않는다). 사용자가 지금 정하지 않으면 파일은 스테이징한 채로 두고, 첫 커밋이 아직 남아 있다는 것과 마치는 방법(위 두 명령으로 설정한 뒤 `git commit -m "볼트 초기화"`)을 알려라.
 - **원격 push는 권하지 마라.** 볼트에는 기밀 노트가 쌓일 수 있으므로, 원격 도입은 사용자가 기밀 여부를 점검한 뒤 별도로 결정할 사안이라고 한 줄로만 안내하라(로컬 전용 권고).
 - **git 무결성 게이트 설치** (git을 켠 경우에만): 아래 순서를 지켜 엔진과 훅을 설치하라. 세 파일의 `engine=` 스탬프(훅 두 파일은 `agentic-vault:hook engine=0.8.2`, 검사기는 원본의 `agentic-vault:healthcheck engine=` 값)와 LF 줄바꿈, 훅의 실행 권한을 유지한다.
   1. `00-meta/scripts/git-hooks/`를 만든 뒤 `${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py`를 먼저 `00-meta/scripts/vault_healthcheck.py`로 복사한다.
