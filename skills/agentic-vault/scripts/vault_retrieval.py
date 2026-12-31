@@ -1529,7 +1529,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     except RevocationError:
         return _invalid(diagnostics, "revocation_unavailable")
     deny = tuple(config.get("deny_zones") or ())
-    exclude = (*tuple(config.get("exclude_dirs") or ()), ".git", *tuple(excluded_sources))
+    exclude = (*tuple(config.get("exclude_dirs") or ()), *_legacy.NOT_SEARCHED, *tuple(excluded_sources))
     priority = _legacy._priority_rules(config)
     if priority:
         diagnostics["ranking"] += "; final score ties prefer recall.priority_paths in listed order"
@@ -1556,7 +1556,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                                         directory_sink=bind_mark, listing_sink=bind_listing)
     else:
         paths = _legacy._markdown_paths(safe_vault, deny, exclude, diagnostics)
-    paths = _legacy._without_health_report(paths, config)
+    paths = _legacy._searched_notes(paths, config)
     if _withheld_paths:
         withheld_folded = {
             _fold_relpath(item)

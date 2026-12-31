@@ -853,7 +853,12 @@ class VaultMcpServer:
     ) -> tuple[list[str], dict]:
         deny_zones, exclude_dirs = self._zones(config)
         diagnostics = _legacy._diagnostics()
+        if withheld_sink is not None:
+            # For a search. Listing and reading still offer what recall does not search.
+            exclude_dirs = (*exclude_dirs, *_legacy.NOT_SEARCHED)
         paths = _legacy._markdown_paths(self._vault, deny_zones, exclude_dirs, diagnostics)
+        if withheld_sink is not None:
+            paths = _legacy._searched_notes(paths, config)
         scope = WorktreeScope(self._vault)
         readable = []
         total_read = 0

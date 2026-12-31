@@ -37,7 +37,12 @@ out for lack of bytes; what it reads past the search budget is counted in
 `--origin-occupancy`. Without one it reads each note once, so its result can hold a note
 that was changed or deleted during the search.
 
-The report of the health check (`health_report` in the configuration) is not searched.
+The report of the health check (`health_report` in the configuration) is not searched. Neither are
+instructions for programs and forms: `.git` and `.claude` folders and files named `AGENTS.md`,
+`CLAUDE.md` or `GEMINI.md` (in this spelling) anywhere in the vault, `00-meta/schemas` and
+`00-meta/templates`. As with `exclude_dirs`, the search stays complete without them. The MCP server
+still lists and reads them. For a copy of the vault in `.claude/worktrees` the rules for linked
+worktrees hold as before.
 A vault path so long that the system cannot open the folder or its configuration returns
 `status=vault_path_too_long`.
 
@@ -57,7 +62,7 @@ template, and `vault-upgrade` does not add them.
 | `recall.priority_paths` | Up to 32 vault-relative file or folder paths without a trailing slash, 1,024 characters each. Absent: none | Reads the covered notes first and prefers them in score ties |
 
 A wrong type, an out-of-range number, an unknown key inside the block, or a priority
-path that is unsafe or falls under a deny or exclusion rule stops recall with
+path that is unsafe, is not searched or falls under a deny or exclusion rule stops recall with
 `status=invalid_config` and the omission `recall_config_invalid`. The error names no
 path and no value. `vault_links.py` reports the same status through recall.
 `vault_healthcheck.py` does not read the block.

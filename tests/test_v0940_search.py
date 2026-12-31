@@ -761,6 +761,48 @@ class HealthReportTests(SearchCase):
             (self.vault / rel).unlink()
 
 
+class InstructionFileTests(SearchCase):
+    LEFT_OUT = (".claude/rules/vault-workflow.md", "50-projects/가게/.claude/commands/발주.md", "AGENTS.md", "CLAUDE.md",
+                "50-projects/가게/GEMINI.md", ".claude/worktrees/s1/.claude/rules/a.md", "00-meta/schemas/frontmatter.md", "00-meta/templates/daily-template.md")
+    # A note about a product may have the name of its instruction file in another spelling.
+    SEARCHED = ("00-meta/hot.md", "00-meta/index.md", "00-meta/lessons.md", "00-meta/log.md", "20-knowledge/Claude.md",
+                "20-knowledge/Gemini.md", "20-knowledge/schemas/표.md", ".claude/worktrees/s1/20-knowledge/a.md", "50-projects/가게/발주.md")
+
+    def setUp(self):
+        super().setUp()
+        self.configure(exclude_dirs=[])
+        for rel in (*self.LEFT_OUT, *self.SEARCHED):
+            self.write(rel, "발주 마감은 금요일이다.\n")
+
+    def test_instructions_and_forms_are_no_evidence(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                result = self.search("발주 마감", backend=backend, limit=20)
+                self.assertEqual(sorted(self.paths(result)), sorted(self.SEARCHED))
+                self.assertEqual((result["diagnostics"]["omissions"], result["diagnostics"]["search_complete"]), ([], True))
+        # A key block in one of them is no note that the search had to leave out.
+        self.write("CLAUDE.md", "발주\n-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n")
+        server = self.server_caller()("발주 마감", limit=20)
+        self.assertEqual(sorted(self.paths(server)), sorted(self.SEARCHED))
+        self.assertTrue(server["diagnostics"]["search_complete"])
+
+    def test_the_server_still_lists_and_reads_them(self):
+        server = mcp.VaultMcpServer(self.vault)
+        self.assertEqual(server._tool_list_notes({})["structuredContent"]["count"], len(self.LEFT_OUT) + len(self.SEARCHED))
+        for rel in self.LEFT_OUT:
+            self.assertIn("금요일", server._tool_read_note({"path": rel})["structuredContent"]["text"])
+
+    def test_a_priority_path_to_one_of_them_is_a_mistake_like_one_to_an_excluded_folder(self):
+        for rel in (".claude/rules", "AGENTS.md", "50-projects/가게/GEMINI.md", "00-meta/schemas", "00-meta/templates/daily-template.md"):
+            self.configure(recall={"priority_paths": [rel]})
+            for backend in BACKENDS:
+                with self.subTest(path=rel, backend=backend):
+                    diagnostics = self.search("발주", backend=backend)["diagnostics"]
+                    self.assertEqual((diagnostics["status"], diagnostics["omissions"]), ("invalid_config", ["recall_config_invalid"]))
+        self.configure(recall={"priority_paths": ["00-meta", "20-knowledge/Claude.md"]})
+        self.assertEqual(self.search("발주")["diagnostics"]["status"], "ok")
+
+
 class LongPathTests(SearchCase):
     def test_a_path_that_the_system_cannot_open_is_named_as_the_reason(self):
         too_long = mock.Mock(side_effect=OSError(errno.ENAMETOOLONG, "File name too long"))
@@ -847,6 +889,11 @@ class DocumentTests(SearchCase):
         self.assertIn(f"in the order of their paths until {mcp.MAX_VISIBLE_TOTAL_BYTES // 1024 ** 2} MiB are full, "
                       "and `recall.priority_paths` does not change that", self.scope())
         self.assertIn(f"the first {retrieval.MAX_QUESTION_UNITS} words and syllable pairs", self.scope())
+
+    def test_the_scope_document_names_what_is_not_searched(self):
+        for name in (*recall.NOT_SEARCHED, ".claude", "AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+            with self.subTest(name=name):
+                self.assertIn(f"`{name}`", self.scope())
 
     def test_the_scope_document_says_what_the_server_hides_and_counts(self):
         self.assertIn("`diagnostics.withheld_notes` gives their number", self.scope())
