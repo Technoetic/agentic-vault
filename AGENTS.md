@@ -124,6 +124,8 @@ any of them changes what agents do in every vault after the update.
   Korean) and verification record (`docs/verification/`, English); `docs/codex.md` keeps its English release
   sections. The README figures in `docs/screenshots/readme/` name the version they were counted from; redraw
   them when those counts change. Korean documents stay Korean and English documents stay English.
+- `README.en.md` is a short English guide: a release moves the version in its install commands, too, and the
+  page says nothing that `README.md` does not say.
 - Release notes (`docs/releases/`) and verification records (`docs/verification/`) of a published version keep
   their published text. A correction is a dated errata section appended at the end of the file.
 - Merging a new version into `master` publishes it: `.github/workflows/release.yml` builds the ZIP,
