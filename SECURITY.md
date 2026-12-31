@@ -248,15 +248,17 @@ them being bypassed in a way the documentation does not describe is still welcom
   `javascript:`/`data:`/`vbscript:` URIs since 0.64.0, citing [Trojan Source](https://www.usenix.org/conference/usenixsecurity23/presentation/boucher),
   [Unicode UTS #39](https://www.unicode.org/reports/tr39/) and [Bad Characters](https://arxiv.org/abs/2106.09898))
   are stripped, credential lines and private-key blocks
-  are redacted (since 0.51.0; a block also behind quote, list, table or label marks, and
-  one without an end line as far as its lines look like key text), a value that stands
-  alone on the first line below a label the filter knows, or in a table below or beside
-  one, is redacted too, and a note
+  are redacted (since 0.51.0; a block also behind quote, list, table or label marks or
+  behind the same text on every line, one without an end line as far as its lines look
+  like key text, and key text above an end line that has no start), the first line below
+  a label the filter knows, or a table row below or beside one, is redacted too when it
+  holds a word that looks like a value ([which words count](docs/reliability.md)), and a note
   line that starts with one of the hook's own section headers gets the prefix
   `[note line, not a hook header] ` (since 0.52.1; first tagged in the unpublished
   0.52.0 candidate). Visual homoglyphs (such as Cyrillic/Greek confusables) remain outside
   this deterministic strip set. A harmless line with a known label and a word that looks
-  like a value is masked as well. These are hygiene, not a guarantee
+  like a value is masked as well, and letters alone stay visible beside a label or below a
+  heading. These are hygiene, not a guarantee
   against adaptive prompt injection: published adaptive attacks bypassed most of the
   defences they tested ([The Attacker Moves Second](https://arxiv.org/abs/2510.09023)).
   The defence remains deterministic: note text grants no authority, and deny zones and
@@ -451,7 +453,7 @@ them being bypassed in a way the documentation does not describe is still welcom
   - Claude Code v2.1.295 미만에서는 가드가 충돌하거나 시간을 넘기거나 python이 없으면 호출이 그대로 진행된다(fail-open). v2.1.295 이상에서는 반대로 호출이 막히므로, python이 깨지면 그 훅 그룹을 지워 되돌린다.
   - 가드 스크립트·`00-meta/vault-config.json`·볼트의 `.claude/`를 쓸 수 있는 누구든(편집이 허용된 다른 에이전트, Codex 세션, 동기화 상대) 가드를 끄거나 구역을 바꾸거나 매 호출 전에 실행될 코드를 바꿀 수 있다. Claude Code에서 이 파일들을 이름으로 가리키는 편집·명령은 확인(ask)만 받고, 이름을 쓰지 않고 닿는 명령(상위 폴더, 스크립트)과 Claude Code 밖의 변경은 보지 못한다.
 - 비밀 필터는 패턴 기반이다. 잡는 형식과 못 잡는 형식은 위 영어 목록에 있다.
-  알려진 라벨 다음 줄에 적은 비밀번호·키가 있으면, 글 전체를 검사하는 도구는 그 글을 거부한다. 세션 시작 훅과 MCP 서버는 라벨 아래 첫 줄이나 표의 같은 열에 적힌 값만 가리고 나머지 글은 남긴다. 라벨·알려진 접두사가 없는 비밀, 임의로 쪼갠 토큰 값이나 인코딩된 비밀은 놓칠 수 있다. 반대로 알려진 라벨과 값처럼 보이는 낱말이 있는 평범한 줄도 가려질 수 있다.
+  알려진 라벨 다음 줄에 적은 비밀번호·키가 있으면, 글 전체를 검사하는 도구는 그 글을 거부한다. 세션 시작 훅과 MCP 서버는 라벨 아래 첫 줄과 표의 같은 열·옆 칸에서 값처럼 보이는 줄을 가리고([무엇을 값으로 보는가](docs/reliability.md)) 나머지 글은 남긴다. MCP 서버는 라벨 줄도 함께 가릴 수 있고, 가린 뒤에도 필터에 걸리는 글이면 그 노트를 통째로 숨긴다. 제목 아래나 옆 칸에 글자만으로 적은 값은 남는다. 라벨·알려진 접두사가 없는 비밀, 임의로 쪼갠 토큰 값이나 인코딩된 비밀은 놓칠 수 있다. 반대로 알려진 라벨과 값처럼 보이는 낱말이 있는 평범한 줄도 가려질 수 있다.
   회상(`vault_recall.py`)은 비밀을 가리지 않고 찾은 줄을 그대로 보여 준다. 사용자가 허락해 장기 기억 서버에 저장하는 문장은 이 필터를 거치지 않는다.
 
 ## OWASP provided-document traceability

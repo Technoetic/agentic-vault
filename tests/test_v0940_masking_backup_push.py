@@ -129,7 +129,22 @@ CLOSED_KEYS = {
     "a text line inside": ["> " + B, "> " + K1, "> (one line is missing)", "> " + K2, "> " + E],
     "two keys without a line end": ["> " + B, "> " + K1, "> " + E + B, "> " + K2, "> " + E],
     "a body that is no base64": [B, "synthetic body line one", "synthetic body line two", E],
+    "full-width dashes": [boundary("BEGIN", dashes="\uff0d" * 5), K1, K2, K3, boundary("END", dashes="\uff0d" * 5)],
+    "search output": [f"keys/server.pem:{number}:{line}" for number, line in enumerate((B, K1, K2, K3, E), 9)],
+    "log lines": [f"2026-12-31 10:0{number}:0{number} [app] {line}" for number, line in enumerate((B, K1, K2, K3, E))],
+    "bytes of a program": ["b'" + line + "\\n'" for line in (B, K1, K2, K3, E)],
+    "only the first and the last line marked": ["\u25cb " + B, K1, K2, K3, "\u25cb " + E],
+    "a mark that differs per line": ["\u2460 " + B, "\u2461 " + K1, "\u2462 " + K2, "\u2463 " + E],
+    "a date right below": [*("-- " + line + " \\" for line in (B, K1, K2, K3, E)), "=2026-12-31"],
 }
+# What can stand around every line of a key, without being in any list of the scanner.
+AROUND = [(mark, "") for mark in (
+    "o\t", "\u25a0 ", "\u2192 ", "\u203b ", "=> ", "-> ", "가. ", "iv. ", "\U0001f511 ", "- [/] ", "- [>] ", ">>> ",
+    "$ ", "REM ", "%  ", "@@ ", "^", "echo ", "12:34 ", "[2026-12-31 12:34] ", "web-1  | ", "12:", "keys/id_a:",
+    "관리자: ", "&nbsp;", "::: ")]
+AROUND += [("", mark) for mark in (".", ";", "%", " #key", " ^id1", " \\n", "\\r\\n", "\u21b5", "\u00b6", "$")]
+AROUND += [("==", "=="), ("(", ")"), ("[", "]"), ("{", "}"), ("<", ">"), ("\u201c", "\u201d"), ("\u300c", "\u300d"),
+           ("\u00ab", "\u00bb"), ("<mark>", "</mark>"), ('echo "', '"'), ('f"', '" +'), ("> ==", "==")]
 OPEN_KEYS = {
     "header only": [B, "", "=## Next steps", "=Keep this line."],
     "quoted header only": ["> " + B, "", "=## Next steps", "=Keep this line."],
@@ -153,9 +168,25 @@ OPEN_KEYS = {
     "quoted header, then a whole block": ["Header: `" + B + "`", "=The block follows.", B, K1, K2, K3, E,
                                           "=Keep this line."],
     "footer cut off": ["> " + B, "> " + K1, "> " + K2, "=> -----END PRIV", "=Keep this line."],
+    "steps between both lines in code": ["1. Find the line `" + B + "`.", "=2. Copy the text below it.",
+                                         "=3. Stop at `" + E + "`.", "=Keep this line."],
+    "steps between both lines, code first": ["`" + B + "` opens the file.", "=Paste the text.",
+                                             "=`" + E + "` closes it.", "=Keep this line."],
+    "steps between both lines, no code": [B + " opens the file.", "=Paste the text.", "=" + E + " closes it."],
+    "a date below the header": ["> " + B, "=2026-12-31", "=Keep this line."],
+    "a file name below the header": ["- `" + B + "`", "=- key-rotation-2026-plan", "=- ReadMe"],
+    "a certificate below the body": [B, K1, K2, "=-----BEGIN CERTIFICATE-----", "=" + "MIIBmadeUp7" * 5,
+                                     "=-----END CERTIFICATE-----"],
+    "a remark in the middle": [B, K1, "(중간 생략)", K2, K3, "=Keep this line."],
+    "text in the middle": [B, K1, "=(이어서)", K2, K3, "", "=Keep this line."],
+    "a page number in the middle": [B, K1, "", "=- 2 -", "", K2, K3, "=Keep this line."],
+    "a caption below the header": [B, "=본문:", K1, K2, "=Keep this line."],
+    "a prompt in the middle": [B, K1, "=$", "=$ cat part2", K2, "=Keep this line."],
+    "a last piece behind a blank line": [B, K1, K2, "", K3[-6:], "=Keep this line."],
 }
 
 W1, W2, W3 = "Hunter2" + "example9", "P@ss" + "phrase!7", "correct" + "horse"
+W4, W5 = "Ab" + "1!", "MadeUp" * 6 + "/x7Ab"
 # A note with one secret value below its label: (the lines, the value).
 REAL_VALUES = {
     "next line": (["=비밀번호:", W1], W1),
@@ -205,6 +236,18 @@ REAL_VALUES = {
     "table without outer borders": (["=항목 | 값", "=--- | ---", "비밀번호 | " + W1], W1),
     "table cell beside the label": (["=| 항목 | 값 |", "=| --- | --- |", "=| 아이디 | admin |",
                                      "| 비밀번호 | " + W1 + " |"], W1),
+    "digits and a symbol": (["=비밀번호:", "48291357!"], "48291357!"),
+    "digits between symbols": (["=password:", "*4829#"], "*4829#"),
+    "digits with a dash": (["=비밀번호:", "4829-13"], "4829-13"),
+    "digits in two groups": (["=비밀번호:", "482-913"], "482-913"),
+    "digits and a symbol in a column": (["=| 이름 | 비밀번호 |", "=| --- | --- |", "| 위키 | 4829! |"], "4829!"),
+    "digits below a heading": (["=## 비밀번호", "", "482913"], "482913"),
+    "after an empty quote line": (["=> 비밀번호:", "=>", "> " + W1], W1),
+    "after an empty line of a callout": (["=> [!key] 비밀번호", "=> ", "> " + W1], W1),
+    "as long as a line of a key": (["=시크릿:", W5], W5),
+    **{f"{value} beside {label}": (["=| 항목 | 값 |", "=| --- | --- |", f"| {label} | {value} |"], value)
+       for label, value in (("비밀번호", "482913"), ("password", "4829!"), ("비밀번호", W4), ("비밀번호", "summer2026"),
+                            ("암호", W1), ("토큰", W1), ("시크릿", W1), ("secret", W1), ("API 키", W4))},
 }
 # Notes in which every line has to stay.
 HARMLESS_NOTES = (
@@ -262,6 +305,40 @@ HARMLESS_NOTES = (
     ["-----BEGIN PUBLIC KEY-----", "MIIBmadeUpPublicTextWithoutAnySecret00000", "-----END PUBLIC KEY-----"],
     ["--- begin key points ---", "- one", "--- end key points ---"],
     ["| a | b |", "|---|---|", "| 1 | 2 |", "", "---", "", "text -- with -- dashes"],
+    ["## 디자인 토큰", "", "| 토큰 | 값 |", "|---|---|", "| color-gray-100 | 밝은 회색 |", "| --color-blue-500 | #3b82f6 |"],
+    ["## 양자내성암호", "", "- ML-KEM-768", "- ML-DSA-65"],
+    ["대칭키 암호:", "- Camellia-256", "- Ascon-128"],
+    ["## 타원곡선 암호", "- secp256k1"],
+    ["| 암호 | 종류 |", "|---|---|", "| ML-KEM-768 | 격자 |", "| Falcon-512 | 격자 |", "| X25519MLKEM768 | 혼합 |",
+     "| XSalsa20Poly1305 | 대칭 |"],
+    ["| 암호 | 뜻 |", "|---|---|", "| A1B2 | 비상 |"],
+    ["| 토큰 | 뜻 |", "|---|---|", "| string_literal2 | 글 |"],
+    ["## 토큰", "- claude-opus-4-1", "- gpt-4o-mini"],
+    ["Password:", "see KB0012345 for the reset"],
+    ["Password:", "- NIST SP800-63B"],
+    ["Password:", "changed 31-Dec-2026"],
+    ["Password:", "see wiki.example.com/page1"],
+    ["비밀번호:", "wiki.example.com/page1"],
+    ["비밀번호:", "- SEC-2026-0131 처리"],
+    ["비밀번호:", "- 노트북 Laptop-X13 금고 안"],
+    ["비밀번호:", "- POLICY_V2.PDF"],
+    ["비밀번호:", "8-16"],
+    ["password:", "db01.example.com:5432"],
+    ["password:", "  valueFrom: vault/data/prod01"],
+    ["password:", "- vault/data/prod01"],
+    ["## 비밀번호", "![[pw-reset-01.png]]"],
+    ["## 비밀번호", "#security2026"],
+    ["비밀번호", "^policy2026"],
+    ["## 비밀번호", "Ctrl+Shift+F9"],
+    ["## 인증키", "- AH-20C"],
+    ["API 키:", "- OpenAI gpt-4o-2024 모델용"],
+    ["| 항목 | 값 |", "|---|---|", "| 액세스 키 | ap-northeast-2 |", "| API 키 | 4096 |", "| 비밀번호 | PR#4521 |",
+     "| password | src/auth.py:45 |", "| password | bcrypt-12 |"],
+    ["```python", "if not api_key:", '    raise HTTPException(status_code=401, detail="no key")', "```"],
+    ["```python", "if password:", "    digest = hashlib.sha256(password.encode()).hexdigest()", "```"],
+    ["secrets:", "  - db-password", "  - redis-auth01"],
+    ["The file ends with", E],
+    ["`" + E + "` is the last line of a key file."],
 )
 
 
@@ -351,6 +428,38 @@ class SessionStartMaskingTests(SessionStartCase):
                     self.assertEqual(hook._redact_sensitive_lines("\n".join(note)).splitlines(),
                                      [FIRST, hook.REDACTED_LINE, LAST])
 
+    def test_a_key_behind_marks_that_no_list_names_is_masked(self) -> None:
+        for before, after in AROUND:
+            marked = [before + line + after for line in (B, K1, K2, K3, E)]
+            for name, lines in (("all lines", marked), ("first line", [marked[0], K1, K2, K3, E]),
+                                ("first and last line", [marked[0], K1, K2, K3, marked[-1]])):
+                with self.subTest(before=before, after=after, marked=name):
+                    self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, *lines, LAST])).splitlines(),
+                                     [FIRST, hook.REDACTED_LINE, LAST])
+            with self.subTest(before=before, after=after, marked="all lines, no footer"):
+                self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, *marked[:-1], LAST])).splitlines(),
+                                 [FIRST, hook.REDACTED_OPEN_KEY.format(count=4), LAST])
+
+    def test_key_text_above_a_footer_without_a_header_is_masked(self) -> None:
+        for name, lines in {"plain": [K1, K2, K3, E], "quote": ["> " + line for line in (K1, K2, K3, E)],
+                            "list": ["- " + line for line in (K1, K2, K3, E)], "one line": [K1 + K2 + E],
+                            "from the middle of a line": [K1[20:], "", K2, K3, E],
+                            "a last line like a word": [K1, K2, "Made", "", E],
+                            "log lines": [f"10:0{number} [app] {line}"
+                                          for number, line in enumerate((K1, K2, "Made", E))]}.items():
+            with self.subTest(note=name):
+                self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, *lines, LAST])).splitlines(),
+                                 [FIRST, hook.REDACTED_LINE, LAST])
+        for opening in ("%% " + B + " %%", "<!-- " + B + " -->", "%%\n" + B + "\n%%"):
+            self.write("hot.md", "\n".join([FIRST, "", opening, K1, K2, K3, E, "", LAST]) + "\n")
+            for mode in MODES:
+                with self.subTest(header=opening, mode=mode):
+                    shown = self.start(mode).splitlines()
+                    self.assertIn(FIRST, shown)
+                    self.assertIn(LAST, shown)
+                    for line in (K1, K2, K3):
+                        self.assertNotIn(line[-12:], "\n".join(shown))
+
     def test_one_notice_stands_in_the_place_of_each_key(self) -> None:
         for name, lines in CLOSED_KEYS.items():
             with self.subTest(note=name):
@@ -361,7 +470,10 @@ class SessionStartMaskingTests(SessionStartCase):
 
     def test_a_key_without_a_footer_says_how_much_was_left_out(self) -> None:
         for name, count in (("header only", 1), ("body without a footer", 4), ("shortened", 2),
-                            ("fields and body", 6), ("blank line between all lines", 5), ("footer cut off", 3)):
+                            ("fields and body", 6), ("blank line between all lines", 5), ("footer cut off", 3),
+                            ("steps between both lines in code", 1), ("steps between both lines, code first", 1),
+                            ("a file name below the header", 1), ("a remark in the middle", 5),
+                            ("a last piece behind a blank line", 5)):
             with self.subTest(note=name):
                 text, kept = note_of(OPEN_KEYS[name])
                 masked = hook._redact_sensitive_lines(text).splitlines()
@@ -412,6 +524,9 @@ class SessionStartMaskingTests(SessionStartCase):
     def test_many_headers_are_read_in_linear_time(self) -> None:
         text = (B + "\nThe block ends with " + E + "\n") * 4000
         self.assertEqual(hook._redact_sensitive_lines(text).count(hook.REDACTED_LINE), 4000)
+        for text, masked in ((" ".join([B, E] * 20_000), 1), ("`" + B + "` opens it.\n" + (E + "\n\n") * 20_000, 1),
+                             ("> 비밀번호:\n" + ">\n" * 100_000, 0)):
+            self.assertEqual(hook._redact_sensitive_lines(text).count(hook.REDACTED_LINE), masked)
 
 
 class DataMarkTests(SessionStartCase):
@@ -463,9 +578,17 @@ class DataMarkTests(SessionStartCase):
         source = hook.SectionSource(HOT_HEADER, "a line of the note\n" * 40, 30, False, "00-meta/hot.md")
         self.assertTrue(hook.compose_context([None, source]).text.startswith(f"{HOT_HEADER}\na line of the note"))
 
+    def test_the_line_is_left_out_where_no_budget_pays_for_it(self) -> None:
+        handoff = hook.SectionSource(HANDOFF_HEADER, "a line of the note\n" * 40, 20, False, "00-meta/handoff.md")
+        hot = hook.SectionSource(HOT_HEADER, "- one", 20, False, "00-meta/hot.md")
+        for sources in ([handoff, hot], [handoff, hot._replace(token_budget=15)]):
+            context = hook.compose_context(sources)
+            self.assertIsNone(context.sections[0])
+            self.assertEqual(context.text, f"{HOT_HEADER}\n- one")
 
-class McpValueBelowLabelTests(unittest.TestCase):
-    """The MCP server masks the same values and still releases the rest of the note."""
+
+class McpMaskingTests(unittest.TestCase):
+    """The MCP server masks the same values and key text, and still releases the rest of the note."""
 
     def test_the_value_is_masked_and_the_other_lines_are_released(self) -> None:
         for name, (lines, value) in REAL_VALUES.items():
@@ -475,6 +598,16 @@ class McpValueBelowLabelTests(unittest.TestCase):
                 self.assertGreater(redactions, 0)
                 self.assertTrue(cleaned.startswith(FIRST + "\n"), cleaned)
                 self.assertTrue(cleaned.endswith("\n" + LAST), cleaned)
+
+    def test_key_text_above_a_footer_without_a_header_is_masked(self) -> None:
+        for lines in ([K1, K2, K3, E], ["> " + line for line in (K1, K2, K3, E)], ["%% " + B + " %%", K1, K2, K3, E]):
+            with self.subTest(first=lines[0][:8]):
+                cleaned, _redactions = server._clean_text("\n".join([FIRST, "", *lines, "", LAST]), markdown=True)
+                self.assertTrue(cleaned.startswith(FIRST + "\n"), cleaned)
+                for line in (K1, K2, K3):
+                    self.assertNotIn(line[-12:], cleaned)
+        cleaned, _redactions = server._clean_text("\n".join([FIRST, K1, K2, K3, E, LAST]), markdown=True)
+        self.assertEqual(cleaned.splitlines(), [FIRST, *[server.REDACTION_MARKER] * 4, LAST])
 
 
 class BackupBesideLinksTests(unittest.TestCase):
@@ -613,12 +746,25 @@ class MappedDrivePushTests(unittest.TestCase):
                     self.assertEqual(result.returncode, int(refused), result.stderr)
                     self.assertEqual("드라이브는 네트워크 폴더에 연결돼 있습니다" in result.stderr, refused)
 
+    def test_a_drive_letter_without_a_colon_is_checked_as_well(self) -> None:
+        for url, refused in (("/z/mapped/notes.git", True), ("/Z", True), ("file:///z/mapped/notes.git", True),
+                             ("file:///Z:", True), ("/proc/cygdrive/z/mapped/notes.git", True),
+                             ("/d/mirror/notes.git", False), ("file:///d/mirror/notes.git", False),
+                             ("/zone/notes.git", False), ("/srv/mirror/notes.git", False)):
+            with self.subTest(url=url):
+                result = self.push(url, "MINGW64_NT-10.0-26200", net=True)
+                self.assertEqual(result.returncode, int(refused), result.stderr)
+                self.assertEqual("드라이브는 네트워크 폴더에 연결돼 있습니다" in result.stderr, refused)
+
     def test_without_net_and_on_other_systems_nothing_changes(self) -> None:
         for system, net, url, expected in (
                 ("MINGW64_NT-10.0-26200", False, "Z:/mapped/notes.git", 0),
                 ("MINGW64_NT-10.0-26200", False, "file:///Z:/mapped/notes.git", 0),
+                ("MINGW64_NT-10.0-26200", False, "/z/mapped/notes.git", 0),
                 ("MINGW64_NT-10.0-26200", True, "//server/share/notes.git", 1),
                 ("Linux", True, "file:///Z:/mapped/notes.git", 0),
+                ("Linux", True, "/z/mapped/notes.git", 0),
+                ("Darwin", True, "file:///z/mapped/notes.git", 0),
                 ("Linux", True, "Z:/mapped/notes.git", 1),
                 ("Darwin", False, "/srv/mirror/notes.git", 0)):
             with self.subTest(system=system, net=net, url=url):
