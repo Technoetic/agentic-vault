@@ -1331,8 +1331,9 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     lexical_ngrams: None (default, unchanged output) or "hangul2". "hangul2"
     ranks the same eligible notes with a separate in-memory BM25 over Hangul
     syllable bigrams and adds rrf_bm25_hangul2 to the RRF sum of the bm25 and
-    hybrid backends. The lexical backend has no BM25 rank: it ignores the
-    channel and says so in diagnostics. Other values are invalid options.
+    hybrid backends. The lexical backend has no BM25 rank and auto counts
+    syllable pairs without it: both ignore the channel and say so in
+    diagnostics. Other values are invalid options.
     origin_occupancy: True adds diagnostics.origin_occupancy, the count and
     snippet share of the returned sources per frontmatter content_origin label.
     max_untrusted_results: None (default) or an integer from 0 to the result
@@ -1458,28 +1459,23 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     origin_wanted = origin_occupancy or max_untrusted_results is not None or lineage_wanted
     automatic = backend == "auto"
     if automatic:
-        # Use the same bounded, normalized query as the ranker. Keep explicit
-        # mapping-file opt-in and all validation above the automatic selection.
-        normalized = _legacy._normalize(query[:_legacy.MAX_QUERY_CHARS])
-        if re.search("[가-힣]", normalized):
-            lexical_ngrams = "hangul2"
+        # Keep explicit mapping-file opt-in and all validation above the automatic selection.
         backend = "bm25"
         expand_query = True
         diagnostics.update(requested_backend="auto", backend=backend,
                            ranking="BM25 over words and Hangul syllable pairs, file name and title included")
-        if lexical_ngrams:
-            diagnostics["lexical_ngrams"] = lexical_ngrams
     # Only an explicit, valid non-default value adds fields; the default output is unchanged.
     ngram_active = lexical_ngrams is not None and backend != "lexical" and not automatic
-    if lexical_ngrams is not None and not automatic:
+    if lexical_ngrams is not None:
         diagnostics["lexical_ngrams"] = lexical_ngrams
         diagnostics["lexical_ngram_channel"] = {
-            "status": "active" if ngram_active else "ignored_lexical_backend",
+            "status": "active" if ngram_active else f"ignored_{'auto' if automatic else 'lexical'}_backend",
             "rank_key": "rrf_bm25_hangul2", "tokenizer": "hangul_syllable_bigram",
             "query_terms_used": 0, "query_terms_omitted": 0, "candidates": 0,
             "index": "in_memory_per_call", "limits": {"query_terms": MAX_NGRAM_QUERY_TERMS}}
         diagnostics["ranking"] += ("; lexical_ngrams=hangul2 adds a Hangul syllable-bigram BM25 rank to RRF k=60"
-                                   if ngram_active else "; lexical_ngrams=hangul2 ignored: lexical backend has no BM25 rank")
+                                   if ngram_active else "; lexical_ngrams=hangul2 ignored: "
+                                   + ("syllable pairs are counted without it" if automatic else "lexical backend has no BM25 rank"))
     if temporal_filter != "exclude":
         # Default output stays byte-identical; only the control arm says so.
         diagnostics.update({"temporal_filter": temporal_filter, "temporal_unfiltered": 0})

@@ -48,7 +48,8 @@ BM25는 어휘 검색이며, `hybrid`는 어휘 점수/BM25/명시적 외부 후
 확인한다. 시간·파일 해시는 의미적 진실이나 안전한 지시를 인증하지 않는다.
 큰 볼트의 전체 읽기 상한(`recall.max_total_read_bytes`), 먼저 읽을 경로(`recall.priority_paths`),
 읽지 못한 범위 진단(`omitted_paths_sample`·`scope_state`·`answer_state`)은
-[검색 읽기 범위](recall-scope.md)를 본다. 설정이 없으면 읽기·순위는 그대로다.
+[검색 읽기 범위](recall-scope.md)를 본다. 설정이 없으면 `auto`는 노트 20,000개·256 MiB까지,
+나머지 방식은 2,000개·16 MiB까지 읽는다.
 
 ## 발췌문에서 빠진 검색어 확인
 
@@ -101,8 +102,9 @@ BM25는 어휘 검색이며, `hybrid`는 어휘 점수/BM25/명시적 외부 후
 - `lexical` 백엔드에는 BM25 순위가 없어 채널을 무시한다. 검색 결과(반환 경로·context)는 옵션이
   없을 때와 같다. 다만 옵션을 지정하면 다른 고급 옵션이 없어도 출력이 고급 모드로 바뀌어
   diagnostics와 match 필드가 달라지고, diagnostics의 `lexical_ngram_channel.status`가
-  `ignored_lexical_backend`가 된다. `vault_recall.py` 텍스트 출력과 `evaluate_recall.py`는 stderr에
-  안내를 출력한다(종료 코드는 바뀌지 않는다).
+  `ignored_lexical_backend`가 된다. `auto`도 채널을 무시하며 이때 값은 `ignored_auto_backend`다.
+  `vault_recall.py` 텍스트 출력과 `evaluate_recall.py`는 stderr에 안내를 출력한다(종료 코드는 바뀌지
+  않는다).
 - bigram 점수는 있지만 활성 백엔드의 근거 줄이 없는 노트(`bm25`에서 정확한 단어 토큰 BM25 점수가
   없거나 `hybrid`에서 어휘 일치가 없는 노트)는 기존 BM25 근거 규칙을 bigram 토큰으로 적용한 줄을
   인용한다. 이런 노트에도 외부 후보 순위가 함께 있을 수 있어 bigram 순위로만 찾은 노트와 같지 않다.

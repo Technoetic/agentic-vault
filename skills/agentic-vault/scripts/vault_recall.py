@@ -1130,7 +1130,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--expand-query", action="store_true", help="opt-in bounded aliases/plain query mapping")
     parser.add_argument("--query-mapping", help="vault-relative plain trigger => replacement mapping; requires --expand-query")
     parser.add_argument("--lexical-ngrams", choices=("hangul2",),
-                        help="Hangul syllable-bigram BM25 rank for bm25/hybrid or auto (ignored by lexical)")
+                        help="Hangul syllable-bigram BM25 rank for bm25/hybrid (ignored by lexical and auto)")
     parser.add_argument("--exclude-withdrawn", action="store_true",
                         help="opt-in exclusion of notes with frontmatter status: withdrawn")
     parser.add_argument("--exclude-superseded", action="store_true",
@@ -1232,9 +1232,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.snippet_coverage:
                 _print_context_coverage(result, args.query)
         diagnostics = result["diagnostics"]
-        if diagnostics.get("lexical_ngram_channel", {}).get("status") == "ignored_lexical_backend":
-            print("recall note: --lexical-ngrams is ignored by the lexical backend; use --backend bm25 or hybrid",
-                  file=sys.stderr)
+        channel = diagnostics.get("lexical_ngram_channel", {}).get("status", "")
+        if channel.startswith("ignored_"):
+            print(f"recall note: --lexical-ngrams is ignored by the {channel.split('_')[1]} backend; "
+                  "use --backend bm25 or hybrid", file=sys.stderr)
         if diagnostics.get("abstention") == "gate_abstained":
             gate = diagnostics.get("abstention_gate", {})
             print(f"recall abstained: {gate.get('reason', 'gate')} "

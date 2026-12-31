@@ -22,6 +22,7 @@ for folder in (SCRIPTS, ROOT / "scripts", ROOT / "tests"):
 
 from _winfs import make_junction
 import evaluate_korean_memory
+import evaluate_recall
 import vault_mcp_server as mcp
 import vault_recall as recall
 import vault_recall_support as support
@@ -581,7 +582,47 @@ class LongPathTests(SearchCase):
         self.assertEqual(self.search("점검", backend="lexical")["diagnostics"]["status"], "not_vault")
 
 
-class DocumentTests(unittest.TestCase):
+class NgramOptionTests(SearchCase):
+    def test_auto_names_an_ngram_option_only_when_it_is_given_and_then_as_ignored(self):
+        self.write("20-knowledge/a.md", "핸드오프 문서를 남긴다.\n")
+        plain, given = self.search("핸드오프를"), self.search("핸드오프를", lexical_ngrams="hangul2")
+        self.assertNotIn("lexical_ngrams", plain["diagnostics"])
+        self.assertEqual(given["diagnostics"]["lexical_ngram_channel"]["status"], "ignored_auto_backend")
+        self.assertEqual((given["matches"], given["context"]), (plain["matches"], plain["context"]))
+        _, _, errors = self.command("--backend", "auto", "--query", "핸드오프를", "--lexical-ngrams", "hangul2")
+        self.assertIn("--lexical-ngrams is ignored by the auto backend", errors)
+
+    def test_the_help_texts_describe_the_ranking_of_auto(self):
+        for module in (recall, evaluate_recall):
+            texts = {option: action.help for action in module._parser()._actions for option in action.option_strings}
+            with self.subTest(module=module.__name__):
+                self.assertIn("ranks by words and Hangul syllable pairs", texts["--backend"])
+                self.assertNotIn("or auto", texts["--lexical-ngrams"])
+
+
+class DocumentTests(SearchCase):
+    def scope(self):
+        return " ".join((ROOT / "docs/recall-scope.md").read_text(encoding="utf-8").split())
+
+    def test_the_scope_document_names_the_backends_that_read_a_note_again(self):
+        self.write("20-knowledge/a.md", "펌프 압력\n")
+        original, reads = recall._read_regular_bytes, {}
+        for backend in BACKENDS:
+            names = []
+
+            def counted(path, limit):
+                names.append(path.name)
+                return original(path, limit)
+
+            with mock.patch.object(recall, "_read_regular_bytes", counted):
+                self.search("펌프 압력", backend=backend)
+            reads[backend] = names.count("a.md")
+        self.assertEqual(reads, {"lexical": 1, "bm25": 2, "hybrid": 2, "auto": 2})
+        self.assertIn("`auto`, `bm25` and `hybrid` read the notes that they return a second time", self.scope())
+
+    def test_the_scope_document_says_that_a_threshold_for_auto_has_to_be_measured_again(self):
+        self.assertIn("A floor or margin that was chosen for `auto` with an earlier ranking has to be measured again", self.scope())
+
     def test_the_documents_name_the_limits_and_the_marks(self):
         for name in ("commands/vault-recall.md", "docs/recall-scope.md"):
             text = (ROOT / name).read_text(encoding="utf-8")
