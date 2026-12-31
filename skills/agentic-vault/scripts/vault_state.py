@@ -114,11 +114,13 @@ class _Policy:
         self.vault = plain_path(Path(vault))
         try:
             self.root = plain_path(fs_path(self.vault).resolve(strict=True))
-            info, _, raw = _read(lambda: resolve_note_path(self.vault, CONFIG_PATH, ('.git',)))
+            info, _, raw = _read(lambda: resolve_note_path(self.walk_root(CONFIG_PATH), CONFIG_PATH, ('.git',)))
             self.config = validate_config(decode(raw))
             self.config_sha256 = info['sha256']
             self.denied = (*self.config['deny_zones'], '.git')
             self.rules = (*self.denied, *self.config['exclude_dirs'], RUNTIME_DIR)
+            # The plain form refuses a vault folder that Windows opens only in the extended form:
+            # several tools look for their files in the plain form and would call them all missing.
             resolve_note_path(self.vault, CONFIG_PATH, self.rules)
         except StateError:
             raise
@@ -127,9 +129,21 @@ class _Policy:
                 raise StateError('path_too_long') from exc
             raise StateError('unsafe_configuration') from exc
 
+    def walk_root(self, relative):
+        """The vault in the form from which resolve_note_path can look at every part of relative.
+
+        It takes a part that it cannot find for a missing one. Without long path support Windows finds
+        no plain path of 260 characters or more, so a link out of the vault would pass there, and the
+        reads and writes below, which go through fs_path, would follow it.
+        """
+        parts = relative_parts(relative, 'note path')
+        path = self.root.joinpath(*parts)
+        return self.vault if fs_path(path) == path else fs_path(path).parents[len(parts) - 1]
+
     def checked(self, relative, rules=None):
         """The check for any path a caller names: the rules, also from inside a linked tree."""
-        return plain_path(checked_note_path(self.vault, relative, self.rules if rules is None else rules))
+        return plain_path(checked_note_path(self.walk_root(relative), relative,
+                                            self.rules if rules is None else rules))
 
     def note(self, relative):
         try:
@@ -154,11 +168,11 @@ class _Policy:
                 raise StateError('unsafe_runtime_path')
             for _ in range(DELETED_PATH_LOOKUPS - 1):
                 try:
-                    return plain_path(resolve_note_path(self.vault, relative, self.denied))
+                    return plain_path(resolve_note_path(self.walk_root(relative), relative, self.denied))
                 except ValueError as exc:
                     if not _named_as_deleted(exc):
                         raise
-            return plain_path(resolve_note_path(self.vault, relative, self.denied))
+            return plain_path(resolve_note_path(self.walk_root(relative), relative, self.denied))
         except StateError:
             raise
         except (ValueError, OSError, RuntimeError) as exc:
@@ -187,9 +201,9 @@ def _ensure_runtime(policy):
     for count in range(1, len(RUNTIME_DIR.split('/')) + 1):
         relative = '/'.join(RUNTIME_DIR.split('/')[:count])
         try:
-            path = resolve_note_path(policy.vault, relative, policy.denied)
+            path = resolve_note_path(policy.walk_root(relative), relative, policy.denied)
             fs_path(path).mkdir(exist_ok=True)
-            checked = resolve_note_path(policy.vault, relative, policy.denied)
+            checked = resolve_note_path(policy.walk_root(relative), relative, policy.denied)
             if not stat.S_ISDIR(fs_path(checked).lstat().st_mode):
                 raise StateError('unsafe_runtime_path')
         except StateError:
