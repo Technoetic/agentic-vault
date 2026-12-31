@@ -156,6 +156,7 @@
     "test_v0920_review_diagnostics",
     "test_v0930_commit_process_count",
     "test_v0930_session_hooks",
+    "test_v0940_checker",
     "test_v0940_documents",
     "test_v0940_guards",
     "test_v0940_lighter_sessions",

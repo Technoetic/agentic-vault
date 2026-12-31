@@ -1,0 +1,544 @@
+"""The checker reads notes as YAML, Obsidian and git do, and says where to repair what.
+
+Front matter, links, log lines, vaults with more notes than the extra checks read, notes that are
+not UTF-8, merges, and a vault in a sub-folder of a larger repository.
+"""
+from __future__ import annotations
+
+import contextlib
+from datetime import date
+import io
+import itertools
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unicodedata
+import unittest
+from unittest import mock
+
+try:
+    from _git_env import isolate_git
+except ImportError:  # run as tests.<module> from the repository root
+    from tests._git_env import isolate_git
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / 'skills' / 'agentic-vault' / 'scripts'
+TEMPLATES = ROOT / 'assets' / 'templates'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import vault_healthcheck as health  # noqa: E402
+
+REPORT = '00-meta/health-report.md'
+CONFIG = {
+    'vault_name': '시험', 'required_keys': ['title', 'type', 'status'],
+    'enums': {'type': ['concept', 'reference'], 'status': ['active', 'draft', 'archive']},
+    'frontmatter_roots': ['20-knowledge'], 'index_note': '00-meta/index.md', 'log_note': '',
+    'hot_note': '', 'handoff_note': '', 'ssot_note': '', 'rules_dir': '', 'health_report': REPORT,
+}
+GOOD = 'title: "가 노트"\ntype: concept\nstatus: active'
+
+
+def note(front=GOOD, body='본문\n'):
+    return f'---\n{front}\n---\n{body}'
+
+
+def index(*names):
+    return note('title: "목차"\ntype: reference\nstatus: active', ''.join(f'- [[{name}]] 설명\n' for name in names))
+
+
+def run_main(vault, *args):
+    """(exit code, stdout, stderr) of one run in this process."""
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(sys, 'argv', ['vault_healthcheck.py', '--vault', str(vault), *args]), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = health.main()
+    return code, out.getvalue(), err.getvalue()
+
+
+def write(folder, files):
+    for path, data in files.items():
+        target = folder / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data if isinstance(data, bytes) else data.encode('utf-8'))
+
+
+def settings(**changes):
+    return json.dumps({**CONFIG, **changes}, ensure_ascii=False)
+
+
+class FullRun:
+    """One full check of a made-up vault."""
+
+    def __init__(self, files, **changes):
+        with tempfile.TemporaryDirectory() as folder:
+            vault = Path(folder).resolve() / 'vault'
+            write(vault, {'00-meta/vault-config.json': settings(**changes), **files})
+            self.code, out, self.err = run_main(vault, '--json-summary')
+            self.report = (vault / REPORT).read_text(encoding='utf-8')
+        self.summary = json.loads(out.splitlines()[-1])
+
+    def section(self, number):
+        """The list lines of one section of the report."""
+        found = re.search(rf'^## {number}\. .*?(?=^## |\Z)', self.report, re.DOTALL | re.MULTILINE)
+        return [line for line in (found[0] if found else '').splitlines()
+                if line.startswith('- ') and line != '- 없음']
+
+
+def commit_errors(front, path='20-knowledge/n.md', **changes):
+    return health._staged_schema_errors(path, note(front), health.validate_config({**CONFIG, **changes}))
+
+
+# front matter, line in the note, a part of the message. A YAML 1.1 parser stops at every one of them.
+BROKEN = (
+    ('title: 새: 둘\ntype: concept\nstatus: active', 2, "': '"),
+    ('title: "새 노트\ntype: concept\nstatus: active', 2, '따옴표(")가 닫히지 않았다'),
+    ("title: '새 노트\ntype: concept\nstatus: active", 2, "따옴표(')가 닫히지 않았다"),
+    ('title: "새" 노트\ntype: concept\nstatus: active', 2, '닫는 따옴표 뒤에 글'),
+    ('title: 새\n  둘째: 줄\ntype: concept\nstatus: active', 3, '윗줄에서 이어지는'),
+    (f'{GOOD}\ntags: [가, 나', 5, '괄호([)가 닫히지 않았다'),
+    (f'{GOOD}\ntags: [가, 나 # 다]\n', 5, '# 뒤는 주석'),
+    (f'{GOOD}\ntags: [가, 나] 다', 5, '닫는 괄호 뒤에 글'),
+    (f'{GOOD}\ntags: ["가" 나]', 5, '쉼표'),
+    (f'{GOOD}\ntags: {{가: [나}}', 5, '짝이 맞지 않다'),
+    (f'{GOOD}\ntags:\n\t- 가', 6, '탭으로 들여썼다'),
+    (f'{GOOD}\ntags:\n  - "가\n  - 나', 6, '따옴표'),
+)
+# front matter and what a YAML 1.1 parser reads from it; a list, a map or a block text is left out.
+READ = (
+    ('status: active # 진행 중', {'status': 'active'}),
+    ('status : active', {'status': 'active'}),
+    ('"status": active', {'status': 'active'}),
+    ("'status' : 'active'   # 진행 중", {'status': 'active'}),
+    ('title: "새: 둘"  # 셋', {'title': '새: 둘'}),
+    ("title: 'It''s 새 노트'", {'title': "It's 새 노트"}),
+    ('title: "두 줄에\n  걸친 값"\nstatus: active', {'title': '두 줄에 걸친 값', 'status': 'active'}),
+    ('title: 두 줄에\n  걸친 값\nstatus: active', {'title': '두 줄에 걸친 값', 'status': 'active'}),
+    ('title: https://example.invalid/a:b#c', {'title': 'https://example.invalid/a:b#c'}),
+    ('title: C# 정리', {'title': 'C# 정리'}),
+    ('title: 가 "나" [다] {라}', {'title': '가 "나" [다] {라}'}),
+    ('tags: [가,\n  "나, ]"]  # 다\nstatus: active', {'status': 'active'}),
+    ('tags: {가: 1, "나": [다]}\nstatus: active', {'status': 'active'}),
+    ('note: |\n  첫 줄: 둘: 셋\n  [닫지 않은 "글\nstatus: active', {'status': 'active'}),
+    ("note: >-\n    '닫지 않은 글\n\nstatus: active", {'status': 'active'}),
+    ('related:\n- "[[가]]"\n- \'[[나]]\'\nstatus: active', {'status': 'active'}),
+    ('more:\n  status: 안쪽\nstatus: active', {'status': 'active'}),
+    ('# 처음\n\n  # 들여쓴 주석\nstatus: active', {'status': 'active'}),
+)
+TITLES = ('title: 노트 {}', 'title: "노트: {}"', "title: '노트 {}: 둘'", 'title: 노트 {} # 임시', 'title : 노트 {}',
+          '"title": 노트 {}', 'title: https://example.invalid/{}', 'title: "노트 {}\n  둘째 줄"',
+          'title: >-\n  노트 {}: 둘\n  셋째', '# 설명: 처음\ntitle: 10:30 회의 {} C# "인용"')
+TYPES = ('type: concept', "type : 'concept'  # 종류", '"type": "concept"')
+EXTRAS = ('tags: [가, 나]', 'tags: [가,\n       나]  # 둘', 'tags:\n  - 가\n  - 나', 'tags:\n- "가: 나"\n- 다',
+          'related: ["[[가 노트]]", "[[나 노트|둘: 셋]]"]', 'meta:\n  status: 안쪽\n  크기: {가로: 1, 세로: 2}',
+          "note: |\n  '닫지 않은 글: 둘\n\n  [셋", 'domain:\ncreated: 2026-12-31', 'aliases: []\nrating: 4.5',
+          '# 주석만: 있는 줄\nupdated: 2026-12-31   # 오늘')
+
+
+def healthy_notes():
+    """300 notes, each written in another style."""
+    styles = itertools.product(TITLES, TYPES, EXTRAS)
+    return {f'20-knowledge/노트 {number:03d}.md': note(f'{title.format(number)}\n{kind}\nstatus: active\n{extra}')
+            for number, (title, kind, extra) in enumerate(styles)}
+
+
+class FrontmatterTests(unittest.TestCase):
+    def test_broken_yaml_blocks_the_commit_and_names_the_line(self):
+        for front, line, words in BROKEN:
+            with self.subTest(front=front):
+                errors = commit_errors(front)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertTrue(errors[0].startswith(
+                    f'스테이징 차단: 20-knowledge/n.md:{line} — 프런트매터 YAML 오류: '), errors)
+                self.assertIn(words, errors[0])
+
+    def test_broken_yaml_is_fatal_in_the_full_check(self):
+        notes = {f'20-knowledge/{number}.md': note(front) for number, (front, _line, _words) in enumerate(BROKEN)}
+        run = FullRun({**notes, '00-meta/index.md': index(*range(len(BROKEN)))})
+        found = sorted(line.split(' → ')[0] for line in run.section('1b'))
+        self.assertEqual(found, sorted(f'- 20-knowledge/{number}.md:{line}'
+                                       for number, (_front, line, _words) in enumerate(BROKEN)))
+        self.assertEqual((run.code, run.summary['critical']), (1, len(BROKEN)))
+
+    def test_values_are_read_as_yaml_reads_them(self):
+        for front, expected in READ:
+            with self.subTest(front=front):
+                reading = health.read_frontmatter(front)
+                self.assertEqual(reading.errors, [])
+                self.assertEqual({key: reading.values.get(key) for key in expected}, expected)
+        self.assertEqual(health.read_frontmatter('more:\n  status: 안쪽').values, {'more': ''})
+
+    def test_three_hundred_healthy_notes_have_no_fatal_finding(self):
+        notes = healthy_notes()
+        self.assertEqual(len(notes), 300)
+        config = health.validate_config(CONFIG)
+        self.assertEqual([error for path, text in notes.items()
+                          for error in health._staged_schema_errors(path, text, config)], [])
+        run = FullRun({**notes, '20-knowledge/가 노트.md': note(), '20-knowledge/나 노트.md': note(),
+                       '00-meta/index.md': index('가 노트', '나 노트', *(Path(path).stem for path in notes))})
+        self.assertEqual((run.code, run.summary['critical'], run.summary['issues']), (0, 0, 0), run.report[-3000:])
+
+    def test_every_template_passes_with_the_configuration_of_a_new_vault(self):
+        config = health.validate_config(json.loads((TEMPLATES / 'vault-config.json').read_text(encoding='utf-8')))
+        checked = 0
+        for path in sorted(TEMPLATES.rglob('*.md')):
+            text = re.sub(r'\{\{DATE\}\}', '2026-12-31', path.read_text(encoding='utf-8'))
+            text = re.sub(r'\{\{[^{}]*\}\}', '시험', text)
+            if health.split_frontmatter(text)[0] is not None:
+                checked += 1
+                with self.subTest(template=path.name):
+                    self.assertEqual(health._staged_schema_errors('20-knowledge/n.md', text, config), [])
+        self.assertGreater(checked, 8)
+
+    def test_a_line_whose_link_needs_quotes_has_that_message_only(self):
+        self.assertEqual(commit_errors(f'{GOOD}\nrelated: [[가]] 나'), [
+            '스테이징 차단: 20-knowledge/n.md:5 — 프런트매터 내 따옴표 없는 위키링크: related: [[가]] 나'])
+
+    def test_the_readers_do_twice_the_work_for_twice_the_text(self):
+        def steps(function, *args):
+            count = 0
+
+            def trace(frame, event, _arg):
+                nonlocal count
+                count += 1
+                return trace if frame.f_code.co_filename == health.__file__ else None
+
+            before = sys.gettrace()
+            sys.settrace(trace)
+            try:
+                function(*args)
+            finally:
+                sys.settrace(before)
+            return count
+
+        for repeated in ('tags: [가, "나"]\n', 'title: "열린\n', 'a: [\n', '- "가" 나\n', 'a: 가\n  나\n', '\t- "\n'):
+            with self.subTest(front=repeated):
+                self.assertLess(steps(health.read_frontmatter, repeated * 800),
+                                2.5 * steps(health.read_frontmatter, repeated * 400))
+        for shape in (lambda n: ['```', 'x'] * n, lambda n: ['`' * (3 + n - i) for i in range(n)] + ['x'] * n,
+                      lambda n: ['~~~', '```'] * n):
+            self.assertLess(steps(health._fenced_lines, shape(800)), 2.5 * steps(health._fenced_lines, shape(400)))
+
+
+class MessageTests(unittest.TestCase):
+    def test_a_wrong_value_names_the_line_and_the_allowed_values(self):
+        self.assertEqual(commit_errors('title: "가"\ntype: concept\nstatus: 진행중'), [
+            '스테이징 차단: 20-knowledge/n.md:4 — Enum 위반: status=진행중 (허용: active, draft, archive)'])
+        run = FullRun({'20-knowledge/n.md': note('title: "가"\ntype: concept\nstatus: 진행중'),
+                       '00-meta/index.md': index('n')})
+        self.assertEqual(run.section(3), ['- 20-knowledge/n.md:4 → status: `진행중` (허용: active, draft, archive)'])
+
+    def test_a_missing_key_says_where_its_name_stands(self):
+        self.assertEqual(commit_errors('title: "가"\n  type: concept\nstatus: active')[-1],
+                         '스테이징 차단: 20-knowledge/n.md — 필수 키 누락: type (3행에 그 이름이 있지만 맨 위 키로 '
+                         '읽히지 않는다. 들여쓰기, 콜론 뒤 빈칸, 앞줄의 닫히지 않은 따옴표를 본다)')
+        self.assertEqual(commit_errors('title: "가"\ntype: concept'),
+                         ['스테이징 차단: 20-knowledge/n.md — 필수 키 누락: status'])
+
+    def test_lines_are_counted_from_the_start_of_the_file(self):
+        text = '---\n\n\ntitle: "가"\r\ntype: concept\r\nstatus: x\n---\n'
+        config = health.validate_config(CONFIG)
+        self.assertIn('n.md:6 — Enum', health._staged_schema_errors('20-knowledge/n.md', text, config)[0])
+
+    def test_withdrawn_and_superseded_pass_in_a_new_vault_and_name_the_setting_in_an_old_one(self):
+        enums = json.loads((TEMPLATES / 'vault-config.json').read_text(encoding='utf-8'))['enums']
+        for status in ('withdrawn', 'superseded'):
+            with self.subTest(status=status):
+                front = f'title: "가"\ntype: concept\nstatus: {status}'
+                self.assertEqual(commit_errors(front, enums=enums), [])
+                self.assertIn(f'00-meta/vault-config.json의 enums.status에 {status}를 더한다', commit_errors(front)[0])
+
+    def test_every_warning_code_has_a_korean_explanation(self):
+        catalog = (ROOT / 'docs' / 'diagnostic-codes.md').read_text(encoding='utf-8')
+        table = catalog.split('## Lint extension warning codes')[1].split('\n## ')[0]
+        codes = set(re.findall(r'^\| `([a-z0-9-]+)` \|', table, re.MULTILINE))
+        source = Path(health.__file__).read_text(encoding='utf-8')
+        codes |= set(re.findall(r'"((?:sync|checkpoint|staged)-[a-z]+(?:-[a-z]+)*)"', source))
+        self.assertGreater(len(codes), 30)
+        self.assertEqual(codes - health.WARNING_HELP.keys(), set())
+        found = {'code': 'missing-anchor', 'issue_id': 'x', 'severity': 'warning'}
+        self.assertRegex(health.warning_help_lines([found, found])[0], r'^  \[missing-anchor\] .*[가-힣]')
+
+
+class LinkTests(unittest.TestCase):
+    def linked(self, name, *links):
+        """Sections 5, 6, 6b and 6c of a vault whose index links to one note in these ways."""
+        table = '| 노트 |\n|---|\n' + ''.join(f'| {link} |\n' for link in links)
+        run = FullRun({f'20-knowledge/{name}.md': note(), '00-meta/index.md': note(body=table)})
+        return [run.section(number) for number in (5, 6, '6b', '6c')]
+
+    def test_a_link_finds_its_note_as_in_obsidian(self):
+        for name, link in (('가 노트', '[[가 노트\\|별칭]]'), ('가 노트', '[[20-knowledge/가 노트\\|별칭]]'),
+                           ('가 노트', f'[[{unicodedata.normalize("NFD", "가 노트")}]]'),
+                           (unicodedata.normalize('NFD', '가 노트'), '[[가 노트]]'), ('API Guide', '[[api guide#절]]'),
+                           ('회의 2026.12.31', '[[회의 2026.12.31]]'), ('v1.2', '[[v1.2|둘째 판]]'),
+                           ('그림.png', '[[그림.png]]')):
+            with self.subTest(name=name, link=link):
+                self.assertEqual(self.linked(name, link), [[], [], [], []])
+
+    def test_only_a_target_that_ends_like_a_file_is_an_attachment(self):
+        dead = self.linked('n', '[[n]]', '![[그림.png]]', '[[자료.7z]]', '[[영상.mp4]]', '[[회의 12.31]]', '[[없는 노트\\|별칭]]')[0]
+        self.assertEqual(dead, ['- 00-meta/index.md:12 → [[회의 12.31]]', '- 00-meta/index.md:13 → [[없는 노트]]'])
+
+
+class LogTests(unittest.TestCase):
+    def scan(self, *lines):
+        """(lines without a tag or with a wrong form, lines with an unknown tag), as line numbers."""
+        with tempfile.TemporaryDirectory() as folder:
+            vault = Path(folder).resolve()
+            write(vault, {'log.md': '---\ntitle: "기록"\n---\n' + '\n'.join(lines) + '\n'})
+            found = health.scan_log_tag_gaps(vault, vault / 'log.md', {'ops'}, date(2026, 12, 1))
+        return tuple([int(item.split('행')[0]) for item in items] for items in found)
+
+    def test_only_a_list_line_that_starts_with_a_date_is_an_entry(self):
+        self.assertEqual(self.scan(
+            '- 2026-12-03 10:00 | 도우미 | [ops] 정리', '  - 근거: 2026-12-02 회의', '  - 2026-12-02 들여쓴 줄',
+            '- [[2026-12-02 회의]]', '- 참고: 2026-12-02', '~~~', '- 2026-12-02 견본', '~~~', '````', '```',
+            '- 2026-12-02 견본', '````', '2026-12-02에 옮겼다', '| 2026-12-02 | 표 |',
+            '- 2026-11-30 | 도우미 | 도입 전'), ([], []))
+
+    def test_an_entry_in_another_form_is_broken(self):
+        entries = ('- 2026/12/03 | 도우미 | [ops] 가', '- 2026.12.03 | 도우미 | [ops] 가', '- 2026-02-30 | 도우미 | [ops] 가',
+                   '- 2026-12-32 | 도우미 | [ops] 가', '2026-12-03 10:00 | 도우미 | [ops] 가', '* 2026-12-03 | 도우미 | [ops] 가',
+                   '- **2026-12-03** | 도우미 | [ops] 가', '- 2026-12-03 [ops] 가', '- 2026-12-3 | 도우미 | [ops] 가',
+                   '- 2026-12-03 | 도우미 | 태그 없음')
+        # 2026-02-30 lies before the day from which tags are asked for.
+        self.assertEqual(self.scan(*entries)[0], [4, 5, 7, 8, 9, 10, 11, 12, 13])
+        self.assertEqual(self.scan('- 2026-12-03 | 도우미 | [기타] 가'), ([], [4]))
+
+    def test_a_fence_that_stays_open_hides_nothing(self):
+        self.assertEqual(self.scan('```', '- 2026-12-03 | 도우미 | 가')[0], [5])
+
+
+class SizeTests(unittest.TestCase):
+    def test_a_healthy_vault_larger_than_the_extra_checks_read_has_no_issue(self):
+        names = [f'노트 {number}' for number in range(257)]
+        run = FullRun({**{f'20-knowledge/{name}.md': note() for name in names}, '00-meta/index.md': index(*names)})
+        self.assertEqual((run.code, run.summary['issues']), (0, 0))
+        self.assertIn('## 15. 확장 경고 (0)', run.report)
+        self.assertIn('비밀 값 검사는 노트 258개 중 256개, 출처 검사는 258개 중 0개를 봤다', run.report)
+        self.assertIn('고칠 것은 없다', run.report)
+
+    def test_only_the_size_is_explained_away(self):
+        config = health.validate_config(CONFIG)
+        many = {f'n/{number}.md': note() for number in range(1000)}
+        self.assertEqual([x['severity'] for x in health.extension_warnings(many, config)], ['info'])
+        self.assertEqual(health.extension_warnings(dict(list(many.items())[:256]), config), [])
+        # A finding of its own, an input that was not read and a promoted code stay visible.
+        broken = {**many, 'a.md': note(body='[[n/1#없는 제목]]\n')}
+        self.assertIn('missing-anchor', {x['code'] for x in health.extension_warnings(broken, config)})
+        self.assertIn('lint-incomplete', {x['code'] for x in health.extension_warnings(
+            many, config, input_complete=False) if x['severity'] == 'warning'})
+        with mock.patch.object(health, '_validated_warning_policy', return_value={'promoted_codes': ['missing-anchor']}):
+            codes = {x['code'] for x in health.extension_warnings(many, config) if x['severity'] == 'warning'}
+        self.assertEqual(codes, {'egress-incomplete', 'provenance-incomplete', 'lint-incomplete'})
+
+
+class EncodingTests(unittest.TestCase):
+    def test_a_note_that_is_not_utf8_is_listed_with_the_reason_and_not_read(self):
+        run = FullRun({'20-knowledge/옛 노트.md': note(body='본문 [[없는 노트]]\n').encode('cp949'),
+                       '20-knowledge/새 노트.md': note(body='바꿈 문자 \ufffd [[다른 노트]]\n'),
+                       '00-meta/index.md': index('옛 노트', '새 노트')})
+        self.assertEqual(len(run.section(14)), 1)
+        self.assertRegex(run.section(14)[0], r'^- 20-knowledge/옛 노트\.md .*UTF-8이 아님')
+        self.assertEqual(run.section(5), ['- 20-knowledge/새 노트.md:6 → [[다른 노트]]'])
+
+
+class GitTests(unittest.TestCase):
+    """Real git repositories. The checker stands alone in the vault, as /vault-init installs it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = Path(folder.name).resolve() / 'repo'
+        isolate_git(self, ceiling=self.top.parent)
+        os.environ['PYTHONDONTWRITEBYTECODE'] = '1'  # isolate_git restores the environment
+
+    def git(self, *args, expected=0, cwd=None):
+        result = subprocess.run(['git', *args], cwd=cwd or self.top, capture_output=True, timeout=600)
+        output = (result.stdout + result.stderr).decode('utf-8', 'replace')
+        self.assertEqual(result.returncode, expected, output)
+        return output
+
+    def build(self, vault='', files=None, hooks=None):
+        """A repository with a vault in the folder `vault`, its hooks switched on, and one commit."""
+        scripts = self.top / vault / '00-meta' / 'scripts'
+        shutil.copytree(ROOT / 'assets' / 'git-hooks', scripts / 'git-hooks')
+        for hook in (scripts / 'git-hooks').iterdir():
+            hook.chmod(0o755)
+        shutil.copyfile(SCRIPTS / 'vault_healthcheck.py', scripts / 'vault_healthcheck.py')
+        write(self.top, {f'{vault}00-meta/vault-config.json': settings(), **(files or {})})
+        self.git('init', '-q', '-b', 'main')
+        with (self.top / '.git' / 'config').open('a', encoding='utf-8', newline='\n') as stream:
+            stream.write('[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[core]\n\tautocrlf = false\n'
+                         f'\thooksPath = "{hooks or vault + "00-meta/scripts/git-hooks"}"\n'
+                         '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[commit]\n\tgpgsign = false\n')
+        return self.commit(None)
+
+    def commit(self, files, expected=0, cwd=None, folder=None):
+        """Write the files (None deletes one), stage everything and commit."""
+        folder = folder or self.top
+        for path, data in (files or {}).items():
+            if data is None:
+                (folder / path).unlink()
+            else:
+                write(folder, {path: data})
+        self.git('add', '-A', cwd=folder)
+        return self.git('commit', '-q', '-m', 'change', expected=expected, cwd=cwd or folder)
+
+    def assert_blocked(self, output, *lines):
+        """These findings and no other, then the next step."""
+        self.assertEqual([line for line in output.splitlines() if line.startswith('스테이징 차단: ')], list(lines), output)
+        self.assertIn('[vault-healthcheck] 커밋을 막았다. 위에 적힌 곳을 고쳐 git add 한 뒤 다시 커밋한다.', output)
+
+    def test_a_clean_merge_that_brings_a_bad_note_is_blocked(self):
+        self.build(files={'20-knowledge/가 노트.md': note()})
+        self.git('switch', '-q', '-c', 'side')
+        write(self.top, {'20-knowledge/나쁜 노트.md': '프런트매터 없음\n'})
+        self.git('add', '-A')
+        self.git('commit', '-q', '-n', '-m', 'bad')
+        self.git('switch', '-q', 'main')
+        self.commit({'20-knowledge/나 노트.md': note()})
+        self.assert_blocked(self.git('merge', '--no-edit', 'side', expected=1),
+                            '스테이징 차단: 20-knowledge/나쁜 노트.md — 프런트매터 누락')
+        self.commit({'20-knowledge/나쁜 노트.md': note()})  # the repaired merge can be committed
+
+    def test_a_merge_of_two_good_branches_that_breaks_a_link_is_blocked(self):
+        self.build(files={'20-knowledge/가 노트.md': note(), '20-knowledge/나 노트.md': note()})
+        self.git('switch', '-q', '-c', 'side')
+        self.commit({'20-knowledge/다 노트.md': note(body='첫 줄\n[[가 노트\\|별칭]]\n')})
+        self.git('switch', '-q', 'main')
+        self.commit({'20-knowledge/가 노트.md': None})
+        broken = "스테이징 차단: 20-knowledge/다 노트.md:7 — 삭제·개명된 노트 '가 노트' 백링크가 남아 있음"
+        self.assert_blocked(self.git('merge', '--no-edit', 'side', expected=1), broken)
+        # git has written MERGE_HEAD now, so the commit that ends the merge knows the other side too.
+        self.assert_blocked(self.git('commit', '--no-edit', expected=1), broken)
+        self.git('merge', '--abort')
+        self.git('switch', '-q', 'side')
+        self.assert_blocked(self.git('merge', '--no-edit', 'main', expected=1), broken)
+        self.commit({'20-knowledge/다 노트.md': note(body='[[나 노트]]\n')})
+
+    def test_a_good_merge_passes_beside_an_old_dead_link(self):
+        self.build(files={'20-knowledge/가 노트.md': note(), '20-knowledge/나 노트.md': note(body='[[가 노트]]\n')})
+        self.git('switch', '-q', '-c', 'side')
+        self.commit({'20-knowledge/다 노트.md': note(body='[[나 노트]]\n')})
+        self.git('switch', '-q', 'main')
+        (self.top / '20-knowledge/가 노트.md').unlink()
+        self.git('commit', '-q', '-n', '-a', '-m', 'leaves a dead link')
+        self.git('merge', '--no-edit', 'side')
+        self.assertIn('Merge branch', self.git('log', '-1', '--format=%s'))
+
+    def test_a_vault_in_a_sub_folder_is_judged_alone(self):
+        vault = '문서 [1]/볼트/'
+        self.build(vault, {f'{vault}20-knowledge/가 노트.md': note(), f'{vault}20-knowledge/나 노트.md': note(body='[[가 노트]]\n'),
+                           'README.md': '머리말 없음\n', '20-knowledge/밖.md': '머리말 없음 [[가 노트]]\n'})
+        output = self.commit({f'{vault}20-knowledge/다 노트.md': note('title: "다"\ntype: concept\nstatus: x'),
+                              '20-knowledge/밖.md': '바뀐 글 [[가 노트]]\n', f'{vault}20-knowledge/가 노트.md': None}, expected=1)
+        self.assert_blocked(output, "스테이징 차단: 20-knowledge/나 노트.md:6 — 삭제·개명된 노트 '가 노트' 백링크가 남아 있음",
+                            '스테이징 차단: 20-knowledge/다 노트.md:4 — Enum 위반: status=x (허용: active, draft, archive)')
+        repaired = {f'{vault}20-knowledge/가 노트.md': note(), f'{vault}20-knowledge/다 노트.md': note()}
+        self.commit(repaired, cwd=self.top / vault)
+        # A linked tree of the repository: git names the repository to the hook there.
+        tree = self.top.parent / 'tree'
+        self.git('worktree', 'add', '-q', '-b', 'tree', str(tree))
+        self.assert_blocked(self.commit({f'{vault}20-knowledge/라 노트.md': '머리말 없음\n', 'plan.md': '밖\n'}, 1, folder=tree),
+                            '스테이징 차단: 20-knowledge/라 노트.md — 프런트매터 누락')
+        self.commit({f'{vault}20-knowledge/라 노트.md': note()}, folder=tree)
+
+    def test_a_hook_outside_the_working_tree_checks_the_vault_at_the_top_or_blocks(self):
+        hooks = self.top / '00-meta' / 'scripts' / 'git-hooks'
+        self.build(hooks=hooks.as_posix())
+        tree = self.top.parent / 'tree'
+        self.git('worktree', 'add', '-q', '-b', 'tree', str(tree))
+        self.assert_blocked(self.commit({'20-knowledge/가 노트.md': '머리말 없음\n'}, 1, folder=tree),
+                            '스테이징 차단: 20-knowledge/가 노트.md — 프런트매터 누락')
+        output = self.commit({'20-knowledge/가 노트.md': note(), '00-meta/vault-config.json': None}, 1, folder=tree)
+        self.assertIn('[pre-commit] 검사할 볼트를 찾지 못해 커밋을 막았습니다.', output)
+
+    def test_a_caller_that_names_the_index_itself_may_stand_above_the_repository(self):
+        broken = '스테이징 차단: 20-knowledge/가 노트.md — 프런트매터 누락'
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.top.parent)
+        for name, vault in (('vault', ''), ('larger', '볼트/')):
+            self.top = self.top.with_name(name)
+            self.build(vault)
+            write(self.top, {f'{vault}20-knowledge/가 노트.md': '머리말 없음\n'})
+            self.git('add', '-A')
+            with self.subTest(vault=vault), mock.patch.dict(os.environ, GIT_INDEX_FILE=str(self.top / '.git' / 'index')):
+                code, _out, err = run_main(self.top / vault, '--staged')
+                self.assertEqual(code, 1)
+                self.assert_blocked(err, broken)
+        # The tree of a repository that is kept elsewhere holds no .git; git names both to the hook.
+        store = self.top.with_name('store')
+        (self.top / '.git').rename(store)
+        self.assert_blocked(self.git(f'--git-dir={store}', '--work-tree=.', 'commit', '-m', 'change', expected=1), broken)
+
+    def test_a_checker_that_is_empty_missing_or_cut_off_blocks_and_says_how_to_restore_it(self):
+        self.build()
+        checker = self.top / '00-meta' / 'scripts' / 'vault_healthcheck.py'
+        whole = checker.read_text(encoding='utf-8')
+        for text, words in (('', '비었거나 망가졌습니다'), (None, '검사기 없음'),
+                            (whole[:whole.index('def main(')] + 'def main(', '파이썬이 읽지 못합니다')):
+            with self.subTest(words=words):
+                output = self.commit({'00-meta/scripts/vault_healthcheck.py': text, 'plan.txt': words}, 1)
+                self.assertIn(words, output)
+                self.assertIn('/vault-upgrade가 다시 설치합니다', output)
+        self.commit({'00-meta/scripts/vault_healthcheck.py': whole})
+
+    def staged(self, expected):
+        code, out, err = run_main(self.top, '--staged')
+        self.assertEqual((code, out), (expected, ''), err)
+        return err
+
+    def test_links_to_a_deleted_note_are_found_as_obsidian_finds_them(self):
+        nfd = unicodedata.normalize('NFD', '가 노트')
+        self.build(files={
+            '20-knowledge/가 노트.md': note(), '20-knowledge/API Guide.md': note(), '20-knowledge/회의 2026.12.31.md': note(),
+            '20-knowledge/표.md': note(body='| 노트 |\n|---|\n| [[가 노트\\|별칭]] |\n'), '20-knowledge/풀린.md': note(body=f'[[{nfd}]]\n'),
+            '20-knowledge/작은.md': note(body='\n[[api guide]]\n'), '20-knowledge/날짜.md': note(body='[[회의 2026.12.31]]\n'),
+            '20-knowledge/그림.md': note(body='![[가 노트.png]] [[가 노트.mp4]] `[[가 노트]]`\n')})
+        for name in ('가 노트', 'API Guide', '회의 2026.12.31'):
+            (self.top / '20-knowledge' / f'{name}.md').unlink()
+        self.git('add', '-A')
+        found = [line for line in self.staged(1).splitlines() if '백링크가 남아' in line]
+        self.assertEqual([line.split(' — ')[0].removeprefix('스테이징 차단: 20-knowledge/') for line in found],
+                         ['날짜.md:6', '작은.md:7', '표.md:8', '풀린.md:6'])
+
+    def test_a_commit_in_a_large_healthy_vault_prints_one_line(self):
+        self.build(files={**healthy_notes(), '20-knowledge/가 노트.md': note(), '20-knowledge/나 노트.md': note()})
+        write(self.top, {'20-knowledge/나 노트.md': note(body='바뀐 글\n')})
+        self.git('add', '-A')
+        self.assertRegex(self.staged(0), r'\A\[vault-healthcheck\] 참고: 노트가 많아 [^\n]* 고칠 것은 없다\.\n\Z')
+
+    def test_the_check_starts_no_program_that_the_folder_names(self):
+        self.build(files={'20-knowledge/가 노트.md': note()})
+        marker = self.top.parent / 'started'
+        gpg = self.top.parent / 'gpg.sh'
+        gpg.write_text(f'#!/bin/sh\necho gpg >> "{marker.as_posix()}"\nexit 1\n', encoding='utf-8', newline='\n')
+        gpg.chmod(0o755)
+        signed = (self.git('cat-file', 'commit', 'HEAD').replace(
+            '\n\n', '\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\n', 1))
+        (self.top.parent / 'commit').write_text(signed, encoding='utf-8', newline='\n')
+        anchor = self.git('hash-object', '-t', 'commit', '-w', str(self.top.parent / 'commit')).strip()
+        write(self.top, {'00-meta/vault-config.json': settings(handoff_note='00-meta/handoff.md'),
+                         '00-meta/handoff.md': note(body=f'**기준 커밋(anchor):** `{anchor}`\n')})
+        self.git('add', '-A')
+        with (self.top / '.git' / 'config').open('a', encoding='utf-8', newline='\n') as stream:
+            stream.write(f'[core]\n\tfsmonitor = "echo fsmonitor >> \'{marker.as_posix()}\' #"\n'
+                         f'[log]\n\tshowSignature = true\n[gpg]\n\tprogram = "{gpg.as_posix()}"\n')
+        self.staged(0)
+        run_main(self.top)
+        self.assertIn(f'anchor `{anchor}`', (self.top / REPORT).read_text(encoding='utf-8'))
+        self.assertFalse(marker.exists(), 'the check started a program that .git/config names')
+        self.git('ls-files')
+        self.git('log', '-1', '--format=%cs', anchor)
+        self.assertEqual(set(marker.read_text(encoding='utf-8').split()), {'fsmonitor', 'gpg'})
+
+
+if __name__ == '__main__':
+    unittest.main()
