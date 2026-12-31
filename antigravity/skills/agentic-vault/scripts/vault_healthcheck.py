@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# agentic-vault:healthcheck engine=0.92.0
+# agentic-vault:healthcheck engine=0.93.0
 """범용 볼트 무결성 검증 엔진 — agentic-vault 플러그인 (표준 라이브러리만 사용, 의존성 0).
 
 설계 원칙: 플러그인 = 엔진, 볼트 = 데이터.
@@ -43,6 +43,10 @@ exit 2로 끝난다.
   2 = 명령줄에 준 --vault 경로가 없거나 폴더가 아님, --require-vault 인데 볼트 설정이 없음,
       또는 인자 오류
 
+훅으로 실행할 때(hooks/run_python_hook.sh가 환경 변수 AGENTIC_VAULT_HOOK=1을 준다):
+  요약 줄은 챙길 일이 있을 때만 JSON 한 줄에 담아 stdout에 내고, 치명 이슈나 설정 오류가 있어도
+  0으로 끝낸다. 뒤에서 도는 훅의 보통 출력은 대화에 들어가지 않기 때문이다. 리포트는 똑같이 쓴다.
+
 사용법:
   python vault_healthcheck.py [--vault <볼트 루트>] [--output <리포트 경로>] [--require-vault]
                               [--json-summary] [--worktree-heads]
@@ -60,8 +64,9 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import difflib
 import fnmatch
 import hashlib
@@ -109,10 +114,17 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-ENGINE_VERSION = "0.92.0"
+ENGINE_VERSION = "0.93.0"
 HEALTHCHECK_SUMMARY_SCHEMA = "agentic-vault/healthcheck-summary/v1"
 CONFIG_RELPATH = "00-meta/vault-config.json"
 ENGINE_RUNTIME_RELPATH = "00-meta/.agentic-vault/runtime"
+HOOK_ENVIRONMENT = "AGENTIC_VAULT_HOOK"  # set to 1 by hooks/run_python_hook.sh
+# Fixed text: the error line on stderr can quote a path or a value of the configuration.
+HOOK_FAILURE = (
+    "[vault-healthcheck] 볼트 검사를 끝내지 못해 이번 세션의 검사 결과가 없다. "
+    "설정(00-meta/vault-config.json)이 잘못됐거나 노트·리포트 파일을 읽고 쓸 수 없을 때 생긴다. "
+    "이 사실을 사용자에게 알리고, /vault-doctor나 /vault-lint로 원인을 찾자고 제안한다."
+)
 DEFAULT_FRONTMATTER_ROOTS = (
     "00-meta", "20-knowledge", "30-journal", "40-people", "50-projects",
 )
@@ -150,6 +162,10 @@ class StagedChange:
     status: str
     path: str
     old_path: str | None = None
+    # Blob ids in the index and in HEAD, from the same git answer. Two records are
+    # equal when the change is, so the ids take no part in the comparison.
+    oid: str = field(default="", compare=False)
+    old_oid: str = field(default="", compare=False)
 
 # 표준 스키마 기본값 — vault-config.json 에 없는 키는 이 값으로 동작한다.
 DEFAULT_CONFIG: dict = {
@@ -257,17 +273,17 @@ def unknown_config_keys(raw: object) -> list[tuple[str, str | None]]:
     return found
 
 
-def config_key_display(name: str) -> str:
+def config_key_display(name: str, limit: int = 80) -> str:
     """A configuration key name as one quoted line that always encodes as UTF-8.
 
-    Cut to 80 characters (then `…`); a double quote and a backslash get a
+    Cut to `limit` characters (then `…`); a double quote and a backslash get a
     backslash in front, and every control, format, surrogate, private-use,
     unassigned or line/paragraph separator character (categories Cc, Cf, Cs,
     Co, Cn, Zl, Zp) is written as backslash-u and four lowercase hex digits
     (backslash-U and eight above U+FFFF). Other characters, Hangul included,
     stay readable, and the result holds no line break or bidirectional control.
     """
-    text = name[:80] + "…" if len(name) > 80 else name
+    text = name[:limit] + "…" if len(name) > limit else name
     out: list[str] = []
     for char in text:
         if char in '"\\':
@@ -787,6 +803,8 @@ def _run_git_bytes(
     vault: Path,
     *args: str,
     allowed_returncodes: tuple[int, ...] = (0,),
+    stdin: bytes | None = None,
+    timeout: int = 30,
 ) -> bytes:
     try:
         executable = git_executable()
@@ -795,10 +813,11 @@ def _run_git_bytes(
         result = subprocess.run(
             [executable, "-c", "core.quotepath=false", *args],
             cwd=vault,
+            input=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
-            timeout=30,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
         raise HealthcheckError(f"git command timed out: {' '.join(args)}") from exc
@@ -880,61 +899,151 @@ def load_staged_config(vault: Path) -> dict:
     return validate_config(raw)
 
 
+# :<mode in HEAD> <mode in the index> <id in HEAD> <id in the index> <status and similarity>
+_RAW_CHANGE_RE = re.compile(rb":[0-7]{6} [0-7]{6} ([0-9a-f]{40}|[0-9a-f]{64})"
+                            rb" ([0-9a-f]{40}|[0-9a-f]{64}) ([A-Z][0-9]*)")
+
+
 def list_staged_changes(vault: Path, config: dict) -> list[StagedChange]:
     if not isinstance(config, dict):
         raise HealthcheckError("validated config must be an object")
     data = _run_git_bytes(
         vault,
-        "diff", "--cached", "--name-status", "-z", "--find-renames",
+        "diff", "--cached", "--raw", "--no-abbrev", "-z", "--find-renames",
         "--diff-filter=ACMRD", "--", *staged_markdown_pathspecs(config),
     )
     if not data:
         return []
     records = data.split(b"\0")
     if records[-1] != b"":
-        raise HealthcheckError("git name-status output is not NUL terminated")
+        raise HealthcheckError("git raw diff output is not NUL terminated")
     records.pop()
 
     changes: list[StagedChange] = []
     index = 0
     while index < len(records):
-        try:
-            raw_status = records[index].decode("ascii")
-        except UnicodeDecodeError as exc:
-            raise HealthcheckError("git name-status record has a non-ASCII status") from exc
+        header = _RAW_CHANGE_RE.fullmatch(records[index])
+        if header is None:
+            raise HealthcheckError("malformed git raw diff record")
+        old_oid, oid, raw_status = (value.decode("ascii") for value in header.groups())
         index += 1
-        if not raw_status:
-            raise HealthcheckError("git name-status record has an empty status")
         status = raw_status[0]
         if status not in "ACMRD":
-            raise HealthcheckError(f"unsupported git name-status record: {raw_status}")
+            raise HealthcheckError(f"unsupported git raw diff record: {raw_status}")
         needed = 2 if status in "CR" else 1
         if index + needed > len(records):
-            raise HealthcheckError(f"truncated git name-status record: {raw_status}")
+            raise HealthcheckError(f"truncated git raw diff record: {raw_status}")
         if status in "CR":
             old_path = _decode_git_path(records[index], "old staged path")
             new_path = _decode_git_path(records[index + 1], "staged path")
-            changes.append(StagedChange(status, new_path, old_path))
+            changes.append(StagedChange(status, new_path, old_path, oid, old_oid))
             index += 2
         else:
             path = _decode_git_path(records[index], "staged path")
-            changes.append(StagedChange(status, path))
+            changes.append(StagedChange(status, path, None, oid, old_oid))
             index += 1
     return changes
 
 
-def read_index_text(vault: Path, path: str) -> str:
-    if not isinstance(path, str) or not path:
-        raise HealthcheckError("index path must be a non-empty string")
-    if "\0" in path:
-        raise HealthcheckError("index path must not contain NUL")
-    # `path` originates from Git's NUL-delimited index output. It is already
-    # repository-relative, so preserve every filename character exactly.
-    data = _run_git_bytes(vault, "show", f":{path}")
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise HealthcheckError(f"staged file is not valid UTF-8: {path}") from exc
+# One `git cat-file` answers for a group of blobs: at most this many, and at most
+# this many bytes unless one blob alone is larger, so memory stays bounded however
+# much is staged. The time limit covers such a group read from loose objects on a
+# cold disk, where a virus scanner can add some 20 ms to each of the 10,000 files.
+_BLOB_GROUP_COUNT = 10_000
+_BLOB_GROUP_BYTES = 8_000_000
+_BLOB_GROUP_TIMEOUT = 300
+
+
+def _ask_for_blobs(vault: Path, mode: str, oids: list[str]) -> bytes:
+    # Ids only: a path can hold the line feed that ends a request.
+    return _run_git_bytes(
+        vault, "cat-file", mode, "--buffer",
+        stdin="".join(f"{oid}\n" for oid in oids).encode("ascii"),
+        timeout=_BLOB_GROUP_TIMEOUT,
+    )
+
+
+def _answered_size(oid: str, answer: bytes) -> int:
+    """The size in `<oid> blob <size>`; `<oid> missing` and anything else is an error."""
+    prefix = f"{oid} blob ".encode("ascii")
+    size = answer[len(prefix):]
+    if not answer.startswith(prefix) or not size.isdigit():
+        # Fixed wording: after a wrong length the answer could hold note text.
+        reason = "missing" if answer == f"{oid} missing".encode("ascii") else "unexpected answer"
+        raise HealthcheckError(f"git cat-file gave no blob for {oid}: {reason}")
+    return int(size)
+
+
+def _blob_sizes(vault: Path, oids: list[str]) -> list[int]:
+    """The size of each blob, in the order asked, from one git process."""
+    answers = _ask_for_blobs(vault, "--batch-check", oids).split(b"\n")
+    if len(answers) != len(oids) + 1 or answers[-1]:
+        raise HealthcheckError("git cat-file did not give one size for each blob")
+    return [_answered_size(oid, answer) for oid, answer in zip(oids, answers)]
+
+
+def _blob_contents(vault: Path, oids: list[str]) -> list[bytes]:
+    """The content of each blob, in the order asked, from one git process."""
+    data = _ask_for_blobs(vault, "--batch", oids)
+    contents: list[bytes] = []
+    end = 0
+    for oid in oids:
+        header = data[end:end + 128].split(b"\n", 1)[0]
+        start = end + len(header) + 1
+        end = start + _answered_size(oid, header)
+        if data[end:end + 1] != b"\n":
+            raise HealthcheckError(f"git cat-file answer for {oid} has another length")
+        contents.append(data[start:end])
+        end += 1
+    if end != len(data):
+        raise HealthcheckError("git cat-file answered more than it was asked")
+    return contents
+
+
+class _IndexBlobs:
+    """The blobs one staged check reads, by id: git starts once for a group, not for each note."""
+
+    def __init__(self, vault: Path) -> None:
+        self._vault = vault
+        self._sizes: dict[str, int] = {}
+        self.kept: dict[str, bytes] = {}
+
+    def sizes(self, oids: Iterable[str]) -> dict[str, int]:
+        """Sizes by blob id, asked for before any content so that a caller can leave a blob out."""
+        unknown = [oid for oid in dict.fromkeys(oids) if oid not in self._sizes]
+        for start in range(0, len(unknown), _BLOB_GROUP_COUNT):
+            group = unknown[start:start + _BLOB_GROUP_COUNT]
+            self._sizes.update(zip(group, _blob_sizes(self._vault, group)))
+        return self._sizes
+
+    def _contents(self, oids: list[str]) -> Iterator[bytes]:
+        sizes = self.sizes(oids)
+        group: list[str] = []
+        total = 0
+        for oid in oids:
+            if group and (len(group) >= _BLOB_GROUP_COUNT or total + sizes[oid] > _BLOB_GROUP_BYTES):
+                yield from _blob_contents(self._vault, group)
+                group, total = [], 0
+            group.append(oid)
+            total += sizes[oid]
+        if group:
+            yield from _blob_contents(self._vault, group)
+
+    def keep(self, oids: Iterable[str]) -> None:
+        """Read blobs that several checks need; they stay in memory."""
+        new = [oid for oid in dict.fromkeys(oids) if oid not in self.kept]
+        self.kept.update(zip(new, self._contents(new)))
+
+    def texts(self, notes: list[tuple[str, str]]) -> Iterator[str]:
+        """The text of each staged note, given as (path, blob id), in the order given."""
+        others = self._contents([oid for _path, oid in notes if oid not in self.kept])
+        for path, oid in notes:
+            data = self.kept[oid] if oid in self.kept else next(others)
+            try:
+                text = data.decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise HealthcheckError(f"staged file is not valid UTF-8: {path}") from exc
+            yield text
 
 HANGUL_RE = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣ]")
 
@@ -1533,7 +1642,7 @@ SKIP_FILENAMES = {"claude.md", "agents.md", "readme.md"}
 
 
 def read_text(p: Path) -> str:
-    # utf-8-sig like read_index_text (staged mode) and the config readers: a
+    # utf-8-sig like _IndexBlobs.texts (staged mode) and the config readers: a
     # UTF-8 BOM written by Windows tools must not turn a valid note into
     # "frontmatter missing" in full mode while the commit gate passes it.
     return p.read_text(encoding="utf-8-sig", errors="replace")
@@ -1924,6 +2033,9 @@ def sync_name_warnings(vault: Path, entries: list[Path], config: dict) -> tuple[
 
 # vault_state.write_checkpoint names and shapes these runtime records.
 CHECKPOINT_NAME_RE = re.compile(r"checkpoint-[0-9a-f]{32}\.json")
+GUARD_NAME_RE = re.compile(r"lock-[0-9a-f]{64}\.json\.guard")
+LEFT_OVER_GUARD_SECONDS = 3600
+MAX_SHOWN_GUARDS = 5
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 _CHECKPOINT_KEYS = frozenset({"version", "session_sha256", "config_sha256",
                               "sources", "events", "pending_references"})
@@ -2081,6 +2193,37 @@ def _latest_checkpoint(vault: Path, config: dict) -> tuple[str, str, str, list[d
     return best[1], best[2], best[3], best[4]
 
 
+def left_over_guards(vault: Path, deny_zones=()) -> list[str]:
+    """One report line, not counted as an issue, that names guard files older than an hour.
+
+    A writer holds a guard for a moment. One that a killed process leaves never
+    expires, on purpose (vault_state._guard), so only a person can remove it.
+    """
+    runtime = vault / ENGINE_RUNTIME_RELPATH
+    names: list[str] = []
+    try:
+        _ensure_vault_path(vault, runtime, "engine runtime", deny_zones)
+        with os.scandir(runtime) as listing:
+            for entry in listing:
+                if GUARD_NAME_RE.fullmatch(entry.name) is None:
+                    continue
+                try:
+                    age = datetime.now().timestamp() - entry.stat(follow_symlinks=False).st_mtime
+                except OSError:
+                    continue
+                if age > LEFT_OVER_GUARD_SECONDS:
+                    names.append(entry.name)
+    except (OSError, HealthcheckError):
+        return []
+    if not names:
+        return []
+    shown = ", ".join(f"`{name}`" for name in sorted(names)[:MAX_SHOWN_GUARDS])
+    more = f" 외 {len(names) - MAX_SHOWN_GUARDS}개" if len(names) > MAX_SHOWN_GUARDS else ""
+    return [f"- 참고(이슈로 세지 않음): 한 시간 넘게 남은 잠금 파일 {len(names)}개 — {shown}{more}. "
+            "강제로 끊긴 프로그램이 남긴 것으로 보이며, 이 잠금을 쓰는 기록이나 편집(그 세션의 종료 기록 등)은 계속 막힌다. "
+            f"이 볼트를 쓰는 세션과 도구를 모두 끝낸 뒤 `{ENGINE_RUNTIME_RELPATH}/`에서 이 파일만 지우면 풀린다."]
+
+
 def checkpoint_drift_warnings(vault: Path, config: dict) -> list[dict]:
     """Opt-in: report notes whose bytes differ from the newest valid checkpoint.
 
@@ -2236,13 +2379,21 @@ def _decode_nul_paths(data: bytes, label: str) -> list[str]:
     ]
 
 
-def _index_markdown_paths(vault: Path, config: dict) -> list[str]:
+def _index_entries(vault: Path, config: dict, label: str) -> list[tuple[str, str, str]]:
+    """(path, blob id, stage) of the Markdown notes in the index; a merge conflict has stages 1-3."""
     data = _run_git_bytes(
         vault,
-        "ls-files", "-z", "--cached", "--",
+        "ls-files", "--stage", "-z", "--",
         *staged_markdown_pathspecs(config),
     )
-    return _decode_nul_paths(data, "staged Markdown path")
+    entries: list[tuple[str, str, str]] = []
+    for record in _decode_nul_paths(data, label):
+        metadata, separator, path = record.partition("\t")
+        fields = metadata.split()
+        if not separator or len(fields) != 3 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", fields[1]):
+            raise HealthcheckError("malformed git index list")
+        entries.append((path, fields[1], fields[2]))
+    return entries
 
 
 def _posix_markdown_stem(path: str) -> str:
@@ -2290,8 +2441,11 @@ def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
 
 def _grep_index_backlink_paths(vault: Path, config: dict) -> list[str]:
     """Conservatively list index blobs containing any wikilink opener."""
+    # In the user's settings color.ui=always puts colour codes around the names and
+    # submodule.recurse=true adds the notes of submodules, which are not in this index.
     data = _run_git_bytes(
         vault,
+        "-c", "color.grep=false", "-c", "submodule.recurse=false",
         "grep", "--cached", "-z", "-l", "-I", "-F", "-e", "[[",
         "--", *staged_markdown_pathspecs(config, exclude_generated_referrers=True),
         allowed_returncodes=(0, 1),
@@ -2300,12 +2454,10 @@ def _grep_index_backlink_paths(vault: Path, config: dict) -> list[str]:
 
 
 def _index_blob_wikilink_targets(
-    vault: Path,
-    path: str,
+    text: str,
     note_stem_candidates: set[str],
 ) -> set[str]:
-    """Return staged note targets from one index blob, excluding code contexts."""
-    text = read_index_text(vault, path)
+    """Return staged note targets from the text of one index blob, excluding code contexts."""
     clean_text = INLINE_CODE_RE.sub("", CODE_FENCE_RE.sub("", text))
     targets: set[str] = set()
     for raw_target in wikilink_targets(clean_text):
@@ -2322,59 +2474,53 @@ def _index_blob_wikilink_targets(
     return targets
 
 
-def staged_extension_warnings(vault: Path, config: dict, changes: list[StagedChange]) -> list[dict]:
-    """Analyze approved immutable Git-index blobs, never dirty working files.
+def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]],
+                        blobs: _IndexBlobs) -> tuple[dict[str, str], bool]:
+    """The index notes the warnings are made from, as path to text, and whether one was left out.
 
     Inventory metadata is filtered BEFORE blob size/content reads. SHA-selected
     reads keep size checks and originals bound even if another writer restages.
-    At most 10,000 notes, 1 MB/note and 8 MB total are consumed. Incomplete scans
-    warn and do not escalate. Only staged consumers or changed anchor targets
-    are reported; unrelated old date warnings cannot block a new commit.
+    At most 10,000 notes, 1 MB/note and 8 MB total are consumed.
     """
-    if not _EXTENSIONS_AVAILABLE:
-        return [_extension_unavailable_warning()]
-    data = _run_git_bytes(vault, "ls-files", "--stage", "-z", "--",
-                          *staged_markdown_pathspecs(config))
-    records = _decode_nul_paths(data, "staged warning inventory")
     deny_rules = build_deny_rules(config.get("deny_zones"))
     exclude = {str(x).casefold() for x in config.get("exclude_dirs", [])}
     selected: dict[str, str] = {}
     incomplete = False
-    for record in records:
-        metadata, separator, path = record.partition("\t")
-        if not separator:
-            raise HealthcheckError("malformed staged warning inventory")
+    for path, oid, stage in entries:
         if is_denied(path, *deny_rules) or any(part.casefold() in exclude for part in path.split("/")):
             continue
-        fields = metadata.split()
-        if len(fields) != 3 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", fields[1]):
-            raise HealthcheckError("malformed staged warning blob identity")
-        if fields[2] != "0":
+        if stage != "0" or len(selected) >= 10_000:
             incomplete = True
             continue
-        if len(selected) >= 10_000:
-            incomplete = True
-            continue
-        selected[path] = fields[1]
-    notes: dict[str, str] = {}
+        selected[path] = oid
+    sizes = blobs.sizes(selected.values())
     total = 0
     for path, oid in sorted(selected.items()):
-        size_data = _run_git_bytes(vault, "cat-file", "-s", oid)
-        try:
-            size = int(size_data.strip())
-        except ValueError as exc:
-            raise HealthcheckError("invalid staged warning blob size") from exc
-        if size < 0 or size > 1_000_000 or total + size > 8_000_000:
+        if sizes[oid] > 1_000_000 or total + sizes[oid] > 8_000_000:
             incomplete = True
+            del selected[path]
             continue
-        original = _run_git_bytes(vault, "cat-file", "blob", oid)
-        if len(original) != size:
-            raise HealthcheckError("staged warning blob size changed")
-        total += size
+        total += sizes[oid]
+    blobs.keep(selected.values())
+    notes: dict[str, str] = {}
+    for path, oid in selected.items():
         try:
-            notes[path] = original.decode("utf-8-sig")
+            notes[path] = blobs.kept[oid].decode("utf-8-sig")
         except UnicodeError:
             incomplete = True
+    return notes, incomplete
+
+
+def staged_extension_warnings(notes: dict[str, str], config: dict, changes: list[StagedChange], *,
+                              incomplete: bool) -> list[dict]:
+    """Analyze approved immutable Git-index blobs, never dirty working files.
+
+    Incomplete scans warn and do not escalate. Only staged consumers or changed
+    anchor targets are reported; unrelated old date warnings cannot block a new
+    commit.
+    """
+    if not _EXTENSIONS_AVAILABLE:
+        return [_extension_unavailable_warning()]
     if incomplete:
         # A skipped target is unknown, so absence of its path is not evidence.
         # Other findings over the originals actually read remain warning-only.
@@ -2403,8 +2549,7 @@ def _staged_growth_baseline(vault: Path, change: StagedChange) -> str | None:
     """Return the HEAD text of a staged change, or None for a path new to HEAD."""
     if change.status == "A":
         return None
-    data = _run_git_bytes(vault, "show", f"HEAD:{change.old_path or change.path}")
-    return data.decode("utf-8-sig")
+    return _blob_contents(vault, [change.old_oid])[0].decode("utf-8-sig")
 
 
 def _staged_growth_finding(code: str, path: str, message: str, details: dict) -> dict:
@@ -2460,13 +2605,6 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
         config, collecting_warnings=warning_diagnostics is not None)
 
     for change in changes:
-        if change.status in "ACMR":
-            text = read_index_text(vault, change.path)
-            errors.extend(_staged_schema_errors(change.path, text, config))
-            if change.path in growth_budgets:
-                _check_staged_growth(vault, change, text, growth_budgets[change.path], config,
-                                     errors, warning_diagnostics)
-
         if change.status == "D":
             deleted_stems.add(_posix_markdown_stem(change.path))
         elif change.status == "R" and change.old_path is not None:
@@ -2474,11 +2612,28 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
             if old_stem != _posix_markdown_stem(change.path):
                 deleted_stems.add(old_stem)
 
+    warns = _EXTENSIONS_AVAILABLE and (
+        warning_diagnostics is not None or bool(_validated_warning_policy(config)["promoted_codes"]))
+    entries: list[tuple[str, str, str]] = []
+    if deleted_stems or warns:
+        entries = _index_entries(
+            vault, config, "staged Markdown path" if deleted_stems else "staged warning inventory")
+    blobs = _IndexBlobs(vault)
+    notes: dict[str, str] = {}
+    incomplete = False
+    if warns:
+        # Read first: the checks below find nearly every note they need among these.
+        notes, incomplete = _read_warning_notes(config, entries, blobs)
+
+    staged = [change for change in changes if change.status in "ACMR"]
+    for change, text in zip(staged, blobs.texts([(change.path, change.oid) for change in staged])):
+        errors.extend(_staged_schema_errors(change.path, text, config))
+        if change.path in growth_budgets:
+            _check_staged_growth(vault, change, text, growth_budgets[change.path], config,
+                                 errors, warning_diagnostics)
+
     if deleted_stems:
-        result_stems = {
-            _posix_markdown_stem(path)
-            for path in _index_markdown_paths(vault, config)
-        }
+        result_stems = {_posix_markdown_stem(path) for path, _oid, _stage in entries}
         note_stem_candidates = deleted_stems | result_stems
         stems_to_check = sorted(
             stem for stem in deleted_stems
@@ -2486,10 +2641,13 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
         )
         referrers_by_target: dict[str, set[str]] = {}
         if stems_to_check:
-            for referrer in _grep_index_backlink_paths(vault, config):
-                for target in _index_blob_wikilink_targets(
-                    vault, referrer, note_stem_candidates
-                ):
+            oids = {path: oid for path, oid, stage in entries if stage == "0"}
+            referrers = _grep_index_backlink_paths(vault, config)
+            unlisted = [path for path in referrers if path not in oids]
+            if unlisted:
+                raise HealthcheckError(f"git grep reported a note that git ls-files did not list: {unlisted[0]}")
+            for referrer, text in zip(referrers, blobs.texts([(path, oids[path]) for path in referrers])):
+                for target in _index_blob_wikilink_targets(text, note_stem_candidates):
                     referrers_by_target.setdefault(target, set()).add(referrer)
         for stem in stems_to_check:
             for referrer in sorted(referrers_by_target.get(stem, ())):
@@ -2500,7 +2658,7 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
 
     promotion = _validated_warning_policy(config)
     if warning_diagnostics is not None or promotion["promoted_codes"]:
-        findings = staged_extension_warnings(vault, config, changes)
+        findings = staged_extension_warnings(notes, config, changes, incomplete=incomplete)
         if warning_diagnostics is not None:
             warning_diagnostics.extend(findings)
         errors.extend(format_extension_warning(x) for x in findings if x["severity"] == "fatal")
@@ -2711,6 +2869,15 @@ def run_positive_control() -> tuple[bool, list[dict[str, object]]]:
     return all(bool(item["caught"]) for item in checks), checks
 
 
+def hook_answer(text: str) -> str:
+    """One line of JSON that makes a host add text to the conversation.
+
+    Claude Code takes nothing else from the stdout of an asynchronous hook. The
+    line is ASCII, so no console encoding can break it.
+    """
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="볼트 무결성 검증 엔진 (agentic-vault)")
     ap.add_argument("--vault",
@@ -2740,6 +2907,7 @@ def main() -> int:
         ap.error("--exclude-retired는 --staged와 함께 쓸 수 없다(full 모드 전용)")
     if args.positive_control and args.staged:
         ap.error("--positive-control은 --staged와 함께 쓸 수 없다(full 모드 전용)")
+    args.hook = os.environ.get(HOOK_ENVIRONMENT) == "1" and not (args.staged or args.json_summary)
 
     # The summary of a run that checks no notes; _main fills it as it returns.
     summary: dict[str, object] = {
@@ -2753,6 +2921,11 @@ def main() -> int:
     if args.json_summary:
         summary["exit_code"] = rc
         print(json.dumps(summary, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
+    if args.hook and summary["status"] in ("checked", "error"):
+        if summary["status"] == "error":
+            print(hook_answer(HOOK_FAILURE))
+        # A host may drop the JSON of a hook that ends with another code.
+        return 0
     return rc
 
 
@@ -3123,12 +3296,23 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                     and not is_rule_doc(p)
                     and incoming.get(p.stem, 0) == 0 and p.stem not in hub_stems
                     and p not in orphans]
+    # 인덱스를 못 읽었으면 인덱스만 가리키는 노트까지 고아로 보이므로 이 판정을 하지 않는다.
+    orphan_skip_note: str | None = None
+    if index_rel in consumer_paths and index_rel not in approved_note_texts:
+        orphans, semi_orphans = [], []
+        orphan_skip_note = "- 검사 생략 (인덱스 노트를 읽지 못함 — §14)"
+
+    def count_unreadable(rel: str, error: OSError) -> None:
+        """Name a note that a section below cannot read under section 14, once."""
+        if all(seen.casefold() != rel.casefold() for seen, _ in unreadable):
+            unreadable.append((rel, f"{type(error).__name__}: {error}"))
 
     # --- 인덱스 미등록 ----------------------------------------------------------
     unindexed: list[str] = []
     index_phantom_links: list[str] = []
     index_skip_note: str | None = None
     index_path = (vault / index_rel) if index_rel else None
+    idx_text: str | None = None
     if index_path is not None and index_path.is_file():
         try:
             idx_text = CODE_FENCE_RE.sub(
@@ -3137,6 +3321,12 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         except HealthcheckError as e:
             print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
             return 1
+        except OSError as e:
+            count_unreadable(index_rel, e)
+            index_skip_note = "- 검사 생략 (인덱스 노트를 읽지 못함 — §14)"
+    else:
+        index_skip_note = "- 검사 생략 (config의 index_note 미설정 또는 파일 없음)"
+    if idx_text is not None:
         idx_links = set()
         for raw_target in wikilink_targets(idx_text):
             base = normalize_link_target(raw_target)
@@ -3168,8 +3358,6 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                     continue
             if p.stem not in idx_links:
                 unindexed.append(rel)
-    else:
-        index_skip_note = "- 검사 생략 (config의 index_note 미설정 또는 파일 없음)"
 
     # --- SSOT 사실 모순: 같은 패턴에서 서로 다른 값이 2개 이상 = 결정론 누수 ------
     fact_conflicts: list[tuple[str, dict[str, list[str]]]] = [
@@ -3189,6 +3377,9 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         except HealthcheckError as e:
             print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
             return 1
+        except OSError as e:
+            count_unreadable(log_rel, e)
+            log_skip_note = "- 검사 생략 (로그 노트를 읽지 못함 — §14)"
     else:
         log_skip_note = "- 검사 생략 (config의 log_note/log_tags 미설정 또는 파일 없음)"
 
@@ -3206,6 +3397,9 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         except HealthcheckError as e:
             print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
             return 1
+        except OSError as e:
+            count_unreadable(rel_posix(Path(e.filename or rules_path), vault), e)
+            rules_skip_note = "- 검사 생략 (rules 파일이나 CLAUDE.md를 읽지 못함 — §14)"
     else:
         rules_skip_note = f"- 검사 생략 ({rules_dir_rel}/ 없음 — v0.6+ 3층 계약 미설치 볼트)"
 
@@ -3234,6 +3428,9 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         except HealthcheckError as e:
             print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
             return 1
+        except OSError as e:
+            count_unreadable(rel, e)
+            continue
         n_tokens = estimate_tokens(note_text)
         if n_tokens > budget:
             injection_over.append((rel, n_tokens, budget))
@@ -3244,13 +3441,18 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     except (TypeError, ValueError):
         drift_threshold = 0
         warnings.append("anchor_drift_threshold 값이 정수가 아님 — 검사 생략.")
+    handoff_rel = norm_cfg_path(cfg.get("handoff_note")) or ""
     try:
         drift_summary, drift_lines = scan_anchor_drift(
-            vault, norm_cfg_path(cfg.get("handoff_note")) or "", drift_threshold, cfg.get("deny_zones")
+            vault, handoff_rel, drift_threshold, cfg.get("deny_zones")
         )
     except HealthcheckError as e:
         print(f"[vault-healthcheck] 오류: {e}", file=sys.stderr)
         return 1
+    except OSError as e:
+        count_unreadable(handoff_rel, e)
+        drift_summary, drift_lines = None, ["- 검사 생략 (handoff 노트를 읽지 못함 — §14)"]
+    drift_lines += left_over_guards(vault, cfg.get("deny_zones"))
 
     # 링크·정션으로 건너뛴 경로 — deny zone 안은 원래 검사 대상이 아니므로 보고하지 않는다.
     link_skipped = sorted({
@@ -3366,10 +3568,10 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         *([f"- {f} → [[{t}]]" for f, t in dead_links] or ["- 없음"]),
         "",
         f"## 6. 고아 노드 — 관리성 ({len(orphans)})",
-        *([f"- {rel_posix(p, vault)}" for p in orphans] or ["- 없음"]),
+        *([f"- {rel_posix(p, vault)}" for p in orphans] or [orphan_skip_note or "- 없음"]),
         "",
         f"## 6b. 준고아 — 어디서도 참조되지 않음 — 관리성 ({len(semi_orphans)})",
-        *([f"- {rel_posix(p, vault)}" for p in semi_orphans] or ["- 없음"]),
+        *([f"- {rel_posix(p, vault)}" for p in semi_orphans] or [orphan_skip_note or "- 없음"]),
         "",
         f"## 6c. 인덱스 미등록 — {index_rel or 'index'} 에 위키링크 없음 — 관리성 ({len(unindexed)})",
         *(([index_skip_note] if index_skip_note else None)
@@ -3510,12 +3712,17 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                        if checkpoint_change_count else "")
     unknown_key_note = (f" ⚠️알 수 없는 설정 키 {len(unknown_keys)}건(§0)"
                         if unknown_keys else "")
-    print(f"[vault-healthcheck] '{vault_name}' 노트 {len(targets)}개 검사, "
-          f"이슈 {total_issues}건(치명 {critical}건) → {out}{drift_note}{read_note}{link_note}"
-          f"{sync_note}{checkpoint_note}{unknown_key_note}")
+    line = (f"[vault-healthcheck] '{vault_name}' 노트 {len(targets)}개 검사, "
+            f"이슈 {total_issues}건(치명 {critical}건) → {out}{drift_note}{read_note}{link_note}"
+            f"{sync_note}{checkpoint_note}{unknown_key_note}")
     # Counts only. Evidence reads skipped by the byte budget are not read
     # failures; linked worktree copies are skipped on purpose.
     evidence_skipped = sum(reason in EVIDENCE_BUDGET_REASONS for _rel, reason in unreadable)
+    if not args.hook:
+        print(line)
+    elif (critical or drift_summary or len(unreadable) > evidence_skipped or link_skipped
+          or sync_name_count or checkpoint_change_count or unknown_keys):
+        print(hook_answer(line))
     # validate_config accepted the policy, so every "fatal" level is promoted.
     policy_levels = (cfg.get("warning_policy") or {}).get("levels") or {}
     summary.update({
