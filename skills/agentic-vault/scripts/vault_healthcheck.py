@@ -2441,8 +2441,11 @@ def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
 
 def _grep_index_backlink_paths(vault: Path, config: dict) -> list[str]:
     """Conservatively list index blobs containing any wikilink opener."""
+    # In the user's settings color.ui=always puts colour codes around the names and
+    # submodule.recurse=true adds the notes of submodules, which are not in this index.
     data = _run_git_bytes(
         vault,
+        "-c", "color.grep=false", "-c", "submodule.recurse=false",
         "grep", "--cached", "-z", "-l", "-I", "-F", "-e", "[[",
         "--", *staged_markdown_pathspecs(config, exclude_generated_referrers=True),
         allowed_returncodes=(0, 1),
@@ -2640,8 +2643,9 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
         if stems_to_check:
             oids = {path: oid for path, oid, stage in entries if stage == "0"}
             referrers = _grep_index_backlink_paths(vault, config)
-            if not oids.keys() >= set(referrers):
-                raise HealthcheckError("the Git index changed during the check")
+            unlisted = [path for path in referrers if path not in oids]
+            if unlisted:
+                raise HealthcheckError(f"git grep reported a note that git ls-files did not list: {unlisted[0]}")
             for referrer, text in zip(referrers, blobs.texts([(path, oids[path]) for path in referrers])):
                 for target in _index_blob_wikilink_targets(text, note_stem_candidates):
                     referrers_by_target.setdefault(target, set()).add(referrer)

@@ -1314,7 +1314,7 @@ class StagedGateTests(unittest.TestCase):
 
         self.assertEqual(errors, [])
         self.assertEqual(
-            [call for call in git_calls if call and call[0] == "grep"],
+            [call for call in git_calls if "grep" in call],
             [],
         )
         self.assertEqual(read_paths, [])
@@ -1530,7 +1530,7 @@ class StagedGateTests(unittest.TestCase):
         real_run = healthcheck._run_git_bytes
 
         def fail_grep(vault: Path, *args: str, **kwargs: object) -> bytes:
-            if args and args[0] == "grep":
+            if "grep" in args:
                 raise HealthcheckError("git grep failed (128)")
             return real_run(vault, *args, **kwargs)
 
