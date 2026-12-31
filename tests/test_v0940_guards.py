@@ -183,7 +183,7 @@ class DecisionLinkTests(_TemporaryRoot):
         report = (self.vault / "00-meta" / "health-report.md").read_text(encoding="utf-8").splitlines()
         lines, warned = note.read_text(encoding="utf-8").splitlines(), []
         for line in report:
-            if "[missing-anchor]" in line:
+            if "[missing-anchor]" in line and not line.startswith("  ["):  # that line explains the code
                 place = re.search(r"Quote rounding\.md:(\d+)", line)
                 self.assertIsNotNone(place, line)  # no other note may have one
                 warned.append(lines[int(place[1]) - 1])
