@@ -52,7 +52,7 @@ python -B scripts/first_handoff.py
 | 출처·시간 대장·교훈 제안·검증 근거 등 보강 도구 실행 | [`/vault-harden`](#슬래시-명령-12종) · [선택해서 쓰는 도구](#선택해서-쓰는-도구) |
 | 스냅샷 백업 범위 미리보기 · 복구 | [`backup_vault.py --preview`](#볼트-정책-선언--vault-configjson) |
 
-**핵심 원칙:** 기억의 원천은 모델도, 벡터 DB도 아닌 **사람이 읽을 수 있는 마크다운 파일**입니다. 플러그인을 지워도 볼트는 온전한 옵시디언 볼트로 남습니다.
+**핵심 원칙:** 기억의 원천은 모델도, 벡터 DB도 아닌 **사람이 읽을 수 있는 마크다운 파일**입니다. 플러그인을 지워도 볼트는 온전한 옵시디언 볼트로 남습니다([제거하기](#제거하기)).
 
 ---
 
@@ -66,7 +66,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 
 | 입력 | 산출 |
 |:---|:---|
-| `/vault-init 연구볼트` | 표준 트리(말단 폴더 19개) + `vault-config.json` + 시스템 노트·템플릿 15종 + 행동 계약(rules 6종 + CLAUDE.md 스텁 + AGENTS.md) |
+| `/vault-init 연구볼트` | 표준 트리(말단 폴더 19개) + `vault-config.json` + 시스템 노트·템플릿 15종 + 행동 계약(rules 6종 + CLAUDE.md 스텁 + AGENTS.md). git을 켜면 커밋 검사에 필요한 파일 15개(약 0.47MB)도 볼트에 복사 |
 | `/vault-session-start` | handoff → hot → index 순서로 직전 상태 복원 + 4항목 브리핑(다시 해 볼 작업이 있으면 한 줄 추가) |
 | `/vault-ingest 보고서.md` | 소스 1건 → 원자 노트 분해 + 위키링크 + 기존 노트 갱신 + index 등록 + `[ingest]` 로그 |
 | `/vault-process-inbox` | `10-inbox/` 대기열 정제 → 영구 지식 병합 → 원본 `_processed/` 격리 |
@@ -504,11 +504,11 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 ## 🚀 설치
 
-[Claude Code](#방법-1--claude에게-자연어로-부탁-가장-자연스러움) · [Codex](#codex-설치) · [Antigravity CLI](#antigravity-cli-설치) · [요구사항](#요구사항)
+[Claude Code](#방법-1--claude에게-자연어로-부탁-가장-자연스러움) · [Codex](#codex-설치) · [Antigravity CLI](#antigravity-cli-설치) · [요구사항](#요구사항) · [제거하기](#제거하기)
 
 현재 버전은 **v0.92.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.92.0.md)에 있다. 두 문서의 합계가 같아도 항목별 수량이 바뀌었는지 [표와 중복 후보](docs/integrity-interop.md#reviewing-tables-and-overlapping-candidates)에서 확인할 수 있다. [자료 시점 검토](docs/review-planning.md#source-observations)에서는 마지막 확인이 실패해도 직전 성공 시각을 볼 수 있다. 검색을 끝내지 못한 경우와 검색 결과가 없는 경우를 구분한다. 원본이 바뀌면 먼저 읽을 문장을 알려 준다. 발췌문에서 빠진 단어를 보려면 [검색어 대조](docs/memory-patterns.md#발췌문에서-빠진-검색어-확인)를 켠다. 선택형 MCP 도구(`--enable-overlay-tools`)도 검색 범위를 함께 표시한다. 잘못된 인자에는 기존 `bad_parameter` 오류를 반환한다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)).
 
-git 볼트의 healthcheck 스탬프는 `engine=0.92.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 이 스탬프를 번들 원본과 비교해 낮은 파일만 교체한다.
+git 볼트의 healthcheck 스탬프는 `engine=0.92.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가지며, `/vault-upgrade`는 스탬프가 번들 원본보다 낮고 내용도 다른 파일만 교체 대상으로 본다. 스탬프의 버전 글자만 다른 파일은 묻지 않고 그대로 둔다.
 
 아래 Codex와 Antigravity 설치 명령은 v0.92.0 태그를 지정한다. Claude Code의 GitHub 설치 명령은 기본 브랜치를 사용한다. Claude Code에서도 같은 버전을 고정하려면 [v0.92.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.92.0)을 풀어 방법 3으로 설치한다.
 
@@ -595,6 +595,32 @@ agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.92.0/anti
 Python 3.10+ (표준 라이브러리만 사용 — pip 설치 0개). Windows에서 이 플러그인의 훅은 `sh`(Git Bash)로 실행되므로 Git Bash가 필요하다. Antigravity CLI 패키지의 훅은 `sh`·`py -3`·`python` 가운데 있는 실행기로 돈다([훅 동작](docs/antigravity.md#훅-동작)). 옵시디언은 선택이지만 강력 추천 — 그래프 뷰가 지식 네트워크를 보여준다.
 
 **Claude Code는 2.1.295 이상을 권장한다.** 그 이전 버전은 이 플러그인이 `startup|clear|resume`에 등록한 비동기 건강 검사 SessionStart 훅의 바뀌지 않은 컨텍스트를 resume할 때마다 대화에 다시 붙일 수 있다. 근거는 [Claude Code 공식 변경 기록](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md)의 2.1.295 항목(비동기 SessionStart 훅의 바뀌지 않은 컨텍스트가 resume할 때마다 대화에 다시 붙던 문제를 고침)이다(2026-10-19 원문 확인, 이 저장소에서는 재현하지 않았다). handoff·hot을 넣는 `session_start.py`는 동기 훅이라 이 수정 항목의 대상이 아니다. 권장일 뿐 낮은 버전의 설치나 훅 실행을 막지 않으며 `hooks/hooks.json`은 바꾸지 않았다. 같은 버전에 추가된 `onFailure: "block"`은 훅이 시작하지 못하거나 시간 초과·예상 밖 종료 코드로 끝날 때 동작을 막도록 실패 동작을 바꾸므로 `hooks/hooks.json`에는 채택하지 않았고(선택형 deny zone 가드 템플릿만 자기 설정 조각에서 쓴다), Codex에서는 대응 필드가 확인되지 않았다. 설치된 버전은 `vault_doctor.py --host-version`으로 확인하고, 훅 소요 시간과 resume 동작은 [실측 절차(아직 실행하지 않음)](docs/reliability.md#호스트-버전과-sessionstart-실측)를 따른다.
+
+---
+
+## 제거하기
+
+볼트에 복사된 파일을 먼저 지우고 플러그인을 나중에 지운다. 볼트를 정리하는 명령이 플러그인 안에 있기 때문이다.
+
+**1. 볼트에서 지우기.** 이 저장소 폴더나 설치된 플러그인 폴더에서 아래 명령을 실행한다. `PATH`는 볼트 경로로 바꾼다. 이 명령은 지울 파일과 남길 파일을 보여 주기만 한다. 목록이 맞으면 끝에 `--apply`를 붙여 다시 실행한다. 폴더를 찾기 어려우면 볼트에서 `/vault-doctor 이 볼트에서 플러그인 파일을 지워 줘`라고 부탁해도 같은 목록을 먼저 보여 준다.
+
+```text
+python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PATH" --format text
+```
+
+| 지우는 것 | 남기는 것 |
+|:---|:---|
+| `00-meta/scripts/`의 검사기·git 훅·선택형 어댑터 | 노트와 git 기록 |
+| `.claude/rules/vault-*.md`와 자동으로 만든 `AGENTS.md` | `00-meta/`의 설정·인계·로그·교훈 대장과 `00-meta/.agentic-vault/`의 기록 |
+| 설치 기록 파일과 그 때문에 비게 된 폴더 | `CLAUDE.md`와 `.claude/settings.json` |
+| git 설정 `core.hooksPath`(값이 `00-meta/scripts/git-hooks`일 때만) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
+
+`.claude/settings*.json`의 훅이 아직 쓰는 스크립트는 지우지 않고 이름을 알려 준다. 그 훅을 먼저 지우고 다시 실행한다. 지운 뒤에는 커밋할 때 노트를 검사하지 않고 원격 push도 막지 않는다. `CLAUDE.md`에서는 `agentic-vault:begin`부터 `agentic-vault:end`까지를 직접 지운다. git 볼트라면 지운 내용을 커밋한다.
+
+**2. 호스트에서 지우기.** 볼트를 정리하지 않고 플러그인만 지우면 볼트에 복사된 커밋 검사와 push 차단은 계속 동작한다.
+
+- **Codex:** `codex plugin marketplace remove agentic-vault-local`로 등록을 지운다. 설치된 사본까지 지워진다고 가정하지 않는다([Codex 안내](docs/codex.md#설치)).
+- **Claude Code · Antigravity CLI:** 이 저장소에서 확인한 제거 명령이 아직 없다. 각 호스트의 플러그인 안내를 따른다. Antigravity CLI의 설치 폴더는 `~/.gemini/config/plugins/agentic-vault`다.
 
 ---
 
@@ -759,7 +785,7 @@ SessionStart 훅으로 돌 때는 리포트를 똑같이 쓰되, 치명 이슈�
 
 이 등급 설계는 실제 볼트 운영 감사에서 얻은 교훈이다: **검사기가 감시하던 영역은 전부 건강했고, 감시 밖 영역만 예외 없이 부패해 있었다.** 자율 지침은 부패한다 — 코드로 강제된 규율만 살아남는다.
 
-무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 `assets/git-hooks/`의 훅을 볼트의 `00-meta/scripts/git-hooks/`에 설치하고 `core.hooksPath`로 활성화한다. pre-commit은 스테이징된 노트의 프런트매터·필수 키·Enum·YAML 위키링크와 삭제·개명 백링크를 Git index 기준으로 검사하며, Python이나 설치된 검사기가 없거나 검사 중 오류가 나도 fail-closed로 차단한다. pre-push는 네트워크 원격(https·ssh·git 프로토콜·UNC 경로) push를 차단하되 같은 머신의 bare 미러처럼 절대 경로로 지정한 로컬 원격은 허용하고 상대 경로 원격은 막는다.
+무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 커밋 검사에 필요한 파일 15개(약 0.47MB)만 볼트의 `00-meta/scripts/`에 복사하고 `core.hooksPath`로 활성화한다. 검사기 쪽 13개와 `assets/git-hooks/`의 훅 2개이며, 커밋할 때는 볼트에 있는 이 사본이 돈다. v0.93.0 이하에서 더 복사한 파일은 `/vault-upgrade`가 목록을 보여 주고 지울지 한 번 묻는다. pre-commit은 스테이징된 노트의 프런트매터·필수 키·Enum·YAML 위키링크와 삭제·개명 백링크를 Git index 기준으로 검사하며, Python이나 설치된 검사기가 없거나 검사 중 오류가 나도 fail-closed로 차단한다. pre-push는 네트워크 원격(https·ssh·git 프로토콜·UNC 경로) push를 차단하되 같은 머신의 bare 미러처럼 절대 경로로 지정한 로컬 원격은 허용하고 상대 경로 원격은 막는다.
 
 > [!WARNING]
 > 이 훅은 협업 규율을 돕는 **로컬 게이트이지 보안 샌드박스가 아니다.** 저장소를 제어하는 사용자는 `git commit --no-verify`·`git push --no-verify`를 쓰거나 `core.hooksPath`를 바꿔 우회할 수 있다. 우회 불가능한 강제가 필요하면 별도의 원격 CI·서버 정책이 필요하다.

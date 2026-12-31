@@ -26,8 +26,8 @@ fi
 }
 
 case "$PYTHON_KIND" in
-  python) python "$SCRIPT" --vault . --staged ;;
-  python3) python3 "$SCRIPT" --vault . --staged ;;
-  py) py -3 "$SCRIPT" --vault . --staged ;;
+  python) python -B "$SCRIPT" --vault . --staged ;;
+  python3) python3 -B "$SCRIPT" --vault . --staged ;;
+  py) py -3 -B "$SCRIPT" --vault . --staged ;;
 esac
 exit $?

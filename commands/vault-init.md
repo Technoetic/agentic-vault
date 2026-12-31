@@ -128,6 +128,7 @@ python -c "import pathlib; [pathlib.Path(d).mkdir(parents=True, exist_ok=True) f
 00-meta/health-report.md
 00-meta/scratch/step_archive/
 00-meta/.agentic-vault/runtime/
+__pycache__/
 *.pptx
 *.pdf
 *.docx
@@ -139,15 +140,15 @@ python -c "import pathlib; [pathlib.Path(d).mkdir(parents=True, exist_ok=True) f
 
 - **첫 커밋의 이름·메일:** 커밋하기 전에 `git config user.name`과 `git config user.email`을 실행해 값이 있는지 확인하라. 하나라도 비어 있으면 로그인 계정·PC 사용자 이름·다른 저장소의 값을 스스로 가져다 쓰지 말고 무엇을 넣을지 사용자에게 물은 뒤, 답한 값을 이 볼트에만 설정하라(`git config user.name "<이름>"`, `git config user.email "<메일>"` — `--global`은 붙이지 않는다). 사용자가 지금 정하지 않으면 파일은 스테이징한 채로 두고, 첫 커밋이 아직 남아 있다는 것과 마치는 방법(위 두 명령으로 설정한 뒤 `git commit -m "볼트 초기화"`)을 알려라.
 - **원격 push는 권하지 마라.** 볼트에는 기밀 노트가 쌓일 수 있으므로, 원격 도입은 사용자가 기밀 여부를 점검한 뒤 별도로 결정할 사안이라고 한 줄로만 안내하라(로컬 전용 권고).
-- **git 무결성 게이트 설치** (git을 켠 경우에만): 아래 순서를 지켜 엔진과 훅을 설치하라. 세 파일의 `engine=` 스탬프(훅 두 파일은 `agentic-vault:hook engine=0.8.2`, 검사기는 원본의 `agentic-vault:healthcheck engine=` 값)와 LF 줄바꿈, 훅의 실행 권한을 유지한다.
-  1. `00-meta/scripts/git-hooks/`를 만든 뒤 `${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py`를 먼저 `00-meta/scripts/vault_healthcheck.py`로 복사한다.
-     새 검사기는 같은 버전의 helper bundle을 필요로 한다. 플러그인 `skills/agentic-vault/scripts/`의 `vault_*.py`·`secret_filter.py`와 `resources/lint-benign-v1.json`을 동일한 상대 구조로 `00-meta/scripts/`에 함께 복사하고 바이트를 대조한다. 어느 의존성 복사든 실패하면 훅을 활성화하지 않는다. 단일 파일 fallback은 기존 fatal 검사만 보존하며 새로운 경고 분석은 incomplete다. 누락을 정상 검증으로 표시하지 않는다. runtime ignore 줄은 기존 `.gitignore`에도 없을 때만 추가한다.
-  2. 엔진 복사가 성공한 뒤에만 `${CLAUDE_PLUGIN_ROOT}/assets/git-hooks/`의 `pre-commit`·`pre-push`를 `00-meta/scripts/git-hooks/`로 복사한다. 어느 복사든 실패하면 활성화하지 말고 fail-closed로 중단한다.
+- **git 무결성 게이트 설치** (git을 켠 경우에만): 아래 순서를 지켜 엔진과 훅을 설치하라. 앞 단계가 실패하면 뒤 단계를 실행하지 않는다.
+  1. `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_install_state.py" copy-check --vault . --apply --format text`를 실행한다. 커밋 검사에 필요한 파일만 복사하고, 쓴 내용을 다시 읽어 원본과 대조한다. 종료 코드가 0이 아니면 출력한 이유를 보고하고 활성화하지 않은 채 fail-closed로 중단한다. 다른 스크립트를 손으로 더 복사하지 마라.
+  2. 이 명령은 검사기 `${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py`와 검사기가 불러오는 파일을 먼저 `00-meta/scripts/`에 쓰고(검사기는 `00-meta/scripts/vault_healthcheck.py`), 그 뒤에만 `${CLAUDE_PLUGIN_ROOT}/assets/git-hooks/`의 `pre-commit`·`pre-push`를 `00-meta/scripts/git-hooks/`에 쓴다. LF 줄바꿈, `engine=` 스탬프, 훅의 실행 권한도 명령이 지킨다. `00-meta/.agentic-vault/runtime/`와 `__pycache__/` 줄은 기존 `.gitignore`에도 없을 때만 추가한다.
   3. `git config --get core.hooksPath`의 유효 설정을 확인한다. 값이 없으면 `git config core.hooksPath 00-meta/scripts/git-hooks`로 활성화하고, 이미 같은 값이면 유지한다. **다른 `core.hooksPath` 값**이 있으면 그 값을 보여주고 교체해도 되는지 **명시적 확인**을 받은 경우에만 위 활성화 명령을 실행한다. 거부하거나 답이 불명확하면 기존 값을 유지한다.
 - 설치 효과를 한 줄로 안내하라: pre-commit은 설치된 Python staged 검사기로 Git index의 프런트매터·YAML 위키링크·삭제 백링크를 검사하고 검사기의 종료 코드를 그대로 반환하며, 검사기나 Python이 없으면 fail-closed로 차단한다. pre-push는 기존 로컬 전용 정책대로 원격 push를 차단한다(두 훅 모두 `--no-verify` 명시 우회 가능).
 
 ## 7. 검증 (healthcheck)
 
+- 먼저 설치한 파일을 기록한다(git을 켜지 않았어도 한다): `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_install_state.py" record --vault . --format text`. 복사한 rules·AGENTS.md·검사기·훅의 해시가 `00-meta/.vault-install-state.json`에 남아, 나중에 업그레이드하거나 지울 때 사용자가 고친 파일을 알아본다.
 - `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py" --vault .`를 실행하라.
 - 스크립트가 그 경로에 없으면 `${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/`에서 이름에 healthcheck가 들어간 .py를 찾아 같은 인자로 실행하라. 그래도 없으면 검증을 건너뛰되 그 사실을 보고하고 `/vault-lint`로 추후 검증을 안내하라.
 - exit code가 0이 아니면 `00-meta/health-report.md`를 읽고 치명 위반(대개 플레이스홀더 치환 누락·프런트매터 오류)을 즉시 수정한 뒤 재실행해 0을 확인하라.

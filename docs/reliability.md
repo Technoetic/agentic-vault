@@ -377,6 +377,7 @@ commit fb25501); no code was taken.
 - **`healthcheck_copy`:** the state of `00-meta/scripts/vault_healthcheck.py`, compared
   with this install's copy by the `agentic-vault:healthcheck engine=` stamp. That one
   path is read; nothing is searched. A stamp that is not a version number is not printed.
+  A copy with an older stamp and otherwise the same content counts as `current`.
 - **`findings`:** closed words, also the reason for `status: attention`.
 
 | Finding | Meaning | Next step |
@@ -384,7 +385,7 @@ commit fb25501); no code was taken.
 | `plugin_and_vault_session_hooks` | The plugin is on and the vault's settings add SessionStart hooks | Check `double_context_observed`, then keep one hook as the source of the session context. `--plugin-scope` does not change settings |
 | `host_merged_value_differs` | The host's merged value differs from the file winner | A source that is not read here is deciding |
 | `healthcheck_copy_unstamped` | The copy has no engine stamp, which is what a fork looks like | Compare it with `/vault-upgrade`, which keeps local edits under its own rules |
-| `healthcheck_copy_outdated` | The copy's stamp is older than this install's | The same |
+| `healthcheck_copy_outdated` | The copy's stamp is older than this install's and its content differs | The same |
 
 Limits. A hook count shows that two sources can inject, not that they did: it may be
 a hook that prints nothing, a matcher that never fires, or settings with hooks turned

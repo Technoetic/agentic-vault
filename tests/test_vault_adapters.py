@@ -395,7 +395,7 @@ class AdapterReportTests(unittest.TestCase):
         text = self.bundled_helper()
         bundled = vault_adapters._stamp(text)
         cases = {
-            "outdated": (text.replace(f"engine={bundled}", "engine=0.1.0", 1), "offer_helper_update"),
+            "outdated": (text.replace(f"engine={bundled}", "engine=0.1.0", 1) + "\n# older line\n", "offer_helper_update"),
             "newer": (text.replace(f"engine={bundled}", "engine=99.0.0", 1), "review_helper"),
             "modified": (text + "\n# local tweak\n", "review_helper"),
             "unstamped": (text.split("\n", 1)[1], "review_helper"),
@@ -407,6 +407,13 @@ class AdapterReportTests(unittest.TestCase):
                 self.assertEqual(aside["helper"]["state"], state)
                 self.assertIn(action, aside["actions"])
                 self.assertNotIn("offer_install", aside["actions"])
+
+    def test_a_lower_stamp_over_the_same_text_is_current(self) -> None:
+        text = self.bundled_helper()
+        self.write(vault_adapters.HELPER_REL, text.replace(f"engine={vault_adapters._stamp(text)}", "engine=0.1.0", 1))
+        aside = self.report()
+        self.assertEqual((aside["helper"]["state"], aside["helper"]["installed_stamp"]), ("current", "0.1.0"))
+        self.assertNotIn("offer_helper_update", aside["actions"])
 
     def test_prerelease_or_garbled_stamp_is_unstamped(self) -> None:
         text = self.bundled_helper()
@@ -693,7 +700,8 @@ class DenyGuardReportTests(_VaultCase):
             text = asset.read_text(encoding="utf-8")
             bundled = _first_line_stamp(asset)
             cases = {
-                "outdated": (text.replace(f"engine={bundled}", "engine=0.1.0", 1), "offer_guard_update"),
+                "outdated": (text.replace(f"engine={bundled}", "engine=0.1.0", 1) + "\n# older line\n",
+                             "offer_guard_update"),
                 "newer": (text.replace(f"engine={bundled}", "engine=99.0.0", 1), "review_guard"),
                 "modified": (text + "\n# local tweak\n", "review_guard"),
                 "unstamped": (text.split("\n", 1)[1], "review_guard"),

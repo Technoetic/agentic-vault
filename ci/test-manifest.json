@@ -159,6 +159,7 @@
     "test_v0940_guards",
     "test_v0940_lighter_sessions",
     "test_v0940_search",
+    "test_v0940_vault_copies_and_removal",
     "test_vault_adapters",
     "test_vault_assembly",
     "test_vault_bundle",
@@ -395,6 +396,10 @@
     },
     "test_v0930_session_hooks": {
       "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0940_vault_copies_and_removal": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
       "allow_all_skipped": false
     },
     "test_vault_adapters": {
