@@ -94,7 +94,8 @@ server version.
 Tools are read-only (`readOnlyHint` true); there is no write, delete or
 execute tool:
 
-- `vault_recall` — bounded lexical recall through the existing engine
+- `vault_recall` — bounded lexical recall with the ranking, the cited lines and the
+  marks of old notes (`mark`) of `--backend auto`
   (query at most 1,000 characters, limit 1 to 20), with opt-in read-only
   graph/compression arguments `expand_links` (integer 0 to 2),
   `include_blast_radius`, `corroboration_boost` and `skeletonize_siblings`
