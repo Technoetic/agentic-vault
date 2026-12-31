@@ -37,6 +37,7 @@ point-in-time plans, designs and verification logs and may not match current beh
 | [capacity.md](capacity.md) | 엔진 읽기·쓰기 상한 표, 읽기 전용 `vault_doctor.py --capacity`와 상한 도달 일수 추정, 선택형 `staged_growth_check`·`staged_growth_max_tokens`(v0.43.0) |
 | [handoff-fold.md](handoff-fold.md) | 오래된 handoff 절의 바이트 보존 접기·복원 확인·미결 줄 끌어올리기, 오프라인 소실 경보 평가, 강제 종료 뒤 복구 절차; 기본 문턱·자동 실행 없음(v0.43.0), 선택형 원문 발췌 요약 강제 `--require-extractive-summaries`(v0.77.0) |
 | [first-handoff.md](first-handoff.md) | 합성 프로젝트에서 다음 행동과 결정 근거를 찾아보는 첫 인계 실습 |
+| [session-end-details.md](session-end-details.md) | `/vault-session-end`가 표에 적은 경우에만 읽는 절: handoff의 옛 구조와 압축, 모델 한계 표기, 검증 근거 ID, 교훈의 기록·승격·은퇴, 장기 기억, 같은 폴더의 다른 세션, 막힌 커밋 |
 | [handoff-resume.md](handoff-resume.md) | 2트랙 근거 복구·후속 완료 채점 `tracks`/`tracks-demo`(v0.76.0), 승인 조건에 따른 중단·계속 진행과 장애 보고 채점(v0.75.0), 무중단 작업과 인계 뒤 작업을 같은 기준으로 채점하는 실험, 독립 참여자의 결과 파일 평가 |
 | [ko-order-recall.md](ko-order-recall.md) | 명시적 한국어 절차 순서 질의의 동점 처리와 순서를 뒤집은 합성 질의쌍 측정 |
 | [lesson-recurrence.md](lesson-recurrence.md) | 실수 노트의 재발 부류를 읽기 전용으로 보고, 대장 없는 부류 표시, 보정 안 된 2-gram 후보(v0.43.0), 선택형 교훈 초안 형태 감사 `shape-audit`(v0.77.0) |

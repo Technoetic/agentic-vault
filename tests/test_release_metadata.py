@@ -106,9 +106,9 @@ REQUIRED_V083_RELEASE_LITERALS = (
     "git log --oneline origin/master..HEAD",
 )
 # v0.8.3 behavioral-contract anchors: the promotion probation gate and the
-# rejection ledger must stay wired into the session-end command and templates.
+# rejection ledger must stay wired into the session-end command, its details document and templates.
 REQUIRED_SESSION_END_LITERALS = (
-    "0. **승격 검증 게이트**",
+    "## 승격 검증 게이트",
     "`promotion_review_sessions`",
     "상태를 `롤백(사유)`로 바꿔라",
     "`(재발)` 마커",
@@ -237,7 +237,7 @@ REQUIRED_V0160_WIRING = (
     ("commands/vault-upgrade.md", "rules 여섯 본문"),
     ("skills/agentic-vault/SKILL.md", "4섹션(▶ NEXT / 최근 완료 / 확인 필요 / 보류)"),
     ("commands/vault-session-end.md", "요약하지 말고 그대로 붙인다"),
-    ("commands/vault-session-end.md", "승격 초안은 실행 가능한 조항으로 써라"),
+    ("docs/session-end-details.md", "승격 초안은 실행 가능한 조항으로 써라"),
     ("commands/vault-lint.md", "결정적 계산"),
     ("commands/vault-process-inbox.md", "파일 자체를 판독하라"),
     ("commands/vault-process-inbox.md", "b~d를 진행하지 말고 인박스에 그대로 남겨라"),
@@ -1034,9 +1034,8 @@ class ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, release)
 
     def test_v083_loop_contract_is_wired(self) -> None:
-        session_end = (REPO_ROOT / "commands" / "vault-session-end.md").read_text(
-            encoding="utf-8"
-        )
+        session_end = "\n".join((REPO_ROOT / rel_path).read_text(encoding="utf-8") for rel_path in (
+            "commands/vault-session-end.md", "docs/session-end-details.md"))
         lessons = (
             REPO_ROOT / "assets" / "templates" / "lessons.md"
         ).read_text(encoding="utf-8")
@@ -2123,7 +2122,7 @@ class V0470ReleaseMetadataTests(unittest.TestCase):
     def test_v0470_entry_3_names_the_retire_condition_of_session_end(self) -> None:
         # /vault-session-end now proposes RETIRE only on evidence seen in the session (finding RD-7).
         condition = "은퇴는 그 교훈이 기대던 원인이 사라졌다는 근거를 이번 세션에서 확인했을 때만 제안"
-        session_end = _folded((REPO_ROOT / "commands/vault-session-end.md").read_text(encoding="utf-8"))
+        session_end = _folded((REPO_ROOT / "docs/session-end-details.md").read_text(encoding="utf-8"))
         self.assertIn(condition, session_end)
         self.assertIn(condition + "한다. 대상: 모든 사용자의 새 승격과 은퇴 제안.", self._default_change_entry(3))
 

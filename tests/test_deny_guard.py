@@ -1503,8 +1503,10 @@ class HookTemplateTests(unittest.TestCase):
         self.assertIn("deny zone 가드(`00-meta/scripts/deny-guard.py` 훅)를 켠 볼트는 `Move-Item`이 막히므로", inbox)
         self.assertIn("Bash 도구의 `mv -n`을 쓴다", inbox)
         session = read("vault-session-end.md")
-        self.assertIn("구역 안 경로를 이름으로 스테이징하면 `deny`된다", session)
         self.assertIn("구역 밖 상위 폴더(예: `git add 10-inbox`)", session)
+        details = (ROOT / "docs" / "session-end-details.md").read_text(encoding="utf-8")
+        self.assertIn("구역 안 경로를 이름으로 스테이징하면 `deny`된다", details)
+        self.assertIn("구역 밖 상위 폴더(예: `git add 10-inbox`)", details)
         lint = read("vault-lint.md")
         archive = lint[lint.index("- **노화 문서 (7"):lint.index("- **SSOT 사실 모순 (8")]
         for literal in ("deny zone 가드(`00-meta/scripts/deny-guard.py` 훅)를 켠 볼트는 `Move-Item`이 막히므로",
