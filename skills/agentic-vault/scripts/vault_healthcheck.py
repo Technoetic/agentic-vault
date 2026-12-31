@@ -60,8 +60,9 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import difflib
 import fnmatch
 import hashlib
@@ -150,6 +151,10 @@ class StagedChange:
     status: str
     path: str
     old_path: str | None = None
+    # Blob ids in the index and in HEAD, from the same git answer. Two records are
+    # equal when the change is, so the ids take no part in the comparison.
+    oid: str = field(default="", compare=False)
+    old_oid: str = field(default="", compare=False)
 
 # 표준 스키마 기본값 — vault-config.json 에 없는 키는 이 값으로 동작한다.
 DEFAULT_CONFIG: dict = {
@@ -787,6 +792,8 @@ def _run_git_bytes(
     vault: Path,
     *args: str,
     allowed_returncodes: tuple[int, ...] = (0,),
+    stdin: bytes | None = None,
+    timeout: int = 30,
 ) -> bytes:
     try:
         executable = git_executable()
@@ -795,10 +802,11 @@ def _run_git_bytes(
         result = subprocess.run(
             [executable, "-c", "core.quotepath=false", *args],
             cwd=vault,
+            input=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
-            timeout=30,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
         raise HealthcheckError(f"git command timed out: {' '.join(args)}") from exc
@@ -880,61 +888,151 @@ def load_staged_config(vault: Path) -> dict:
     return validate_config(raw)
 
 
+# :<mode in HEAD> <mode in the index> <id in HEAD> <id in the index> <status and similarity>
+_RAW_CHANGE_RE = re.compile(rb":[0-7]{6} [0-7]{6} ([0-9a-f]{40}|[0-9a-f]{64})"
+                            rb" ([0-9a-f]{40}|[0-9a-f]{64}) ([A-Z][0-9]*)")
+
+
 def list_staged_changes(vault: Path, config: dict) -> list[StagedChange]:
     if not isinstance(config, dict):
         raise HealthcheckError("validated config must be an object")
     data = _run_git_bytes(
         vault,
-        "diff", "--cached", "--name-status", "-z", "--find-renames",
+        "diff", "--cached", "--raw", "--no-abbrev", "-z", "--find-renames",
         "--diff-filter=ACMRD", "--", *staged_markdown_pathspecs(config),
     )
     if not data:
         return []
     records = data.split(b"\0")
     if records[-1] != b"":
-        raise HealthcheckError("git name-status output is not NUL terminated")
+        raise HealthcheckError("git raw diff output is not NUL terminated")
     records.pop()
 
     changes: list[StagedChange] = []
     index = 0
     while index < len(records):
-        try:
-            raw_status = records[index].decode("ascii")
-        except UnicodeDecodeError as exc:
-            raise HealthcheckError("git name-status record has a non-ASCII status") from exc
+        header = _RAW_CHANGE_RE.fullmatch(records[index])
+        if header is None:
+            raise HealthcheckError("malformed git raw diff record")
+        old_oid, oid, raw_status = (value.decode("ascii") for value in header.groups())
         index += 1
-        if not raw_status:
-            raise HealthcheckError("git name-status record has an empty status")
         status = raw_status[0]
         if status not in "ACMRD":
-            raise HealthcheckError(f"unsupported git name-status record: {raw_status}")
+            raise HealthcheckError(f"unsupported git raw diff record: {raw_status}")
         needed = 2 if status in "CR" else 1
         if index + needed > len(records):
-            raise HealthcheckError(f"truncated git name-status record: {raw_status}")
+            raise HealthcheckError(f"truncated git raw diff record: {raw_status}")
         if status in "CR":
             old_path = _decode_git_path(records[index], "old staged path")
             new_path = _decode_git_path(records[index + 1], "staged path")
-            changes.append(StagedChange(status, new_path, old_path))
+            changes.append(StagedChange(status, new_path, old_path, oid, old_oid))
             index += 2
         else:
             path = _decode_git_path(records[index], "staged path")
-            changes.append(StagedChange(status, path))
+            changes.append(StagedChange(status, path, None, oid, old_oid))
             index += 1
     return changes
 
 
-def read_index_text(vault: Path, path: str) -> str:
-    if not isinstance(path, str) or not path:
-        raise HealthcheckError("index path must be a non-empty string")
-    if "\0" in path:
-        raise HealthcheckError("index path must not contain NUL")
-    # `path` originates from Git's NUL-delimited index output. It is already
-    # repository-relative, so preserve every filename character exactly.
-    data = _run_git_bytes(vault, "show", f":{path}")
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise HealthcheckError(f"staged file is not valid UTF-8: {path}") from exc
+# One `git cat-file` answers for a group of blobs: at most this many, and at most
+# this many bytes unless one blob alone is larger, so memory stays bounded however
+# much is staged. The time limit covers such a group read from loose objects on a
+# cold disk, where a virus scanner can add some 20 ms to each of the 10,000 files.
+_BLOB_GROUP_COUNT = 10_000
+_BLOB_GROUP_BYTES = 8_000_000
+_BLOB_GROUP_TIMEOUT = 300
+
+
+def _ask_for_blobs(vault: Path, mode: str, oids: list[str]) -> bytes:
+    # Ids only: a path can hold the line feed that ends a request.
+    return _run_git_bytes(
+        vault, "cat-file", mode, "--buffer",
+        stdin="".join(f"{oid}\n" for oid in oids).encode("ascii"),
+        timeout=_BLOB_GROUP_TIMEOUT,
+    )
+
+
+def _answered_size(oid: str, answer: bytes) -> int:
+    """The size in `<oid> blob <size>`; `<oid> missing` and anything else is an error."""
+    prefix = f"{oid} blob ".encode("ascii")
+    size = answer[len(prefix):]
+    if not answer.startswith(prefix) or not size.isdigit():
+        # Fixed wording: after a wrong length the answer could hold note text.
+        reason = "missing" if answer == f"{oid} missing".encode("ascii") else "unexpected answer"
+        raise HealthcheckError(f"git cat-file gave no blob for {oid}: {reason}")
+    return int(size)
+
+
+def _blob_sizes(vault: Path, oids: list[str]) -> list[int]:
+    """The size of each blob, in the order asked, from one git process."""
+    answers = _ask_for_blobs(vault, "--batch-check", oids).split(b"\n")
+    if len(answers) != len(oids) + 1 or answers[-1]:
+        raise HealthcheckError("git cat-file did not give one size for each blob")
+    return [_answered_size(oid, answer) for oid, answer in zip(oids, answers)]
+
+
+def _blob_contents(vault: Path, oids: list[str]) -> list[bytes]:
+    """The content of each blob, in the order asked, from one git process."""
+    data = _ask_for_blobs(vault, "--batch", oids)
+    contents: list[bytes] = []
+    end = 0
+    for oid in oids:
+        header = data[end:end + 128].split(b"\n", 1)[0]
+        start = end + len(header) + 1
+        end = start + _answered_size(oid, header)
+        if data[end:end + 1] != b"\n":
+            raise HealthcheckError(f"git cat-file answer for {oid} has another length")
+        contents.append(data[start:end])
+        end += 1
+    if end != len(data):
+        raise HealthcheckError("git cat-file answered more than it was asked")
+    return contents
+
+
+class _IndexBlobs:
+    """The blobs one staged check reads, by id: git starts once for a group, not for each note."""
+
+    def __init__(self, vault: Path) -> None:
+        self._vault = vault
+        self._sizes: dict[str, int] = {}
+        self.kept: dict[str, bytes] = {}
+
+    def sizes(self, oids: Iterable[str]) -> dict[str, int]:
+        """Sizes by blob id, asked for before any content so that a caller can leave a blob out."""
+        unknown = [oid for oid in dict.fromkeys(oids) if oid not in self._sizes]
+        for start in range(0, len(unknown), _BLOB_GROUP_COUNT):
+            group = unknown[start:start + _BLOB_GROUP_COUNT]
+            self._sizes.update(zip(group, _blob_sizes(self._vault, group)))
+        return self._sizes
+
+    def _contents(self, oids: list[str]) -> Iterator[bytes]:
+        sizes = self.sizes(oids)
+        group: list[str] = []
+        total = 0
+        for oid in oids:
+            if group and (len(group) >= _BLOB_GROUP_COUNT or total + sizes[oid] > _BLOB_GROUP_BYTES):
+                yield from _blob_contents(self._vault, group)
+                group, total = [], 0
+            group.append(oid)
+            total += sizes[oid]
+        if group:
+            yield from _blob_contents(self._vault, group)
+
+    def keep(self, oids: Iterable[str]) -> None:
+        """Read blobs that several checks need; they stay in memory."""
+        new = [oid for oid in dict.fromkeys(oids) if oid not in self.kept]
+        self.kept.update(zip(new, self._contents(new)))
+
+    def texts(self, notes: list[tuple[str, str]]) -> Iterator[str]:
+        """The text of each staged note, given as (path, blob id), in the order given."""
+        others = self._contents([oid for _path, oid in notes if oid not in self.kept])
+        for path, oid in notes:
+            data = self.kept[oid] if oid in self.kept else next(others)
+            try:
+                text = data.decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise HealthcheckError(f"staged file is not valid UTF-8: {path}") from exc
+            yield text
 
 HANGUL_RE = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣ]")
 
@@ -1533,7 +1631,7 @@ SKIP_FILENAMES = {"claude.md", "agents.md", "readme.md"}
 
 
 def read_text(p: Path) -> str:
-    # utf-8-sig like read_index_text (staged mode) and the config readers: a
+    # utf-8-sig like _IndexBlobs.texts (staged mode) and the config readers: a
     # UTF-8 BOM written by Windows tools must not turn a valid note into
     # "frontmatter missing" in full mode while the commit gate passes it.
     return p.read_text(encoding="utf-8-sig", errors="replace")
@@ -2236,13 +2334,21 @@ def _decode_nul_paths(data: bytes, label: str) -> list[str]:
     ]
 
 
-def _index_markdown_paths(vault: Path, config: dict) -> list[str]:
+def _index_entries(vault: Path, config: dict, label: str) -> list[tuple[str, str, str]]:
+    """(path, blob id, stage) of the Markdown notes in the index; a merge conflict has stages 1-3."""
     data = _run_git_bytes(
         vault,
-        "ls-files", "-z", "--cached", "--",
+        "ls-files", "--stage", "-z", "--",
         *staged_markdown_pathspecs(config),
     )
-    return _decode_nul_paths(data, "staged Markdown path")
+    entries: list[tuple[str, str, str]] = []
+    for record in _decode_nul_paths(data, label):
+        metadata, separator, path = record.partition("\t")
+        fields = metadata.split()
+        if not separator or len(fields) != 3 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", fields[1]):
+            raise HealthcheckError("malformed git index list")
+        entries.append((path, fields[1], fields[2]))
+    return entries
 
 
 def _posix_markdown_stem(path: str) -> str:
@@ -2300,12 +2406,10 @@ def _grep_index_backlink_paths(vault: Path, config: dict) -> list[str]:
 
 
 def _index_blob_wikilink_targets(
-    vault: Path,
-    path: str,
+    text: str,
     note_stem_candidates: set[str],
 ) -> set[str]:
-    """Return staged note targets from one index blob, excluding code contexts."""
-    text = read_index_text(vault, path)
+    """Return staged note targets from the text of one index blob, excluding code contexts."""
     clean_text = INLINE_CODE_RE.sub("", CODE_FENCE_RE.sub("", text))
     targets: set[str] = set()
     for raw_target in wikilink_targets(clean_text):
@@ -2322,59 +2426,53 @@ def _index_blob_wikilink_targets(
     return targets
 
 
-def staged_extension_warnings(vault: Path, config: dict, changes: list[StagedChange]) -> list[dict]:
-    """Analyze approved immutable Git-index blobs, never dirty working files.
+def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]],
+                        blobs: _IndexBlobs) -> tuple[dict[str, str], bool]:
+    """The index notes the warnings are made from, as path to text, and whether one was left out.
 
     Inventory metadata is filtered BEFORE blob size/content reads. SHA-selected
     reads keep size checks and originals bound even if another writer restages.
-    At most 10,000 notes, 1 MB/note and 8 MB total are consumed. Incomplete scans
-    warn and do not escalate. Only staged consumers or changed anchor targets
-    are reported; unrelated old date warnings cannot block a new commit.
+    At most 10,000 notes, 1 MB/note and 8 MB total are consumed.
     """
-    if not _EXTENSIONS_AVAILABLE:
-        return [_extension_unavailable_warning()]
-    data = _run_git_bytes(vault, "ls-files", "--stage", "-z", "--",
-                          *staged_markdown_pathspecs(config))
-    records = _decode_nul_paths(data, "staged warning inventory")
     deny_rules = build_deny_rules(config.get("deny_zones"))
     exclude = {str(x).casefold() for x in config.get("exclude_dirs", [])}
     selected: dict[str, str] = {}
     incomplete = False
-    for record in records:
-        metadata, separator, path = record.partition("\t")
-        if not separator:
-            raise HealthcheckError("malformed staged warning inventory")
+    for path, oid, stage in entries:
         if is_denied(path, *deny_rules) or any(part.casefold() in exclude for part in path.split("/")):
             continue
-        fields = metadata.split()
-        if len(fields) != 3 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", fields[1]):
-            raise HealthcheckError("malformed staged warning blob identity")
-        if fields[2] != "0":
+        if stage != "0" or len(selected) >= 10_000:
             incomplete = True
             continue
-        if len(selected) >= 10_000:
-            incomplete = True
-            continue
-        selected[path] = fields[1]
-    notes: dict[str, str] = {}
+        selected[path] = oid
+    sizes = blobs.sizes(selected.values())
     total = 0
     for path, oid in sorted(selected.items()):
-        size_data = _run_git_bytes(vault, "cat-file", "-s", oid)
-        try:
-            size = int(size_data.strip())
-        except ValueError as exc:
-            raise HealthcheckError("invalid staged warning blob size") from exc
-        if size < 0 or size > 1_000_000 or total + size > 8_000_000:
+        if sizes[oid] > 1_000_000 or total + sizes[oid] > 8_000_000:
             incomplete = True
+            del selected[path]
             continue
-        original = _run_git_bytes(vault, "cat-file", "blob", oid)
-        if len(original) != size:
-            raise HealthcheckError("staged warning blob size changed")
-        total += size
+        total += sizes[oid]
+    blobs.keep(selected.values())
+    notes: dict[str, str] = {}
+    for path, oid in selected.items():
         try:
-            notes[path] = original.decode("utf-8-sig")
+            notes[path] = blobs.kept[oid].decode("utf-8-sig")
         except UnicodeError:
             incomplete = True
+    return notes, incomplete
+
+
+def staged_extension_warnings(notes: dict[str, str], config: dict, changes: list[StagedChange], *,
+                              incomplete: bool) -> list[dict]:
+    """Analyze approved immutable Git-index blobs, never dirty working files.
+
+    Incomplete scans warn and do not escalate. Only staged consumers or changed
+    anchor targets are reported; unrelated old date warnings cannot block a new
+    commit.
+    """
+    if not _EXTENSIONS_AVAILABLE:
+        return [_extension_unavailable_warning()]
     if incomplete:
         # A skipped target is unknown, so absence of its path is not evidence.
         # Other findings over the originals actually read remain warning-only.
@@ -2403,8 +2501,7 @@ def _staged_growth_baseline(vault: Path, change: StagedChange) -> str | None:
     """Return the HEAD text of a staged change, or None for a path new to HEAD."""
     if change.status == "A":
         return None
-    data = _run_git_bytes(vault, "show", f"HEAD:{change.old_path or change.path}")
-    return data.decode("utf-8-sig")
+    return _blob_contents(vault, [change.old_oid])[0].decode("utf-8-sig")
 
 
 def _staged_growth_finding(code: str, path: str, message: str, details: dict) -> dict:
@@ -2460,13 +2557,6 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
         config, collecting_warnings=warning_diagnostics is not None)
 
     for change in changes:
-        if change.status in "ACMR":
-            text = read_index_text(vault, change.path)
-            errors.extend(_staged_schema_errors(change.path, text, config))
-            if change.path in growth_budgets:
-                _check_staged_growth(vault, change, text, growth_budgets[change.path], config,
-                                     errors, warning_diagnostics)
-
         if change.status == "D":
             deleted_stems.add(_posix_markdown_stem(change.path))
         elif change.status == "R" and change.old_path is not None:
@@ -2474,11 +2564,28 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
             if old_stem != _posix_markdown_stem(change.path):
                 deleted_stems.add(old_stem)
 
+    warns = _EXTENSIONS_AVAILABLE and (
+        warning_diagnostics is not None or bool(_validated_warning_policy(config)["promoted_codes"]))
+    entries: list[tuple[str, str, str]] = []
+    if deleted_stems or warns:
+        entries = _index_entries(
+            vault, config, "staged Markdown path" if deleted_stems else "staged warning inventory")
+    blobs = _IndexBlobs(vault)
+    notes: dict[str, str] = {}
+    incomplete = False
+    if warns:
+        # Read first: the checks below find nearly every note they need among these.
+        notes, incomplete = _read_warning_notes(config, entries, blobs)
+
+    staged = [change for change in changes if change.status in "ACMR"]
+    for change, text in zip(staged, blobs.texts([(change.path, change.oid) for change in staged])):
+        errors.extend(_staged_schema_errors(change.path, text, config))
+        if change.path in growth_budgets:
+            _check_staged_growth(vault, change, text, growth_budgets[change.path], config,
+                                 errors, warning_diagnostics)
+
     if deleted_stems:
-        result_stems = {
-            _posix_markdown_stem(path)
-            for path in _index_markdown_paths(vault, config)
-        }
+        result_stems = {_posix_markdown_stem(path) for path, _oid, _stage in entries}
         note_stem_candidates = deleted_stems | result_stems
         stems_to_check = sorted(
             stem for stem in deleted_stems
@@ -2486,10 +2593,12 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
         )
         referrers_by_target: dict[str, set[str]] = {}
         if stems_to_check:
-            for referrer in _grep_index_backlink_paths(vault, config):
-                for target in _index_blob_wikilink_targets(
-                    vault, referrer, note_stem_candidates
-                ):
+            oids = {path: oid for path, oid, stage in entries if stage == "0"}
+            referrers = _grep_index_backlink_paths(vault, config)
+            if not oids.keys() >= set(referrers):
+                raise HealthcheckError("the Git index changed during the check")
+            for referrer, text in zip(referrers, blobs.texts([(path, oids[path]) for path in referrers])):
+                for target in _index_blob_wikilink_targets(text, note_stem_candidates):
                     referrers_by_target.setdefault(target, set()).add(referrer)
         for stem in stems_to_check:
             for referrer in sorted(referrers_by_target.get(stem, ())):
@@ -2500,7 +2609,7 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
 
     promotion = _validated_warning_policy(config)
     if warning_diagnostics is not None or promotion["promoted_codes"]:
-        findings = staged_extension_warnings(vault, config, changes)
+        findings = staged_extension_warnings(notes, config, changes, incomplete=incomplete)
         if warning_diagnostics is not None:
             warning_diagnostics.extend(findings)
         errors.extend(format_extension_warning(x) for x in findings if x["severity"] == "fatal")

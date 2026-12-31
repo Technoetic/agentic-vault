@@ -255,7 +255,7 @@ class StagedGrowthTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(warnings[0]['path'], path)
         self.assertEqual(warnings[0]['details']['after_tokens'],
-                         health.estimate_tokens(health.read_index_text(self.repo, path)))
+                         health.estimate_tokens(self.git('show', f':{path}').stdout.decode('utf-8')))
 
     def test_byte_order_mark_change_is_not_growth(self):
         self.commit('﻿' + body(100))
