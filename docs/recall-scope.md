@@ -23,7 +23,7 @@ The notes that a search returns are read a second time to check that they did no
 change. That reading has a budget of its own, so a found note is never left out for lack
 of bytes; what it reads past the search budget is counted in `verification_bytes_read`.
 The report of the health check (`health_report` in the configuration) is not searched.
-A vault path so long that the system cannot open the configuration returns
+A vault path so long that the system cannot open the folder or its configuration returns
 `status=vault_path_too_long`.
 
 ## Optional settings

@@ -561,6 +561,21 @@ class LongPathTests(SearchCase):
             _, _, errors = self.command("--query", "점검")
         self.assertIn("move the vault to a shorter path", errors)
 
+    def test_a_vault_folder_that_the_system_cannot_open_is_named_as_the_reason_too(self):
+        too_long = mock.Mock(side_effect=OSError(errno.ENAMETOOLONG, "File name too long"))
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), mock.patch.object(recall, "resolve_note_path", too_long), \
+                    mock.patch.object(retrieval, "resolve_note_path", too_long):
+                diagnostics = self.search("점검", backend=backend)["diagnostics"]
+                self.assertEqual((diagnostics["status"], diagnostics["omissions"]),
+                                 ("vault_path_too_long", ["config_path_too_long"]))
+        self.vault = self.vault / "missing"
+        for limit, status in ((recall._WINDOWS_PATH_CHARS + len(str(self.vault)), "invalid_vault"),
+                              (1, "vault_path_too_long" if os.name == "nt" else "invalid_vault")):
+            for backend in BACKENDS:
+                with self.subTest(limit=limit, backend=backend), mock.patch.object(recall, "_WINDOWS_PATH_CHARS", limit):
+                    self.assertEqual(self.search("점검", backend=backend)["diagnostics"]["status"], status)
+
     def test_a_missing_configuration_is_still_no_vault(self):
         (self.vault / "00-meta/vault-config.json").unlink()
         self.assertEqual(self.search("점검", backend="lexical")["diagnostics"]["status"], "not_vault")

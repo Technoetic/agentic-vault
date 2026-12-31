@@ -854,6 +854,13 @@ def _invalid(diagnostics, status="invalid_options"):
     return _legacy._empty_result(diagnostics)
 
 
+def _unopened(diagnostics, path: Path, error: Exception, status: str):
+    if _legacy._path_too_long(path, error):
+        _legacy._omit(diagnostics, "config_path_too_long")
+        status = "vault_path_too_long"
+    return _invalid(diagnostics, status)
+
+
 def _policy_changed(diagnostics):
     diagnostics["temporal"] = []
     diagnostics["oversized_files"] = []
@@ -1485,18 +1492,15 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     try:
         resolve_note_path(vault, _legacy.CONFIG_RELPATH)
         safe_vault = vault.resolve(strict=True)
-    except (ValueError, OSError):
-        return _invalid(diagnostics, "invalid_vault")
+    except (ValueError, OSError) as exc:
+        return _unopened(diagnostics, vault, exc, "invalid_vault")
     try:
         # Bind the bootstrap to a mark taken before reading/parsing. A mark
         # captured after the read could accidentally bless a replacement.
         config_path = resolve_note_path(safe_vault, _legacy.CONFIG_RELPATH)
         policy_stamp = _stamp(config_path)
     except (ValueError, OSError) as exc:
-        if _legacy._config_path_too_long(safe_vault, exc):
-            _legacy._omit(diagnostics, "config_path_too_long")
-            return _invalid(diagnostics, "vault_path_too_long")
-        return _invalid(diagnostics, "invalid_config")
+        return _unopened(diagnostics, safe_vault / _legacy.CONFIG_RELPATH, exc, "invalid_config")
     config = _legacy._read_config(safe_vault, diagnostics)
     if config is None:
         return _legacy._empty_result(diagnostics)
