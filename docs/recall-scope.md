@@ -23,6 +23,13 @@ front, `recall.max_total_read_bytes` raises the byte limit. In JSON the numbers 
 incomplete, too: `query_truncated` is 1 and `omissions` names `query_character_limit` or
 `query_term_limit`.
 
+In a cited line the MCP server hides, as `vault_read_note` does, a value below its label, in a
+table column below a header cell, in a key block or of a known pattern. `vault_read_note` can
+besides withhold a whole note; the search does not do that for a note that it cites. It leaves out
+notes that seem to hold a key block, such as a private key: `diagnostics.withheld_notes` gives
+their number, no path is named, and `search_complete` is false. The command leaves out no such
+note and hides no secret.
+
 `auto`, `bm25` and `hybrid` read the notes that they return a second time to check that
 they did not change. That reading has a budget of its own, so a found note is never left
 out for lack of bytes; what it reads past the search budget is counted in

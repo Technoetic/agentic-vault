@@ -714,7 +714,7 @@ def _blank_non_rendering(text: str) -> str:
     return cleaned
 
 
-def _note_header_and_headings(text: str) -> tuple[str, str, str, str, list[str]]:
+def _note_header_and_headings(text: str, mask_line=None) -> tuple[str, str, str, str, list[str]]:
     """Extract sanitized frontmatter type/status, semantic header values, and visible headings."""
     lines = text.splitlines()
     note_type = "untyped"
@@ -780,7 +780,7 @@ def _note_header_and_headings(text: str) -> tuple[str, str, str, str, list[str]]
             if 1 <= hashes <= 3 and rest and rest[0] in (" ", "\t"):
                 label = rest.strip().rstrip("#").strip()
                 if label:
-                    headings.append(label[:80])
+                    headings.append((mask_line([label], 1) if mask_line else label)[:80])
                     if len(headings) >= MAX_SKELETON_HEADINGS:
                         break
     return note_type, role, note_status, " ".join(header_parts), headings
@@ -1858,7 +1858,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     complete_graph = bool(complete_names and diagnostics["search_complete"])
     if need_graph_meta:
         for rel, doc in eligible.items():
-            ntype, nrole, nstatus, nheader, nheads = _note_header_and_headings(doc["text"])
+            ntype, nrole, nstatus, nheader, nheads = _note_header_and_headings(doc["text"], _mask_line)
             note_types[rel] = ntype
             note_roles[rel] = nrole
             note_statuses[rel] = nstatus
@@ -1978,10 +1978,16 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 match.update(_fallback(doc, phrase, query_terms), score=match["score"])
             match["source"] = _source(doc, match)
         if _mask_line is not None and match["line"]:
-            # The MCP server hides secrets in the whole line: its filter does not know a piece of one.
-            line = documents[match["path"]]["text"].splitlines()[match["line"] - 1]
-            if (masked := _mask_line(line)) != line:
+            # The MCP server hides secrets in the whole line: its filter knows neither a piece of one nor the label above it.
+            lines = documents[match["path"]]["text"].splitlines()
+            if (masked := _mask_line(lines, match["line"])) != lines[match["line"] - 1]:
                 match["snippet"] = _heaviest_part(masked, units, unit_weights)
+            title = unit_titles.get(match["path"], match["title"])  # not cut yet
+            if (masked := _mask_line([title], 1)) != title:
+                match["title"] = masked[:_legacy.MAX_TITLE_CHARS]
+            successor = match["temporal"].get("superseded_by", "").strip("[]")
+            if (masked := _mask_line([successor], 1)) != successor:
+                match["temporal"] = {**match["temporal"], "superseded_by": masked}
         selected.append(match)
         if len(selected) >= limit:
             break

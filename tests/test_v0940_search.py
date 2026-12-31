@@ -545,6 +545,102 @@ class ServerTests(OldNoteCase):
         self.assertIn("20-knowledge/c 이전.md (대체됨 → z 현행): ", part["context"])
 
 
+class ServerMaskingTests(SearchCase):
+    """The search of the server hides in a cited line what vault_read_note hides there. All secrets are made up."""
+
+    TOKEN = "eyJ" + "Q7w2" * 24 + "." + "Q7w2" * 25 + "." + "Q7w2" * 24
+    # Name -> (the note, the value, questions that lead to its line)
+    NOTES = {
+        "below a label": ("# 접속 정보\n\n비밀번호:\natlas2026!pw (감자서버)\n", "atlas2026!pw", ("감자서버", "atlas2026", "atlas 접속")),
+        "below a heading": ("# 온실\n\n## 비밀번호\ncarrot88!Zq\n", "carrot88!Zq", ("carrot88", "온실 carrot")),
+        "in a column": ("# 장비\n\n| 장비 | 비밀번호 |\n|---|---|\n| 고구마장비 | Winter7sample3 |\n", "Winter7sample3", ("고구마장비", "Winter7sample3")),
+        "beside a label": ("# 공유기\n\n| 비밀번호 | Lettuce42!q | 상추공유기 |\n", "Lettuce42!q", ("상추공유기", "Lettuce42")),
+        "in a list": ("# 창고\n\n- 비밀번호:\n  - cabbage77!Rt (배추창고)\n", "cabbage77!Rt", ("배추창고", "cabbage77")),
+        "below a comment": ("# 자몽\n\n비밀번호:\n<!-- 임시 -->\nGrapef9!ruit (자몽문)\n", "Grapef9!ruit", ("자몽문", "Grapef9")),
+        "key without a header": (f"# 열쇠\n\n{'Zk3Lq9Wm2Xr8Tn5Y' * 4}\n-----END " + "PRIVATE KEY-----\n", "Zk3Lq9Wm2Xr8Tn5Y", ("Zk3Lq9Wm2Xr8Tn5Y",)),
+        "on the line of its label": ("# 문\n\n호박문 비밀번호: Pumpkin33!z\n", "Pumpkin33!z", ("호박문", "Pumpkin33")),
+        "lines that end otherwise": ("# 문\r\n\r\n첫 줄\u2028둘째 줄\x0c\r\n비밀번호:\r\nMango71!hh (망고문)\r\n", "Mango71!hh", ("망고문", "Mango71")),
+    }
+
+    def call(self, tool, **arguments):
+        server = mcp.VaultMcpServer(self.vault)
+        server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": mcp.LATEST_PROTOCOL_VERSION, "capabilities": {}}})
+        answer = server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                        "params": {"name": tool, "arguments": arguments}})["result"]
+        self.assertFalse(answer["isError"], answer)
+        return answer
+
+    def test_a_value_that_vault_read_note_hides_is_hidden_in_the_search(self):
+        for name, (note, value, questions) in self.NOTES.items():
+            self.write("20-knowledge/a.md", note)
+            read = self.call("vault_read_note", path="20-knowledge/a.md")["structuredContent"]["text"]
+            self.assertNotIn(value, read, name)
+            for question in questions:
+                with self.subTest(note=name, question=question):
+                    answer = self.call("vault_recall", query=question)
+                    match = answer["structuredContent"]["matches"][0]
+                    self.assertNotIn(value, json.dumps(answer, ensure_ascii=False))
+                    self.assertEqual(match["snippet"], read.splitlines()[match["line"] - 1].strip())
+
+    def test_an_ordinary_note_is_shown_as_the_command_shows_it(self):
+        for name, note, question in (
+                ("prose below a label", "# 로그인\n\nPassword:\nThe password is asked twice.\n\nThe pumpkin form is orange.\n", "password asked twice"),
+                ("a policy below a heading", "# 규정\n\n## 비밀번호\n매달 1일에 바꾼다.\n", "매달 1일 바꾼다"),
+                ("a table without values", "# 계정\n\n| 장비 | 비밀번호 |\n|---|---|\n| 고구마장비 | 금고에 보관 |\n", "고구마장비"),
+                ("a comment mark in code", "# 주석\n\n주석은 `<!--` 로 연다.\n\n감자 창고는 4도이다.\n", "감자 창고"),
+                ("fenced script", "# 화면\n\n```html\n<script>\nfunction total() {}\n</script>\n```\n", "function total")):
+            with self.subTest(note=name):
+                self.write("20-knowledge/a.md", note)
+                server, command = self.server_recall(question), self.search(question)
+                self.assertEqual((server["context"], server["redactions"]), (command["context"], 0))
+                self.assertEqual([(match["line"], match["title"], match["snippet"]) for match in server["matches"]],
+                                 [(match["line"], match["title"], match["snippet"]) for match in command["matches"]])
+
+    def test_the_whole_note_is_looked_at_once_for_each_cited_note(self):
+        for number in range(6):
+            self.write(f"20-knowledge/{number}.md", "# 창고\n창고 온도는 4도이다.\n둘째 줄\n")
+        original, seen = mcp._scan.values_below_labels, []
+        with mock.patch.object(mcp._scan, "values_below_labels", lambda lines: seen.append(len(lines)) or original(lines)):
+            self.call("vault_recall", query="창고 온도", limit=2)
+        self.assertEqual(seen.count(3), 2)
+
+    def test_title_headings_and_mark_show_no_piece_of_a_token(self):
+        text = "석류밭 물주기 순서는 이렇다. " + "하나둘셋 " * 45
+        for name, note, mark in (
+                ("title", f"# 석류 {'나무 ' * 160}{self.TOKEN}\n{text}\n", None),
+                ("heading", f"# 석류\n{text}\n\n## 석류 {self.TOKEN}\n", None),
+                ("mark", f'---\nsuperseded_by: "[[{self.TOKEN}]]"\n---\n# 석류\n{text}\n', "대체됨 → [redacted]")):
+            for number in range(4):
+                self.write(f"20-knowledge/{number}.md", note)
+            for options in ({}, {"skeletonize_siblings": True}):
+                with self.subTest(note=name, options=options):
+                    answer = self.call("vault_recall", query="석류밭 물주기", **options)
+                    matches = answer["structuredContent"]["matches"]
+                    self.assertNotIn("Q7w2", json.dumps(answer, ensure_ascii=False))
+                    self.assertEqual([match.get("mark") for match in matches], [mark] * 4)
+                    self.assertEqual(sum(match.get("skeleton", False) for match in matches), 3 if options else 0)
+
+    def test_the_answer_gives_the_number_of_notes_left_out_for_a_key_block(self):
+        self.write("20-knowledge/a.md", "물탱크 청소는 봄에 한다.\n")
+        answer = self.call("vault_recall", query="물탱크 청소")
+        self.assertNotIn("withheld_notes", answer["structuredContent"]["diagnostics"])
+        self.assertTrue(answer["content"][0]["text"].startswith(mcp.TEXT_BOUNDARY_PREFIX + "[Source: "))
+        for number in range(2):
+            self.write(f"20-knowledge/열쇠 {number}.md", "물탱크 열쇠\n-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n")
+        for question, state in (("물탱크 청소", "partial_matches"), ("열쇠", "not_enough_scope")):
+            with self.subTest(question=question):
+                answer = self.call("vault_recall", query=question, include_blast_radius=True)
+                diagnostics = answer["structuredContent"]["diagnostics"]
+                self.assertEqual((diagnostics["withheld_notes"], diagnostics["search_complete"], diagnostics["answer_state"]),
+                                 (2, False, state))
+                self.assertFalse(diagnostics["blast_radius"]["complete"])
+                self.assertIn("Notes left out because they seem to hold a key block: 2.", answer["content"][0]["text"])
+                self.assertNotIn("열쇠 ", json.dumps(answer, ensure_ascii=False))
+        # The command leaves none out, as the scope document says.
+        self.assertEqual(len(self.search("열쇠")["matches"]), 2)
+
+
 class PathCheckTests(SearchCase):
     def calls(self, notes):
         for number in range(notes):
@@ -751,6 +847,11 @@ class DocumentTests(SearchCase):
         self.assertIn(f"in the order of their paths until {mcp.MAX_VISIBLE_TOTAL_BYTES // 1024 ** 2} MiB are full, "
                       "and `recall.priority_paths` does not change that", self.scope())
         self.assertIn(f"the first {retrieval.MAX_QUESTION_UNITS} words and syllable pairs", self.scope())
+
+    def test_the_scope_document_says_what_the_server_hides_and_counts(self):
+        self.assertIn("`diagnostics.withheld_notes` gives their number", self.scope())
+        self.assertIn("the MCP server hides, as `vault_read_note` does, a value below its label, in a table column "
+                      "below a header cell, in a key block or of a known pattern", self.scope())
 
     def test_the_documents_name_the_limits_and_the_marks(self):
         for name in ("commands/vault-recall.md", "docs/recall-scope.md"):

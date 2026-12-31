@@ -104,7 +104,12 @@ execute tool:
   (with fail-closed bounded regular-file reads) are withheld before link
   expansion, blast-radius traversal, corroboration centrality and sibling
   skeletonization, and post-filtered with recomputed diagnostics so withheld
-  notes cannot leak via 2-hop bridges, exemplars or counters.
+  notes cannot leak via 2-hop bridges, exemplars or the counters of these
+  options. `diagnostics.withheld_notes` gives only the number of the
+  credential-block notes, and `search_complete` is then false. In a cited line
+  a value below its label, in a table column below a header cell, in a key
+  block or of a known pattern is hidden as in `vault_read_note`, which can
+  besides withhold a whole note.
 - `vault_read_note` — one vault-relative `.md` note. Path escapes, absolute
   paths, deny zones, excluded directories, symlinks, hardlinks and
   non-regular files are refused with one uniform "note is not available"

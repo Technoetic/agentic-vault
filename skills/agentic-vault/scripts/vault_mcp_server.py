@@ -231,6 +231,22 @@ _NON_RENDERING_NAMES = _scan.NON_RENDERING_NAMES
 _key_block_header = _scan.key_block_header
 
 
+def _hidden_lines(lines: list[str]) -> set[int]:
+    """Lines that hold a secret only together with the lines around them.
+
+    These are the lines of a private key and a value below its label. The label
+    goes too where the two together would still read as a secret.
+    """
+    hidden: set[int] = set()
+    for first, (last, _closed) in _scan.private_key_blocks(lines).items():
+        hidden.update(range(first, last + 1))
+    for value, label in _scan.values_below_labels(lines).items():
+        hidden.add(value)
+        if _is_sensitive(f"{lines[label]}\n{REDACTION_MARKER}"):
+            hidden.add(label)
+    return hidden
+
+
 def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     """Sanitize hidden text and redact secret-pattern matches.
 
@@ -266,15 +282,9 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     masked = set(_scan.masked_line_reasons(text, cleaned))
     lines = visible.split("\n")
     # The scanner starts at a header; key text above a footer that has none,
-    # or whose header was in a removed comment, goes here.
-    for first, (last, _closed) in _scan.private_key_blocks(lines).items():
-        masked.update(range(first, last + 1))
-    # A value on the line after its label goes, and the label with it where
-    # the two together would still read as a secret and withhold the note.
-    for value, label in _scan.values_below_labels(lines).items():
-        masked.add(value)
-        if _is_sensitive(f"{lines[label]}\n{REDACTION_MARKER}"):
-            masked.add(label)
+    # or whose header was in a removed comment, goes here, and so does a value
+    # below its label, which would withhold the note.
+    masked |= _hidden_lines(lines)
     for index, line in enumerate(lines):
         if index in masked:
             redactions += 1
@@ -294,13 +304,19 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     return result, redactions
 
 
-def _masked_line(line: str) -> str:
-    """One line of a note with its secrets redacted, before recall cuts a piece out of it.
+def _masked_line(lines: list[str], number: int) -> str:
+    """Line ``number`` of a note with its secrets redacted, before recall cuts a piece out of it.
 
+    A line that _hidden_lines names goes whole, also when only a comment, which
+    _clean_text removes, stands between a value and its label.
     A secret that only the normalized text shows redacts a short line whole, as
     in _clean_text. Of a long line the normalized text is used, so that the rest
     of it can still be shown. The shown piece passes _clean_text afterwards.
     """
+    line, text = lines[number - 1], "\n".join(lines)
+    if number - 1 in _hidden_lines(lines) or "<!--" in text and number - 1 in _hidden_lines(
+            _strip_block_html_comments(text)[0].split("\n")):
+        return REDACTION_MARKER
     masked = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
     if not _is_sensitive(masked):
         return masked
@@ -898,6 +914,7 @@ class VaultMcpServer:
                 text = raw.decode("utf-8")
                 if withheld_sink is not None and _scan.contains_credential_block(text):
                     withheld_sink.add(rel_path)
+                    diagnostics["withheld_notes"] = diagnostics.get("withheld_notes", 0) + 1
                     continue
             except UnicodeDecodeError:
                 diagnostics["search_complete"] = False
@@ -1030,6 +1047,7 @@ class VaultMcpServer:
             visible_list, vis_diag = [], {}
         visible = set(visible_list)
         vis_complete = bool(vis_diag.get("search_complete", True))
+        withheld_notes = vis_diag.get("withheld_notes", 0)
         cred_cache: dict[str, bool] = {}
 
         def _has_cred_block(rel_p: str, *, fail_on_overflow: bool = True) -> bool:
@@ -1071,9 +1089,9 @@ class VaultMcpServer:
 
         masked_lines: list[str] = []
 
-        def _mask(line: str) -> str:
-            masked = _masked_line(line)
-            if masked != line:
+        def _mask(lines: list[str], number: int) -> str:
+            masked = _masked_line(lines, number)
+            if masked != lines[number - 1]:
                 masked_lines.append(masked)
             return masked
 
@@ -1126,7 +1144,7 @@ class VaultMcpServer:
                 max_chars=1_000, max_bytes=4_096)
             redactions += count
             if masked_lines:
-                redactions += str(match.get("snippet", "")).count(REDACTION_MARKER)
+                redactions += f"{match.get('title', '')}\n{match.get('snippet', '')}".count(REDACTION_MARKER)
             entry: dict = {
                 "path": path,
                 "line": match.get("line"),
@@ -1198,14 +1216,16 @@ class VaultMcpServer:
             "status": status,
             **_legacy._surface_scope(
                 diagnostics, len(matches),
-                complete=vis_complete and not dropped,
+                complete=vis_complete and not dropped and not withheld_notes,
             ),
             "files_read": diagnostics.get("files_read"),
             "match_count": len(matches),
         }
+        if withheld_notes:
+            diag_out["withheld_notes"] = withheld_notes
         if values["include_blast_radius"] and "blast_radius" in diagnostics:
             br = dict(diagnostics["blast_radius"])
-            br["complete"] = bool(br.get("complete")) and vis_complete
+            br["complete"] = bool(br.get("complete")) and vis_complete and not withheld_notes
             br["matches_with_dependents"] = sum(
                 1 for m in matches if m.get("blast_radius"))
             br["total_dependents"] = sum(
@@ -1243,8 +1263,11 @@ class VaultMcpServer:
             "redactions": redactions,
         }
         if not diag_out["search_complete"]:
-            text = "Search incomplete. " + ("Partial results follow.\n" + context if context
-                                            else "No visible match in the checked portion.")
+            text = "Search incomplete. "
+            if withheld_notes:
+                text += f"Notes left out because they seem to hold a key block: {withheld_notes}. "
+            text += ("Partial results follow.\n" + context if context
+                     else "No visible match in the checked portion.")
         elif context:
             text = context
         elif matches:
