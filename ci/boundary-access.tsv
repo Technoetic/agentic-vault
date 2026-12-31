@@ -22,6 +22,7 @@ skills/agentic-vault/scripts/vault_healthcheck.py	_git	subprocess	1	git-readonly
 skills/agentic-vault/scripts/vault_healthcheck.py	_main	env	1	host-config-resolve	Read CLAUDE_PROJECT_DIR as fallback vault directory when --vault is omitted
 skills/agentic-vault/scripts/vault_healthcheck.py	_run_git_bytes	subprocess	1	git-readonly	Read staged blob bytes from local git index without shell expansion
 skills/agentic-vault/scripts/vault_healthcheck.py	git_executable	env	1	path-lookup	Search PATH entries to locate absolute git binary
+skills/agentic-vault/scripts/vault_healthcheck.py	main	env	1	host-config-resolve	Read AGENTIC_VAULT_HOOK to answer in the form of a hook when hooks/run_python_hook.sh runs it
 skills/agentic-vault/scripts/vault_hook_wiring.py	diagnose_hook_wiring	env	1	host-config-resolve	Read CLAUDE_PLUGIN_ROOT to verify registered hook script paths
 skills/agentic-vault/scripts/vault_okf.py	<module>	dynamic_exec	1	posix-atomic-ffi	Import ctypes for POSIX atomic no-clobber rename syscalls in _publish
 skills/agentic-vault/scripts/vault_okf.py	_publish	dynamic_exec	1	posix-atomic-ffi	Open process libc via ctypes.CDLL(None) for renamex_np/renameat2 atomic publish
