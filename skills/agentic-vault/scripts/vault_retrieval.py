@@ -876,7 +876,11 @@ def _same_file(path: Path, expected: tuple) -> bool:
 
 
 def _drop_unsafe_folders(vault: Path, documents: dict, deny, diagnostics) -> None:
-    """Check the folders of the notes that were read once more, and drop the notes of one that became a link."""
+    """Check the folders of the notes that were read once more, and drop the notes of one that became a link.
+
+    A folder that was a link only while its notes were read passes that check. The mark of each note, taken
+    again behind it, then belongs to another file than the one that was read, and the note is dropped too.
+    """
     folders = defaultdict(list)
     for rel in documents:
         folders[rel.rpartition("/")[0]].append(rel)
@@ -888,6 +892,11 @@ def _drop_unsafe_folders(vault: Path, documents: dict, deny, diagnostics) -> Non
                 del documents[rel]
             diagnostics["skipped_unsafe"] += len(members)
             _legacy._omit(diagnostics, "unsafe_path")
+            continue
+        for rel in members:
+            if not _same_file(documents[rel]["disk_path"], documents[rel]["stamp"]):
+                del documents[rel]
+                _legacy._omit(diagnostics, "source_changed")
 
 
 def _decode_numeric_escapes(text: str) -> str:

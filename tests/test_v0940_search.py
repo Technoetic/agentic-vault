@@ -7,6 +7,7 @@ from datetime import datetime
 import errno
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -15,10 +16,11 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills" / "agentic-vault" / "scripts"
-for folder in (SCRIPTS, ROOT / "scripts"):
+for folder in (SCRIPTS, ROOT / "scripts", ROOT / "tests"):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
 
+from _winfs import make_junction
 import evaluate_korean_memory
 import vault_mcp_server as mcp
 import vault_recall as recall
@@ -465,6 +467,42 @@ class PathCheckTests(SearchCase):
         self.assertEqual(self.paths(result), ["30-journal/b.md"])
         self.assertIn("20-knowledge", checks)
         self.assertEqual((result["diagnostics"]["skipped_unsafe"], result["diagnostics"]["omissions"]), (1, ["unsafe_path"]))
+
+    def test_notes_read_through_a_folder_that_was_a_link_for_a_moment_are_left_out(self):
+        self.write("20-knowledge/a.md", "# 안쪽\n펌프 압력 기준은 3바이다.\n")
+        self.write("30-journal/b.md", "펌프 압력 기준은 4바이다.\n")
+        folder, kept, outside = self.vault / "20-knowledge", self.vault / "kept", self.vault / "90-private"
+        self.write("90-private/a.md", '---\nsuperseded_by: "[[바깥문서 후속]]"\n---\n# 바깥문서 이름\n펌프 압력 기준은 99바이다.\n')
+        mark, reader, state = retrieval._stamp, recall._read_markdown, []
+
+        def swap(path):
+            # The walk is over; the first note of the folder is about to be read.
+            if not state and Path(path).name == "a.md":
+                folder.rename(kept)
+                if os.name == "nt":
+                    make_junction(folder, outside)
+                else:
+                    folder.symlink_to(outside, target_is_directory=True)
+                state.append("link")
+            return mark(path)
+
+        def swap_back(path, diagnostics, rel, **options):
+            if state == ["link"] and rel == "30-journal/b.md":
+                (os.rmdir if os.name == "nt" else os.unlink)(folder)
+                kept.rename(folder)
+                state.append("folder")
+            return reader(path, diagnostics, rel, **options)
+
+        for backend in ("bm25", "hybrid", "auto"):
+            for question, found in (("펌프 압력 기준", ["30-journal/b.md"]), ("바깥문저", [])):
+                state.clear()
+                with self.subTest(backend=backend, question=question), \
+                        mock.patch.object(retrieval, "_stamp", swap), mock.patch.object(recall, "_read_markdown", swap_back):
+                    result = self.search(question, backend=backend, miss_diagnostics=True, full_diagnostics=True)
+                    self.assertEqual(state, ["link", "folder"])
+                    self.assertEqual(self.paths(result), found)
+                    self.assertNotIn("바깥문서", json.dumps(result, ensure_ascii=False))
+                    self.assertFalse(result["diagnostics"]["search_complete"])
 
     def test_a_folder_that_is_unsafe_after_its_listing_is_not_read(self):
         self.write("20-knowledge/a.md", "펌프 압력 기준은 3바이다.\n")
