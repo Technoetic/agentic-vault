@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import re
 import sys
 import tempfile
@@ -571,9 +572,22 @@ class ServerMaskingTests(SearchCase):
         "beside a label": ("# 공유기\n\n| 비밀번호 | Lettuce42!q | 상추공유기 |\n", "Lettuce42!q", ("상추공유기", "Lettuce42")),
         "in a list": ("# 창고\n\n- 비밀번호:\n  - cabbage77!Rt (배추창고)\n", "cabbage77!Rt", ("배추창고", "cabbage77")),
         "below a comment": ("# 자몽\n\n비밀번호:\n<!-- 임시 -->\nGrapef9!ruit (자몽문)\n", "Grapef9!ruit", ("자몽문", "Grapef9")),
+        "below an element that is not rendered": ("# 자몽\n\n비밀번호:\n<svg></svg>\nGrapef9!ruit (자몽문)\n", "Grapef9!ruit", ("자몽문", "Grapef9")),
         "key without a header": (f"# 열쇠\n\n{'Zk3Lq9Wm2Xr8Tn5Y' * 4}\n-----END " + "PRIVATE KEY-----\n", "Zk3Lq9Wm2Xr8Tn5Y", ("Zk3Lq9Wm2Xr8Tn5Y",)),
         "on the line of its label": ("# 문\n\n호박문 비밀번호: Pumpkin33!z\n", "Pumpkin33!z", ("호박문", "Pumpkin33")),
         "lines that end otherwise": ("# 문\r\n\r\n첫 줄\u2028둘째 줄\x0c\r\n비밀번호:\r\nMango71!hh (망고문)\r\n", "Mango71!hh", ("망고문", "Mango71")),
+    }
+
+    # Notes that vault_read_note withholds whole: (the note, the value, a question that leads to its line).
+    WITHHELD = {
+        "a remark behind the value": ("# 그룹웨어 연동\n연동 담당은 설비팀이다.\n\n토큰:\nsummer2026 (그룹웨어 연동용)\n", "summer2026", "그룹웨어 연동 토큰"),
+        "a word behind the value": ("# 계정 모음\n비밀번호:\nsummer2026 그룹웨어 관리자용\n", "summer2026", "그룹웨어 관리자 계정"),
+        "brackets": ("# 계정 모음\n비밀번호:\n(Zx9kq7Lp4mW) 그룹웨어 관리자\n", "Zx9kq7Lp4mW", "그룹웨어 관리자 계정"),
+        "digits": ("# 금고\n비밀번호:\n482139 본사 금고\n", "482139", "본사 금고 여는 법"),
+        "an invisible sign between": ("# 계정 모음\n비밀번호:\n\u200b\n\u00a0\nhunter-two-x 그룹웨어 관리자용\n", "hunter-two-x", "그룹웨어 관리자 계정"),
+        "label, sign and value on three lines": ("# 계정 모음\n비밀번호\n:\n\nsummer2026 그룹웨어 관리자용\n", "summer2026", "그룹웨어 관리자 계정"),
+        "four lines": ("# 계정 모음\nauthorization\n:\nbearer\nsummer2026 그룹웨어 관리자용\n", "summer2026", "그룹웨어 관리자 계정"),
+        "two labels": ("# 계정 모음\npassword:\npassword:\nsummer2026 그룹웨어 관리자용\n", "summer2026", "그룹웨어 관리자 계정"),
     }
 
     def call(self, tool, **arguments):
@@ -597,12 +611,38 @@ class ServerMaskingTests(SearchCase):
                     self.assertNotIn(value, json.dumps(answer, ensure_ascii=False))
                     self.assertEqual(match["snippet"], read.splitlines()[match["line"] - 1].strip())
 
+    def test_a_value_for_which_vault_read_note_withholds_the_note_is_hidden(self):
+        for name, (note, value, question) in self.WITHHELD.items():
+            with self.subTest(note=name):
+                self.write("20-knowledge/a.md", note)
+                read = self.call("vault_read_note", path="20-knowledge/a.md")["structuredContent"]["text"]
+                self.assertEqual(read, mcp.WITHHELD_TEXT)
+                answer = self.call("vault_recall", query=question)
+                match = answer["structuredContent"]["matches"][0]
+                self.assertNotIn(value, json.dumps(answer, ensure_ascii=False))
+                self.assertEqual((value in note.splitlines()[match["line"] - 1], match["snippet"]), (True, mcp.REDACTION_MARKER))
+
+    def test_the_lines_that_the_search_can_show_hold_no_secret_together(self):
+        parts = ["비밀번호:", "토큰:", "password:", "비밀번호", ":", "API 키: '", "summer2026 관리자용", "4821자리 번호", "", " ", "\u200b", "\u00a0",
+                 "> 비밀번호:", "> hunter-two-x 관리자", "<svg>", "</svg>", "<!--", "-->", "%% 비밀번호: %%", "본문이다.", "비밀번호: abcd1234", "창고는 3번이다.", "```", "`x`"]
+        hidden = shown = 0
+        for seed in range(1500):
+            lines = random.Random(seed).choices(parts, k=random.Random(-seed).randint(2, 9))
+            masked = [mcp._masked_line(lines, number) for number in range(1, len(lines) + 1)]
+            kept = "\n".join("가림" if line == mcp.REDACTION_MARKER else line for line in masked)
+            hidden, shown = hidden + masked.count(mcp.REDACTION_MARKER), shown + sum(line == mask for line, mask in zip(lines, masked))
+            for text in (kept, "\n".join(mcp._visible_lines(kept, markdown=True)[1])):
+                self.assertFalse(mcp._is_sensitive(text), (seed, lines, masked))
+        self.assertGreater(min(hidden, shown), 500)
+
     def test_an_ordinary_note_is_shown_as_the_command_shows_it(self):
         for name, note, question in (
                 ("prose below a label", "# 로그인\n\nPassword:\nThe password is asked twice.\n\nThe pumpkin form is orange.\n", "password asked twice"),
                 ("a policy below a heading", "# 규정\n\n## 비밀번호\n매달 1일에 바꾼다.\n", "매달 1일 바꾼다"),
                 ("a table without values", "# 계정\n\n| 장비 | 비밀번호 |\n|---|---|\n| 고구마장비 | 금고에 보관 |\n", "고구마장비"),
                 ("a comment mark in code", "# 주석\n\n주석은 `<!--` 로 연다.\n\n감자 창고는 4도이다.\n", "감자 창고"),
+                ("a line below a value", "# 창고\n\n비밀번호:\nsummer2026 관리자용\n감자 창고는 4도이다.\n", "감자 창고"),
+                ("a line above a value", "# 창고\n\n감자 창고는 4도이다.\n비밀번호:\nsummer2026 관리자용\n", "감자 창고"),
                 ("fenced script", "# 화면\n\n```html\n<script>\nfunction total() {}\n</script>\n```\n", "function total")):
             with self.subTest(note=name):
                 self.write("20-knowledge/a.md", note)
@@ -806,15 +846,17 @@ class InstructionFileTests(SearchCase):
         for rel in self.LEFT_OUT:
             self.assertIn("금요일", server._tool_read_note({"path": rel})["structuredContent"]["text"])
 
-    def test_a_priority_path_to_one_of_them_is_a_mistake_like_one_to_an_excluded_folder(self):
-        for rel in (".claude/rules", "AGENTS.md", "50-projects/가게/GEMINI.md", "00-meta/schemas", "00-meta/templates/daily-template.md"):
+    def test_a_priority_path_to_one_of_them_is_as_harmless_as_one_that_matches_nothing(self):
+        # Such an entry was right until v0.93.0, and a wrong one stops the search and the whole tool server.
+        found = [self.paths(self.search("발주", backend=backend, limit=20)) for backend in BACKENDS]
+        for rel in (".claude/rules", ".claude", "AGENTS.md", "50-projects/가게/GEMINI.md", "00-meta/schemas", "00-meta/templates/daily-template.md"):
             self.configure(recall={"priority_paths": [rel]})
-            for backend in BACKENDS:
-                with self.subTest(path=rel, backend=backend):
-                    diagnostics = self.search("발주", backend=backend)["diagnostics"]
-                    self.assertEqual((diagnostics["status"], diagnostics["omissions"]), ("invalid_config", ["recall_config_invalid"]))
-        self.configure(recall={"priority_paths": ["00-meta", "20-knowledge/Claude.md"]})
-        self.assertEqual(self.search("발주")["diagnostics"]["status"], "ok")
+            with self.subTest(path=rel):
+                self.assertEqual([self.paths(self.search("발주", backend=backend, limit=20)) for backend in BACKENDS], found)
+                self.assertEqual(self.paths(self.server_recall("발주")), self.paths(self.search("발주")))
+        self.configure(recall={"priority_paths": [".git"]})
+        diagnostics = self.search("발주")["diagnostics"]
+        self.assertEqual((diagnostics["status"], diagnostics["omissions"]), ("invalid_config", ["recall_config_invalid"]))
 
 
 class LongPathTests(SearchCase):
@@ -913,6 +955,7 @@ class DocumentTests(SearchCase):
         self.assertIn("`diagnostics.withheld_notes` gives their number", self.scope())
         self.assertIn("the MCP server hides, as `vault_read_note` does, a value below its label, in a table column "
                       "below a header cell, in a key block or of a known pattern", self.scope())
+        self.assertIn("When `vault_read_note` withholds a whole note, the search still cites its other lines", self.scope())
 
     def test_the_documents_name_the_limits_and_the_marks(self):
         for name in ("commands/vault-recall.md", "docs/recall-scope.md"):

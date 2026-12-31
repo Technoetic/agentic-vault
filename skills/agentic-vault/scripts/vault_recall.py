@@ -268,7 +268,9 @@ def _checked_recall_settings(config: dict) -> dict:
     """Validate the optional recall block; the caller reports one fixed code.
 
     A priority path only reorders notes that already passed every rule, so an
-    entry inside a deny or exclusion rule can never work and is a mistake.
+    entry inside a deny or exclusion rule can never work and is a mistake. One to
+    a file that no search reads (NOT_SEARCHED, INSTRUCTIONS) was right before
+    v0.94.0 and reorders nothing now.
     """
     if "recall" not in config:
         return {}
@@ -283,7 +285,7 @@ def _checked_recall_settings(config: dict) -> dict:
     if type(priority) is not list or len(priority) > MAX_PRIORITY_PATHS:
         raise _RecallSettingsError
     deny_zones = tuple(config.get("deny_zones") or ())
-    exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), *NOT_SEARCHED)
+    exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
     for value in priority:
         if type(value) is not str or len(value) > MAX_PRIORITY_PATH_CHARS:
             raise _RecallSettingsError
@@ -291,7 +293,7 @@ def _checked_recall_settings(config: dict) -> dict:
             parts = relative_parts(value, "recall priority path")
         except ValueError as exc:
             raise _RecallSettingsError from exc
-        if _classified_skip(parts, deny_zones, exclude_dirs) or INSTRUCTIONS.search("/".join(parts)):
+        if _classified_skip(parts, deny_zones, exclude_dirs):
             raise _RecallSettingsError
     return block
 

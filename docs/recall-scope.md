@@ -24,11 +24,12 @@ incomplete, too: `query_truncated` is 1 and `omissions` names `query_character_l
 `query_term_limit`.
 
 In a cited line the MCP server hides, as `vault_read_note` does, a value below its label, in a
-table column below a header cell, in a key block or of a known pattern. `vault_read_note` can
-besides withhold a whole note; the search does not do that for a note that it cites. It leaves out
-notes that seem to hold a key block, such as a private key: `diagnostics.withheld_notes` gives
-their number, no path is named, and `search_complete` is false. The command leaves out no such
-note and hides no secret.
+table column below a header cell, in a key block or of a known pattern. When `vault_read_note`
+withholds a whole note, the search still cites its other lines. It can also cite text that
+`vault_read_note` leaves out because it is not rendered, such as the content of `<textarea>` or an
+example in a code block. It leaves out notes that seem to hold a key block, such as a private key:
+`diagnostics.withheld_notes` gives their number, no path is named, and `search_complete` is false.
+The command leaves out no such note and hides no secret.
 
 `auto`, `bm25` and `hybrid` read the notes that they return a second time to check that
 they did not change. That reading has a budget of its own, so a found note is never left
@@ -62,7 +63,7 @@ template, and `vault-upgrade` does not add them.
 | `recall.priority_paths` | Up to 32 vault-relative file or folder paths without a trailing slash, 1,024 characters each. Absent: none | Reads the covered notes first and prefers them in score ties |
 
 A wrong type, an out-of-range number, an unknown key inside the block, or a priority
-path that is unsafe, is not searched or falls under a deny or exclusion rule stops recall with
+path that is unsafe or falls under a deny or exclusion rule stops recall with
 `status=invalid_config` and the omission `recall_config_invalid`. The error names no
 path and no value. `vault_links.py` reports the same status through recall.
 `vault_healthcheck.py` does not read the block.
@@ -87,7 +88,8 @@ text in memory for the whole call. Raise the budget only as far as the vault nee
 
 An entry is a path prefix from the vault root, compared by whole segments and without
 regard to letter case. `core` covers `core/a.md`, not `src/core/a.md` and not
-`corehouse/a.md`. Earlier entries come first. An entry that matches nothing is harmless.
+`corehouse/a.md`. Earlier entries come first. An entry that matches nothing, or only files that
+the search leaves out, such as `AGENTS.md`, is harmless.
 
 Priority acts in two places only:
 

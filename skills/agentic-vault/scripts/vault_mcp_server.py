@@ -247,6 +247,22 @@ def _hidden_lines(lines: list[str]) -> set[int]:
     return hidden
 
 
+def _visible_lines(text: str, *, markdown: bool) -> tuple[str, list[str], int]:
+    """The text without comments, its lines also without elements that are not rendered, and the comments removed.
+
+    A removed element may span lines; the line ends stay, so that every other
+    line keeps its number and no content is released as if it were visible.
+    """
+    cleaned = sanitize_markdown_body(text) if markdown else sanitize_hidden_text(text)
+    cleaned, removed = _strip_block_html_comments(cleaned)
+    visible = cleaned
+    while True:
+        stripped = _NON_RENDERING.sub(lambda match: "\n" * match.group(0).count("\n"), visible)
+        if stripped == visible:
+            return cleaned, visible.split("\n"), removed
+        visible = stripped
+
+
 def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     """Sanitize hidden text and redact secret-pattern matches.
 
@@ -256,31 +272,17 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     block redaction through its footer line, and text that still matches at
     the end is withheld entirely rather than partially released.
     """
-    cleaned = sanitize_markdown_body(text) if markdown else sanitize_hidden_text(text)
-    cleaned, redactions = _strip_block_html_comments(cleaned)
+    cleaned, lines, redactions = _visible_lines(text, markdown=markdown)
     out_lines: list[str] = []
-    # Non-rendering elements may span lines; remove them whole while
-    # preserving line alignment, so their contents are not released as
-    # if they were visible note text.
-    def _blank(match):
-        return "\n" * match.group(0).count("\n")
-
-    visible = cleaned
-    while True:
-        stripped = _NON_RENDERING.sub(_blank, visible)
-        if stripped == visible:
-            break
-        visible = stripped
     # Credential blocks are masked by the shared fail-closed scanner:
     # opening is wide, closing requires a plain footer, a plain region
     # and an unambiguous prefix context, so hidden-syntax combinations
     # cannot fake a footer and release the body after it.
-    if len(visible.split("\n")) != len(text.split("\n")):
+    if len(lines) != len(text.split("\n")):
         # Line alignment is what ties masking to the original text;
         # without it nothing is released.
         return WITHHELD_TEXT, redactions + 1
     masked = set(_scan.masked_line_reasons(text, cleaned))
-    lines = visible.split("\n")
     # The scanner starts at a header; key text above a footer that has none,
     # or whose header was in a removed comment, goes here, and so does a value
     # below its label, which would withhold the note.
@@ -307,22 +309,43 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
 def _masked_line(lines: list[str], number: int) -> str:
     """Line ``number`` of a note with its secrets redacted, before recall cuts a piece out of it.
 
-    A line that _hidden_lines names goes whole, also when only a comment, which
-    _clean_text removes, stands between a value and its label.
+    A line that _hidden_lines names goes whole, and so does a value for which
+    _clean_text withholds the note, as the shared filter knows it together with
+    the lines above it. Both are looked for in the note and in what is left of
+    it without comments and the like, which can stand between a value and its label.
     A secret that only the normalized text shows redacts a short line whole, as
     in _clean_text. Of a long line the normalized text is used, so that the rest
     of it can still be shown. The shown piece passes _clean_text afterwards.
     """
-    line, text = lines[number - 1], "\n".join(lines)
-    if number - 1 in _hidden_lines(lines) or "<!--" in text and number - 1 in _hidden_lines(
-            _strip_block_html_comments(text)[0].split("\n")):
+    place, line = number - 1, lines[number - 1]
+    visible = _visible_lines("\n".join(lines), markdown=True)[1]
+    versions = [lines] if visible == lines else [lines, visible]
+    if len(visible) != len(lines) or any(place in _hidden_lines(version) for version in versions):
         return REDACTION_MARKER
     masked = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
-    if not _is_sensitive(masked):
-        return masked
-    if len(line) <= _legacy.MAX_SNIPPET_CHARS:
-        return REDACTION_MARKER
-    return secret_filter.SENSITIVE.sub(REDACTION_MARKER, secret_filter._normalized(masked))
+    if _is_sensitive(masked):
+        if len(line) <= _legacy.MAX_SNIPPET_CHARS:
+            return REDACTION_MARKER
+        masked = secret_filter.SENSITIVE.sub(REDACTION_MARKER, secret_filter._normalized(masked))
+    return REDACTION_MARKER if any(_ends_a_secret(version, place, masked) for version in versions) else masked
+
+
+def _ends_a_secret(lines: list[str], place: int, line: str) -> bool:
+    """Whether the shared filter knows a secret that starts above ``place`` and ends in this line.
+
+    A label, a quotation mark, a sign and a value can stand on four lines, with blank ones between them.
+    """
+    above = ""
+    for _part in range(3):
+        while place and not secret_filter._normalized(lines[place - 1]).strip():
+            place -= 1
+        if not place:
+            return False
+        place -= 1
+        above = f"{lines[place]}\n{above}"
+        if _is_sensitive(above + line) and not _is_sensitive(above):
+            return True
+    return False
 
 
 def _cap_text(text: str, max_chars: int, max_bytes: int) -> tuple[str, bool]:
