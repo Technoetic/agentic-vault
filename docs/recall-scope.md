@@ -5,14 +5,15 @@ reader can stop before it reaches notes that matter. This page describes the two
 optional settings that widen or steer the read, and the diagnostics that say what
 was not read.
 
-| Limit of one search | `--backend auto` (the `/vault-recall` default, MCP) | `lexical`, `bm25`, `hybrid` |
+| Limit of one search | `--backend auto` (the `/vault-recall` default) | `lexical`, `bm25`, `hybrid` |
 |---|---|---|
 | Notes | 20,000 | 2,000 |
 | Bytes of all notes | 256 MiB, or `recall.max_total_read_bytes` if that is larger | 16 MiB, or `recall.max_total_read_bytes` |
 | Bytes of one note | 512 KiB | 512 KiB |
 | Folder entries | 20,000 | 20,000 |
 
-`auto` reads every note once and holds the text in memory until the search ends. When a
+`auto` reads every note once and holds the text in memory until the search ends. The MCP
+server searches with `auto` too, but shows only the first 64 MiB of notes. When a
 limit cuts something, text output adds a `recall left out: ...` line with the number of
 notes and the setting that helps: `recall.priority_paths` puts the named folders in
 front, `recall.max_total_read_bytes` raises the byte limit. In JSON the numbers are
@@ -110,8 +111,9 @@ the call gives `--as-of` or the question names a year (`19xx`, `20xx`).
 By default the JSON of `auto` describes the returned notes and the scope of the search.
 `--diagnostics full` (`full_diagnostics=True`) adds `diagnostics.temporal` for every note
 read (up to 50), the counters of options that were not used, and per match `scores`,
-`ranks`, `source.quote`, `graph`, `review_status` and `source_authority`. The other
-backends always return all of it.
+`ranks`, `source.quote`, `graph`, `review_status` and `source_authority`. By default
+`diagnostics.query_expansion` also stops after three ambiguous aliases, three notes of each
+(`source_count` is their number) and three errors. The other backends always return all of it.
 
 ## Scope diagnostics
 
