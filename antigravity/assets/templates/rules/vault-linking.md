@@ -1,4 +1,4 @@
-<!-- agentic-vault:rule engine=0.6.0 — 엔진 소유(/vault-upgrade가 통째 교체). 볼트 고유 규칙은 CLAUDE.md에. -->
+<!-- agentic-vault:rule engine=0.94.0 — 엔진 소유(/vault-upgrade가 통째 교체). 볼트 고유 규칙은 CLAUDE.md에. -->
 
 # Hard Rules: 마크다운 & 위키링크
 

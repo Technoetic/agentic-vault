@@ -1,4 +1,4 @@
-<!-- agentic-vault:rule engine=0.6.0 — 엔진 소유(/vault-upgrade가 통째 교체). 볼트 고유 규칙은 CLAUDE.md에. -->
+<!-- agentic-vault:rule engine=0.94.0 — 엔진 소유(/vault-upgrade가 통째 교체). 볼트 고유 규칙은 CLAUDE.md에. -->
 
 # Hard Rules: YAML 프런트매터 (위반 시 메타데이터 계층 붕괴)
 

@@ -1,31 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="388" viewBox="0 0 640 388" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
 <!-- md-viz bar light -->
-<title>Antigravity 생성 패키지 206파일은 스크립트와 문서가 70%다</title>
-<desc>Antigravity 생성 패키지 206파일은 스크립트와 문서가 70%다. v0.93.0 기준 antigravity/ 구성 (단위: 파일). scripts/ (엔진): 83개; docs/ (연결 문서): 62개; assets/ (템플릿·훅): 34개; SKILL.md (스킬): 13개; references/ (참조): 7개; hooks/ (훅): 4개; 루트 (manifest 등): 3개</desc>
+<title>Antigravity 생성 패키지 210파일은 스크립트와 문서가 70%다</title>
+<desc>Antigravity 생성 패키지 210파일은 스크립트와 문서가 70%다. v0.94.0 기준 antigravity/ 구성 (단위: 파일). scripts/ (엔진): 85개; docs/ (연결 문서): 63개; assets/ (템플릿·훅): 35개; SKILL.md (스킬): 13개; references/ (참조): 7개; hooks/ (훅): 4개; 루트 (manifest 등): 3개</desc>
 <rect x="0.75" y="0.75" width="638.5" height="386.5" rx="12" fill="#ffffff"/>
-<text x="20" y="39.52" font-size="24" fill="#1f2328" font-weight="600">Antigravity 생성 패키지 206파일은 스크립트와</text>
+<text x="20" y="39.52" font-size="24" fill="#1f2328" font-weight="600">Antigravity 생성 패키지 210파일은 스크립트와</text>
 <text x="20" y="69.52" font-size="24" fill="#1f2328" font-weight="600">문서가 70%다</text>
-<text x="20" y="94.64" font-size="18" fill="#59636e">v0.93.0 기준 antigravity/ 구성 (단위: 파일)</text>
+<text x="20" y="94.64" font-size="18" fill="#59636e">v0.94.0 기준 antigravity/ 구성 (단위: 파일)</text>
 <text x="205.74" y="134" font-size="20" fill="#1f2328" text-anchor="end">scripts/ (엔진)</text>
 <path data-from="219.74" data-to="565.07" d="M219.74 117H561.07Q565.07 117 565.07 121V133Q565.07 137 561.07 137H219.74Z" fill="#0969da"/>
-<text x="573.07" y="134" font-size="20" fill="#1f2328" font-weight="600">83개</text>
+<text x="573.07" y="134" font-size="20" fill="#1f2328" font-weight="600">85개</text>
 <text x="205.74" y="171" font-size="20" fill="#1f2328" text-anchor="end">docs/ (연결 문서)</text>
-<path data-from="219.74" data-to="477.7" d="M219.74 154H473.7Q477.7 154 477.7 158V170Q477.7 174 473.7 174H219.74Z" fill="#0969da"/>
-<text x="485.7" y="171" font-size="20" fill="#1f2328" font-weight="600">62개</text>
+<path data-from="219.74" data-to="475.69" d="M219.74 154H471.69Q475.69 154 475.69 158V170Q475.69 174 471.69 174H219.74Z" fill="#0969da"/>
+<text x="483.69" y="171" font-size="20" fill="#1f2328" font-weight="600">63개</text>
 <text x="205.74" y="208" font-size="20" fill="#1f2328" text-anchor="end">assets/ (템플릿·훅)</text>
-<path data-from="219.74" data-to="361.2" d="M219.74 191H357.2Q361.2 191 361.2 195V207Q361.2 211 357.2 211H219.74Z" fill="#0969da"/>
-<text x="369.2" y="208" font-size="20" fill="#1f2328" font-weight="600">34개</text>
+<path data-from="219.74" data-to="361.94" d="M219.74 191H357.94Q361.94 191 361.94 195V207Q361.94 211 357.94 211H219.74Z" fill="#0969da"/>
+<text x="369.94" y="208" font-size="20" fill="#1f2328" font-weight="600">35개</text>
 <text x="205.74" y="245" font-size="20" fill="#1f2328" text-anchor="end">SKILL.md (스킬)</text>
-<path data-from="219.74" data-to="273.83" d="M219.74 228H269.83Q273.83 228 273.83 232V244Q273.83 248 269.83 248H219.74Z" fill="#0969da"/>
-<text x="281.83" y="245" font-size="20" fill="#1f2328" font-weight="600">13개</text>
+<path data-from="219.74" data-to="272.56" d="M219.74 228H268.56Q272.56 228 272.56 232V244Q272.56 248 268.56 248H219.74Z" fill="#0969da"/>
+<text x="280.56" y="245" font-size="20" fill="#1f2328" font-weight="600">13개</text>
 <text x="205.74" y="282" font-size="20" fill="#1f2328" text-anchor="end">references/ (참조)</text>
-<path data-from="219.74" data-to="248.87" d="M219.74 265H244.87Q248.87 265 248.87 269V281Q248.87 285 244.87 285H219.74Z" fill="#0969da"/>
-<text x="256.87" y="282" font-size="20" fill="#1f2328" font-weight="600">7개</text>
+<path data-from="219.74" data-to="248.18" d="M219.74 265H244.18Q248.18 265 248.18 269V281Q248.18 285 244.18 285H219.74Z" fill="#0969da"/>
+<text x="256.18" y="282" font-size="20" fill="#1f2328" font-weight="600">7개</text>
 <text x="205.74" y="319" font-size="20" fill="#1f2328" text-anchor="end">hooks/ (훅)</text>
-<path data-from="219.74" data-to="236.39" d="M219.74 302H232.39Q236.39 302 236.39 306V318Q236.39 322 232.39 322H219.74Z" fill="#0969da"/>
-<text x="244.39" y="319" font-size="20" fill="#1f2328" font-weight="600">4개</text>
+<path data-from="219.74" data-to="235.99" d="M219.74 302H231.99Q235.99 302 235.99 306V318Q235.99 322 231.99 322H219.74Z" fill="#0969da"/>
+<text x="243.99" y="319" font-size="20" fill="#1f2328" font-weight="600">4개</text>
 <text x="205.74" y="356" font-size="20" fill="#1f2328" text-anchor="end">루트 (manifest 등)</text>
-<path data-from="219.74" data-to="232.23" d="M219.74 339H228.23Q232.23 339 232.23 343V355Q232.23 359 228.23 359H219.74Z" fill="#0969da"/>
-<text x="240.23" y="356" font-size="20" fill="#1f2328" font-weight="600">3개</text>
+<path data-from="219.74" data-to="231.93" d="M219.74 339H227.93Q231.93 339 231.93 343V355Q231.93 359 227.93 359H219.74Z" fill="#0969da"/>
+<text x="239.93" y="356" font-size="20" fill="#1f2328" font-weight="600">3개</text>
 <line x1="219.74" y1="113" x2="219.74" y2="367" stroke="#8c959f" stroke-width="1.5"/>
 </svg>

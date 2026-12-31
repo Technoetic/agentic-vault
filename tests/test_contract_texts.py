@@ -43,7 +43,7 @@ class ArchitectureRuleTests(unittest.TestCase):
     def test_architecture_rule_carries_no_ownership_line(self) -> None:
         text = _read(RULES / "vault-architecture.md")
         lines = text.split("\n")
-        self.assertIn("agentic-vault:rule engine=0.6.0", lines[0])
+        self.assertIn("agentic-vault:rule engine=0.94.0", lines[0])
         meta = [line for line in lines if line.startswith("- `00-meta/` ")]
         self.assertEqual(len(meta), 1)
         self.assertIn("500단어 핫 컨텍스트는", meta[0])
@@ -51,10 +51,10 @@ class ArchitectureRuleTests(unittest.TestCase):
             with self.subTest(literal=literal):
                 self.assertFalse(any(literal in line for line in lines))
 
-    def test_other_rule_stamps_did_not_move(self) -> None:
-        for name, stamp in (("vault-linking.md", "engine=0.6.0"), ("vault-frontmatter.md", "engine=0.6.0"),
-                            ("vault-workflow.md", "engine=0.43.0"), ("vault-collab.md", "engine=0.16.0"),
-                            ("vault-browser.md", "engine=0.17.0")):
+    def test_other_rule_stamps_name_the_version_of_their_last_change(self) -> None:
+        for name, stamp in (("vault-linking.md", "engine=0.94.0"), ("vault-frontmatter.md", "engine=0.94.0"),
+                            ("vault-workflow.md", "engine=0.94.0"), ("vault-collab.md", "engine=0.94.0"),
+                            ("vault-browser.md", "engine=0.94.0")):
             with self.subTest(rule=name):
                 first = _read(RULES / name).split("\n", 1)[0]
                 self.assertIn("agentic-vault:rule " + stamp + " ", first)

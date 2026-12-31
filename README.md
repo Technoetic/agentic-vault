@@ -1,6 +1,6 @@
 # agentic-vault
 
-[![Version](https://img.shields.io/badge/v0.93.0-10B981?style=for-the-badge)](docs/releases/v0.93.0.md)
+[![Version](https://img.shields.io/badge/v0.94.0-10B981?style=for-the-badge)](docs/releases/v0.94.0.md)
 [![슬래시 명령 12종](https://img.shields.io/badge/Commands-12-F59E0B?style=for-the-badge)](commands/)
 [![Antigravity CLI 패키지](https://img.shields.io/badge/Antigravity_CLI-Package-0F172A?style=for-the-badge)](docs/antigravity.md)
 [![템플릿 15종과 행동 규칙 6종](https://img.shields.io/badge/Templates-15%2B6_rules-22C55E?style=for-the-badge)](assets/templates/)
@@ -76,7 +76,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 | **상주 규칙 파일** | `CLAUDE.md` + `.claude/rules/vault-*.md` | 생성 `AGENTS.md` | 생성 `AGENTS.md` (24,000 B 제한 내, `CLAUDE.md` 미적재) |
 | **호출 표기** | `/vault-*` | `$agentic-vault:agentic-vault <작업>` | `/vault-*` (스킬 13개) 또는 자연어 |
 | **자동 훅 이벤트** | `SessionStart`(주입·비동기 검사·compact 재주입) · `PreCompact` · `SessionEnd`(뒤 둘은 별도 프로세스가 체크포인트를 씀) | `/hooks` 검토·신뢰 후 `SessionStart` · `PreCompact` · `SessionEnd` | `SessionStart`(동기 `injectSteps` 주입만, compact 재주입·비동기 검사 없음) · `Stop`(`fullyIdle` 체크포인트) |
-| **설치 경로** | `/plugin install` (저장소 루트) | `codex plugin add` (저장소 루트) | `agy plugin install .../tree/v0.93.0/antigravity` (`~/.gemini/config/plugins/`, App·IDE와 동기화) |
+| **설치 경로** | `/plugin install` (저장소 루트) | `codex plugin add` (저장소 루트) | `agy plugin install .../tree/v0.94.0/antigravity` (`~/.gemini/config/plugins/`, App·IDE와 동기화) |
 | **`deny_zones` 도구 차단** | `settings-permissions.json` 병합 | 규칙·엔진 검사 기준 | 자동 이식 안 됨 — 필요 시 `/permissions`에 `read_file` deny 직접 추가 |
 | **전용 어댑터·진단** | `deny-guard`·`lesson-cues`·Aside PreToolUse 훅 + `vault-doctor --plugin-scope` | 규칙·엔진 CLI 공통 (PreToolUse 어댑터 미포함) | PreToolUse 어댑터 미포함 · 설치 확인은 `agy plugin list --json` |
 
@@ -263,17 +263,17 @@ sequenceDiagram
 <!-- md-viz:start:repo-kpi -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/art/repo-kpi-dark.svg">
-  <img src="docs/art/repo-kpi.svg" width="640" alt="외부 패키지 0개로 명령 12종과 엔진 스크립트 82개를 구동한다. 태그 v0.93.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용. 슬래시 명령: 12, Antigravity 스킬 13개; 템플릿 + 규칙: 15+6, .claude/rules/ 설치; 엔진 스크립트: 82, skills/.../scripts/; 시험 모듈: 226, tests/test_*.py; CI 매트릭스: 9, OS 3종 × Python 3종; 외부 패키지: 0, 표준 라이브러리만">
+  <img src="docs/art/repo-kpi.svg" width="640" alt="외부 패키지 0개로 명령 12종과 엔진 스크립트 83개를 구동한다. 태그 v0.94.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용. 슬래시 명령: 12, Antigravity 스킬 13개; 템플릿 + 규칙: 15+6, .claude/rules/ 설치; 엔진 스크립트: 83, skills/.../scripts/; 시험 모듈: 237, tests/test_*.py; CI 매트릭스: 9, OS 3종 × Python 3종; 외부 패키지: 0, 표준 라이브러리만">
 </picture>
 <!-- md-viz:end:repo-kpi -->
 
 <details>
-<summary>추적 파일 1,231개 영역별 구성 보기 (v0.93.0 기준)</summary>
+<summary>추적 파일 1,252개 영역별 구성 보기 (v0.94.0 기준)</summary>
 
 <!-- md-viz:start:repo-composition -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/art/repo-composition-dark.svg">
-  <img src="docs/art/repo-composition.svg" width="640" alt="추적 파일 1,231개 중 시험과 문서가 64%를 차지한다. v0.93.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 384개 · 31.2%; 문서 · docs/: 408개 · 33.1%; 패키지 · antigravity/: 206개 · 16.7%; 스킬·엔진 · skills/: 88개 · 7.1%; 저장소 도구 · scripts/: 71개 · 5.8%; 템플릿·훅 · assets/: 34개 · 2.8%; 명령·훅·설정 (기타): 40개 · 3.2%">
+  <img src="docs/art/repo-composition.svg" width="640" alt="추적 파일 1,252개 중 시험과 문서가 64%를 차지한다. v0.94.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 395개 · 31.5%; 문서 · docs/: 409개 · 32.7%; 패키지 · antigravity/: 210개 · 16.8%; 스킬·엔진 · skills/: 90개 · 7.2%; 저장소 도구 · scripts/: 72개 · 5.8%; 템플릿·훅 · assets/: 35개 · 2.8%; 명령·훅·설정 (기타): 41개 · 3.3%">
 </picture>
 <!-- md-viz:end:repo-composition -->
 
@@ -288,7 +288,7 @@ agentic-vault-2level/
 │   └── plugins/
 ├── .claude/         ← 기여자 안내 불러오기 (.claude/CLAUDE.md)
 │   └── CLAUDE.md
-├── .claude-plugin/  ← Claude Code 플러그인·마켓플레이스 manifest (v0.93.0)
+├── .claude-plugin/  ← Claude Code 플러그인·마켓플레이스 manifest (v0.94.0)
 │   ├── icon.png
 │   ├── marketplace.json
 │   └── plugin.json
@@ -342,9 +342,9 @@ agentic-vault-2level/
 │   ├── session_checkpoint.py
 │   └── session_start.py
 ├── scripts/         ← 패키지 생성, 문서↔코드 대조, 오프라인 검증 도구
-├── skills/          ← 공유 작업 규율(SKILL.md)과 Python 엔진 스크립트 82개
+├── skills/          ← 공유 작업 규율(SKILL.md)과 Python 엔진 스크립트 83개
 │   └── agentic-vault/
-├── tests/           ← 단위·통합·계약 회귀 시험 모듈 226개
+├── tests/           ← 단위·통합·계약 회귀 시험 모듈 237개
 │   └── fixtures/
 ├── .gitattributes
 ├── .gitignore
@@ -364,7 +364,7 @@ agentic-vault-2level/
 
 ```text
 agentic-vault/
-├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.93.0 · MIT)
+├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.94.0 · MIT)
 ├── .codex-plugin/plugin.json          ← Codex 플러그인 manifest · 공통 skills 사용
 ├── .agents/plugins/marketplace.json   ← Codex용 로컬 marketplace
 ├── antigravity/                       ← Antigravity CLI용 생성 패키지 (scripts/build_antigravity_package.py가 만든다, 손으로 고치지 않음)
@@ -399,7 +399,7 @@ agentic-vault/
 │   │   ├── codex.md                   ← Codex 작업 연결 · 경로 · 권한 · 훅 규약
 │   │   ├── linking-rules.md           ← 위키링크 규율 (고아 링크 철학 포함)
 │   │   └── memory-tiers.md            ← 계층형 메모리 + SSOT 룩업 설계
-│   └── scripts/                       ← 엔진 스크립트 82개 (아래는 주요 스크립트)
+│   └── scripts/                       ← 엔진 스크립트 83개 (아래는 주요 스크립트)
 │       ├── vault_healthcheck.py       ← fail-closed 무결성 검사기 (섹션 11: 주입 토큰 예산)
 │       ├── backup_vault.py            ← 세대별 스냅샷 + SHA-256 검증 + 새 경로 복구
 │       ├── vault_recall.py            ← 예산·출처가 있는 어휘 검색
@@ -460,7 +460,7 @@ agentic-vault/
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
 ├── scripts/                           ← 저장소 도구 (Antigravity 패키지 생성·문서↔코드 대조·릴리스 재빌드·3-way 오프라인 검증·AST 경계 인벤토리·프로토콜 벡터·태그 호환 게이트·병렬 시험)
-├── tests/                             ← 시험 모듈 226개 (CI: OS 3종 × Python 3종)
+├── tests/                             ← 시험 모듈 237개 (CI: OS 3종 × Python 3종)
 ├── ci/                                ← CI 의존성 감사 요구사항 목록 · 런타임 AST 경계 인벤토리 (`boundary-access.tsv`)
 ├── .github/workflows/                 ← CI(tests.yml · antigravity-verify.yml)와 릴리스 자동화(release.yml)
 ├── docs/                              ← 사용자 안내·릴리스 노트·검증 기록 (색인: docs/README.md)
@@ -510,28 +510,28 @@ my-vault/                  ← /vault-init이 만드는 표준 트리 (말단 �
 
 [Claude Code](#방법-1--claude에게-자연어로-부탁-가장-자연스러움) · [Codex](#codex-설치) · [Antigravity CLI](#antigravity-cli-설치) · [요구사항](#요구사항) · [갱신](#claude-code에서-갱신하기) · [제거하기](#제거하기)
 
-현재 버전은 **v0.93.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.93.0.md)에 있다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다.
+현재 버전은 **v0.94.0**이며 **Claude Code · Codex · Antigravity(`agy` · App · IDE)** 3개 호스트를 지원한다(저장소 루트는 Claude Code·Codex 플러그인, `antigravity/` 폴더는 Antigravity용 생성 패키지 — [Antigravity CLI 안내](docs/antigravity.md)). 이 버전에서 바뀐 것은 [이번 변경·검증 범위](docs/releases/v0.94.0.md)에 있다. 플러그인을 설치하거나 갱신해도 볼트 파일은 바뀌지 않으며, 볼트 갱신은 `/vault-upgrade`로 따로 한다.
 
-git 볼트의 healthcheck 스탬프는 `engine=0.93.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가진다. `/vault-upgrade`는 스탬프 번호만 보지 않고 내용을 비교한다. 이전 버전이 넣은 뒤 고치지 않은 파일은 새 파일로 바꾸고, 스탬프의 버전 글자만 다른 파일은 묻지 않고 그대로 둔다. 직접 고친 파일은 허락 없이 덮어쓰지 않는다.
+git 볼트의 healthcheck 스탬프는 `engine=0.94.0`이다. 선택형 deny zone 가드(`deny-guard.py`·`ps-parse.ps1`)는 이번 버전에서 바뀌지 않아 스탬프가 `engine=0.67.0` 그대로다. 규칙 6종과 Aside 도우미 `aside-up.ps1`도 파일마다 따로 스탬프를 가진다. `/vault-upgrade`는 스탬프 번호만 보지 않고 내용을 비교한다. 이전 버전이 넣은 뒤 고치지 않은 파일은 새 파일로 바꾸고, 스탬프의 버전 글자만 다른 파일은 묻지 않고 그대로 둔다. 직접 고친 파일은 허락 없이 덮어쓰지 않는다.
 
-GitHub에서 받는 아래 설치 명령은 모두 v0.93.0을 지정한다. Claude Code에서 `#v0.93.0`을 떼고 등록하면 저장소의 기본 브랜치를 쓴다. 폴더 경로로 설치하면(방법 3, Antigravity 로컬 설치) 그 폴더에 든 버전이 설치된다. 파일로 받아 두려면 [v0.93.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.93.0)을 풀어 방법 3으로 설치한다.
+GitHub에서 받는 아래 설치 명령은 모두 v0.94.0을 지정한다. Claude Code에서 `#v0.94.0`을 떼고 등록하면 저장소의 기본 브랜치를 쓴다. 폴더 경로로 설치하면(방법 3, Antigravity 로컬 설치) 그 폴더에 든 버전이 설치된다. 파일로 받아 두려면 [v0.94.0 릴리스 ZIP](https://github.com/Technoetic/agentic-vault/releases/tag/v0.94.0)을 풀어 방법 3으로 설치한다.
 
-[v0.93.0 검증 기록](docs/verification/v0.93.0.md)에서 검증 범위와 게시 조건을 확인할 수 있다. 최종 CI와 자산 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)). 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
+[v0.94.0 검증 기록](docs/verification/v0.94.0.md)에서 검증 범위와 게시 조건을 확인할 수 있다. 최종 CI와 자산 확인 결과는 게시 전 릴리스 자산 `verification.json`에 남는다. 릴리스 파일은 GitHub Actions가 병합된 커밋으로 만들고, 독립 검토 통과 기록이 없으면 게시하지 않는다([릴리스하기](docs/releasing.md)). 함께 볼 문서는 [보안 정책·제보 경로](SECURITY.md), [공통 엔진 사용법](docs/reliability.md), [문서 색인](docs/README.md), [릴리스 노트 전체](docs/releases/)다.
 
 경고를 `fatal`로 승격해 쓰는 볼트는 플러그인을 갱신하거나 되돌리기 전에 위 ‘이번 변경·검증 범위’ 노트의 하위호환·업그레이드 절을 먼저 본다. 경고 승격 인증서가 묶는 파일이 바뀐 버전을 건널 때는 승격 단계를 `warning`으로 되돌리고, 볼트를 검사하는 엔진 사본(Claude Code·Codex·Antigravity CLI 설치본과 git 볼트의 `00-meta/scripts/`)을 모두 같은 버전으로 바꾼 뒤, 바꾼 설치본에서 `vault_warning_policy.py --certificate`로 인증서를 다시 만들어 승격한다. 인증서는 설치본의 실제 바이트를 묶으므로, 같은 버전이라도 줄바꿈 등이 다른 사본에서는 맞지 않을 수 있다. `/vault-upgrade`는 인증서를 다시 만들지 않는다.
 
 ### 방법 1 — Claude에게 자연어로 부탁 (가장 자연스러움)
 
-Claude Code 대화창에 “agentic-vault 플러그인을 깔아줘. Technoetic/agentic-vault 레포에 있어.”라고 부탁한다. 모델이 답하므로 매번 같지는 않다. 알려 주거나 실행하려는 명령이 `#v0.93.0`까지 방법 2와 같은지 먼저 확인한다.
+Claude Code 대화창에 “agentic-vault 플러그인을 깔아줘. Technoetic/agentic-vault 레포에 있어.”라고 부탁한다. 모델이 답하므로 매번 같지는 않다. 알려 주거나 실행하려는 명령이 `#v0.94.0`까지 방법 2와 같은지 먼저 확인한다.
 
 ### 방법 2 — 슬래시 명령 직접 입력
 
 ```text
-/plugin marketplace add Technoetic/agentic-vault#v0.93.0
+/plugin marketplace add Technoetic/agentic-vault#v0.94.0
 /plugin install agentic-vault@agentic-vault
 ```
 
-`/plugin` 명령은 대화 입력란에 **사용자가 직접 입력**한다. 터미널에서는 `claude plugin marketplace add Technoetic/agentic-vault#v0.93.0`과 `claude plugin install agentic-vault@agentic-vault`가 같은 일을 한다. 설치한 뒤 Claude Code를 다시 시작해야 훅과 명령이 켜지고, 그때부터 새로 여는 대화에 인계가 들어간다.
+`/plugin` 명령은 대화 입력란에 **사용자가 직접 입력**한다. 터미널에서는 `claude plugin marketplace add Technoetic/agentic-vault#v0.94.0`과 `claude plugin install agentic-vault@agentic-vault`가 같은 일을 한다. 설치한 뒤 Claude Code를 다시 시작해야 훅과 명령이 켜지고, 그때부터 새로 여는 대화에 인계가 들어간다.
 
 ### 방법 3 — 로컬 클론 (개발 / 커스터마이즈)
 
@@ -548,7 +548,7 @@ Release ZIP은 풀기 전에 같은 릴리스의 `SHA256SUMS`로 대조할 수 �
 
 직접 등록한 저장소의 플러그인은 처음 설정으로는 저절로 갱신되지 않는다.
 
-- **`#v0.93.0`처럼 번호를 붙여 등록했다면** 그 버전에 머문다. `claude plugin marketplace remove agentic-vault`로 등록을 지우고 새 번호로 방법 2의 두 명령을 다시 실행한다.
+- **`#v0.94.0`처럼 번호를 붙여 등록했다면** 그 버전에 머문다. `claude plugin marketplace remove agentic-vault`로 등록을 지우고 새 번호로 방법 2의 두 명령을 다시 실행한다.
 - **번호 없이 등록했다면** `/plugin marketplace update agentic-vault`를 입력한 뒤 `/plugin` 창에서 갱신한다. 터미널에서는 그다음에 `claude plugin update agentic-vault@agentic-vault`를 실행해도 된다.
 
 플러그인을 갱신한 뒤에는 볼트마다 `/vault-upgrade`를 실행한다.
@@ -558,7 +558,7 @@ Release ZIP은 풀기 전에 같은 릴리스의 `SHA256SUMS`로 대조할 수 �
 터미널에서 공개 저장소를 등록하고 플러그인을 설치한다:
 
 ```text
-codex plugin marketplace add Technoetic/agentic-vault --ref v0.93.0
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.94.0
 codex plugin add agentic-vault@agentic-vault-local
 ```
 
@@ -573,20 +573,20 @@ Windows PowerShell에서 `codex.ps1` 실행 정책 오류가 나면 위 두 명�
 터미널에서 이 릴리스 태그의 패키지 폴더를 설치한다:
 
 ```sh
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.93.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.94.0/antigravity
 ```
 
 - **로컬 설치:** Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더 경로(`agy plugin install "C:/path/to/agentic-vault/antigravity"`)를 넘겨도 된다. 저장소 루트 주소로 설치하면 agy가 Claude Code 플러그인 구조를 자동 변환해 설치하지만, 그 설치로는 인계가 주입되지 않는 것으로 보여 쓰지 않는다.
-- **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.93.0"`, 훅 묶음 `agentic-vault`, 스킬 13개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다. Windows에서 Antigravity·`agy` 프로세스가 열려 있으면 폴더 잠금으로 `Access is denied`가 날 수 있으므로 닫은 뒤 갱신한다).
+- **설치 확인·갱신:** 설치 뒤 `agy plugin list --json`에서 `agentic-vault`의 `source: "antigravity"`, `version: "0.94.0"`, 훅 묶음 `agentic-vault`, 스킬 13개가 보이는지 확인한다. 새 버전으로 갱신할 때는 주소의 태그만 바꿔 같은 설치 명령을 다시 실행한다(`~/.gemini/config/plugins/agentic-vault`는 읽기 전용 사본이며, 같은 경로를 쓰는 **Antigravity App·IDE와도 자동 동기화**된다. Windows에서 Antigravity·`agy` 프로세스가 열려 있으면 폴더 잠금으로 `Access is denied`가 날 수 있으므로 닫은 뒤 갱신한다).
 - **권한·상세 안내:** 볼트의 `settings-permissions.json`은 자동 이식되지 않으므로 민감 폴더(`.env`·`.obsidian/`)는 `/permissions`에서 `read_file` deny로 직접 막는다. 일반 사용자는 별도 API 키 없이 기존 Google 로그인 그대로 사용하면 되며, 훅 동작·직접 확인 절차·검증 상세는 [Antigravity CLI 안내](docs/antigravity.md)에 있다.
 
 <details>
-<summary>Antigravity 생성 패키지 구성 (antigravity/ · 206파일, 태그 v0.93.0 기준)</summary>
+<summary>Antigravity 생성 패키지 구성 (antigravity/ · 210파일, 태그 v0.94.0 기준)</summary>
 
 <!-- md-viz:start:antigravity-package -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/art/antigravity-package-dark.svg">
-  <img src="docs/art/antigravity-package.svg" width="640" alt="Antigravity 생성 패키지 206파일은 스크립트와 문서가 70%다. v0.93.0 기준 antigravity/ 구성 (단위: 파일). scripts/ (엔진): 83개; docs/ (연결 문서): 62개; assets/ (템플릿·훅): 34개; SKILL.md (스킬): 13개; references/ (참조): 7개; hooks/ (훅): 4개; 루트 (manifest 등): 3개">
+  <img src="docs/art/antigravity-package.svg" width="640" alt="Antigravity 생성 패키지 210파일은 스크립트와 문서가 70%다. v0.94.0 기준 antigravity/ 구성 (단위: 파일). scripts/ (엔진): 85개; docs/ (연결 문서): 63개; assets/ (템플릿·훅): 35개; SKILL.md (스킬): 13개; references/ (참조): 7개; hooks/ (훅): 4개; 루트 (manifest 등): 3개">
 </picture>
 <!-- md-viz:end:antigravity-package -->
 

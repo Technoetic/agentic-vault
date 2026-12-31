@@ -1,6 +1,6 @@
 {
   "name": "agentic-vault",
-  "version": "0.93.0",
+  "version": "0.94.0",
   "description": "Shared Markdown memory, bounded session context, source-attributed recall and verified backups for Codex and Claude Code.",
   "author": {
     "name": "전문준"
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "Agentic Vault",
     "shortDescription": "Shared file-based memory for Codex and Claude Code.",
-    "longDescription": "Agentic Vault keeps handoffs, decisions and source notes in plain Markdown for Claude Code, Codex and Antigravity CLI. A hook gives a new session the last handoff; Codex runs it only after you trust it in /hooks, and in Antigravity CLI its effect is unconfirmed. Search returns note paths and line numbers, and an optional commit check stops notes with broken front matter. It needs Python 3.10 or later and Git (Git Bash on Windows). Its hooks and engine scripts use no packages and no network. It writes notes, settings, reports and run records in the vault, and backup copies in a folder that you name. Limits: pattern-based masking can miss a secret, and --no-verify skips the git hooks. Release notes are in docs/releases/ of the repository. Release v0.93.0 checks a commit with a fixed number of git starts, keeps the end record apart and says when a handoff was not loaded.",
+    "longDescription": "Agentic Vault keeps handoffs, decisions and source notes in plain Markdown for Claude Code, Codex and Antigravity CLI. A hook gives a new session the last handoff; Codex runs it only after you trust it in /hooks, and in Antigravity CLI its effect is unconfirmed. Search returns note paths and line numbers, and an optional commit check stops notes with broken front matter. It needs Python 3.10 or later and Git (Git Bash on Windows). Its hooks and engine scripts use no packages and no network. It writes notes, settings, reports and run records in the vault, and backup copies in a folder that you name. Limits: pattern-based masking can miss a secret, and --no-verify skips the git hooks. Release notes are in docs/releases/ of the repository. Release v0.94.0 reads front matter as YAML does, names lines that a commit makes untrue, searches every note and can take its copied files out again.",
     "developerName": "Technoetic",
     "category": "Productivity",
     "capabilities": [
