@@ -588,6 +588,8 @@ class ServerMaskingTests(SearchCase):
         "label, sign and value on three lines": ("# 계정 모음\n비밀번호\n:\n\nsummer2026 그룹웨어 관리자용\n", "summer2026", "그룹웨어 관리자 계정"),
         "four lines": ("# 계정 모음\nauthorization\n:\nbearer\nsummer2026 그룹웨어 관리자용\n", "summer2026", "그룹웨어 관리자 계정"),
         "two labels": ("# 계정 모음\npassword:\npassword:\nsummer2026 그룹웨어 관리자용\n", "summer2026", "그룹웨어 관리자 계정"),
+        "a label behind another value": ("# 계정 모음\n기존 비밀번호: winter2025, 새 비밀번호:\nsummer2026 그룹웨어 관리자용\n", "summer2026",
+                                         "그룹웨어 관리자 계정"),
     }
 
     def call(self, tool, **arguments):
@@ -624,7 +626,7 @@ class ServerMaskingTests(SearchCase):
 
     def test_the_lines_that_the_search_can_show_hold_no_secret_together(self):
         parts = ["비밀번호:", "토큰:", "password:", "비밀번호", ":", "API 키: '", "summer2026 관리자용", "4821자리 번호", "", " ", "\u200b", "\u00a0",
-                 "> 비밀번호:", "> hunter-two-x 관리자", "<svg>", "</svg>", "<!--", "-->", "%% 비밀번호: %%", "본문이다.", "비밀번호: abcd1234", "창고는 3번이다.", "```", "`x`"]
+                 "> 비밀번호:", "> hunter-two-x 관리자", "<svg>", "</svg>", "<!--", "-->", "%% 비밀번호: %%", "본문이다.", "비밀번호: abcd1234", "기존 비밀번호: abcd1234, 새 비밀번호:", "창고는 3번이다.", "```", "`x`"]
         hidden = shown = 0
         for seed in range(1500):
             lines = random.Random(seed).choices(parts, k=random.Random(-seed).randint(2, 9))

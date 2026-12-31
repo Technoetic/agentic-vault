@@ -334,6 +334,7 @@ def _ends_a_secret(lines: list[str], place: int, line: str) -> bool:
     """Whether the shared filter knows a secret that starts above ``place`` and ends in this line.
 
     A label, a quotation mark, a sign and a value can stand on four lines, with blank ones between them.
+    A secret that the lines above hold themselves is taken out first, as in _clean_text.
     """
     above = ""
     for _part in range(3):
@@ -342,7 +343,8 @@ def _ends_a_secret(lines: list[str], place: int, line: str) -> bool:
         if not place:
             return False
         place -= 1
-        above = f"{lines[place]}\n{above}"
+        upper = secret_filter.SENSITIVE.sub(REDACTION_MARKER, lines[place])
+        above = f"{REDACTION_MARKER if _is_sensitive(upper) else upper}\n{above}"
         if _is_sensitive(above + line) and not _is_sensitive(above):
             return True
     return False
