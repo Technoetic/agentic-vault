@@ -37,14 +37,15 @@ NOT_VAULT_TEXT = (
     "host_char_cap: 9500\n"
     "trust_boundary: diagnosis_only_host_hook_execution_unverified\n"
 )
+# Since v0.94.0 the totals also count the line in front of the notes; the sections do not.
 READY_TEXT = (
     "agentic-vault doctor: ready (context_ready)\n"
     "next_action: none\n"
     "hook_would_emit_context: true\n"
     "configured_token_budget: 4100\n"
     "effective_token_budget: 100\n"
-    "estimated_emitted_tokens: 13\n"
-    "estimated_emitted_chars: 46\n"
+    "estimated_emitted_tokens: 58\n"
+    "estimated_emitted_chars: 89\n"
     "host_char_cap: 9500\n"
     "trust_boundary: diagnosis_only_host_hook_execution_unverified\n"
     "handoff: disabled (path_disabled); would_emit=false; configured_budget=4000; effective_budget=0\n"
@@ -70,8 +71,8 @@ READY_REPORT = {
     "hook": {
         "configured_token_budget": 4100,
         "effective_token_budget": 100,
-        "estimated_emitted_chars": 46,
-        "estimated_emitted_tokens": 13,
+        "estimated_emitted_chars": 89,
+        "estimated_emitted_tokens": 58,
         "host_char_cap": 9500,
         "trust_boundary": "diagnosis_only_host_hook_execution_unverified",
         "would_emit_context": True,
