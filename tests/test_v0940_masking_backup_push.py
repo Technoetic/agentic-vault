@@ -169,15 +169,15 @@ OPEN_KEYS = {
     "listed body without a footer": ["- " + B, "- " + K1, "- " + K2, "=- [ ] Order a new key", "=- Tell the team"],
     "table without a footer": ["=| key |", "=| --- |", "| " + B + " |", "| " + K1 + " |", "=| the next row |"],
     "shortened": ["key: " + B, SHORT, "", "=Keep this line."],
-    "shortened with dots between": [B, SHORT, "...", K3, "=Keep this line."],
-    "shortened with a remark": [B, K1, "(중략)", K3, "=남는 줄이다."],
+    "shortened with dots between": [B, SHORT, "...", K3, "=## Next steps", "=Keep this line."],
+    "shortened with a remark": [B, K1, "(중략)", K3, "=## 다음 할 일", "=남는 줄이다."],
     "fields and body": [boundary("BEGIN", "RSA "), "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,00112233", "",
-                        K1, K2, "=Keep this line."],
+                        K1, K2, "=## Next steps", "=Keep this line."],
     "numbered body without a footer": [f"{number:6}\t{line}" for number, line in enumerate((B, K1, K2), 1)]
                                       + ["=     4\tKeep this line."],
-    "blank line between all lines": [B, "", K1, "", K2, "", "=Keep this line."],
+    "blank line between all lines": [B, "", K1, "", K2, "", "=## Next steps", "=Keep this line."],
     "PGP without a footer": [boundary("BEGIN", "PGP ", block=" BLOCK"), "Comment: made up", "", K1, K2, "",
-                             "=Keep this line."],
+                             "=## Next steps", "=Keep this line."],
     "quoted header, then a whole block": ["Header: `" + B + "`", "=The block follows.", B, K1, K2, K3, E,
                                           "=Keep this line."],
     "footer cut off": ["> " + B, "> " + K1, "> " + K2, "=> -----END PRIV", "=Keep this line."],
@@ -192,22 +192,22 @@ OPEN_KEYS = {
                                      "-----END CERTIFICATE-----", "=Keep this line."],
     "a certificate below a quoted body": ["> " + B, "> " + K1, "> " + K2, "=-----BEGIN CERTIFICATE-----",
                                           "=" + "MIIBmadeUp7" * 5, "=-----END CERTIFICATE-----"],
-    "a remark in the middle": [B, K1, "(중간 생략)", K2, K3, "=Keep this line."],
-    "text in the middle": [B, K1, "=(이어서)", K2, K3, "", "=Keep this line."],
-    "a page number in the middle": [B, K1, "", "- 2 -", "", K2, K3, "=Keep this line."],
-    "a caption below the header": [B, "=본문:", K1, K2, "=Keep this line."],
-    "a prompt in the middle": [B, K1, "=$", "$ cat part2", K2, "=Keep this line."],
-    "a last piece behind a blank line": [B, K1, K2, "", K3[-6:], "=Keep this line."],
+    "a remark in the middle": [B, K1, "(중간 생략)", K2, K3, "=## Next steps", "=Keep this line."],
+    "text in the middle": [B, K1, "(이어서)", K2, K3, "", "=## Next steps", "=Keep this line."],
+    "a page number in the middle": [B, K1, "", "- 2 -", "", K2, K3, "=## Next steps", "=Keep this line."],
+    "a caption below the header": [B, "본문:", K1, K2, "=## Next steps", "=Keep this line."],
+    "a prompt in the middle": [B, K1, "$", "$ cat part2", K2, "=## Next steps", "=Keep this line."],
+    "a last piece behind a blank line": [B, K1, K2, "", K3[-6:], "=## Next steps", "=Keep this line."],
     **{f"groups of {size} without a footer{remark}": [B + remark, *(spaced(line, size) for line in (K1, K2, K3)), "",
-                                                      "=Keep this line safe.", "=## Next steps"]
+                                                      "=## Next steps", "=Keep this line safe."]
        for size in (4, 8, 16) for remark in ("", " (server)")},
     "hexadecimal pairs without a footer": [B, *(":".join(f"{ord(char):02x}" for char in line[:16]) for line in (K1, K2, K3)),
-                                           "=Keep this line."],
+                                           "=## Next steps", "=Keep this line."],
     "a step of ordinary words between both lines": [
         B + " (server)", "=Copy the file to Server 2 and restart the service there", "=" + E, "=Keep this line."],
     "words of one length between both lines": [
         B + " (server)", "=Next week Room 2026 will hold many more keys than last year", "=" + E],
-    "words of one length below a key": [B, K1, K2, "=Keep this line safe 2027"],
+    "words of one length below a key": [B, K1, K2, "=## Next steps", "=Keep this line safe 2027"],
 }
 
 
@@ -243,20 +243,37 @@ BROKEN_UP = {
     "as a tag": lambda lines: [f"<k{line[at:at + 24]}>" for line in lines for at in (0, 24, 48) if line[at:]],
     "as a tag in entities": lambda lines: [f"&lt;k{line}&gt;" for line in lines],
 }
-# Lines that stay below a header without an end line, and lines that go there, each alone.
+# Lines that stay below a header without an end line, lines that go there, each alone, and lines with which their section goes.
 TEXT_BELOW = ("새 키는 관리자가 만든다.", "GitHub에서 새 키를 등록한다.", "| 상태 | 확인 |", "- [ ] 담당자에게 알리기", "## 다음 할 일",
               "Keep this line.", "## Next steps", "- [ ] Order a new key", "The server restarts at night.",
               "Copy the file to Server 2 and restart the service there.", "Сервер проверяют каждый месяц.",
               '<p align="center">가운데에 두는 글이다.</p>', "이 키는 암호화되어 있다.",
               "<details>", "</details>", "<br>", "<https://example.com/a>")
-NO_TEXT_BELOW = ("HTTP 200", "2026-12-31", "| 1 | 2 |", "RSA 2048", "1. OK", "Port: 22", "x = 5", "MII...", "PuTTY",
-                 "commit 9f8e7d6c5b4a", "4829 1357 2468", "passphrase: correct horse battery staple", "비밀번호는 푸른 말 전등이다.",
-                 "pass phrase for the key: blue horse lamp", "암호 문구는 푸른 말이다.")
+NO_TEXT_BELOW = ("HTTP 200", "2026-12-31", "| 1 | 2 |", "RSA 2048", "1. OK", "Port: 22", "x = 5", "MII...", "4829 1357 2468")
+SECTION_BELOW = ("passphrase: correct horse battery staple", "비밀번호는 푸른 말 전등이다.", "pass phrase for the key: blue horse lamp",
+                 "암호 문구는 푸른 말이다.", "PW: blue horse lamp", "- pwd = blue horse lamp", "P/W 푸른 말 전등", "| passphrase | blue horse lamp |")
+PHRASE, KOREAN_PHRASE = "correct horse battery staple", "푸른 말 전등 우산"
+# What can stand below a key, with a passphrase in words. No pattern knows such words, with or without a label.
+PHRASES_BELOW = {
+    "right below": [PHRASE], "behind a blank line": ["", PHRASE], "in Korean": ["", KOREAN_PHRASE],
+    "below its label": ["", "Passphrase:", PHRASE], "a blank line below its label": ["", "비밀번호:", "", KOREAN_PHRASE],
+    "behind its label": ["PW: " + PHRASE], "in a fence": ["", "Passphrase:", "```", PHRASE, "```"],
+    "above its label": ["", PHRASE, "(passphrase)"], "in a list": ["- 관리자", "  - " + PHRASE],
+    "in a table": ["", "| name | passphrase |", "|---|---|", "| web | " + PHRASE + " |"],
+    "with a label in German": ["", "Kennwort: " + PHRASE], "with a label in Chinese": ["", "\u5bc6\u7801:", PHRASE],
+    "in a section of its own": ["", "## 암호 문구", "", PHRASE], "below a line of that section": ["", "## Passphrase", "아래와 같다.", "", PHRASE],
+    "in a section with a label": ["", "## 접속 정보", "- 서버를 점검한다", "", "PW:", "", PHRASE],
+    "below a comment in a fence": ["```sh", "# type these words", PHRASE, "```"],
+    "below key text behind a sign": ["# " + K3, PHRASE],
+}
 # Lines below a header that is only mentioned, in code or in a sentence.
 BESIDE_A_MENTION = (
     ["- 배포 키가 `" + B + "` 형식이라 변환이 필요하다", "- docs/plans/SshKeyMigration", "- DeployKeyRotationJob", "- 담당: 김서버"],
     ["- 첫 줄이 `" + B + "`인 파일을 커밋 검사가 막는다", "- " + "8f4b7f84" * 5, "- " + "0ad4b8fa" * 5, "- 끝"],
     ["- `" + B + "`", "- `AK" + "IA...`", "- `gh" + "p_...`"],
+    *(["- 첫 줄이 `" + B + "`인 파일은 커밋하지 않는다", line, "- 담당: 김서버"] for line in (
+        "- Commit: 9f8e7d6c5b4a3210", "- Branch: feature/issue123", "- File: docs/plans/ssh2key", "- MD5: " + "9e107d9d" * 4,
+        "| Commit | 9f8e7d6c5b4a3210 |", "The build Release2 starts at 9:30")),
 )
 
 W1, W2, W3 = "Hunter2" + "example9", "P@ss" + "phrase!7", "correct" + "horse"
@@ -526,8 +543,9 @@ class SessionStartMaskingTests(SessionStartCase):
                     self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, *lines, LAST])).splitlines(),
                                      [FIRST, notice(5), LAST])
             with self.subTest(before=before, after=after, marked="all lines, no footer"):
-                self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, *marked[:-1], LAST])).splitlines(),
-                                 [FIRST, notice(4, closed=False), LAST])
+                self.assertEqual(
+                    hook._redact_sensitive_lines("\n".join([FIRST, *marked[:-1], "## Next steps", LAST])).splitlines(),
+                    [FIRST, notice(4, closed=False), "## Next steps", LAST])
 
     def test_key_text_above_a_footer_without_a_header_is_masked(self) -> None:
         for name, lines in {"plain": [K1, K2, K3, E], "quote": ["> " + line for line in (K1, K2, K3, E)],
@@ -579,9 +597,9 @@ class SessionStartMaskingTests(SessionStartCase):
                 lines = broken_up(body(f"{name}/{seed}", 5))
                 for header, footer in ((B, E), (B + " (server)", E), (B, None), (B + " (server)", None)):
                     with self.subTest(form=name, seed=seed, header=header[27:], footer=bool(footer)):
-                        note = [FIRST, header, *lines, *([footer] if footer else []), "", LAST]
+                        note = [FIRST, header, *lines, *([footer] if footer else []), "", "## Next steps", LAST]
                         shown = hook._redact_sensitive_lines("\n".join(note)).splitlines()
-                        self.assertEqual([line for line in shown if line], [FIRST, *shown[1:2], LAST])
+                        self.assertEqual([line for line in shown if line], [FIRST, *shown[1:2], "## Next steps", LAST])
                         self.assertIn("[REDACTED: ", shown[1])
 
     def test_no_line_of_a_key_is_shown_that_version_0_93_0_hid(self) -> None:
@@ -628,13 +646,28 @@ class SessionStartMaskingTests(SessionStartCase):
                 with self.subTest(header=header, goes=line):
                     masked = hook._redact_sensitive_lines("\n".join([FIRST, header, *TEXT_BELOW[:3], line, *TEXT_BELOW[3:]]))
                     self.assertEqual(masked.splitlines(), [FIRST, notice(1), *TEXT_BELOW[:3], notice(1), *TEXT_BELOW[3:]])
-        # Words between two lines of a key can be a part of it, and letters of another script cannot.
-        note = [FIRST, B, K1, "Made From Words", "(이어서)", K2, LAST]
+        # Below the next heading, words between two lines of a key can be a part of it, and letters of another script cannot.
+        note = [FIRST, B, K1, "## 이어지는 부분", K1, "Made From Words", "(이어서)", K2, LAST]
         self.assertEqual(hook._redact_sensitive_lines("\n".join(note)).splitlines(),
-                         [FIRST, notice(3, closed=False), "(이어서)", notice(1), LAST])
-        note = [FIRST, B, "M I I E v Q", "Made From Words", "이어지는 줄이다.", "I B A D A N", LAST]
-        self.assertEqual(hook._redact_sensitive_lines("\n".join(note)).splitlines(),
-                         [FIRST, notice(2, closed=False), "Made From Words", "이어지는 줄이다.", notice(1), LAST])
+                         [FIRST, notice(2, closed=False), "## 이어지는 부분", notice(2, closed=False), "(이어서)", notice(1), LAST])
+
+    def test_the_section_with_a_key_or_with_a_word_for_its_passphrase_goes(self) -> None:
+        self.assertGreaterEqual(len(PHRASES_BELOW), 15)
+        rest = ["## 다음 할 일", "- 서버를 점검한다", LAST]
+        for header in (B, B + " (server)", "  " + B):
+            for name, lines in PHRASES_BELOW.items():
+                with self.subTest(header=header, phrase=name):
+                    shown = hook._redact_sensitive_lines("\n".join([FIRST, header, K1, K2, *lines, "", *rest])).splitlines()
+                    self.assertEqual([line for line in shown if PHRASE in line or KOREAN_PHRASE in line], [])
+                    self.assertEqual((shown[0], shown[-3:]), (FIRST, rest))
+            for line in SECTION_BELOW:
+                with self.subTest(header=header, goes=line):
+                    note = [FIRST, header, "이런 줄로 시작한다.", "", "## 접속", "첫 줄이다.", line, "", "끝 줄이다.", "", *rest]
+                    self.assertEqual(hook._redact_sensitive_lines("\n".join(note)).splitlines(),
+                                     [FIRST, notice(1), "이런 줄로 시작한다.", "", notice(5, closed=False), "", *rest])
+        # With a remark behind the header and an end line, all of it goes when key text stands there.
+        note = [FIRST, B + " (server)", K1, KOREAN_PHRASE, "", PHRASE, K2, E, LAST]
+        self.assertEqual(hook._redact_sensitive_lines("\n".join(note)).splitlines(), [FIRST, notice(7), LAST])
 
     def test_names_below_a_header_that_is_only_mentioned_stay(self) -> None:
         for lines in BESIDE_A_MENTION:
@@ -793,6 +826,10 @@ class McpMaskingTests(unittest.TestCase):
             "signs": B.replace("BEGIN", "B | G | N"),
             "signs in the last word": "-----BEGIN |<EY-----",
             "an ideograph in the words": B.replace("I", "\u5de5"),
+            "words in Chinese": "-----BEGIN \u79c1\u94a5-----",
+            "words in Chinese behind a name": "-----BEGIN RSA\u79c1\u94a5-----",
+            "words in Japanese": "-----BEGIN \u79d8\u5bc6\u9375-----",
+            "words in kana": "-----BEGIN \u30d7\u30e9\u30a4\u30d9\u30fc\u30c8\u30ad\u30fc-----",
         }
         for name, header in lookalikes.items():
             with self.subTest(letters=name):

@@ -135,8 +135,8 @@ validation). Opening is wide: a begin verb followed anywhere later by a
 credential word starts masking, including a header split across two lines.
 Between dashes, as in the header line of a key file, a lookalike or a sign
 can stand for every letter; Chinese characters and kana count as themselves
-there unless they touch a Latin letter, while words in Russian or Greek can
-still be taken for a header. Elsewhere three letters of the verb and two of
+there unless they touch a Latin letter, and behind the verb they make a header
+(`BEGIN 私钥`), while words in Russian or Greek can still be taken for one. Elsewhere three letters of the verb and two of
 the word (one of a Korean word) have to be real, so that a table or a
 sentence in another script is not taken for a header. Closing is structural, not pattern-enumerating: a
 footer closes a block only when the footer line is plain (boundary runs

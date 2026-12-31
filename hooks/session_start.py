@@ -151,7 +151,7 @@ def _redact_sensitive_lines(text: str) -> str:
 
     One line goes in the place of each masked line and of each run of key
     lines. The rules are those of secret_filter and vault_credential_scan.
-    Below a key without an end line, sentences stay.
+    Below a key without an end line, sentences stay from the next heading on.
     """
     if not text:
         return text
