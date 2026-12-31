@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -954,6 +955,30 @@ class CommandTextTests(VaultCase):
                 with self.subTest(document=name, call=call):
                     call[call.index("--vault") + 1] = str(self.vault)
                     self.assertEqual(run_cli(*call)[0], 0)
+
+    def test_the_documents_describe_the_comparison_and_the_certificate(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("스탬프 번호가 아니라 내용을 비교한다", readme)
+        removal = readme.split("\n## 제거하기\n", 1)[1].split("\n## ", 1)[0]
+        guide = (ROOT / "docs/codex.md").read_text(encoding="utf-8")
+        for text in (removal, guide):
+            self.assertIn("codex plugin list", text)
+
+        bound = re.findall(r"'(\w+\.py)'", inspect.getsource(vault_warning_policy.checker_sha256))
+        self.assertNotIn("vault_healthcheck.py", bound)
+        upgrade = (ROOT / "commands/vault-upgrade.md").read_text(encoding="utf-8")
+        self.assertIn(f"인증서는 검사기 파일 {len(bound)}개와\n`resources/lint-benign-v1.json`의 바이트만 묶으므로", upgrade)
+
+        def certificate() -> str:
+            result = subprocess.run([sys.executable, "-B", f"{VAULT_SCRIPTS}/vault_warning_policy.py", "--certificate"],
+                                    cwd=self.vault, capture_output=True, encoding="utf-8", timeout=300, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        self.install()
+        before = certificate()
+        self.write(CHECKER, re.sub(rb"engine=\S+", b"engine=0.1.0", (self.vault / CHECKER).read_bytes(), count=1))
+        self.assertEqual(certificate(), before)
 
     def test_init_copies_before_the_hooks_are_switched_on_and_then_records(self) -> None:
         text = (ROOT / "commands/vault-init.md").read_text(encoding="utf-8")

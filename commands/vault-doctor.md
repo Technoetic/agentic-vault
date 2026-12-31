@@ -88,7 +88,7 @@ python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_doctor.py" --va
     `00-meta/.vault-install-state.json` 기준으로 `managed`·`modified_by_user`·`user_owned` 상태를 읽기 전용으로 보고한다(종료 코드 불변).
     기록은 사용자가 명시 요청할 때만 `vault_install_state.py record`로 한다. 볼트에서 엔진 파일을 지워 달라는 요청에는 기록이 없어도
     `vault_install_state.py uninstall --vault . --format text`(기본 dry-run)의 목록을 먼저 보여주고, 승인받은 뒤에만 `--apply`를 붙인다.
-    지우면 커밋 검사와 push 차단이 꺼지고 `CLAUDE.md`에 손볼 줄이 남는다는 출력 내용도 함께 알린다.
+    지우면 커밋 검사와 push 차단이 꺼지고 `CLAUDE.md`에 손볼 줄이 남는다는 것, 남은 git 설정·파일과 그 이유도 출력대로 알린다.
 15. 처음 설치한 사용자가 "지금 바로 쓸 수 있는 것과 추가로 준비할 것"을 짧게 묻거나 비(非)볼트 폴더에서 시작 상태를 파악하려 하면 같은 Doctor에 `--summary`를 추가한다.
     볼트 초기화 여부·세션 주입 상태·클라우드 동기화 여부·선택형 도구 준비 상태를 5줄 요약(`capability_summary`)으로 읽기 전용 보고한다(종료 코드 불변).
 16. 사용자가 볼트나 백업 대상이 클라우드 동기화 폴더(OneDrive·Google Drive·Dropbox·iCloud) 안에 있는지 확인할 때는 같은 Doctor에 `--cloud-sync`를 추가한다.
