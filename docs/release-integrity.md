@@ -407,7 +407,7 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
   소스 배포본 금지(`--only-binary :all:`)를 함께 쓰라고 안내한다. 이 모드에서는 모든 요구사항과 의존성에 해시가
   있어야 하고 버전을 `==` 등으로 고정해야 하며, 파일에 적히지 않은 의존성은 오류가 된다(2026-10-19에 읽은 pip 26.2.1
   문서의 설명). [`ci/requirements-audit.txt`](../ci/requirements-audit.txt)는 pip-audit 2.10.1과 그 의존성을 합친
-  29개 패키지를 고정하고, 각 고정 버전에 대해 PyPI에 올라온 파일 전체의 sha256 362개를 담는다. 해시가 맞지 않는
+  29개 패키지를 고정하고, 각 고정 버전에 대해 PyPI에 올라온 파일 전체의 sha256 380개를 담는다. 해시가 맞지 않는
   파일, 목록에 없는 의존성, 소스 배포본은 설치하지 않는다. 설치가 실패하면 감사 단계를 건너뛰고 경고 두 개(설치,
   pip-audit)가 남는다.
 - **설치 없는 감사:** `requirements-dev.txt`는 hypothesis 6.168.5와 sortedcontainers 2.4.0을 `==`로 고정한다.
@@ -450,13 +450,16 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
   `failure`·감사 `skipped`를 주면 경고 두 개를 내고 종료 코드 0으로 끝났다.
 - **워크플로 파싱:** 임시 가상환경의 PyYAML 6.0.3으로 `tests.yml`을 읽었다. `unittest`·`stateful` 작업, 최상위 설정,
   감사 작업의 설정과 checkout·setup-python·zizmor 단계는 v0.24.0(`d2b9315`)과 같았다.
+- **다시 만든 파일(2026-12-31):** 아래 절차로 29개 가운데 15개의 버전이 올랐다(certifi 2026.11.20, filelock 4.6.1,
+  urllib3 2.8.1 등). 새 가상환경에서 해시 확인 설치가 끝까지 됐고, 이 파일의 29개를 감사한 결과는
+  `No known vulnerabilities found`였다(PyPI 취약점 서비스, Windows에서 1회). 위 항목들은 2026-10-19의 파일로 잰 것이다.
 
 #### 갱신 절차
 
 유지관리자가 손으로 갱신한다. CI는 이 파일을 만들거나 고치지 않는다.
 
-1. **기준 시각을 정한다.** 갱신하는 날(UTC)의 14일 전 00:00Z를 `CUTOFF`로 쓴다. 지금 파일은 2026-10-18(UTC)에
-   만들었고 `CUTOFF`는 `2026-10-04T00:00:00Z`다. 이보다 늦게 PyPI에 올라온 버전은 고르지 않는다(게시 14일 유예).
+1. **기준 시각을 정한다.** 갱신하는 날(UTC)의 14일 전 00:00Z를 `CUTOFF`로 쓴다. 지금 파일은 2026-12-31(UTC)에
+   만들었고 `CUTOFF`는 `2026-12-17T00:00:00Z`다. 이보다 늦게 PyPI에 올라온 버전은 고르지 않는다(게시 14일 유예).
    pip-audit을 올리려면 PyPI 게시일이 `CUTOFF`보다 앞선 버전으로 [`ci/requirements-audit.in`](../ci/requirements-audit.in)의
    고정값을 바꾼다.
 2. **저장소 밖 새 가상환경에 도구를 설치한다.** `VENV`는 저장소 밖 경로다. Windows에서는 `VENV/bin/` 대신
