@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -151,11 +152,18 @@ def legacy_recall_diagnostics(value):
             if key not in {"omitted_paths_sample", "scope_state", "answer_state"}}
 
 
+# v0.94.0 writes the state of a replaced or withdrawn note behind its source
+# label. Take it out so the pinned digests keep proving the rest of the text.
+RETIRED_MARK = re.compile(r"(?m)^(\[Source: .+:\d+\]) \((?:대체됨|철회됨|보관)(?: → .+)?\)$")
+
+
 def _canonical(value):
     # Ten significant digits absorb last-ulp libm differences between CI platforms.
     if isinstance(value, float):
         return format(value, ".10g")
     if isinstance(value, dict):
+        if isinstance(value.get("context"), str):
+            value = {**value, "context": RETIRED_MARK.sub(r"\1", value["context"])}
         return {key: _canonical(legacy_inventory_verification(item) if key == "inventory_verification" else item)
                 for key, item in legacy_recall_diagnostics(value).items()}
     if isinstance(value, (list, tuple)):
