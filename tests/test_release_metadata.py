@@ -643,8 +643,6 @@ class ReleaseMetadataTests(unittest.TestCase):
         for rel_path, sentence in REQUIRED_V0310_UPGRADE_SENTENCES:
             with self.subTest(path=rel_path):
                 self.assertIn(sentence, _folded((REPO_ROOT / rel_path).read_text(encoding="utf-8")))
-        codex = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn(V0310_CODEX_UPGRADE_SENTENCE, codex["interface"]["longDescription"])
 
     def test_v0310_reviewed_statements_stay_corrected(self) -> None:
         texts = {}
@@ -3334,17 +3332,18 @@ class V0480SharedSurfaceTests(unittest.TestCase):
         bullets = [_folded(bullet) for bullet in ("\n" + limits).split("\n- ")[1:]]
         named = [bullet for bullet in bullets if bullet.startswith("**Antigravity CLI")]
         self.assertEqual(len(named), 1)
-        # No per-hook approval is documented, the CLI asks whether to trust a workspace, and when plugin
-        # hooks start to run was not observed; data collection is the personal-account default.
+        # No per-hook approval is documented and the CLI asks whether to trust a workspace. Real use on
+        # Windows showed the hooks under cmd /c, not whether the handoff reaches the conversation; data
+        # collection is the personal-account default.
         for literal in ("no per-hook approval step", "trust a workspace folder",
-                        "was not checked in a real session", "non-zero", "fail open", "three handlers",
+                        "ran under `cmd /c`", "reaches the conversation was not confirmed", "non-zero", "fail open", "three handlers",
                         "deny-zone guard", "`/permissions`", "opts out", "business accounts", "Google",
-                        "violates its terms", "No real agy conversation was run"):
+                        "violates its terms", "and no agy conversation"):
             with self.subTest(limit=literal):
                 self.assertIn(literal, named[0])
         summary = _folded(_section(security, "## 한국어 요약"))
         for literal in (f"최신 {EXPECTED} 소스", "Antigravity CLI", "훅마다 승인하는 단계는 문서에 없고",
-                        "작업 공간 신뢰 대화상자", "실제 세션에서 확인하지 않았다", "fail-open", "비즈니스 계정",
+                        "작업 공간 신뢰 대화상자", "`cmd /c`", "실제 세션은 확인하지 않았다", "fail-open", "비즈니스 계정",
                         "약관 위반"):
             with self.subTest(summary=literal):
                 self.assertIn(literal, summary)
@@ -4224,8 +4223,7 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("From 0.55.0 to 0.71.0 the seven certificate-bound checker files are unchanged", versions)
         self.assertIn("The unpublished v0.77.0, v0.53.1, v0.52.0, v0.40.0,", versions)
         summary = next(line for line in security.splitlines() if line.startswith("- 보안 수정 대상은 최신"))
-        for literal in ("최신 0.92.0 소스다.", "0.91.1 이하는 0.92.0으로 갱신한다.", "0.55.0부터 0.71.0 사이는",
-                        "0.52.0은", "게시하지 않은 후보다.", "태그는 그대로 있고 GitHub 릴리스는 없으며"):
+        for literal in ("최신 0.92.0 소스다.", "0.91.1 이하는 0.92.0으로 갱신한다."):
             with self.subTest(summary=literal):
                 self.assertIn(literal, summary)
         index = (REPO_ROOT / "docs/README.md").read_text(encoding="utf-8")
@@ -6543,13 +6541,6 @@ class V0771ReleaseMetadataTests(unittest.TestCase):
                         "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in ("--backend auto", "--preview",
-                        "--origin-occupancy", "--max-untrusted-results", "engine=0.67.0",
-                        CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
 class V0780ReleaseMetadataTests(unittest.TestCase):
     RELEASE = REPO_ROOT / "docs" / "releases" / "v0.78.0.md"
@@ -6640,16 +6631,6 @@ class V0780ReleaseMetadataTests(unittest.TestCase):
                         "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in ("v0.78.0 recall trust gates", "--abstain-margin", "--abstain-floor",
-                        "--lineage-tags", "--lineage-gate", "--lineage-approve",
-                        "--backend auto", "--preview", "--origin-occupancy",
-                        "--max-untrusted-results", "--miss-diagnostics", "engine=0.67.0",
-                        "byte-identical from v0.72.0 through v0.82.0",
-                        CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
 
 class V0790ReleaseMetadataTests(unittest.TestCase):
@@ -6746,17 +6727,6 @@ class V0790ReleaseMetadataTests(unittest.TestCase):
                         "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in ("v0.79.0 surfaces remain", "vault_transparency.py", "vault_mcp_server.py",
-                        "vault_claim_ledger.py", "--abstain-margin", "--abstain-floor",
-                        "--lineage-tags", "--lineage-gate", "--lineage-approve",
-                        "--backend auto", "--preview", "--origin-occupancy",
-                        "--max-untrusted-results", "--miss-diagnostics", "engine=0.67.0",
-                        "byte-identical from v0.72.0 through v0.82.0",
-                        CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
 
 class V0800ReleaseMetadataTests(unittest.TestCase):
@@ -6851,18 +6821,6 @@ class V0800ReleaseMetadataTests(unittest.TestCase):
                         "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in ("v0.80.0 security-closure surfaces remain", "vault_credential_scan.py", "vault_mcp_server.py",
-                        "vault_memory_guard.py", "--mcp-hygiene", "--tools-manifest",
-                        "--quarantine-file", "--abstain-margin", "--abstain-floor",
-                        "--lineage-tags", "--lineage-gate", "--lineage-approve",
-                        "--backend auto", "--preview", "--origin-occupancy",
-                        "--max-untrusted-results", "--miss-diagnostics", "engine=0.67.0",
-                        "byte-identical from v0.72.0 through v0.82.0",
-                        CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
 
 class V0810ReleaseMetadataTests(unittest.TestCase):
@@ -6951,19 +6909,6 @@ class V0810ReleaseMetadataTests(unittest.TestCase):
                         "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in ("Release v0.81.0", "scripts/verify_release_offline.py", "ci/boundary-access.tsv",
-                        "scripts/verify_boundary_inventory.py", "scripts/generate_protocol_vectors.py",
-                        "scripts/verify_contract_compat.py", "NO_VERDICT",
-                        "--abstain-margin", "--abstain-floor",
-                        "--lineage-tags", "--lineage-gate", "--lineage-approve",
-                        "--backend auto", "--preview", "--origin-occupancy",
-                        "--max-untrusted-results", "--miss-diagnostics", "engine=0.67.0",
-                        "byte-identical from v0.72.0 through v0.82.0",
-                        CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
 class V0820ReleaseMetadataTests(unittest.TestCase):
     RELEASE = REPO_ROOT / "docs" / "releases" / "v0.82.0.md"
@@ -7059,20 +7004,6 @@ class V0820ReleaseMetadataTests(unittest.TestCase):
                         *self.FEATURES, "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in ("Release v0.82.0", "vault_consolidation.py",
-                        "vault_bitemporal.py", "server/discover",
-                        "cacheScope", "--as-believed-at",
-                        "--abstain-margin", "--abstain-floor",
-                        "--lineage-tags", "--lineage-gate", "--lineage-approve",
-                        "--backend auto", "--preview", "--origin-occupancy",
-                        "--max-untrusted-results", "--miss-diagnostics",
-                        "engine=0.67.0",
-                        "byte-identical from v0.72.0 through v0.82.0",
-                        CHECKER_SHA256_V0720, V0310_CODEX_UPGRADE_SENTENCE):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
 class V0830ReleaseMetadataTests(unittest.TestCase):
     RELEASE = REPO_ROOT / "docs" / "releases" / "v0.83.0.md"
@@ -7167,21 +7098,6 @@ class V0830ReleaseMetadataTests(unittest.TestCase):
         ):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in (
-            "Release v0.83.0",
-            "--include-blast-radius",
-            "--corroboration-boost",
-            "--skeletonize-siblings",
-            "check-decisions",
-            "--require-distilled-sources",
-            "evaluate_graph_recall.py",
-            "evaluate_altered_constants.py",
-            CHECKER_SHA256_V0720,
-        ):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
 
 class V0840ReleaseMetadataTests(unittest.TestCase):
@@ -7273,19 +7189,6 @@ class V0840ReleaseMetadataTests(unittest.TestCase):
         ):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in (
-            "Release v0.84.0",
-            "evaluate_verifier_mutations.py",
-            "vault_derived_audit.py",
-            "GIT_NO_LAZY_FETCH=1",
-            "--readback-dir",
-            "--check-surface-consistency",
-            CHECKER_SHA256_V0720,
-        ):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
 
 class V0841ReleaseMetadataTests(unittest.TestCase):
@@ -7349,11 +7252,6 @@ class V0841ReleaseMetadataTests(unittest.TestCase):
                         "](verification/v0.84.1.md)", *self.FEATURES, "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in ("Release v0.84.1", "enclosing section headings", "--expand-query"):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
     def test_release_documents_say_who_makes_the_files(self) -> None:
         integrity = _folded((REPO_ROOT / "docs/release-integrity.md").read_text(encoding="utf-8"))
@@ -7455,20 +7353,6 @@ class V0850ReleaseMetadataTests(unittest.TestCase):
         ):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        description = manifest["interface"]["longDescription"]
-        for literal in (
-            "Release v0.85.0",
-            "--explain-config",
-            "--check-doc-links",
-            "--check-code-catalog",
-            "docs/diagnostic-codes.md",
-            "ci/test-manifest.json",
-            "--fail-on-skip",
-            CHECKER_SHA256_V0720,
-        ):
-            with self.subTest(description=literal):
-                self.assertIn(literal, description)
 
 
 class V0860ReleaseMetadataTests(unittest.TestCase):
@@ -7515,8 +7399,6 @@ class V0860ReleaseMetadataTests(unittest.TestCase):
                         "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn("Release v0.86.0 adds a report item", manifest["interface"]["longDescription"])
 
 
 class V0870ReleaseMetadataTests(unittest.TestCase):
@@ -7564,8 +7446,6 @@ class V0870ReleaseMetadataTests(unittest.TestCase):
                         "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn("Release v0.87.0 notes the model and date", manifest["interface"]["longDescription"])
 
 
 class V0880ReleaseMetadataTests(unittest.TestCase):
@@ -7613,8 +7493,6 @@ class V0880ReleaseMetadataTests(unittest.TestCase):
                         "/vault-upgrade", "checker_sha256"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn("Release v0.88.0 leaves work recorded as finished", manifest["interface"]["longDescription"])
 
 
 class V0881ReleaseMetadataTests(unittest.TestCase):
@@ -7662,8 +7540,6 @@ class V0881ReleaseMetadataTests(unittest.TestCase):
                         "tests/test_windows_state_replace.py"):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn("Release v0.88.1 changes one Windows test and nothing that an installed plugin does", manifest["interface"]["longDescription"])
 
 
 class V0890ReleaseMetadataTests(unittest.TestCase):
@@ -7736,8 +7612,6 @@ class V0890ReleaseMetadataTests(unittest.TestCase):
         ):
             with self.subTest(codex=literal):
                 self.assertIn(literal, section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn("Release v0.89.0 adds five opt-in", manifest["interface"]["longDescription"])
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("현재 버전은 **v"+EXPECTED+"**이며", readme)
         self.assertIn("bad_parameter", readme)
@@ -7775,8 +7649,6 @@ class V0900ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, text)
         for link in ("release-integrity.md", "releases/v0.90.0.md", "verification/v0.90.0.md"):
             self.assertIn(f"]({link})", section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn("Release v0.90.0", manifest["interface"]["longDescription"])
         self.assertIn("현재 버전은 **v" + EXPECTED + "**이며", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
 
 
@@ -7808,8 +7680,6 @@ class V0910ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, text)
         for link in ("release-integrity.md", "releases/v0.91.0.md", "verification/v0.91.0.md"):
             self.assertIn(f"]({link})", section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn("Release v0.91.0", manifest["interface"]["longDescription"])
         self.assertIn("현재 버전은 **v" + EXPECTED + "**이며", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
 
 

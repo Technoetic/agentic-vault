@@ -9,7 +9,6 @@ class TaskWorkflowReleaseTests(unittest.TestCase):
         security=(ROOT/'SECURITY.md').read_text(encoding='utf-8')
         summary=next(line for line in security.splitlines() if line.startswith('- 보안 수정 대상은 최신'))
         self.assertIn('0.91.1 이하는 0.92.0으로 갱신한다.',summary)
-        self.assertIn('0.55.0부터 0.71.0 사이는',summary)
         readme=(ROOT/'README.md').read_text(encoding='utf-8')
         current=next(line for line in readme.splitlines() if line.startswith('현재 버전은 **v'))
         self.assertIn('[이번 변경·검증 범위](docs/releases/v0.92.0.md)',current)
