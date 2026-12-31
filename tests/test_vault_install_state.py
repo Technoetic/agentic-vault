@@ -38,19 +38,13 @@ class VaultInstallStateTests(unittest.TestCase):
         )
         (self.vault / "00-meta" / "handoff.md").write_text("Continue.\n", encoding="utf-8")
         (self.vault / "00-meta" / "hot.md").write_text("Hot.\n", encoding="utf-8")
-        # Stamped managed files
-        (self.vault / "00-meta" / "scripts" / "vault_healthcheck.py").write_text(
-            "#!/usr/bin/env python3\n# agentic-vault:healthcheck engine=0.54.0\n",
-            encoding="utf-8",
-        )
-        (self.vault / "00-meta" / "scripts" / "git-hooks" / "pre-commit").write_text(
-            "#!/bin/sh\n# agentic-vault:hook engine=0.54.0\n",
-            encoding="utf-8",
-        )
-        (self.vault / ".claude" / "rules" / "vault-workflow.md").write_text(
-            "<!-- agentic-vault:rule engine=0.54.0 -->\n# Workflow\n",
-            encoding="utf-8",
-        )
+        # Managed files as the plugin ships them
+        for rel, source in (
+            ("00-meta/scripts/vault_healthcheck.py", SCRIPTS / "vault_healthcheck.py"),
+            ("00-meta/scripts/git-hooks/pre-commit", ROOT / "assets/git-hooks/pre-commit"),
+            (".claude/rules/vault-workflow.md", ROOT / "assets/templates/rules/vault-workflow.md"),
+        ):
+            (self.vault / rel).write_bytes(source.read_bytes())
         # Unstamped AGENTS.md -> must be treated as user_owned!
         (self.vault / "AGENTS.md").write_text("# Hand-crafted user AGENTS\n", encoding="utf-8")
 
@@ -157,11 +151,16 @@ class VaultInstallStateTests(unittest.TestCase):
         refreshed = json.loads(state_path.read_text(encoding="utf-8"))
         self.assertNotIn(rel, [item["path"] for item in refreshed["entries"]])
 
-    def test_refuses_uninstall_without_recorded_state(self) -> None:
+    def test_uninstall_without_recorded_state_removes_only_known_content(self) -> None:
+        rule_file = self.vault / ".claude" / "rules" / "vault-workflow.md"
+        with rule_file.open("ab") as handle:
+            handle.write(b"local rule change\n")
         res = vault_install_state.uninstall_managed(self.vault, apply=True)
-        self.assertEqual(res["status"], "refused")
-        self.assertEqual(res["reason_code"], "not_recorded")
-        self.assertTrue((self.vault / "00-meta" / "scripts" / "vault_healthcheck.py").is_file())
+        self.assertEqual(res["status"], "applied")
+        self.assertFalse(res["state_removed"])
+        self.assertFalse((self.vault / "00-meta" / "scripts" / "vault_healthcheck.py").exists())
+        self.assertTrue(rule_file.is_file())
+        self.assertIn({"path": ".claude/rules/vault-workflow.md", "reason": "differs"}, res["preserved"])
 
     def test_rejects_symlinked_managed_target(self) -> None:
         outside = self.vault.parent / "outside-secret.txt"
@@ -250,6 +249,7 @@ class VaultInstallStateTests(unittest.TestCase):
 
         # Modify a managed file and verify structured near_misses reason.
         rule_file = self.vault / ".claude" / "rules" / "vault-workflow.md"
+        shipped = rule_file.read_bytes()
         rule_file.write_text("<!-- agentic-vault:rule engine=0.54.0 -->\n# Edited\n", encoding="utf-8")
         drift = vault_install_state.diagnose_install_state(self.vault)
         self.assertEqual(drift["status"], "drift_detected")
@@ -259,6 +259,7 @@ class VaultInstallStateTests(unittest.TestCase):
         )
 
         # Partial uninstall re-seals the remaining manifest cleanly.
+        rule_file.write_bytes(shipped)
         vault_install_state.record_install_state(self.vault)
         rule_file.write_text("<!-- agentic-vault:rule engine=0.54.0 -->\n# Edited again\n", encoding="utf-8")
         applied = vault_install_state.uninstall_managed(self.vault, apply=True)
