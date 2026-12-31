@@ -75,6 +75,7 @@ import re
 import stat
 import subprocess
 import sys
+import traceback
 import unicodedata
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath
@@ -2760,8 +2761,12 @@ def hook_answer(text: str) -> str:
     """One line of JSON that makes a host add text to the conversation.
 
     Claude Code takes nothing else from the stdout of an asynchronous hook. The
-    line is ASCII, so no console encoding can break it.
+    line is ASCII, so no console encoding can break it. The text becomes one line
+    as well: a vault name or a path in it could end the line, reorder it or hold
+    half a surrogate pair, so such characters are written as config_key_display does.
     """
+    text = "".join(config_key_display(char)[1:-1]
+                   if unicodedata.category(char) in _CONFIG_KEY_ESCAPED_CATEGORIES else char for char in text)
     return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
 
 
@@ -2804,7 +2809,14 @@ def main() -> int:
         "complete": False, "extension_input_complete": False,
         "warning_promotion_active": False,
     }
-    rc = _main(args, summary)
+    try:
+        rc = _main(args, summary)
+    except Exception:
+        if not args.hook:
+            raise
+        # Without the answer below a host would show nothing of a check that broke off.
+        traceback.print_exc()
+        rc = 1
     if args.json_summary:
         summary["exit_code"] = rc
         print(json.dumps(summary, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
@@ -3183,15 +3195,20 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                     and not is_rule_doc(p)
                     and incoming.get(p.stem, 0) == 0 and p.stem not in hub_stems
                     and p not in orphans]
+
+    def is_unreadable(rel: str) -> bool:
+        """설정의 철자는 디스크와 대소문자·NFC/NFD 표기가 다를 수 있으므로 접어서 견준다."""
+        return fold_path_part(rel) in {fold_path_part(seen) for seen, _ in unreadable}
+
     # 인덱스를 못 읽었으면 인덱스만 가리키는 노트까지 고아로 보이므로 이 판정을 하지 않는다.
     orphan_skip_note: str | None = None
-    if index_rel in consumer_paths and index_rel not in approved_note_texts:
+    if index_rel not in approved_note_texts and is_unreadable(index_rel) and (vault / index_rel).is_file():
         orphans, semi_orphans = [], []
         orphan_skip_note = "- 검사 생략 (인덱스 노트를 읽지 못함 — §14)"
 
     def count_unreadable(rel: str, error: OSError) -> None:
         """Name a note that a section below cannot read under section 14, once."""
-        if all(seen.casefold() != rel.casefold() for seen, _ in unreadable):
+        if not is_unreadable(rel):
             unreadable.append((rel, f"{type(error).__name__}: {error}"))
 
     # --- 인덱스 미등록 ----------------------------------------------------------
@@ -3584,7 +3601,8 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         if config_derived_output:
             _ensure_config_health_report_contained(vault, out)
-        out.write_text("\n".join(lines), encoding="utf-8")
+        # A file name that is no valid text (half a surrogate pair) must not cost the whole report.
+        out.write_text("\n".join(lines), encoding="utf-8", errors="backslashreplace")
     except (OSError, HealthcheckError) as e:
         print(f"[vault-healthcheck] 오류: 리포트 쓰기 실패({out}) — {e}", file=sys.stderr)
         return 1
@@ -3599,7 +3617,8 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                        if checkpoint_change_count else "")
     unknown_key_note = (f" ⚠️알 수 없는 설정 키 {len(unknown_keys)}건(§0)"
                         if unknown_keys else "")
-    line = (f"[vault-healthcheck] '{vault_name}' 노트 {len(targets)}개 검사, "
+    shown_name = vault_name[:80] + "…" if args.hook and len(vault_name) > 80 else vault_name
+    line = (f"[vault-healthcheck] '{shown_name}' 노트 {len(targets)}개 검사, "
             f"이슈 {total_issues}건(치명 {critical}건) → {out}{drift_note}{read_note}{link_note}"
             f"{sync_note}{checkpoint_note}{unknown_key_note}")
     # Counts only. Evidence reads skipped by the byte budget are not read
