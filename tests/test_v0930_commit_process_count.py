@@ -314,6 +314,36 @@ class StagedVaultTests(unittest.TestCase):
             self.assertIn(f"스테이징 차단: n/{name}.md:5 — 삭제·개명된 노트 'gone' 백링크가 남아 있음\n", output)
         self.assertEqual(output.count('스테이징 차단: '), 2 * len(names))
 
+    def test_the_users_git_settings_do_not_change_the_backlink_check(self):
+        lonely = note('lonely', 'word ' * 50)
+        self.seed({'n/gone.md': note('gone'), 'n/lonely.md': lonely, 'n/reader.md': note('reader', '[[gone]]'),
+                   '.gitmodules': '[submodule "sub"]\n\tpath = n/sub\n\turl = ./sub\n'})
+        submodule = self.vault / 'n' / 'sub'
+        submodule.mkdir(parents=True)
+        (submodule / 'side.md').write_bytes(note('side', '[[lonely]] [[gone]]').encode())
+        self.git('-C', 'n/sub', 'init', '-q', '--template=')
+        self.git('-C', 'n/sub', 'add', 'side.md')
+        self.git('update-index', '--add', '--cacheinfo', f'160000,{"1" * 40},n/sub')
+        settings = self.vault / '.git' / 'config'
+        before = settings.read_text(encoding='utf-8') + '[submodule "sub"]\n\tactive = true\n'
+        blocked = "스테이징 차단: n/reader.md — 삭제·개명된 노트 'gone' 백링크가 남아 있음\n"
+        for change, code, expected in (({'n/lonely.md': None, 'n/renamed.md': lonely}, 0, ''),
+                                       ({'n/gone.md': None}, 1, blocked)):
+            self.index(change)
+            for setting, effect in (('[color]\n\tui = always\n', b'\x1b['), ('[color]\n\tgrep = always\n', b'\x1b['),
+                                    ('[submodule]\n\trecurse = true\n', b'n/sub/side.md')):
+                with self.subTest(setting=setting, code=code):
+                    settings.write_text(before + setting, encoding='utf-8', newline='\n')
+                    self.assertIn(effect, self.git('grep', '--cached', '-l', 'title').stdout)  # the setting is in force
+                    self.assertEqual(self.staged(code)[0], expected)
+
+    def test_a_note_that_only_the_backlink_search_reports_is_named(self):
+        self.seed({'n/gone.md': note('gone')})
+        self.index({'n/gone.md': None})
+        with mock.patch.object(health, '_grep_index_backlink_paths', return_value=['n/new.md']):
+            self.assertEqual(self.staged(1)[0], '[vault-healthcheck] staged 오류: git grep reported a note that '
+                                                'git ls-files did not list: n/new.md\n')
+
     def test_a_baseline_is_read_by_its_id_and_a_missing_one_is_reported(self):
         before = note('Hot', 'word ' * 100)
         self.seed({'n/old name.md': before, **{f'n/{number}.md': note(f'n{number}') for number in range(8)}},
