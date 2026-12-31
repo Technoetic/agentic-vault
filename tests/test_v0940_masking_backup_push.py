@@ -239,13 +239,25 @@ BROKEN_UP = {
     "hexadecimal without colons": lambda lines: [cut(hexadecimal(line, ""), 8) for line in lines],
     "bytes of a program in hexadecimal": lambda lines: ["0x" + hexadecimal(line, ", 0x") + "," for line in lines],
     "bytes of a program in decimal": lambda lines: [", ".join(str(ord(char)) for char in line[:20]) + "," for line in lines],
+    "in a tag": lambda lines: [f'<line v="{line[at:at + 32]}"/>' for line in lines for at in (0, 32) if line[at:]],
+    "as a tag": lambda lines: [f"<k{line[at:at + 24]}>" for line in lines for at in (0, 24, 48) if line[at:]],
+    "as a tag in entities": lambda lines: [f"&lt;k{line}&gt;" for line in lines],
 }
 # Lines that stay below a header without an end line, and lines that go there, each alone.
 TEXT_BELOW = ("새 키는 관리자가 만든다.", "GitHub에서 새 키를 등록한다.", "| 상태 | 확인 |", "- [ ] 담당자에게 알리기", "## 다음 할 일",
               "Keep this line.", "## Next steps", "- [ ] Order a new key", "The server restarts at night.",
-              "Copy the file to Server 2 and restart the service there.", "Сервер проверяют каждый месяц.")
+              "Copy the file to Server 2 and restart the service there.", "Сервер проверяют каждый месяц.",
+              '<p align="center">가운데에 두는 글이다.</p>', "이 키는 암호화되어 있다.",
+              "<details>", "</details>", "<br>", "<https://example.com/a>")
 NO_TEXT_BELOW = ("HTTP 200", "2026-12-31", "| 1 | 2 |", "RSA 2048", "1. OK", "Port: 22", "x = 5", "MII...", "PuTTY",
-                 "commit 9f8e7d6c5b4a", "4829 1357 2468")
+                 "commit 9f8e7d6c5b4a", "4829 1357 2468", "passphrase: correct horse battery staple", "비밀번호는 푸른 말 전등이다.",
+                 "pass phrase for the key: blue horse lamp", "암호 문구는 푸른 말이다.")
+# Lines below a header that is only mentioned, in code or in a sentence.
+BESIDE_A_MENTION = (
+    ["- 배포 키가 `" + B + "` 형식이라 변환이 필요하다", "- docs/plans/SshKeyMigration", "- DeployKeyRotationJob", "- 담당: 김서버"],
+    ["- 첫 줄이 `" + B + "`인 파일을 커밋 검사가 막는다", "- " + "8f4b7f84" * 5, "- " + "0ad4b8fa" * 5, "- 끝"],
+    ["- `" + B + "`", "- `AK" + "IA...`", "- `gh" + "p_...`"],
+)
 
 W1, W2, W3 = "Hunter2" + "example9", "P@ss" + "phrase!7", "correct" + "horse"
 W4, W5 = "Ab" + "1!", "MadeUp" * 6 + "/x7Ab"
@@ -624,6 +636,14 @@ class SessionStartMaskingTests(SessionStartCase):
         self.assertEqual(hook._redact_sensitive_lines("\n".join(note)).splitlines(),
                          [FIRST, notice(2, closed=False), "Made From Words", "이어지는 줄이다.", notice(1), LAST])
 
+    def test_names_below_a_header_that_is_only_mentioned_stay(self) -> None:
+        for lines in BESIDE_A_MENTION:
+            with self.subTest(note=lines[1]):
+                self.assertEqual(hook._redact_sensitive_lines("\n".join([FIRST, *lines, LAST])).splitlines(),
+                                 [FIRST, notice(1), *lines[1:], LAST])
+                shown = hook._redact_sensitive_lines("\n".join([FIRST, lines[0], K1, K2, *lines[1:], LAST]))
+                self.assertTrue(shown.startswith(FIRST) and shown.endswith(LAST) and K1 not in shown and K2 not in shown, shown)
+
     def test_a_value_beside_a_label_in_bold_or_in_a_name_is_masked(self) -> None:
         for label in VALUES_BESIDE:
             with self.subTest(label=label):
@@ -772,6 +792,7 @@ class McpMaskingTests(unittest.TestCase):
             "flags": B.replace("BEGIN", "".join(chr(0x1f1e6 + ord(char) - ord("A")) for char in "BEGIN")),
             "signs": B.replace("BEGIN", "B | G | N"),
             "signs in the last word": "-----BEGIN |<EY-----",
+            "an ideograph in the words": B.replace("I", "\u5de5"),
         }
         for name, header in lookalikes.items():
             with self.subTest(letters=name):
@@ -780,6 +801,8 @@ class McpMaskingTests(unittest.TestCase):
 
     def test_sentences_and_tables_are_no_header_of_a_key(self) -> None:
         for lines in (["服务器上安装 Intel 驱动，然后把 Git 仓库的内容更新到最新版本。"], ["YouTubeの動画を見て、Gitの使い方を学んだ。"],
+                      ["先构建\u2014\u2014也就是打包前端和后端两部分\u2014\u2014再部署到服务器。"], ["使用 --config 参数指定配置文件的路径 --verbose 打印日志"],
+                      ["彼は\u2015\u2015とても静かな声でそう言って\u2015\u2015部屋を出た。"],
                       ["Сначала установите Intel драйвер, потом откройте Git репозиторий."],
                       ["เปิดไฟล์ index.html แล้วตรวจสอบ Git บนเซิร์ฟเวอร์"],
                       ["| 항목 | 1월 | 2월 | 3월 | 상태 |", "| --- | --- | --- | --- | --- |", "| 토큰 발급 | ✅ | ✅ | ✅ | in progress |"],

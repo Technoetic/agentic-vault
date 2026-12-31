@@ -111,15 +111,21 @@ _TAG_WIDE = re.compile(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>")
 _TAG_STRICT = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
 
 
+_LATIN = re.compile("[A-Za-z]")
+
+
 def _squash(text: str, wide: bool, framed: bool = False) -> str:
     """The letters and digits of the text, "?" for each possible lookalike.
 
     An ASCII sign can stand for a letter only inside a word (beg|n) or in a
-    framed line; in a table, a formula or a code fence it is a sign.
+    framed line; in a table, a formula or a code fence it is a sign. Hangul
+    is no lookalike, nor are kana and ideographs, except beside a Latin letter.
     """
     return "".join(
         char if char.isascii() and char.isalnum()
         or "\uac00" <= char <= "\ud7a3"
+        or "\u3040" <= char <= "\u9fff"
+        and not _LATIN.search(text[max(place - 1, 0):place + 2])
         else "?" if char.isalpha() or wide
         and unicodedata.category(char)[0] in "LMNS"
         and (framed or not char.isascii() or text[place - 1:place].isalnum()
@@ -930,6 +936,9 @@ _TEXT_WORD = re.compile(r"[A-Z]?[a-z]{2,}")
 _NAME = re.compile(r"[a-z]*(?:[A-Z][a-z]+)+")       # GitHub, iPhone
 _PADDING = re.compile(r"[A-Za-z0-9+/]=+(?!\S)")
 _TEXT_GAP = 3    # lines of words that go with the key lines on both sides of them
+# The words behind these open the key; "암호화" and "암호학" are another matter.
+_PASS_WORD = re.compile(
+    r"pass[ _-]?(?:word|wd|phrase|code)|암호(?![화학])|비밀\s?번호|비번|패스\s?(?:워드|프레이즈|코드)", re.IGNORECASE)
 
 
 def private_key_blocks(lines: list[str]) -> dict[int, tuple[int, bool]]:
@@ -994,17 +1003,29 @@ def _reads(line: str) -> str:
     return "key" if rest >= 8 else "doubt"
 
 
+def _key_in_a_tag(line: str) -> bool:
+    """Whether the tags of a line, which _reads() leaves out, hold key text."""
+    text = _plain(line)
+    if "<" not in text:
+        return False
+    text = text.replace("<", " ").replace(">", " ")
+    return _reads(text) == "key" or any(len(piece) >= 12 and _kinds(piece) > 1 for piece in _PIECE.findall(text))
+
+
 def _doubtful_lines(lines: list[str], first: int, stop: int, last: int | None = None) -> list[int]:
     """The header, and the lines from there to ``stop`` that are not certainly text.
 
     Words between two key lines go with them, as a few groups of key text can
-    look like words. A doubtful line goes alone. ``last`` is the end line,
-    which goes when anything below the header does.
+    look like words. A doubtful line goes alone, and so does one that may hold
+    the passphrase. ``last`` is the end line, which goes when anything below
+    the header does.
     """
     found = [first]
     words: list[int] = []
     for index in range(first + 1, stop):
-        kind = "key" if index == last and len(found) > 1 else _reads(lines[index])
+        kind = "key" if index == last and len(found) > 1 or _key_in_a_tag(lines[index]) else _reads(lines[index])
+        if kind in ("text", "words") and _PASS_WORD.search(_plain(lines[index])):
+            kind = "doubt"
         if kind == "words":
             words.append(index)
         elif kind == "key":
@@ -1067,6 +1088,8 @@ def _blocks_by_form(lines: list[str]) -> dict[int, tuple[int, bool]]:
         for index in range(stop, limit):
             if not passed:
                 kind = _key_text(lines[index], least if index == stop else 16, mark)
+                if kind and mark.told and least == 8 and _kinds(_unmarked(_shown(lines[index]))) < 3:
+                    kind = False    # a name, a path or a commit below a header that is only mentioned
                 if kind:
                     stop, least = index + 1, 2
                 if kind is not False:

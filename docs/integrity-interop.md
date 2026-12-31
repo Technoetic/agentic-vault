@@ -108,8 +108,8 @@ execute tool:
   options. `diagnostics.withheld_notes` gives only the number of the
   credential-block notes, and `search_complete` is then false. In a cited line
   a value below its label, in a table column below a header cell, in a key
-  block or of a known pattern is hidden as in `vault_read_note`, which can
-  besides withhold a whole note.
+  block or of a known pattern is hidden as in `vault_read_note`. Of a note
+  that `vault_read_note` withholds whole the search still cites the other lines.
 - `vault_read_note` — one vault-relative `.md` note. Path escapes, absolute
   paths, deny zones, excluded directories, symlinks, hardlinks and
   non-regular files are refused with one uniform "note is not available"
@@ -134,7 +134,9 @@ Credential blocks are masked by the shared fail-closed scanner
 validation). Opening is wide: a begin verb followed anywhere later by a
 credential word starts masking, including a header split across two lines.
 Between dashes, as in the header line of a key file, a lookalike or a sign
-can stand for every letter. Elsewhere three letters of the verb and two of
+can stand for every letter; Chinese characters and kana count as themselves
+there unless they touch a Latin letter, while words in Russian or Greek can
+still be taken for a header. Elsewhere three letters of the verb and two of
 the word (one of a Korean word) have to be real, so that a table or a
 sentence in another script is not taken for a header. Closing is structural, not pattern-enumerating: a
 footer closes a block only when the footer line is plain (boundary runs
