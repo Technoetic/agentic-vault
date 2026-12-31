@@ -42,6 +42,7 @@ examples are copied. Standard library only, no model or network calls.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 import html as _html
 from itertools import combinations
 import re
@@ -90,7 +91,8 @@ _VERB_PATTERNS = {"begin": _wildcard("begin", 3), "end": _wildcard("end", 0)}
 _DASHES = "-\u2010-\u2015\u2212"    # typographic replacement writes these
 _FRAMED = re.compile(f"[{_DASHES}]{{2}}([^{_DASHES}\n]{{8,80}})[{_DASHES}]{{2}}")
 _FRAMED_VERB = _wildcard("begin", 0)
-_FRAMED_WORDS = tuple(_wildcard(word, 0) for word in _CREDENTIAL_WORDS)
+_FRAMED_WORDS = (*(_wildcard(word, 0) for word in _CREDENTIAL_WORDS),
+                 re.compile("[\u3040-\u9fff]"))      # BEGIN, then the words in Chinese or Japanese
 _QUALIFIERS = ("", "rsa", "ec", "dsa", "openssh", "pgp", "ssh", "encrypted")
 
 NON_RENDERING_NAMES = (
@@ -730,7 +732,8 @@ def masked_line_reasons(text: str,
 # hides the rest of a note. A session start has to keep that rest, so the two
 # functions below follow the lines instead. private_key_blocks() asks two
 # rules. Below a header that starts its line, as in a key file, all goes to the
-# end line, and without one every line that is not certainly text. Behind a quote, in a list, in code or in a sentence
+# end line. Without one the section of the key goes, and further down every line
+# that is not certainly text. Behind a quote, in a list, in code or in a sentence
 # most headers are only mentioned, and only what looks like key text goes.
 # values_below_labels() finds a value below or beside its label. The shared
 # filter decides which header and which label count; no second list of them is
@@ -938,7 +941,10 @@ _PADDING = re.compile(r"[A-Za-z0-9+/]=+(?!\S)")
 _TEXT_GAP = 3    # lines of words that go with the key lines on both sides of them
 # The words behind these open the key; "암호화" and "암호학" are another matter.
 _PASS_WORD = re.compile(
-    r"pass[ _-]?(?:word|wd|phrase|code)|암호(?![화학])|비밀\s?번호|비번|패스\s?(?:워드|프레이즈|코드)", re.IGNORECASE)
+    r"pass[ _-]?(?:word|wd|phrase|code)|(?<![a-z])p/?wd?(?![a-z])"
+    r"|암호(?![화학])|비밀\s?번호|비번|패스\s?(?:워드|프레이즈|코드)", re.IGNORECASE)
+_HEADING = re.compile(r" {0,3}#{1,6}[ \t]")
+_FENCE = re.compile(r"[\s>*+-]*(`{3,}|~{3,})([^`]*)$")
 
 
 def private_key_blocks(lines: list[str]) -> dict[int, tuple[int, bool]]:
@@ -947,14 +953,16 @@ def private_key_blocks(lines: list[str]) -> dict[int, tuple[int, bool]]:
     for first, (last, closed) in _blocks_by_form(lines).items():
         hidden.update(dict.fromkeys(range(first, last + 1), closed))
     headers = [index for index, line in enumerate(lines) if _opens_key(line)]
+    parts = _parts(lines) if headers else []
     for first, stop in zip(headers, [*headers[1:], len(lines)]):
         last = next((index for index in range(first + 1, stop) if _closes_key(lines[index])), None)
-        if last is None:
-            below = _doubtful_lines(lines, first, stop)
-        elif _reads(lines[first].split("-----", 2)[-1]) in ("", "key"):
-            below = range(first, last + 1)
+        if last is not None:
+            stop = last + 1
+        if last is not None and _reads(lines[first].split("-----", 2)[-1]) in ("", "key"):
+            below = range(first, stop)
         else:   # with a remark behind the header, the text may only explain the two lines
-            below = _doubtful_lines(lines, first, last + 1, last)
+            sections = [first, *parts[bisect_left(parts, first + 1):bisect_left(parts, stop)], stop]
+            below = _doubtful_lines(lines, sections, last)
         for index in below:
             hidden[index] = hidden.get(index, False) or last is not None
     blocks: dict[int, tuple[int, bool]] = {}
@@ -1012,27 +1020,59 @@ def _key_in_a_tag(line: str) -> bool:
     return _reads(text) == "key" or any(len(piece) >= 12 and _kinds(piece) > 1 for piece in _PIECE.findall(text))
 
 
-def _doubtful_lines(lines: list[str], first: int, stop: int, last: int | None = None) -> list[int]:
-    """The header, and the lines from there to ``stop`` that are not certainly text.
+def _parts(lines: list[str]) -> list[int]:
+    """Where another part of a note starts: at a heading of words, and behind an end line, whatever follows on it.
 
-    Words between two key lines go with them, as a few groups of key text can
-    look like words. A doubtful line goes alone, and so does one that may hold
-    the passphrase. ``last`` is the end line, which goes when anything below
-    the header does.
+    In a code fence, and with key text behind it, a "#" is another matter.
     """
+    found: list[int] = []
+    fence = ""
+    for index, line in enumerate(lines):
+        mark = _FENCE.match(line)
+        if fence:
+            if mark and mark[1].startswith(fence) and not mark[2].strip():
+                fence = ""
+        elif mark:
+            fence = mark[1]
+        elif index not in found[-1:] and _HEADING.match(line) and (
+                _reads(line) in ("text", "words") or _TEXT_WORD.fullmatch(_bare(line))):
+            found.append(index)
+        if line.lstrip().startswith("-----END "):
+            found.append(index + 1)
+    return found
+
+
+def _doubtful_lines(lines: list[str], sections: list[int], last: int | None) -> list[int]:
+    """The header, and what stands below it and is not certainly text.
+
+    ``sections`` are the header, the lines at which other parts of the note
+    start, and the line behind them all. A passphrase looks like any other
+    words. So a part goes as a whole when the key stands in it or a word for a
+    passphrase. In the others a doubtful line goes alone, and words between two
+    key lines go with them, as a few groups of key text can look like words.
+    ``last`` is the end line, which goes when anything below the header does.
+    """
+    first = sections[0]
     found = [first]
     words: list[int] = []
-    for index in range(first + 1, stop):
-        kind = "key" if index == last and len(found) > 1 or _key_in_a_tag(lines[index]) else _reads(lines[index])
-        if kind in ("text", "words") and _PASS_WORD.search(_plain(lines[index])):
-            kind = "doubt"
-        if kind == "words":
-            words.append(index)
-        elif kind == "key":
-            found += words if len(words) <= _TEXT_GAP else []
-            words = []
-        if kind in ("key", "doubt"):
-            found.append(index)
+    for start, stop in zip(sections, sections[1:]):
+        kinds = {index: "key" if _key_in_a_tag(lines[index]) else _reads(lines[index])
+                 for index in range(max(start, first + 1), stop)}
+        if start == first and "key" in kinds.values() or any(_PASS_WORD.search(_plain(lines[index])) for index in kinds):
+            while not lines[stop - 1].strip():
+                stop -= 1
+            found += range(max(start, first + 1), stop)
+            continue
+        for index, kind in kinds.items():
+            if index == last and len(found) > 1:
+                kind = "key"
+            if kind == "words":
+                words.append(index)
+            elif kind == "key":
+                found += words if len(words) <= _TEXT_GAP else []
+                words = []
+            if kind in ("key", "doubt"):
+                found.append(index)
     return found
 
 
@@ -1088,8 +1128,10 @@ def _blocks_by_form(lines: list[str]) -> dict[int, tuple[int, bool]]:
         for index in range(stop, limit):
             if not passed:
                 kind = _key_text(lines[index], least if index == stop else 16, mark)
-                if kind and mark.told and least == 8 and _kinds(_unmarked(_shown(lines[index]))) < 3:
-                    kind = False    # a name, a path or a commit below a header that is only mentioned
+                if kind and mark.told and least == 8 and not _has_full_line(lines[index]):
+                    # A header that is only mentioned: a name, a path or a commit below it stays.
+                    words = _bare(_shown(lines[index])).replace("|", " ").split()
+                    kind = _kinds("".join(words)) == 3 and (len(words) == 1 or _in_groups(words, least))
                 if kind:
                     stop, least = index + 1, 2
                 if kind is not False:
