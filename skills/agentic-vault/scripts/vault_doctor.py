@@ -615,7 +615,13 @@ def _diagnose_section(
             section["effective_token_budget"] = budget
             return section, None
         text, source_truncated = session_hook._read_note(path)
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError) as exc:
+        unsafe_file = getattr(session_hook, "UnsafeFileError", None)
+        if unsafe_file is not None and isinstance(exc, unsafe_file):
+            return _base_section(
+                "unsafe_path", "note_path_unsafe", budget,
+                "choose_a_vault_local_allowed_note",
+            ), None
         return _base_section(
             "unreadable", "note_unreadable", budget,
             "restore_note_read_access",
@@ -801,20 +807,23 @@ def diagnose(vault: Path, *, instructions: bool = False) -> tuple[dict, int]:
     fatal = full_config is None or any(
         section["status"] in FATAL_STATES for section in sections.values()
     )
+    # The hook leaves out only a note whose file it cannot read. Every other fatal section
+    # stops the whole injection, and so does any in a hook without LeftOut (before v0.93.0).
+    stopped = full_config is None or any(
+        section["status"] in FATAL_STATES
+        and not (section["reason_code"] == "note_unreadable" and hasattr(session_hook, "LeftOut"))
+        for section in sections.values()
+    )
     configured_budget = sum(
         sections[name]["configured_token_budget"] for name, *_ in SECTION_SPECS
     )
-    if fatal:
+    if stopped:
         for section in sections.values():
             section["effective_token_budget"] = 0
             section["would_emit"] = False
             section["estimated_emitted_tokens"] = 0
             section["estimated_emitted_chars"] = 0
         context = session_hook.compose_context([])
-        status = "invalid_config"
-        reason_code = "section_fatal"
-        next_action = "repair_fatal_section_diagnostics"
-        exit_code = 2
     else:
         # The hook's own composition: the host output cap applies to the
         # sections together, exactly as they would be emitted.
@@ -835,18 +844,23 @@ def diagnose(vault: Path, *, instructions: bool = False) -> tuple[dict, int]:
                 estimated_emitted_tokens=estimate_tokens(text),
                 estimated_emitted_chars=session_hook.utf16_len(text),
             )
-        if any(section["status"] in WARNING_STATES for section in sections.values()):
-            status = "degraded"
-            reason_code = "section_warning"
-            next_action = "review_section_diagnostics"
-            exit_code = 1
-        else:
-            status = "ready"
-            reason_code = (
-                "context_ready" if context.text else "context_intentionally_disabled"
-            )
-            next_action = "none"
-            exit_code = 0
+    if fatal:
+        status = "invalid_config"
+        reason_code = "section_fatal"
+        next_action = "repair_fatal_section_diagnostics"
+        exit_code = 2
+    elif any(section["status"] in WARNING_STATES for section in sections.values()):
+        status = "degraded"
+        reason_code = "section_warning"
+        next_action = "review_section_diagnostics"
+        exit_code = 1
+    else:
+        status = "ready"
+        reason_code = (
+            "context_ready" if context.text else "context_intentionally_disabled"
+        )
+        next_action = "none"
+        exit_code = 0
 
     report = {
         "schema_version": 1,
@@ -856,7 +870,7 @@ def diagnose(vault: Path, *, instructions: bool = False) -> tuple[dict, int]:
         "hook": _hook_report(
             configured_budget=configured_budget,
             effective_budget=(
-                0 if fatal else sum(s["effective_token_budget"] for s in sections.values())
+                0 if stopped else sum(s["effective_token_budget"] for s in sections.values())
             ),
             emitted_tokens=estimate_tokens(context.text) if context.text else 0,
             emitted_chars=session_hook.utf16_len(context.stdout),

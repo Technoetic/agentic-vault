@@ -5,8 +5,8 @@ would put that file into every session, so `validate_config` refuses any
 non-empty value whose suffix is not `.md` (any letter case), as
 `vault_state.py` already does for its notes. The refusal goes through the
 existing configuration-error paths: the full check stops with exit 1, the
-session hook injects nothing, Doctor marks the section unsafe and the staged
-commit gate blocks. The message names the key, never the value.
+session hook injects only its fixed notice, Doctor marks the section unsafe
+and the staged commit gate blocks. The message names the key, never the value.
 
 Temporary roots are resolved, so a path such as `/var/...` on macOS is the
 same `/private/var/...` the scripts see; Git runs with the user's settings cut
@@ -46,6 +46,7 @@ REJECTED = (".env", "00-meta/hot.txt", "00-meta/hot", "00-meta/hot.md.bak", "not
 ACCEPTED = ("", "00-meta/hot.md", "00-meta/HOT.MD", "x/y.Md")
 MARKER = "SECRET_ENV_MARKER"
 SESSION_DIAGNOSTIC = "agentic-vault: invalid session context configuration"
+SESSION_NOTICE = "=== SESSION START NOTICE (세션 시작 알림) ==="
 
 
 def message(key: str) -> str:
@@ -118,7 +119,7 @@ class FailClosedTests(_VaultCase):
                     result.stderr)
                 self.assertNotIn(MARKER, result.stdout + result.stderr)
 
-    def test_session_start_injects_nothing(self) -> None:
+    def test_session_start_injects_only_the_notice(self) -> None:
         entries = (
             ("claude", [], self.root, {"CLAUDE_PROJECT_DIR": str(self.vault)}),
             ("codex", [], self.vault, {}),
@@ -132,7 +133,9 @@ class FailClosedTests(_VaultCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertNotIn(MARKER, result.stdout + result.stderr)
                     self.assertNotIn("HOT CONTEXT", result.stdout)
-                    self.assertEqual(result.stdout, "")
+                    self.assertNotIn("Handoff.", result.stdout)
+                    self.assertEqual(result.stdout.splitlines()[0], SESSION_NOTICE)
+                    self.assertEqual(len(result.stdout.splitlines()), 2)
                     self.assertEqual(result.stderr.strip(), SESSION_DIAGNOSTIC)
 
     def test_doctor_reports_invalid_config(self) -> None:

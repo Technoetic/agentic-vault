@@ -167,7 +167,9 @@ class RevocationConsumerTests(unittest.TestCase):
         self.write("00-meta/revocations.json", '{"revoked":[],"revoked":["source"]}')
         self.assertEqual(self.recall.recall(self.vault, "SAFE")["context"], "")
         self.assertEqual(self.recall.recall(self.vault, "SAFE", backend="bm25")["context"], "")
-        self.assertEqual(self.hook().stdout, "")
+        injected = self.hook().stdout
+        self.assertTrue(injected.startswith("=== SESSION START NOTICE"))
+        self.assertNotIn("benign", injected)
         self.assertEqual(self.memory.compile_units(self.vault, [self.unit(3, "SAFE benign-old", "benign-old")])["context"], "")
         with self.assertRaises(self.okf.ExportError):
             self.okf.export_bundle(self.vault, ["20-knowledge/source.md"], self.parent / "bundle")
@@ -236,7 +238,7 @@ class RevocationConsumerTests(unittest.TestCase):
             return result
         with mock.patch.object(hook, "compose_context", changed), mock.patch.object(hook, "_read_hook_event", return_value="startup"), mock.patch.object(hook, "_write_stdout") as output:
             self.assertEqual(hook.main(["--vault", str(self.vault)]), 0)
-            output.assert_not_called()
+            output.assert_called_once_with(hook.CONFIGURATION_NOTICE + "\n")
 
     def test_missing_registry_setting_keeps_existing_behavior(self):
         self.config.pop("memory_revocation_file")
