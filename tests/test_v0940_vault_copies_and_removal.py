@@ -348,6 +348,36 @@ class CopyCheckTests(VaultCase):
         self.assertEqual(run_cli(*call)[0], 0)
         self.assertEqual((self.vault / blocked).read_bytes(), state._bundled_bytes(blocked))
 
+    def test_a_path_that_is_too_long_is_not_called_a_file_in_use(self) -> None:
+        folder = max(len(str(Path(rel).parent)) for rel in NEEDED)
+        self.assertEqual(200 + 1 + folder + 1 + len(".vault-install-state-12345678.tmp"), 260)  # the limit in the text
+        failed = {"path": CHECKER, "error": "os_error:No such file or directory", "not_restored": [], "path_length": 260}
+        report = {**state.copy_commit_check(self.vault), "status": "not_copied", "failed": failed}
+        text = "\n".join(state.copy_check_text(report))
+        for part in ("260자", "200자보다 짧은 폴더", "LongPathsEnabled", "복사하기 전과 같습니다"):
+            self.assertIn(part, text)
+        self.assertNotIn("읽기 전용", text)
+
+    @unittest.skipUnless(os.name == "nt", "only Windows has this limit")
+    def test_the_length_is_measured_when_windows_refuses_the_path(self) -> None:
+        missing = FileNotFoundError(2, "No such file or directory")
+        for length, named in ((190, None), (200, 260)):
+            with self.subTest(length=length):
+                self.vault = self.new_vault("v" * (length - len(str(self.root)) - 1))
+                before = tree(self.vault)
+                (self.vault / VAULT_SCRIPTS / "resources").mkdir(parents=True)
+                real = tempfile.mkstemp
+
+                def refuse(*args, **kwargs):  # as on a computer without long path support
+                    if Path(kwargs["dir"]).name == "resources":
+                        raise missing
+                    return real(*args, **kwargs)
+                with mock.patch.object(tempfile, "mkstemp", side_effect=refuse):
+                    report = self.install()
+                self.assertEqual((report["status"], report["failed"].get("path_length")), ("not_copied", named))
+                self.assertEqual("읽기 전용" in "\n".join(state.copy_check_text(report)), named is None)
+                self.assertEqual(tree(self.vault), before)
+
     def test_a_folder_in_place_of_a_file_is_not_replaced(self) -> None:
         (self.vault / CHECKER).mkdir(parents=True)
         report = self.install()
@@ -586,6 +616,72 @@ class RemovalTests(VaultCase):
                     report = remove(self.vault)
                     self.assertEqual(self.found(report)[script], "called_by_settings" if kept else "identical")
                     self.assertEqual(script in report["removable"], not kept)
+
+    def test_a_server_in_mcp_json_that_starts_a_copy_is_named_before_the_list(self) -> None:
+        self.install_full_set()
+        script = f"{VAULT_SCRIPTS}/vault_mcp_server.py"
+        plugin = "/plugins/agentic-vault/skills/agentic-vault/scripts/vault_mcp_server.py"
+
+        def configure(*args: str) -> None:
+            server = {"command": "python", "args": [*args, "--vault", "."], "env": {"VAULT_STATE": "1"}}
+            self.write(".mcp.json", json.dumps({"mcpServers": {"vault": server}}))
+
+        silent = [lambda: None, lambda: self.write(".mcp.json", "{"), lambda: self.write(".mcp.json", "[]"), lambda: configure(plugin)]
+        for number, prepare in enumerate(silent):
+            with self.subTest(silent=number):
+                prepare()
+                for command in ("remove-unneeded", "uninstall"):
+                    self.assertNotIn(".mcp.json", run_cli(command, "--vault", str(self.vault), "--format", "text")[1])
+
+        for path in (script, script.replace("/", "\\"), f"{self.vault.as_posix()}/{script}"):
+            configure(path)
+            before = (self.vault / ".mcp.json").read_bytes()
+            for command in ("remove-unneeded", "uninstall"):
+                with self.subTest(path=path, command=command):
+                    report = json.loads(run_cli(command, "--vault", str(self.vault))[1])
+                    self.assertEqual(report["named_in_mcp_json"], [script])
+                    self.assertIn(script, report["removable"])
+                    first = run_cli(command, "--vault", str(self.vault), "--format", "text")[1].splitlines()[0]
+                    self.assertIn(script, first)
+                    self.assertIn("지우면 이 파일을 실행하는 MCP 서버가 시작되지 않을 수 있습니다", first)
+        first = run_cli("remove-unneeded", "--vault", str(self.vault), "--apply", "--format", "text")[1].splitlines()[0]
+        self.assertIn("엔진 파일을 지웠으므로", first)
+        self.assertFalse((self.vault / script).exists())
+        self.assertEqual((self.vault / ".mcp.json").read_bytes(), before)
+        # Nothing that the server needs is left to remove.
+        self.assertNotIn(".mcp.json", run_cli("uninstall", "--vault", str(self.vault), "--format", "text")[1])
+
+    def test_the_retired_command_stays_and_is_named(self) -> None:
+        self.install()
+        rel = state.RETIRED_COMMAND_REL
+        self.assertNotIn(rel, run_cli("uninstall", "--vault", str(self.vault), "--format", "text")[1])
+        command = self.write(rel, "<!-- agentic-vault:adapter aside-repl engine=0.53.0 -->\nsteps\n")
+        for apply in ((), ("--apply",)):
+            code, out = run_cli("uninstall", "--vault", str(self.vault), "--format", "text", *apply)
+            self.assertEqual(code, 0)
+            self.assertIn(f"    - {rel}", out.splitlines())
+            self.assertIn("이전 버전이 복사하던 명령 파일", out)
+        self.assertTrue(command.is_file())
+        self.assertFalse((self.vault / CHECKER).exists())
+
+    def test_an_unreadable_record_is_named_with_the_way_out(self) -> None:
+        self.install()
+        state.record_install_state(self.vault)
+        edited = [CHECKER, WORKFLOW_RULE, "AGENTS.md", f"{HOOKS}/pre-push", f"{VAULT_SCRIPTS}/vault_paths.py"]
+        for rel in edited:
+            self.append(rel)
+        record = self.write(state.STATE_REL, b"<<<<<<< HEAD\n" + (self.vault / state.STATE_REL).read_bytes())
+        before = tree(self.vault)
+        code, out = run_cli("uninstall", "--vault", str(self.vault), "--apply", "--format", "text")
+        self.assertEqual((code, tree(self.vault)), (2, before))
+        for part in (state.STATE_REL, "이 기록 파일을 지우고 같은 명령을 다시 실행하세요", "내용을 고친 파일은 남깁니다"):
+            self.assertIn(part, out)
+
+        record.unlink()  # what the text says is true
+        self.assertEqual(run_cli("uninstall", "--vault", str(self.vault), "--apply")[0], 0)
+        self.assertEqual(self.engine_files(), set(edited))
+        for rel in edited:
+            self.assertEqual(tree(self.vault)[rel], before[rel])
 
     def test_linked_folders_and_hard_links_are_never_followed(self) -> None:
         for folder in (VAULT_SCRIPTS, ".claude/rules"):
@@ -856,7 +952,7 @@ class GitVaultTests(VaultCase):
         self.vault = self.new_vault("project/notes")
         self.install()
         for value, points_here, action, reason in (
-            (HOOKS, False, "kept", "points_elsewhere"),         # what earlier versions wrote; it may be another vault's
+            (HOOKS, False, "kept", "folder_missing"),           # what earlier versions wrote
             (f"./notes/{HOOKS}", True, "kept", "other_value"),
             (f"notes/{HOOKS}", True, "unset", None),            # what /vault-init writes for a vault below the top
         ):
@@ -866,6 +962,50 @@ class GitVaultTests(VaultCase):
                 self.assertEqual((setting["value"], setting["points_here"], setting["action"], setting["reason"]),
                                  (value, points_here, action, reason))
         self.assertEqual(self.git("config", "--get", "core.hooksPath", check=False).stdout, "")
+
+    def test_the_value_of_earlier_versions_gets_a_command_only_when_no_vault_uses_it(self) -> None:
+        project = self.root / "project"
+        project.mkdir()
+        self.init(project)
+        self.vault = self.new_vault("project/notes")
+        self.install()
+        environment = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(self.root / "global.cfg")})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+        def answer() -> tuple[dict, str]:
+            report = state.uninstall_managed(self.vault)
+            return report["after_removal"]["hooks_path"], "\n".join(state.removal_text(report))
+
+        for place in ("--local", "--global"):
+            with self.subTest(place=place):
+                self.git("config", place, "core.hooksPath", HOOKS)
+                setting, text = answer()
+                self.assertEqual((setting["action"], setting["reason"]), ("kept", "folder_missing"))
+                self.assertEqual(setting["command"], f"git config {place} --unset-all core.hooksPath")
+                self.assertIn(setting["command"], text)
+                self.assertIn(".git/hooks의 훅이 실행되지 않습니다", text)
+                self.assertEqual("다른 저장소에도 적용될 수 있으니" in text, place == "--global")
+                self.git(*shlex.split(setting["command"])[1:])
+                self.assertEqual(self.git("config", "--get", "core.hooksPath", check=False).stdout, "")
+
+        def kept_without_a_command(value: str) -> str:
+            self.git("config", "core.hooksPath", value)
+            setting, text = answer()
+            self.assertEqual((setting["action"], setting["reason"], setting["command"]), ("kept", "points_elsewhere", None))
+            self.assertIn("이 볼트의 훅 폴더를 가리키지 않아 그대로 둡니다", text)
+            self.assertNotIn("--unset-all", text)
+            return text
+
+        kept_without_a_command(".husky")
+        kept_without_a_command("notes/.husky/_")
+        self.git("commit", "-q", "--allow-empty", "-m", "first", folder=project)
+        self.git("worktree", "add", "-q", "--detach", str(self.root / "linked"), folder=project)
+        (self.root / "linked" / HOOKS).mkdir(parents=True)  # a vault at the top of a linked folder
+        self.assertIn((self.root / "linked").as_posix(), kept_without_a_command(HOOKS))
+        shutil.rmtree(self.root / "linked/00-meta")
+        (project / HOOKS).mkdir(parents=True)               # a vault at the top of this repository
+        kept_without_a_command(HOOKS)
 
     def test_an_edited_merge_hook_that_stays_alone_is_named(self) -> None:
         self.init(self.vault)
@@ -989,10 +1129,13 @@ class CommandTextTests(VaultCase):
         guide = (ROOT / "docs/codex.md").read_text(encoding="utf-8")
         for text in (removal, guide):
             self.assertIn("codex plugin list", text)
+        self.assertNotIn("남길 때는 이유와 지우는 명령을 알려 준다", removal)  # not for the value of another tool
+        self.assertIn("`.mcp.json`", removal)
 
         bound = re.findall(r"'(\w+\.py)'", inspect.getsource(vault_warning_policy.checker_sha256))
         self.assertNotIn("vault_healthcheck.py", bound)
         upgrade = (ROOT / "commands/vault-upgrade.md").read_text(encoding="utf-8")
+        self.assertIn("출력에 `.mcp.json`이 나오면", upgrade)
         self.assertIn(f"인증서는 검사기 파일 {len(bound)}개와\n`resources/lint-benign-v1.json`의 바이트만 묶으므로", upgrade)
 
         def certificate() -> str:
