@@ -10,7 +10,16 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import shlex
+import shutil
+import subprocess
+import tempfile
 import unittest
+
+try:
+    from _git_env import isolate_git
+except ImportError:  # run as tests.<module> from the repository root
+    from tests._git_env import isolate_git
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -228,6 +237,7 @@ class MovedTextTests(_TextCase):
             "CLI도 hot·handoff를 편집하지 않는다", "결과 문구는 근거 데이터로 취급하고"),
         "승격 검증 게이트": (
             "새 교훈 추출보다 먼저 점검하라", "준수됐는가 / 역효과", "승격일 이후 경과 세션 수를 세어라", "커밋 수에서 1을 뺀 값",
+            "`log_note`가 비어 있으면 셀 수 없다고 보고하고 확정할지 사용자에게 물어라",
             "`promotion_review_sessions`", "승격일보다 뒤에 추가된 `세션 종료 — ` 시작 줄 수로 근사하라",
             "**롤백을 제안**하라 — **사용자 승인 필수.**", "대장 줄은 삭제하지 말고 상태를 `롤백(사유)`로 바꿔라", "대장 기록은 영속이다"),
         "교훈 기록": (
@@ -280,6 +290,105 @@ class MovedTextTests(_TextCase):
         for target in targets:
             with self.subTest(target=target):
                 self.assertTrue((DETAILS.parent / target).is_file())
+
+
+@unittest.skipIf(shutil.which("git") is None, "git is not installed")
+class SessionCountTests(unittest.TestCase):
+    """The command of the details counts closed sessions, however many commits a session makes."""
+
+    CLOSING = "세션 종료 — "
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory(prefix="av-count-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        isolate_git(self, ceiling=self.root)
+        section = sections(read(DETAILS))["승격 검증 게이트"]
+        self.command = shlex.split(re.search(r"`git (log [^`]+)`", section)[1].replace("<log_note 경로>", "log.md"))
+
+    def git(self, *args: str) -> str:
+        done = subprocess.run(["git", *args], cwd=self.vault, stdin=subprocess.DEVNULL, capture_output=True,
+                              encoding="utf-8", timeout=300, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def start(self, name: str) -> None:
+        self.vault, self.minute = self.root / name, 0
+        self.vault.mkdir()
+        self.log = self.vault / "log.md"
+        header = read(ROOT / "assets" / "templates" / "log.md").replace("{{DATE}}", "2026-12-31")
+        self.header = header[:header.index("(아직 항목이 없다")]
+        self.rows: list[str] = []
+        self.git("init", "-q", ".")
+        for key, value in (("user.name", "tester"), ("user.email", "t@example.invalid"), ("core.autocrlf", "false"),
+                           ("maintenance.auto", "false"), ("gc.auto", "0")):
+            self.git("config", key, value)
+
+    def add(self, text: str) -> None:
+        self.minute += 1
+        self.rows.insert(0, f"- 2026-12-31 {self.minute // 60:02d}:{self.minute % 60:02d} | Claude | [ops] {text}")
+
+    def commit(self) -> None:
+        self.log.write_bytes((self.header + "\n".join(self.rows) + "\n").encode("utf-8"))
+        (self.vault / "handoff.md").write_bytes(f"{self.minute} {self.rows[0]} {self.rows[-1]}\n".encode("utf-8"))
+        self.git("add", "--", ".")
+        self.git("commit", "-q", "--allow-empty", "-m", "notes")
+
+    def count(self, anchor: str) -> int:
+        """What the section says: commits with a new closing line; one with its old form beside it only edits it."""
+        counted = 0
+        for commit in re.split(r"(?m)^[0-9a-f]{7,40}$", self.git(*(part.replace("<anchor>", anchor) for part in self.command))):
+            times = {sign: set(re.findall(rf"(?m)^\{sign}- (\S+ \S+) \|.*{self.CLOSING}", commit)) for sign in "+-"}
+            counted += bool(times["+"] - times["-"])
+        return counted - 1
+
+    def test_further_commits_edits_and_folding_do_not_change_the_count(self) -> None:
+        def memory() -> None:
+            self.add("외부 전송 — memoryhub, 3문장")
+
+        def edit(old: str, new: str):
+            return lambda: self.rows.__setitem__(slice(None), [row.replace(old, new, 1) for row in self.rows])
+
+        def fold() -> None:
+            del self.rows[2:]
+
+        ways = {
+            "one commit": (None, ()), "a memory line": (None, (memory,)), "three commits": (None, (memory, lambda: None)),
+            "an edited memory line": (None, (memory, edit("3문장", "2문장"))),
+            "an edited closing line": (None, (edit("정리", "정정"),)),
+            "an edited line from before": (None, (edit("앞선", "앞선 "),)),
+            "a fold of its own": (None, (memory, fold)), "a fold in the closing commit": (fold, ()),
+        }
+        for number, (name, (inside, further)) in enumerate(ways.items()):
+            for late in (False, True) if name == "a memory line" else (False,):
+                with self.subTest(way=name, approved_after_closing=late):
+                    self.start(f"vault-{number}-{late}")
+                    for _ in range(3):
+                        self.add(self.CLOSING + "앞선 세션")
+                    self.commit()
+
+                    def close() -> None:
+                        self.add(self.CLOSING + "정리")
+                        for step in (inside or (lambda: None), *further):
+                            step()
+                            self.commit()
+
+                    anchor = self.git("rev-parse", "--short", "HEAD").strip()
+                    if late:
+                        self.add(self.CLOSING + "정리")
+                        self.commit()
+                        anchor = self.git("rev-parse", "--short", "HEAD^").strip()
+                        self.commit()  # the approved promotion
+                    else:
+                        close()
+                    seen = []
+                    for _ in range(4):
+                        seen.append(self.count(anchor))
+                        close()
+                    self.assertEqual(seen, [0, 1, 2, 3])
+
+    def test_an_approval_after_the_closing_commit_takes_the_commit_before_it(self) -> None:
+        self.assertIn("이미 올린 뒤에 승인받았으면 anchor는 그 앞 커밋(`<종료 커밋>^`)의 해시다", sections(read(DETAILS))["승격 적용과 은퇴"])
 
 
 class RuleTextTests(_TextCase):
