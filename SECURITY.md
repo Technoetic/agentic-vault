@@ -106,8 +106,9 @@ In scope:
   in scope.
 - Backup, recall and other scripts that read or write vault paths
   (`vault_paths.py`, `backup_vault.py`, `vault_recall.py`).
-  Recall respects `deny_zones` but masks no credentials: `vault_recall.py` returns a
-  matching note line with the password or key in it. Backups include files in those zones unless
+  The recall command respects `deny_zones` but masks no credentials: `vault_recall.py` returns a
+  matching note line with the password or key in it. The search of the MCP server hides them in the
+  line that it shows. Backups include files in those zones unless
   `exclude_dirs` excludes them from the working copy. A link in the `.obsidian` folder is left out,
   and the output names it. The Git history bundle
   can still contain earlier versions of excluded files. Use
@@ -456,8 +457,8 @@ them being bypassed in a way the documentation does not describe is still welcom
   - Claude Code v2.1.295 미만에서는 가드가 충돌하거나 시간을 넘기거나 python이 없으면 호출이 그대로 진행된다(fail-open). v2.1.295 이상에서는 반대로 호출이 막히므로, python이 깨지면 그 훅 그룹을 지워 되돌린다.
   - 가드 스크립트·`00-meta/vault-config.json`·볼트의 `.claude/`를 쓸 수 있는 누구든(편집이 허용된 다른 에이전트, Codex 세션, 동기화 상대) 가드를 끄거나 구역을 바꾸거나 매 호출 전에 실행될 코드를 바꿀 수 있다. Claude Code에서 이 파일들을 이름으로 가리키는 편집·명령은 확인(ask)만 받고, 이름을 쓰지 않고 닿는 명령(상위 폴더, 스크립트)과 Claude Code 밖의 변경은 보지 못한다.
 - 비밀 필터는 패턴 기반이다. 잡는 형식과 못 잡는 형식은 위 영어 목록에 있다.
-  콜론이나 등호로 끝나는 알려진 라벨의 다음 줄에 적은 비밀번호·키가 있으면, 글 전체를 검사하는 도구는 그 글을 거부한다. 콜론 없이 쓴 라벨(제목 등) 아래의 값은 놓칠 수 있다. 세션 시작 훅과 MCP 서버는 라벨 아래 첫 줄과 표의 같은 열·옆 칸에서 값처럼 보이는 줄을 가리고([무엇을 값으로 보는가](docs/reliability.md)) 나머지 글은 남긴다. MCP 서버는 라벨 줄도 함께 가릴 수 있고, 가린 뒤에도 필터에 걸리는 글이면 그 노트를 통째로 숨긴다. 제목 아래나 옆 칸에 글자만으로 적은 값은 남는다. 라벨·알려진 접두사가 없는 비밀, 임의로 쪼갠 토큰 값이나 인코딩된 비밀은 놓칠 수 있다. 반대로 알려진 라벨과 값처럼 보이는 낱말이 있는 평범한 줄도 가려질 수 있다.
-  회상(`vault_recall.py`)은 비밀을 가리지 않고 찾은 줄을 그대로 보여 준다. 사용자가 허락해 장기 기억 서버에 저장하는 문장은 이 필터를 거치지 않는다.
+  콜론이나 등호로 끝나는 알려진 라벨의 다음 줄에 적은 비밀번호·키가 있으면, 글 전체를 검사하는 도구는 그 글을 거부한다. 콜론 없이 쓴 라벨(제목 등) 아래의 값은 놓칠 수 있다. 세션 시작 훅과 MCP 서버는 라벨 아래 첫 줄과 표의 같은 열·옆 칸에서 값처럼 보이는 줄을 가리고([무엇을 값으로 보는가](docs/reliability.md)) 나머지 글은 남긴다. MCP 서버는 라벨 줄도 함께 가릴 수 있다. 노트 읽기(`vault_read_note`)는 가린 뒤에도 필터에 걸리는 글이면 그 노트를 통째로 숨긴다. 검색(`vault_recall`)은 보여 주는 줄에서 같은 값을 가리고, 키 블록이 있어 보이는 노트는 빼고 그 수만 알린다. 제목 아래나 옆 칸에 글자만으로 적은 값은 남는다. 라벨·알려진 접두사가 없는 비밀, 임의로 쪼갠 토큰 값이나 인코딩된 비밀은 놓칠 수 있다. 반대로 알려진 라벨과 값처럼 보이는 낱말이 있는 평범한 줄도 가려질 수 있다.
+  회상 명령(`vault_recall.py`)은 비밀을 가리지 않고 찾은 줄을 그대로 보여 준다. MCP 서버의 검색은 위와 같이 가린다. 사용자가 허락해 장기 기억 서버에 저장하는 문장은 이 필터를 거치지 않는다.
 
 ## OWASP provided-document traceability
 

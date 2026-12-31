@@ -1,23 +1,23 @@
 # agentic-vault: short guide in English
 
-agentic-vault turns an Obsidian vault, which is a folder of Markdown notes, into a memory that
-**Claude Code, Codex and Antigravity** share. When you finish a piece of work, the assistant writes
-the decisions and the next steps into notes. A new conversation starts with that handoff.
+agentic-vault turns an Obsidian vault, which is a folder of Markdown notes, into a memory that **Claude Code, Codex
+and Antigravity** share. When you finish a piece of work, the assistant writes the decisions and the next steps into
+notes. A new conversation starts with that handoff.
 
-**Korean only:** the command texts, the note templates, the rules, the messages of the checks and the
-full manual, [README.md](README.md), are written in Korean. You can still write to the assistant in
-English and it can answer in English. This page is a summary; the Korean page is the complete one.
+**Korean only:** the command texts, the note templates, the rules, the messages of the checks and the full manual,
+[README.md](README.md), are written in Korean; this page is a summary. You can still work in English. Say so when
+you make the vault: "I read and write English. Write all notes in English." In one trial the notes and `CLAUDE.md`
+then came out in English, except for a few labels that the plugin reads. Leave those as they are.
 
 ## Is it for you?
 
 It is useful if you work with an assistant over many sessions, if more than one of the three programs
 should use the same notes, or if you want to read and correct what is remembered.
 
-You do not need it if you work alone, use only Claude Code, have short projects and nobody wants to
-read the notes. The memory that is built into Claude Code is enough for that. You may leave it on when
-you use a vault, too. If the two differ, follow the vault. Compared with seven written rules in a vault
-of 448 notes, the plugin did not give more right answers, and it cost more
-([numbers, in Korean](docs/rules-comparison.md)).
+You do not need it if you work alone, use only Claude Code, have short projects and nobody wants to read the notes.
+The memory that is built into Claude Code is enough for that. You may leave it on when you use a vault, too. If the
+two differ, follow the vault. Compared with seven written rules in a vault of 448 notes, the plugin did not give
+more right answers, and it cost more ([numbers, in Korean](docs/rules-comparison.md)).
 
 ## What you need
 
@@ -37,8 +37,8 @@ Type these two lines into the input box of Claude Code. The number behind `#` pi
 ```
 
 In a terminal, `claude plugin marketplace add Technoetic/agentic-vault#v0.94.0` and
-`claude plugin install agentic-vault@agentic-vault` do the same. Then restart Claude Code.
-Version 2.1.295 or newer is recommended.
+`claude plugin install agentic-vault@agentic-vault` do the same. Then restart Claude Code. Version 2.1.295 or newer
+is recommended.
 
 ### Codex
 
@@ -58,9 +58,9 @@ agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.94.0/anti
 ## Your first vault in five minutes
 
 1. Make an empty folder and start your program in it. An existing Obsidian vault works, too.
-2. Type `/vault-init MyVault Garden`. `MyVault` is the name of the vault, `Garden` the name of your
-   first project. Without a project name there is no handoff note yet. The command asks about git, a
-   backup folder and the optional tools one by one and turns on only what you approve.
+2. Type `/vault-init MyVault Garden`. `MyVault` is the name of the vault, `Garden` the name of your first project.
+   Without a project name there is no handoff note yet. The command asks about git, a backup folder and the optional
+   tools one by one and turns on only what you approve.
 3. Work as usual. Use `/vault-ingest` for a source document and `/vault-day` for the journal.
 4. Before you close, type `/vault-session-end`.
 5. Open a new conversation in the same folder and ask what comes next.
@@ -68,9 +68,14 @@ agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.94.0/anti
 In Codex, write `$agentic-vault:agentic-vault init MyVault Garden` and
 `$agentic-vault:agentic-vault session-end` instead.
 
-To see the idea without installing anything, run `python -B scripts/first_handoff.py` in a copy of
-this repository. It builds an example vault in a temporary folder. [Your first handoff](docs/first-handoff.md)
-leads through it in Korean and English.
+To see the idea without installing anything, get the source and run one script. It builds an example vault in a
+temporary folder. [Your first handoff](docs/first-handoff.md) leads through it in Korean and English.
+
+```sh
+git clone https://github.com/Technoetic/agentic-vault
+cd agentic-vault
+python -B scripts/first_handoff.py
+```
 
 ## Commands
 
@@ -103,10 +108,10 @@ notes on the same subject. These do not stop the commit. Only notes that share w
 - the install record `00-meta/.vault-install-state.json`, a report of the check, and small records about
   sessions in `00-meta/.agentic-vault/`.
 
-All of this is in the vault; only the git setting belongs to a larger repository when the vault is a folder
-inside one. Outside the vault there are the plugin in the plugin folder of your program, the backup or output
-folders that you name, and empty marker files in the temporary folder of the system. The Antigravity hooks and
-the optional lesson hook make these so that they do not do the same thing twice.
+All of this is in the vault; only the git setting belongs to a larger repository when the vault is a folder inside
+one. Outside the vault there are the plugin in the plugin folder of your program, the backup or output folders that
+you name, and empty marker files in the temporary folder of the system. The Antigravity hooks and the optional
+lesson hook make these so that they do not do the same thing twice.
 
 ## What it does not do
 
@@ -114,10 +119,9 @@ the optional lesson hook make these so that they do not do the same thing twice.
 - The plugin pushes nothing over the network. In a git vault a hook blocks `git push` to a network address.
 - A lesson does not become a rule without your yes.
 
-Two things do leave the computer. What the assistant reads becomes part of the conversation and goes to
-the company that runs its model. And if you have connected a long-term memory server yourself, the
-start command asks it once, and the closing command shows you the sentences first and sends only those
-that you agree to.
+Two things do leave the computer. What the assistant reads becomes part of the conversation and goes to the company
+that runs its model. And if you have connected a long-term memory server yourself, the start command asks it once,
+and the closing command shows you the sentences first and sends only those that you agree to.
 
 ## Limits
 
@@ -129,24 +133,25 @@ that you agree to.
 - The commit check can be skipped, for example with `git commit --no-verify`, with `git rebase`, or by a
   program that does not run git hooks. Run `/vault-lint` to check the whole vault afterwards.
 - When notes are loaded at the start, passwords and keys are hidden only in known forms, for example after
-  `password:` or with the beginning `ghp_`. Search results hide nothing. Do not write secrets into notes.
+  `password:` or with the beginning `ghp_`. The search command hides nothing. Do not write secrets into notes.
 - The small record that is written when a session is closed can be missing, without a message.
 - Backups do not run by themselves. A backup on the same disk does not help when the disk breaks.
-- Only the newest version gets corrections, security fixes included.
+- One person maintains the plugin and promises no time for an answer. Only the newest version gets corrections,
+  security fixes included. If the work stops, your notes are still plain Markdown, and the license is MIT.
 - The automatic tests use no login and no model. Whether Antigravity really shows the handoff in a
   conversation has not been confirmed.
 
 ## Update
 
 A Claude Code plugin that you registered with `#v…` stays at that version. Remove the registration with
-`claude plugin marketplace remove agentic-vault` and run the two install lines with the new number.
-Without a number, use `/plugin marketplace update agentic-vault` and then the update in the `/plugin`
-window, or `claude plugin update agentic-vault@agentic-vault` in a terminal. It does not update by itself
-unless you switch that on.
+`claude plugin marketplace remove agentic-vault` and run the two install lines with the new number. Without a
+number, use `/plugin marketplace update agentic-vault` and then the update in the `/plugin` window, or
+`claude plugin update agentic-vault@agentic-vault` in a terminal. It does not update by itself unless you switch
+that on.
 
-For Codex, run `codex plugin marketplace remove agentic-vault-local` and then the two install lines with
-the new number. For Antigravity, run the install line with the new number. An update does not change your
-vaults: run `/vault-upgrade` in each of them.
+For Codex, run `codex plugin marketplace remove agentic-vault-local` and then the two install lines with the new
+number. For Antigravity, run the install line with the new number. An update does not change your vaults: run
+`/vault-upgrade` in each of them.
 
 ## Remove
 
@@ -158,10 +163,10 @@ shows the list first. Or run this in a copy of this repository, with the path of
 python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PATH" --format text
 ```
 
-It only shows what it would delete and what it keeps. Add `--apply` to do it. Your notes, the settings and
-the git history stay. A script that a hook in `.claude/settings*.json` still uses stays, too: delete that
-hook and run the command again. Then delete the lines from `agentic-vault:begin` to `agentic-vault:end` in
-`CLAUDE.md`, with Aside also those from `agentic-vault:adapter aside begin` to its `end`, and commit if the vault uses git.
+It only shows what it would delete and what it keeps. Add `--apply` to do it. Your notes, the settings and the git
+history stay. A script that a hook in `.claude/settings*.json` still uses stays, too: delete that hook and run the
+command again. Then delete the lines from `agentic-vault:begin` to `agentic-vault:end` in `CLAUDE.md`, with Aside
+also those from `agentic-vault:adapter aside begin` to its `end`, and commit if the vault uses git.
 
 - Claude Code: `claude plugin uninstall agentic-vault@agentic-vault`, then `claude plugin marketplace remove agentic-vault`
 - Codex: `codex plugin marketplace remove agentic-vault-local`
