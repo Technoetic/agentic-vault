@@ -812,7 +812,8 @@ WARNING_HELP = {
     "checkpoint-drift": "마지막 자동 기록 뒤에 이 노트가 바뀌었거나 없어졌다. 누가 고쳤는지 확인한다",
     "egress-incomplete": "비밀 값 검사가 끝까지 돌지 못했다. 이 결과로 안전하다고 볼 수 없다",
     "egress-korean-id": "주민등록번호처럼 보이는 숫자가 있다. 밖으로 보내기 전에 확인한다",
-    "egress-secret": "비밀번호나 키처럼 보이는 값이 있다. 밖으로 보내기 전에 확인한다",
+    "egress-secret": "비밀번호나 키처럼 보이는 값이 있다. 노트에서 지워도 이미 커밋한 내용은 Git 기록과 백업에 남는다. "
+                     "진짜 값이면 새 값으로 바꾼다",
     "egress-url-secret": "주소 안에 토큰이나 비밀번호로 보이는 값이 있다. 밖으로 보내기 전에 확인한다",
     "lint-extension-unavailable": "볼트에 설치된 검사기는 확장 경고를 보지 않는다. 확장 경고까지 보려면 /vault-lint를 쓴다",
     "invalid-date": "날짜 칸이 비었거나 YYYY-MM-DD가 아니거나 없는 날짜다",

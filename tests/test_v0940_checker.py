@@ -567,6 +567,12 @@ class SecretInCommitTests(unittest.TestCase):
         notes, incomplete = health._read_warning_notes(self.CONFIG, entries, Blobs(), {'10001.md'})
         self.assertEqual((list(notes)[9_999:], incomplete), (['09999.md', '10001.md'], True))
 
+    def test_the_explanation_says_what_a_commit_leaves_behind(self):
+        found = {'code': 'egress-secret', 'issue_id': 'x', 'severity': 'warning'}
+        self.assertEqual(health.warning_help_lines([found]), [
+            '  [egress-secret] 비밀번호나 키처럼 보이는 값이 있다. 노트에서 지워도 이미 커밋한 내용은 Git 기록과 백업에 남는다. '
+            '진짜 값이면 새 값으로 바꾼다'])
+
 
 class EncodingTests(unittest.TestCase):
     def test_a_note_that_is_not_utf8_is_listed_with_the_reason_and_not_read(self):
