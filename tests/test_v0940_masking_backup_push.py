@@ -433,8 +433,14 @@ class DataMarkTests(SessionStartCase):
                     self.assertEqual(output, f"{DATA_MARK}\n{notes}")
 
     def test_an_empty_injection_stays_empty(self) -> None:
+        for mode in MODES:  # both notes are missing: the notice about the handoff stands alone
+            with self.subTest(mode=mode, handoff="missing"):
+                output = self.start(mode)
+                self.assertIn(hook.NOTICE_HEADER, output)
+                self.assertNotIn(DATA_MARK, output)
+        self.write("handoff.md", "\n")
         for mode in MODES:
-            with self.subTest(mode=mode):
+            with self.subTest(mode=mode, handoff="empty"):
                 self.assertEqual(self.start(mode), "")
         self.write("hot.md", "# Hot\n")
         self.configure(handoff_max_tokens=0, hot_max_tokens=0)
