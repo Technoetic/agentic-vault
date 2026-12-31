@@ -59,11 +59,11 @@ def stated_numbers() -> tuple[tuple[str, str, object], ...]:
         ("characters of a constraint", r"\| `constraints_note` \|[^|\n]*앞 (\d+)자", hook.MAX_FIXED_LINE_CHARS),
         ("smallest recall budget", r"`max_total_read_bytes`\((\d+) KiB~", recall.MAX_FILE_BYTES // 1024),
         ("largest recall budget", r"`max_total_read_bytes`\(\d+ KiB~(\d+) GiB", recall.MAX_CONFIGURED_TOTAL_READ_BYTES // (1024 * MIB)),
-        ("bytes of the default search, table", r"기본 검색은 (\d+) MiB, 다른 검색 방식은", recall.MAX_AUTO_READ_BYTES // MIB),
+        ("bytes of the default search, table", r"기본 검색 `auto`는 (\d+) MiB, 다른 검색 방식은", recall.MAX_AUTO_READ_BYTES // MIB),
         ("bytes of the other searches", r"다른 검색 방식은 (\d+) MiB", recall.MAX_TOTAL_READ_BYTES // MIB),
         ("priority paths", r"`priority_paths`\(볼트 상대 파일·폴더 최대 (\d+)개", recall.MAX_PRIORITY_PATHS),
-        ("notes of the default search", r"기본 검색은 노트 ([\d,]+)개", f"{recall.MAX_AUTO_FILES:,}"),
-        ("bytes of the default search, limits", r"기본 검색은 노트 [\d,]+개, 합계 (\d+) MiB", recall.MAX_AUTO_READ_BYTES // MIB),
+        ("notes of the default search", r"`/vault-recall`은 노트 ([\d,]+)개", f"{recall.MAX_AUTO_FILES:,}"),
+        ("bytes of the default search, limits", r"`/vault-recall`은 노트 [\d,]+개, 합계 (\d+) MiB", recall.MAX_AUTO_READ_BYTES // MIB),
         ("bytes of one note", r"파일 하나에 (\d+) KiB", recall.MAX_FILE_BYTES // 1024),
         ("notes of the secret check", r"비밀 값 검사는 노트 (\d+)개", health.EXTRA_CHECK_NOTES),
         ("bytes of the secret check", r"비밀 값 검사는 노트 \d+개 또는 (\d+) MiB", health.EXTRA_CHECK_BYTES // MIB),
@@ -128,6 +128,10 @@ class StatedNumbersTests(unittest.TestCase):
                 self.assertIsNotNone(place)
                 changed = README[:place.start(1)] + "7" + README[place.start(1):]
                 self.assertEqual(differences(changed), [name])
+
+    def test_the_search_command_starts_the_search_whose_limits_the_readme_names(self) -> None:
+        command = (ROOT / "commands" / "vault-recall.md").read_text(encoding="utf-8")
+        self.assertIn("기본 인자는 `--backend auto ", command)
 
 
 class ExitCodeTests(TemporaryFolder):

@@ -745,7 +745,7 @@ python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 | `checkpoint_drift_check` | `true`면 마지막으로 남은 PreCompact·SessionEnd checkpoint 이후 바뀌거나 없어진 hot·handoff·log·tasks 노트를 §15 경고로 보고 — 미설정 시 꺼짐. 직전 세션의 checkpoint가 남지 않았으면 더 오래된 것과 비교한다 |
 | `constraints_note` | 압축 세션 시작의 고정 블록에 넣을 제약 노트 경로. 맨 위 `- ` 항목을 최대 8개 `Constraint:` 줄로 낸다. **handoff 절이 선택될 때만 읽으며** `handoff_note`가 비었거나 노트가 없거나 `handoff_max_tokens`가 0이면 진단 없이 무시한다. 항목마다 적용 범위와 이유를 함께 적고(주입은 항목당 앞 120자), 이유가 사라진 항목은 지운다 — [hardening.md](docs/hardening.md#compact-constraints-note-constraints_note) |
 | `tasks_note` | 작업 노트 경로. 압축 세션 시작의 고정 블록(`Blocked:`·`Now:` 줄), checkpoint, `--capacity`가 읽는다. 없으면 고정 블록은 handoff 옆의 `… tasks.md`를 쓰고, handoff가 없으면 진단 없이 무시한다 |
-| `recall` | 검색 읽기 설정 객체. `max_total_read_bytes`(512 KiB~1 GiB, 없으면 기본 검색은 256 MiB, 다른 검색 방식은 16 MiB. 기본 검색은 256 MiB보다 클 때만 이 값을 쓴다)와 `priority_paths`(볼트 상대 파일·폴더 최대 32개, 읽는 순서와 최종 점수 동점에만 작동). 알 수 없는 키나 잘못된 값은 `invalid_config`로 검색을 멈춘다 — [recall-scope.md](docs/recall-scope.md) |
+| `recall` | 검색 읽기 설정 객체. `max_total_read_bytes`(512 KiB~1 GiB, 없으면 `/vault-recall`의 기본 검색 `auto`는 256 MiB, 다른 검색 방식은 16 MiB. `auto`는 256 MiB보다 클 때만 이 값을 쓴다)와 `priority_paths`(볼트 상대 파일·폴더 최대 32개, 읽는 순서와 최종 점수 동점에만 작동). 알 수 없는 키나 잘못된 값은 `invalid_config`로 검색을 멈춘다 — [recall-scope.md](docs/recall-scope.md) |
 | `staged_growth_check` | `off`·`warn`·`block` — `vault_healthcheck.py --staged`가 예산 있는 hot·handoff의 증가를 `HEAD`와 비교. 미설정 시 꺼짐 — [capacity.md](docs/capacity.md) |
 | `staged_growth_max_tokens` | 위 검사의 한 커밋 증가 상한(0 이상 정수). 없거나 0이면 증가 상한 없음 |
 | `handoff_fold` | `vault_handoff_fold.py` 선택 설정 객체. `unresolved_prefixes`(기본 `unresolved:`)와 `protect_titles`(기본 없음) — [handoff-fold.md](docs/handoff-fold.md) |
@@ -871,7 +871,7 @@ README는 현재 동작만 설명한다. 도구별 사용법·평가 방법·한
 | **세션은 볼트의 맨 위 폴더(`00-meta`가 있는 폴더)에서 연다.** 다른 폴더에서 열면 인계가 들어오지 않을 수 있다 | 볼트 폴더에서 프로그램을 시작한다 |
 | **요약과 교훈 판단은 모델이 한다.** 틀리거나 빠뜨릴 수 있다 | 인계와 결정 노트를 직접 읽고 고친다 |
 | **세션을 닫을 때의 기록이 빠질 수 있다.** 남기지 못해도 알리지 않는다 | 다음 대화가 읽을 인계는 `/vault-session-end`로 남긴다 |
-| **검색은 낱말이 겹치는 노트만 찾는다.** 기본 검색은 노트 20,000개, 합계 256 MiB, 파일 하나에 512 KiB까지 읽고 나머지는 건너뛴다 | 건너뛴 노트 수를 결과에서 알린다. 다른 말로 다시 묻거나 `recall.priority_paths`에 먼저 읽을 폴더를 적는다 |
+| **검색은 낱말이 겹치는 노트만 찾는다.** `/vault-recall`은 노트 20,000개, 합계 256 MiB, 파일 하나에 512 KiB까지 읽고 나머지는 건너뛴다 | 건너뛴 노트 수를 결과에서 알린다. 다른 말로 다시 묻거나 `recall.priority_paths`에 먼저 읽을 폴더를 적는다 |
 | **커밋 검사를 거치지 않는 길이 있다.** `git commit --no-verify`, 바꾼 `core.hooksPath`, `git cherry-pick`·`git rebase`·`git revert`·`git am`, fast-forward 병합, git 훅을 실행하지 않는 다른 프로그램이다 | 그 뒤에 `/vault-lint`로 볼트 전체를 검사한다. 꼭 막아야 하면 원격 CI나 서버 정책을 따로 둔다 |
 | **비밀을 가리는 기능은 정해 둔 모양만 알아본다.** 이름표도 알려진 앞머리도 없는 비밀번호와 키, 목록에 없는 서비스의 키, 다른 이름표나 다른 언어 뒤에 적은 값, 쪼개거나 base64·hex로 바꾼 값, 그림과 첨부 파일 속의 값은 놓친다. 세션 시작 때 넣는 글에는 쓰지만 검색 결과에는 쓰지 않는다 | 비밀은 노트에 적지 않는다. 밖으로 보내는 글은 직접 읽고 경로·개인정보·비밀을 뺀다([보안 정책](SECURITY.md)) |
 | **볼트는 이 컴퓨터에만 두는 것이 기본이다(로컬 전용).** git 볼트의 pre-push 훅이 네트워크 원격 push를 막는다. 볼트가 더 큰 저장소의 하위 폴더면 그 저장소 전체의 push를 막는다 | 원격에 올려야 하면 기밀을 뺀 브랜치를 만들고 `git push --no-verify`로 직접 푼다 |
