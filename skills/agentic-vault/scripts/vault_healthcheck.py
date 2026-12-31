@@ -686,6 +686,7 @@ def _validated_warning_policy(config: dict) -> dict:
 EXTRA_CHECK_NOTES = 256
 EXTRA_CHECK_BYTES = 2 * 1024 * 1024
 _EGRESS_FINDING_LIMIT = 127  # vault_egress gives the same reason when it has this many findings
+_SECRET_LINES = 20  # of one note that a commit names
 
 
 def _extra_check_reach(notes: dict[str, str]) -> int:
@@ -1341,17 +1342,26 @@ ENTRY_STATE_UNKNOWN = "커밋 여부를 확인하지 못했다. 번호를 바꾸
 
 def commit_check_off(vault: Path) -> bool:
     """True when the hooks were copied into this vault and git runs no pre-commit hook here at all: core.hooksPath
-    is a setting of one copy of the repository, so a clone has the files without it. A hook of another tool can
-    call the copied one, so it is no sign that the check is off. False when git gives no answer."""
+    is a setting of one copy of the repository, so a clone has the files without it. A hook of another tool, or one
+    in the git settings, can call the copied one, so it is no sign that the check is off. False when git gives no answer."""
     if not os.path.isfile(vault / GIT_HOOKS_RELPATH / "pre-commit"):
         return False
     top = _git(vault, "rev-parse", "--show-toplevel")
-    value = _git(vault, "config", "--path", "--default", "", "--get", "core.hooksPath") if top else None
-    common = repository_common(top) if value == "" else None
-    if value is None or not (value or common):
+    if not top:
         return False
-    folder = os.path.normpath(os.path.join(top, value))  # a relative value counts from the top of the tree
-    if common:
+    found = _git(vault, "config", "-z", "--path", "--get-regexp", r"^(core\.hookspath|hook\..*\.event)$", strip=False)
+    settings = [entry.partition("\n")[::2] for entry in (found or "").split("\0")]
+    if any(name.startswith("hook.") and value == "pre-commit" for name, value in settings):
+        return False
+    folders = [value for name, value in settings if name == "core.hookspath"]
+    if folders:
+        if not folders[-1]:
+            return True  # with an empty value git runs no hook
+        folder = os.path.normpath(os.path.join(top, folders[-1]))  # a relative value counts from the top of the tree
+    else:
+        common = repository_common(top)
+        if common is None:
+            return False
         folder = os.path.join(common, "hooks")
     hook = os.path.join(folder, "pre-commit")
     return not _other_share(folder, str(vault)) and not (os.path.isfile(hook) and os.access(hook, os.X_OK))
@@ -3215,34 +3225,47 @@ def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]], blobs
     return notes, incomplete
 
 
-def _values_named(text: str) -> str:
-    """A line that the secret pattern knows for each line with a value that a session start hides because of its
-    label ("**Password:** x", DB_PASSWORD=x, a value below its label), and an empty one for each other line."""
+def _secret_lines(text: str, known: bool) -> list[int]:
+    """The numbers of the lines with a value that a session start hides: one that the shared check knows, when it
+    found one in this note, and one that a label gives away (`**Password:** x`, `DB_PASSWORD=x`, a value below its label)."""
+    from secret_filter import _matches_sensitive
     from vault_credential_scan import values_below_labels
-    lines = text.splitlines()
-    values = values_below_labels(lines)
-    return "\n".join("password: here" if row in values else "" for row in range(len(lines)))
+    lines = _LINE_BREAK_RE.split(text)
+    rows = set(values_below_labels(lines))
+    if known:
+        rows.update(row for row, line in enumerate(lines) if _matches_sensitive(line))
+    return [row + 1 for row in sorted(rows)]
 
 
 def _secrets_in_commit(notes: dict[str, str], config: dict) -> tuple[list[dict], int]:
     """What the secret check says about the notes of this commit, and how many of them it read. They are
-    read on their own, so that notes that stand before them in a large vault do not use up its limit."""
+    read on their own, so that notes that stand before them in a large vault do not use up its limit.
+    It names one line of a note; here each line is named, and the last of many says how many more there are."""
     try:
-        from vault_egress import analyze_notes as secret_warnings
+        from vault_egress import _warning as secret_warning, analyze_notes as secret_warnings
     except ImportError:
         return [], 0
     found = secret_warnings(notes, config)
-    reach = _extra_check_reach(notes)
     unread = {x["path"] for x in found if x["code"] == "egress-incomplete" and x["path"]}
-    read = reach - len(unread)
+    read = [path for path in sorted(notes)[:_extra_check_reach(notes)] if path not in unread]
     if len(found) > _EGRESS_FINDING_LIMIT and not found[-1]["path"]:  # it stopped at this many findings
-        read = min(read, sum(path <= found[-2]["path"] for path in notes))
-    try:
-        named = {path: _values_named(notes[path]) for path in sorted(notes)[:reach] if path not in unread}
-        found += secret_warnings(named, config)
-    except ImportError:  # the vault has only some files of the check
-        pass
-    return [x for x in found if x["path"]], read
+        read = [path for path in read if path <= found[-2]["path"]]
+    found = [x for x in found if x["path"]]
+    known = {x["path"] for x in found if x["code"] == "egress-secret"}
+    named: dict[str, list[dict]] = {}
+    room = _EGRESS_FINDING_LIMIT
+    for path in read:
+        try:
+            rows = _secret_lines(notes[path], path in known)
+        except ImportError:  # the vault has only some files of the check
+            break
+        shown = rows[:max(1, min(_SECRET_LINES, room))]
+        room -= len(shown)
+        if shown:
+            more = len(rows) - len(shown)
+            named[path] = [secret_warning("egress-secret", path, line, f"{more} more such lines in this note"
+                                          if more and line == shown[-1] else None) for line in shown]
+    return [x for x in found if x["code"] != "egress-secret" or x["path"] not in named] + sum(named.values(), []), len(read)
 
 
 def staged_extension_warnings(notes: dict[str, str], config: dict, changes: list[StagedChange], *,
@@ -3259,12 +3282,14 @@ def staged_extension_warnings(notes: dict[str, str], config: dict, changes: list
                  "message": "이 커밋 검사는 확장 경고를 보지 않는다. 확장 경고는 /vault-lint가 본다."}]
     changed_paths = {x.path for x in changes if x.status in "ACMR"}
     secrets, read = _secrets_in_commit({path: notes[path] for path in changed_paths if path in notes}, config)
+    with_line = {x["path"] for x in secrets if x["code"] == "egress-secret" and x["line"]}
     # A skipped target is unknown, so absence of its path is not evidence.
     # Other findings over the originals actually read remain warning-only.
     findings = [x for x in extension_warnings(notes, config, input_complete=not incomplete,
                                               committed=(read, len(changed_paths)))
                 if x["code"] == "lint-incomplete" or x["severity"] == "info"
-                or x["path"] in changed_paths or x["details"].get("target") in changed_paths]
+                or (x["path"] in changed_paths or x["details"].get("target") in changed_paths)
+                and not (x["code"] == "egress-secret" and x["path"] in with_line)]
     known = {x["issue_id"] for x in findings}
     findings += {x["issue_id"]: x for x in secrets if x["issue_id"] not in known}.values()
     return sorted(findings, key=lambda x: (not x["path"], x["path"], x["line"], x["code"]))

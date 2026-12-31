@@ -567,6 +567,12 @@ class SecretInCommitTests(unittest.TestCase):
                              ('**비밀번호:**\n\nhunter2xyz9', 9), ('## 비밀번호\nhunter2xyz9', 8), ('| 비밀번호 | hunter2xyz9 |', 7),
                              ('| 계정 | 비밀번호 |\n|---|---|\n| a | hunter2xyz9 |', 9),
                              ('password: hunter2secret\n\n**비밀번호:**\nhunter2xyz9', 7, 10),
+                             # Each line of a note, and one place for one value.
+                             ('| 계정 | 비밀번호 |\n|---|---|\n| a | hunter2xyz9 |\n| b | hunter3xyz9 |\n\nDB_PASSWORD=abcd1234y', 9, 10, 12),
+                             ('password: hunter2secret\npassword: hunter3secret\n글\n**API key:** abcd1234efgh', 7, 8, 10),
+                             ('비밀번호:\n\nhunter2xyz9', 9), ('password:\nhunter2xyz9', 8),
+                             # Lines are counted as an editor counts them.
+                             ('가\u2028나\x0c다\x85라\npassword: hunter2secret\n**Password:** hunter2secret', 8, 9),
                              # Fields of a form, settings, variables and remarks.
                              ('- `password`: string, required',), ('**Password:** required',), ('reset_password: true',),
                              ('`client_secret`: optional',), ('DB_PASSWORD=${DB_PASS}',), ('DB_PASSWORD=<password>',),
@@ -577,6 +583,20 @@ class SecretInCommitTests(unittest.TestCase):
                 self.assertEqual(self.staged(notes, notes)[0], [('20-knowledge/n.md', line) for line in lines])
         with mock.patch.dict(sys.modules, {'vault_credential_scan': None}):  # a vault with only some files of the check
             self.assertEqual(self.staged({'n.md': note(body=self.SECRET)}, ['n.md'])[0], [('n.md', 6)])
+        with mock.patch.dict(sys.modules, {'vault_egress': None}):
+            self.assertEqual(health._secrets_in_commit({'n.md': note(body=self.SECRET)}, self.CONFIG), ([], 0))
+
+    def test_the_last_named_line_of_many_says_how_many_there_are_more(self):
+        for count, lines, more in ((20, 20, 0), (21, 20, 1), (500, 20, 480)):
+            found, read = health._secrets_in_commit({'n.md': note(body=self.SECRET * count)}, self.CONFIG)
+            with self.subTest(count=count):
+                self.assertEqual(([x['line'] for x in found], read), (list(range(6, 6 + lines)), 1))
+                self.assertEqual([x['details'].get('reason') for x in found],
+                                 [None] * (lines - 1) + [f'{more} more such lines in this note' if more else None])
+        # In a commit with many such notes each one is named.
+        found, read = health._secrets_in_commit({f'{number:03}.md': note(body=self.SECRET * 30) for number in range(20)}, self.CONFIG)
+        self.assertEqual((read, len(found), len({x['path'] for x in found})), (20, 6 * 20 + 7 + 13, 20))
+        self.assertEqual(sum('more such lines' in str(x['details']) for x in found), 20)
 
     def test_the_notes_of_the_commit_are_read_before_the_size_limit_of_the_vault_is_used_up(self):
         class Blobs:
@@ -904,6 +924,11 @@ class GitTests(unittest.TestCase):
             self.assertFalse(self.commit_check_off(tree / 'notes'), value)
         self.git('config', '--unset', 'core.hooksPath')
         self.assertTrue(self.commit_check_off(tree / 'notes'))
+        # A hook can also stand in the settings themselves.
+        for event, off in (('commit-msg', True), ('pre-commit', False)):
+            self.git('config', 'hook.vault.event', event)
+            self.assertEqual(self.commit_check_off(tree / 'notes'), off, event)
+        self.git('config', '--remove-section', 'hook.vault')
         # The hook of another tool may call the check, so nothing is said. Off Windows, git passes over a hook that is
         # not executable.
         for folder in ('.git/hooks', '.husky', hooks):
@@ -914,6 +939,9 @@ class GitTests(unittest.TestCase):
                 (self.top / folder / 'pre-commit').chmod(mode)
                 with self.subTest(folder=folder, mode=mode):
                     self.assertEqual(self.commit_check_off(self.top / 'notes'), off)
+        self.git('config', 'core.hooksPath', '')  # set to nothing is not unset: git runs no hook then
+        (self.top / '.git/hooks/pre-commit').chmod(0o755)
+        self.assertTrue(self.commit_check_off(self.top / 'notes'))
 
 
 if __name__ == '__main__':
