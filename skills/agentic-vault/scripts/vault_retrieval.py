@@ -66,10 +66,15 @@ MAX_NGRAM_QUERY_TERMS = 128
 # Precomposed Hangul syllables U+AC00..U+D7A3. Jamo and other scripts are not split.
 _HANGUL_FIRST, _HANGUL_LAST = chr(0xAC00), chr(0xD7A3)
 _HANGUL_SEGMENT = re.compile(f"[{_HANGUL_FIRST}-{_HANGUL_LAST}]+|[^{_HANGUL_FIRST}-{_HANGUL_LAST}]+")
+# The most common particles. Another one behind a noun of one syllable only costs weight (INSIDE_SHARE).
+_PARTICLES = "은|는|이|가|을|를|의|에|로|으로|와|과|도|만|에서|에는|까지|부터|이다|입니다"
 # The shares used by backend="auto". The ranking of the measured question sets does
-# not change for a title share of 0.25 to 0.5 or a retired share of 0.5 to 0.9.
+# not change for a title share of 0.25 to 0.5 or a retired share of 0.5 to 0.9. With an
+# inside share of 0.2, a whole word in a note of up to three times the average length
+# weighs more than any number of longer words that hold it.
 TITLE_SHARE = 0.5
 HEADING_SHARE = 0.5
+INSIDE_SHARE = 0.2
 RETIRED_SHARE = 0.8
 _ASKED_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
@@ -471,36 +476,46 @@ def _folded(text: str) -> str:
     return unicodedata.normalize("NFKC", text).casefold()
 
 
-def _question_units(query_terms) -> list[tuple[str, re.Pattern | None]]:
+def _question_units(query_terms) -> list[tuple[str, re.Pattern | None, str]]:
     """What backend="auto" counts: overlapping syllable pairs of Hangul, any other word whole.
 
     A Korean particle, an ending or another spacing changes the edge of a word
     and leaves most of its pairs, so ``점검을``, ``점검주기`` and ``점검 주기`` still
-    meet. A single syllable counts only as a word of its own; behind a number or
-    a Latin word it is a particle or a counter (``2024년``). A word of four or
-    more Latin letters also counts where a longer word begins with it (``backups``).
+    meet. A single syllable counts only as a term of its own, and a note may hold
+    it with a particle (``핀은``). Behind a number or a Latin word it is itself a
+    particle or a counter (``2024년``) and is not counted. A word of four or more
+    letters also counts where a longer word begins with it (``backups``).
+
+    The third value is what a note without the whole word is searched for (see
+    _count_units): ``핀`` stands in ``핀셋`` and ``SLX200`` in ``SLX200B``. A number or
+    a single letter keeps its Korean letters there: ``8일`` stands in ``18일``, and
+    ``2018`` does not hold it.
     """
-    units: dict[str, re.Pattern | None] = {}
+    units: dict[str, tuple[re.Pattern | None, str]] = {}
     for term in query_terms:
         segments = _HANGUL_SEGMENT.findall(term)
         for segment in segments:
             hangul = _HANGUL_FIRST <= segment[0] <= _HANGUL_LAST
             if hangul and len(segment) > 1:
-                units.update((segment[index:index + 2], None) for index in range(len(segment) - 1))
+                for index in range(len(segment) - 1):
+                    units[segment[index:index + 2]] = None, ""
             elif not hangul or len(segments) == 1:
                 beside = r"[^\W_]" if hangul else rf"[^\W_{_HANGUL_FIRST}-{_HANGUL_LAST}]"
-                open_end = len(segment) >= 4 and segment.isascii() and segment.isalpha()
-                units[segment] = re.compile(f"(?<!{beside}){re.escape(segment)}" + ("" if open_end else f"(?!{beside})"))
-    return list(units.items())[:MAX_NGRAM_QUERY_TERMS]
+                particle = f"(?:{_PARTICLES})?" if hangul else ""
+                open_end = len(segment) >= 4 and segment.isalpha()
+                word = re.compile(f"(?<!{beside}){re.escape(segment)}{particle}" + ("" if open_end else f"(?!{beside})"))
+                units[segment] = word, term if len(segment) == 1 or segment.isdigit() else segment
+    return [(unit, word, inside) for unit, (word, inside) in units.items()][:MAX_NGRAM_QUERY_TERMS]
 
 
-def _count_units(folded: str, units) -> dict[str, int]:
+def _count_units(folded: str, units) -> dict[tuple[str, bool], int]:
+    """How often a text holds each unit, under (unit, True); under (unit, False) when only longer words hold it."""
     counts = {}
-    for unit, word in units:
+    for unit, word, inside in units:
         if unit in folded:
-            count = folded.count(unit) if word is None else len(word.findall(folded))
-            if count:
-                counts[unit] = count
+            whole = folded.count(unit) if word is None else len(word.findall(folded))
+            if count := whole or folded.count(inside):
+                counts[unit, whole > 0] = count
     return counts
 
 
@@ -508,7 +523,9 @@ def _rank_units(documents: dict, units) -> tuple[dict, dict, dict]:
     """BM25 of each note over the units of the question, the weight of each unit, and the titles.
 
     The file name is part of the text, a unit in the file name or title adds
-    TITLE_SHARE of its weight, and a note is as long as it has characters.
+    TITLE_SHARE of its weight, and a note is as long as it has characters. A unit
+    that a note holds only inside longer words has INSIDE_SHARE of the weight that
+    it would have if every such note held it.
     """
     found, lengths = {}, {}
     for rel, doc in documents.items():
@@ -519,15 +536,19 @@ def _rank_units(documents: dict, units) -> tuple[dict, dict, dict]:
         if counts := _count_units(text, units):
             found[rel] = counts
     average = sum(lengths.values()) / len(lengths) if lengths else 1.0
-    spread = Counter(unit for counts in found.values() for unit in counts)
-    weights = {unit: math.log(1 + (len(lengths) - notes + 0.5) / (notes + 0.5)) for unit, notes in spread.items()}
+    spread = Counter(key for counts in found.values() for key in counts)
+    weights = {}
+    for unit, _, _ in units:
+        for whole, share, notes in ((True, 1.0, spread[unit, True]),
+                                    (False, INSIDE_SHARE, spread[unit, True] + spread[unit, False])):
+            weights[unit, whole] = share * math.log(1 + (len(lengths) - notes + 0.5) / (notes + 0.5))
     scores, titles = {}, {}
     for rel, counts in found.items():
         titles[rel] = _legacy._title(documents[rel]["text"].splitlines(), Path(rel).stem)[0]
         named = _count_units(_folded(f"{Path(rel).stem}\n{titles[rel]}"), units)
         length = 1.2 * (1 - 0.75 + 0.75 * lengths[rel] / average)
-        scores[rel] = sum(weights[unit] * (count * 2.2 / (count + length) + (TITLE_SHARE if unit in named else 0.0))
-                          for unit, count in counts.items())
+        scores[rel] = sum(weights[key] * (count * 2.2 / (count + length) + (TITLE_SHARE if key in named else 0.0))
+                          for key, count in counts.items())
     return scores, weights, titles
 
 
@@ -561,11 +582,11 @@ def _cite_units(doc: dict, match: dict, units, weights: dict) -> None:
     lines = doc["text"].splitlines()
     frontmatter = bool(lines and lines[0].strip() == "---")
     fenced = False
-    sections: list[tuple[int, frozenset]] = []  # enclosing headings: (level, units in this heading or above it)
+    sections: list[tuple[int, dict]] = []  # enclosing headings: (level, weight of each unit in this heading or above it)
     best: dict[bool, tuple | None] = {True: None, False: None}
     for number, line in enumerate(lines, 1):
         body = False
-        counts = _count_units(_folded(line), units)
+        held = {key[0]: weights[key] for key in _count_units(_folded(line), units)}
         if frontmatter:
             frontmatter = number == 1 or line.strip() != "---"
         elif line.lstrip().startswith(("```", "~~~")):
@@ -579,12 +600,12 @@ def _cite_units(doc: dict, match: dict, units, weights: dict) -> None:
                 level = len(marks) - len(marks.lstrip("#"))
                 while sections and sections[-1][0] >= level:
                     sections.pop()
-                sections.append((level, frozenset(counts).union(sections[-1][1] if sections else ())))
-        if not counts:
+                sections.append((level, {**sections[-1][1], **held} if sections else held))
+        if not held:
             continue
-        above = sections[-1][1] if body and sections else ()
-        value = (sum(weights[unit] for unit in counts)
-                 + HEADING_SHARE * sum(weights[unit] for unit in above if unit not in counts))
+        above = sections[-1][1] if body and sections else {}
+        value = (sum(held.values())
+                 + HEADING_SHARE * sum(weight for unit, weight in above.items() if unit not in held))
         if best[body] is None or value > best[body][0] + 1e-9:
             best[body] = (value, number, line)
     if chosen := best[True] or best[False]:

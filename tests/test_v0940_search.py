@@ -239,16 +239,58 @@ class RankingTests(SearchCase):
                 self.assertNotIn("Q7w2", shown)
 
     def test_units_of_a_question(self):
-        units = [unit for unit, _ in retrieval._question_units(recall._terms("2024년 점검주기 QRG를 backup 값"))]
+        units = [unit for unit, *_ in retrieval._question_units(recall._terms("2024년 점검주기 QRG를 backup 값"))]
         self.assertEqual(units, ["2024", "점검", "검주", "주기", "qrg", "backup", "값"])
 
     def test_a_latin_word_matches_whole_or_as_the_beginning_of_a_longer_one(self):
         self.write("20-knowledge/a.md", "Nightly backups run at two.\n")
         self.write("20-knowledge/b.md", "The support desk answers, port 80 is closed.\n")
+        self.write("20-knowledge/c.md", "Die Prüfungen beginnen um acht.\n")
+        self.write("20-knowledge/d.md", "Die Prüfung beginnt gegen acht.\n")
         self.assertEqual(self.paths(self.search("backup")), ["20-knowledge/a.md"])
         self.assertEqual(self.paths(self.search("port")), ["20-knowledge/b.md"])
-        self.assertEqual(self.paths(self.search("ups")), [])
-        self.assertEqual(self.paths(self.search("8")), [])
+        scores = [match["score"] for match in self.search("Prüfung")["matches"]]
+        self.assertEqual((len(scores), min(scores)), (2, max(scores)))
+
+    def test_a_noun_of_one_syllable_is_found_with_a_particle_behind_it(self):
+        facts = {"핀": "핀은 지름이 3 mm이다.", "축": "축을 해마다 바꾼다.", "물": "물을 사흘마다 간다.", "문": "문은 저녁에 잠근다."}
+        for number, fact in enumerate(facts.values()):
+            self.write(f"20-knowledge/{number}.md", f"# 기준 {number}\n{fact}\n")
+        for number, word in enumerate(facts):
+            for question in (word, f"{word} 어디에 둬?", f"우리 {word} 기준이 뭐야?"):
+                with self.subTest(question=question):
+                    result = self.search(question)
+                    self.assertEqual(self.paths(result)[:1], [f"20-knowledge/{number}.md"])
+                    self.assertEqual(result["matches"][0]["line"], 2)
+        for number in range(8):
+            self.write(f"30-journal/{number}.md", f"회의 {number}에서 창고 규칙을 말했다.\n")
+        self.assertEqual(self.paths(self.search("핀 규칙"))[:1], ["20-knowledge/0.md"])
+        server = self.server_recall("물 언제 갈아?")
+        self.assertEqual(([match["path"] for match in server["matches"]], server["diagnostics"]["answer_state"]),
+                         (["20-knowledge/2.md"], "matches"))
+
+    def test_any_run_of_letters_that_stands_in_a_note_finds_it(self):
+        words = ("SLX200B는", "핀셋을", "PO20260315", "APIs", "東京支店の家賃は", "Prüfungen", "18일")
+        self.write("20-knowledge/목록.md", " ".join(words) + "\n")
+        self.write("20-knowledge/점심.md", "국수\n")
+        for word in words:
+            missed = [word[begin:end] for begin in range(len(word)) for end in range(begin + 1, len(word) + 1)
+                      if self.paths(self.search(word[begin:end])) != ["20-knowledge/목록.md"]]
+            self.assertEqual(missed, [], word)
+
+    def test_a_number_before_a_counter_is_not_looked_for_inside_longer_numbers(self):
+        self.write("20-knowledge/a.md", "2018 결산\n")
+        self.assertEqual(self.paths(self.search("8일")), [])
+        self.assertEqual(self.paths(self.search("8")), ["20-knowledge/a.md"])
+
+    def test_a_whole_word_comes_before_longer_words_that_hold_it(self):
+        for number in range(8):
+            self.write(f"30-journal/{number}.md", "점심을 먹었다.\n")
+        for word, longer in (("SLX200", "SLX200B SLX200C "), ("핀", "핀란드 핀셋 ")):
+            with self.subTest(word=word):
+                self.write("20-knowledge/a.md", longer * 5 + "\n")
+                self.write("20-knowledge/b.md", f"창고 이야기를 적는다. {word}, 하나 남았다. 다음 주에 더 산다.\n")
+                self.assertEqual(self.paths(self.search(word)), ["20-knowledge/b.md", "20-knowledge/a.md"])
 
 
 class OldNoteCase(SearchCase):
