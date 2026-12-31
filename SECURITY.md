@@ -343,7 +343,7 @@ them being bypassed in a way the documentation does not describe is still welcom
   with the account); for business accounts that collection is always off. Vault text that a session
   reads or that the hook injects goes to Google. Antigravity's FAQ says that
   wrapping agy inside third-party coding agents or apps is not supported under consumer plans and
-  that using third-party software with an Antigravity login violates its terms; the plugin's skills,
+  that using third-party software with an Antigravity login violates its terms; the plugin's skills
   and hooks never run agy. The release checks run only `agy --version` and the
   `agy plugin` commands that need no login, in an isolated home, and no agy conversation
   ([guide](docs/antigravity.md)).
@@ -433,7 +433,7 @@ them being bypassed in a way the documentation does not describe is still welcom
   - 문서는 주입 명령이 권한 규칙 검사를 거친다고 적고(deny 규칙이면 호출이 중단된다), 훅에 대해서는 적지 않는다.
   - 끄려면 설정 `disableSkillShellExecution: true`를 쓰고, 인자를 받는 주입 명령을 만들지 않는다. 이 플러그인의 명령·스킬에는 주입 명령이 없고 시험이 이를 지킨다.
 - deny zone 가드 훅은 사용자가 따로 승인해 병합한 경우에만 존재한다(기본 `.claude/settings.local.json`, `/vault-init`은 답이 없으면 설치하지 않는다). 병합하면 Read·Grep·Glob·Edit·Write·NotebookEdit·Bash·PowerShell·Monitor 호출마다 `00-meta/scripts/deny-guard.py`를 PATH의 `python`으로 실행하고, 구역 이름이나 가드 제어 파일 이름이 보이는 PowerShell 명령에는 `00-meta/scripts/ps-parse.ps1`도 `-ExecutionPolicy Bypass`로 실행한다. `deny`·`ask`만 내고 `allow`는 내지 않는다.
-- 이 가드는 가드이지 샌드박스가 아니다.
+- 이 훅은 가드이지 샌드박스가 아니다.
   - 보지 못하는 것: 실행된 프로그램·스크립트가 스스로 여는 파일, 구역 이름을 쓰지 않고 실행 중에 조립한 경로(`Join-Path 90 -assets` 등), 볼트 루트에서 경로 없이 도는 Grep·Glob, 확인 뒤의 정션 바꿔치기, 훅 matcher 밖의 도구(MCP 도구 등)와 도구 호출 없이 실행되는 명령(다른 훅, 플러그인이 저절로 시작하는 monitor).
   - Claude Code v2.1.295 미만에서는 가드가 충돌하거나 시간을 넘기거나 python이 없으면 호출이 그대로 진행된다(fail-open). v2.1.295 이상에서는 반대로 호출이 막히므로, python이 깨지면 그 훅 그룹을 지워 되돌린다.
   - 가드 스크립트·`00-meta/vault-config.json`·볼트의 `.claude/`를 쓸 수 있는 누구든(편집이 허용된 다른 에이전트, Codex 세션, 동기화 상대) 가드를 끄거나 구역을 바꾸거나 매 호출 전에 실행될 코드를 바꿀 수 있다. Claude Code에서 이 파일들을 이름으로 가리키는 편집·명령은 확인(ask)만 받고, 이름을 쓰지 않고 닿는 명령(상위 폴더, 스크립트)과 Claude Code 밖의 변경은 보지 못한다.
