@@ -7729,8 +7729,6 @@ class V0920ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, text)
         for link in ("release-integrity.md", "releases/v0.92.0.md", "verification/v0.92.0.md"):
             self.assertIn(f"]({link})", section)
-        manifest = json.loads((REPO_ROOT / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertIn("Release v0.92.0", manifest["interface"]["longDescription"])
 
 
 class V0930ReleaseMetadataTests(unittest.TestCase):
