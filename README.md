@@ -748,7 +748,7 @@ python skills/agentic-vault/scripts/backup_vault.py --vault "PATH" --preview
 | 모드 | 입력 기준 | 범위 | 출력 |
 |:---|:---|:---|:---|
 | **full 리포트** (기본, `/vault-lint`) | 현재 워킹트리와 config | 활성 볼트 전체 | config의 `health_report` 또는 명시적 `--output`에 리포트 작성 |
-| **staged 차단** (`--staged`, pre-commit) | Git index의 config·파일 | 이번 커밋의 변경 표면과 삭제·개명 백링크. 경고를 내려고 금지 구역·제외 폴더 밖의 Markdown 노트도 index에서 읽는다(최대 10,000개·노트당 1MB·합계 8MB) | 리포트를 쓰지 않고 차단 진단과 경고를 stderr에 출력 |
+| **staged 차단** (`--staged`, pre-commit) | Git index의 config·파일 | 이번 커밋의 변경 표면과 삭제·개명 백링크. 이름을 그대로 두고 git이 추적하는 금지 구역으로 옮긴 노트는 지운 것으로 보지 않는다. 경고를 내려고 금지 구역·제외 폴더 밖의 Markdown 노트도 index에서 읽는다(최대 10,000개·노트당 1MB·합계 8MB) | 리포트를 쓰지 않고 차단 진단과 경고를 stderr에 출력 |
 
 full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·백신 잠금·저장 레이스)에 **fail-soft**다 — 못 읽은 노트만 건너뛰어 **§14 읽기 실패**(관리성)로 보고하고 검사를 계속하되, 검사 대상 전부가 읽기 실패면 검사 미수행이므로 exit 1이다. UTF-8이 아닌 노트도 읽지 않고 §14에 까닭과 함께 적는다. 심볼릭 링크·정션은 따라가지 않되 조용히 빼지 않고 볼트 상대 경로만 **§14b**(관리성)에 남긴다. 노트는 full·staged 두 모드 모두 `utf-8-sig`로 읽어 BOM이 붙은 노트를 같은 판정으로 다룬다.
 

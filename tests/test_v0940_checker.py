@@ -433,6 +433,23 @@ class GitTests(unittest.TestCase):
         self.git('merge', '--no-edit', 'side')
         self.assertIn('Merge branch', self.git('log', '-1', '--format=%s'))
 
+    def test_a_note_that_moves_into_the_archive_keeps_its_links(self):
+        self.build(files={'00-meta/vault-config.json': settings(deny_zones=['20-knowledge/_archive']),
+                          '20-knowledge/가 노트.md': note(), '20-knowledge/나 노트.md': note(body='| [[가 노트\\|별칭]] |\n'),
+                          '20-knowledge/_archive/옛 노트.md': '읽지 않는 글\n'.encode('cp949')})
+        self.git('switch', '-q', '-c', 'side')
+        self.commit({'20-knowledge/다 노트.md': note(body='[[가 노트]]\n')})
+        self.git('switch', '-q', 'main')
+        self.commit({'20-knowledge/가 노트.md': None, '20-knowledge/_archive/가 노트.md': '프런트매터 없음\n'})
+        self.git('merge', '--no-edit', 'side')
+        # Under another name the links to it are dead.
+        self.git('mv', '20-knowledge/_archive/가 노트.md', '20-knowledge/가 노트.md')
+        self.git('commit', '-q', '-n', '-m', 'back')
+        self.assert_blocked(
+            self.commit({'20-knowledge/가 노트.md': None, '20-knowledge/_archive/가 노트 (옛).md': '글\n'}, 1),
+            "스테이징 차단: 20-knowledge/나 노트.md:6 — 삭제·개명된 노트 '가 노트' 백링크가 남아 있음",
+            "스테이징 차단: 20-knowledge/다 노트.md:6 — 삭제·개명된 노트 '가 노트' 백링크가 남아 있음")
+
     def test_a_vault_in_a_sub_folder_is_judged_alone(self):
         vault = '문서 [1]/볼트/'
         self.build(vault, {f'{vault}20-knowledge/가 노트.md': note(), f'{vault}20-knowledge/나 노트.md': note(body='[[가 노트]]\n'),

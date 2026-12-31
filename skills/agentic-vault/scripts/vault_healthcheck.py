@@ -3062,8 +3062,9 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
         warning_diagnostics is not None or bool(_validated_warning_policy(config)["promoted_codes"]))
     entries: list[tuple[str, str, str]] = []
     if gone or warns:
-        entries = _index_entries(
-            vault, config, "staged Markdown path" if gone else "staged warning inventory")
+        # A note that moved into a deny zone under its name keeps its links: names count there, never text.
+        entries = _index_entries(vault, {**config, "deny_zones": []} if gone else config,
+                                 "staged Markdown path" if gone else "staged warning inventory")
     blobs = _IndexBlobs(vault)
     notes: dict[str, str] = {}
     incomplete = False
