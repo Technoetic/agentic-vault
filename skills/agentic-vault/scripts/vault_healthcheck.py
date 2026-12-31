@@ -2441,10 +2441,10 @@ def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
 
 def _grep_index_backlink_paths(vault: Path, config: dict) -> list[str]:
     """Conservatively list index blobs containing any wikilink opener."""
-    # In the user's settings color.ui=always puts colour codes around the names and
-    # submodule.recurse=true adds the notes of submodules, which are not in this index.
     data = _run_git_bytes(
         vault,
+        # In the user's settings color.ui=always puts colour codes around the names and
+        # submodule.recurse=true adds the notes of submodules, which are not in this index.
         "-c", "color.grep=false", "-c", "submodule.recurse=false",
         "grep", "--cached", "-z", "-l", "-I", "-F", "-e", "[[",
         "--", *staged_markdown_pathspecs(config, exclude_generated_referrers=True),
