@@ -137,6 +137,14 @@ class LargeVaultTests(SearchCase):
                     self.assertTrue(result["diagnostics"]["search_complete"])
                     self.assertEqual(result["diagnostics"]["files_read"], 11)
 
+    def test_links_are_followed_when_more_notes_match_than_the_other_backends_read(self):
+        self.write("20-knowledge/시작.md", "설비 점검 기록 시작 문서. [[중간]]\n")
+        self.write("20-knowledge/중간.md", "[[끝]]\n")
+        self.write("20-knowledge/끝.md", "마지막 문서\n")
+        with limits(MAX_FILES=4):
+            result = self.search("설비 점검 기록 시작", expand_links=2, limit=12)
+        self.assertIn("20-knowledge/끝.md", self.paths(result))
+
     def test_a_file_limit_names_the_notes_left_out_and_the_setting(self):
         question, expected = self.QUESTIONS[2]
         with limits(MAX_FILES=4, MAX_AUTO_FILES=4):
@@ -301,6 +309,13 @@ class ResultSizeTests(SearchCase):
     def test_counters_of_a_used_option_stay(self):
         diagnostics = self.search("펌프 압력 기준", expand_links=1, as_of="2025-06-01")["diagnostics"]
         self.assertEqual((diagnostics["graph_ambiguous"], diagnostics["temporal_rejected"]), (0, 0))
+
+    def test_a_note_with_a_capped_label_is_not_listed(self):
+        self.write("20-knowledge/펌프 전달.md", "---\ncontent_origin: forwarded\n---\n펌프 압력 기준 펌프 압력 기준\n")
+        result = self.search("펌프 압력 기준", max_untrusted_results=1)
+        self.assertIn("20-knowledge/펌프 전달.md", self.paths(result))
+        self.assertEqual([entry["path"] for entry in result["diagnostics"]["temporal"]],
+                         [path for path in self.paths(result) if path != "20-knowledge/펌프 전달.md"])
 
 
 class ServerTests(OldNoteCase):

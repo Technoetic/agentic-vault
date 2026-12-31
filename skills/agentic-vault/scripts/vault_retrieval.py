@@ -570,17 +570,16 @@ def _cite_units(doc: dict, match: dict, units, weights: dict) -> None:
         match.update(line=chosen[1], snippet=_legacy._snippet(chosen[2], chosen[3], ()))
 
 
-def _brief_diagnostics(diagnostics: dict, returned: list[dict], unused: list[str]) -> None:
+def _brief_diagnostics(diagnostics: dict, returned: list[dict], unlisted: set[str], unused: list[str]) -> None:
     """Keep what belongs to the returned notes and to the scope; full_diagnostics=True keeps the rest.
 
-    ``unused`` names the counters of options that this call did not use.
+    ``unlisted`` names returned notes that diagnostics.temporal must not list, ``unused``
+    the counters of options that this call did not use.
     """
-    diagnostics["temporal"] = [{"path": match["path"], **match["temporal"]} for match in returned]
+    diagnostics["temporal"] = [{"path": match["path"], **match["temporal"]}
+                               for match in returned if match["path"] not in unlisted]
     for key in unused:
         diagnostics.pop(key, None)
-    for key in ("oversized_files", "skipped_worktrees"):
-        if key in diagnostics:
-            diagnostics[key] = diagnostics[key][:_legacy.MAX_OMITTED_SAMPLE]
     expansion = diagnostics.get("query_expansion", {})
     expansion.pop("limits", None)
     expansion["ambiguities"] = [{**entry, "source_paths": entry["source_paths"][:3], "source_count": len(entry["source_paths"])}
@@ -1734,7 +1733,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                         matches[target] = match
                     if len(matches[target]["graph"]) < MAX_GRAPH_PROOFS and proof not in matches[target]["graph"]:
                         matches[target]["graph"].append(proof)
-                    if len(frontier) < _legacy.MAX_FILES and len(matches) < _legacy.MAX_FILES:
+                    if len(frontier) < limits["files"] and len(matches) < limits["files"]:
                         frontier.append((target, seed, depth + 1, (*visited, target)))
                 if links >= MAX_LINKS_PER_NOTE:
                     break
@@ -2187,5 +2186,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             unused += ["external_rejected", "external_bytes_read", "external_provider_status"]
         if temporal_time is None:
             unused.append("temporal_rejected")
-        _brief_diagnostics(diagnostics, returned, unused)
+        capped = set() if max_untrusted_results is None else {
+            match["path"] for match in returned if match["content_origin"] in ORIGIN_UNTRUSTED_LABELS}
+        _brief_diagnostics(diagnostics, returned, capped, unused)
     return {"context": context, "matches": returned, "diagnostics": diagnostics}
