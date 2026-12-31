@@ -2,7 +2,7 @@
 
 # 볼트 아키텍처 맵 (디렉토리별 접근 규칙)
 
-- `00-meta/` — 시스템 규칙·스키마·스크립트. 볼트 전체 지도는 `index.md`, 500단어 핫 컨텍스트는 `hot.md`.
+- `00-meta/` — 시스템 규칙·스키마·스크립트. 노트 목록은 `index.md`, 500단어 핫 컨텍스트는 `hot.md`.
 - `10-inbox/` — 수집 대기열(quick/voice/web). 정제 후 20-knowledge로 옮긴다.
 - `20-knowledge/` — 영구 지식(concepts/domains/patterns/references/tools/sources). sources는 원전·긴 보고서, tools는 검증된 사용법·운영 가이드다. 고립 노드를 만들지 마라.
 - `30-journal/` — 일일 로그 `YYYY/MM/YYYY-MM-DD.md`와 주간·분기 회고.

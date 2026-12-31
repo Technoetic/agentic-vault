@@ -96,6 +96,13 @@ except ModuleNotFoundError as _extension_import_error:
     # Keep original fatal gates usable and explicitly diagnose missing new checks.
     _EXTENSIONS_AVAILABLE = False
 try:
+    # After a commit that changes a fact, the commit check names lines that may still say the old one.
+    # A vault that got its copy of the checker before v0.94.0 has no such module and gets no hint.
+    from secret_filter import contains_sensitive
+    import vault_stale_lines
+except Exception:       # missing or damaged: a hint never stops a commit
+    vault_stale_lines = None
+try:
     # Section 14d reads headings outside fenced code and HTML comments with the warning
     # extensions' line rule. A legacy engine without that module leaves the section out.
     from vault_lint_extensions import _clean_lines as _visible_note_lines
@@ -249,7 +256,7 @@ KNOWN_CONFIG_KEYS = frozenset({
     "memory_revocation_file", "privileged_notes", "handoff_fold", "tasks_note",
     "constraints_note", "lint_max_warnings", "promotion_review_sessions",
     "checked_at_stale_days", "checked_at_annual_rollover",
-    "exclude_retired_from_active_checks",
+    "exclude_retired_from_active_checks", "skip_stale_lines",
 })
 _CONFIG_KEY_ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
@@ -516,6 +523,7 @@ def _validate_sync_warning_keys(config: dict) -> None:
 # Opt-in staged token growth check, also absent from DEFAULT_CONFIG. HEAD is the
 # baseline, so an existing over-budget note passes until it grows and no result
 # file exists to merge. staged_growth_max_tokens adds a per-commit growth limit.
+# skip_stale_lines turns off the hint of vault_stale_lines.
 _STAGED_GROWTH_MODES = ("off", "warn", "block")
 _STAGED_GROWTH_NOTES = (("hot_note", "hot_max_tokens"), ("handoff_note", "handoff_max_tokens"))
 
@@ -530,6 +538,8 @@ def _validate_staged_growth_keys(config: dict) -> None:
         limit = config["staged_growth_max_tokens"]
         if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
             raise HealthcheckError("staged_growth_max_tokens must be a non-negative integer")
+    if not isinstance(config.get("skip_stale_lines", False), bool):
+        raise HealthcheckError("skip_stale_lines must be true/false")
 
 
 def _validate_freshness_keys(config: dict) -> None:
@@ -3093,6 +3103,25 @@ def _check_staged_growth(vault: Path, change: StagedChange, text: str, budget: i
              "budget_tokens": budget, "max_growth_tokens": limit}))
 
 
+def _stale_line_hint(vault: Path, config: dict, changes: list[StagedChange], notes: dict[str, str]) -> list[dict]:
+    """The lines that the staged changes may have made untrue, as one finding of severity "info"."""
+    if vault_stale_lines is None or config.get("skip_stale_lines"):
+        return []
+    try:
+        changes = [change for change in changes if change.path in notes]
+        if not changes or len(changes) > vault_stale_lines.MAX_NOTES:
+            return []
+        edited = [change for change in changes if change.status in "MR"]
+        former = _blob_contents(vault, [change.old_oid for change in edited]) if edited else []
+        before = {change.path: data.decode("utf-8-sig") for change, data in zip(edited, former)}
+        found = vault_stale_lines.stale_lines(notes, before, [change.path for change in changes], config)
+        message = vault_stale_lines.message(found, contains_sensitive) if found else ""
+    except Exception:       # whatever goes wrong here, a hint never stops a commit
+        return []
+    return [{"issue_id": "stale-lines", "code": "stale-lines", "severity": "info", "path": "", "line": 0,
+             "message": message, "details": {}}] if message else []
+
+
 def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict] | None = None) -> list[str]:
     """Validate only the staged Markdown change surface without writing a report."""
     if not isinstance(config, dict):
@@ -3106,7 +3135,8 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
     removed = _removed_names(changes)
     # In a merge HEAD's side may have deleted a note that the other side has and newly links to.
     removed_before: dict[str, str] = {}
-    for head in _merged_heads(vault):
+    merged_heads = _merged_heads(vault)
+    for head in merged_heads:
         removed_before.update(_removed_names(list_staged_changes(vault, config, head)))
     gone = {**removed_before, **removed}
 
@@ -3154,6 +3184,8 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
         if warning_diagnostics is not None:
             warning_diagnostics.extend(findings)
         errors.extend(format_extension_warning(x) for x in findings if x["severity"] == "fatal")
+    if warning_diagnostics is not None and not errors and not merged_heads:
+        warning_diagnostics.extend(_stale_line_hint(vault, config, staged, notes))
     return sorted(set(errors))
 
 
