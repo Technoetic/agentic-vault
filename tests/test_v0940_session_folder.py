@@ -28,10 +28,10 @@ from unittest import mock
 
 try:
     from _git_env import isolate_git
-    from _winfs import extended
+    from _winfs import extended, make_junction
 except ImportError:  # run as tests.<module> from the repository root
     from tests._git_env import isolate_git
-    from tests._winfs import extended
+    from tests._winfs import extended, make_junction
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +69,7 @@ def _load(name: str, path: Path):
 session_hook = _load("v0940_session_start", ROOT / "hooks" / "session_start.py")
 recorder = _load("v0940_session_checkpoint", ROOT / "hooks" / "session_checkpoint.py")
 healthcheck = _load("v0940_healthcheck", SCRIPTS / "vault_healthcheck.py")
+state = _load("v0940_state", SCRIPTS / "vault_state.py")
 
 
 def hook_commands() -> dict[str, list[str]]:
@@ -417,6 +418,16 @@ class LongPathTests(_WrapperCase):
         self.assertEqual(len(str(folder / CONFIG)), length)
         return folder
 
+    def link(self, link: Path, target: Path) -> None:
+        try:
+            if os.name == "nt":
+                make_junction(link, target)
+                self.addCleanup(os.rmdir, extended(link))  # before the temporary folder goes
+            else:
+                link.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"folder link unavailable: {error}")
+
     def test_notes_are_added_and_the_vault_is_checked(self) -> None:
         for length in self.LENGTHS:
             vault = self.folder(length)
@@ -441,6 +452,52 @@ class LongPathTests(_WrapperCase):
                 opens = vault.is_dir()  # not at 300 characters on Windows without long path support
                 reason = "" if opens else "agentic-vault: checkpoint unavailable (path_too_long)\n"
                 self.assertEqual((self.record(vault), self.records(vault)), ((0, "", reason), int(opens)))
+
+    def test_a_link_out_of_the_vault_is_refused_at_every_length(self) -> None:
+        # Of the last two lengths, the first has a vault folder of 259 characters, which Windows still
+        # opens in its plain form, but no link inside it.
+        links = {"a": ("00-meta", "unsafe_or_changed_source"), "b": ("00-meta/.agentic-vault", "unsafe_runtime_path"),
+                 "c": (RUNTIME, "unsafe_runtime_path"), "d": ("linked", "unsafe_path")}
+        for length in (200, 285, 300):
+            for name, (link, reason) in links.items():
+                with self.subTest(length=length, link=link):
+                    vault, target = self.folder(length, name), self.root / f"outside {length}{name}"
+                    write_vault(vault, handoff_note="linked/handoff.md" if link == "linked" else "00-meta/handoff.md")
+                    if link == "00-meta":
+                        os.replace(extended(vault / link), target)
+                    else:
+                        target.mkdir()
+                        (target / "handoff.md").write_text("OUTSIDE-TEXT", encoding="utf-8")
+                        extended((vault / link).parent).mkdir(exist_ok=True)
+                    self.link(vault / link, target)
+                    if link != "00-meta" and not vault.is_dir():
+                        reason = "path_too_long"
+                    before = sorted(target.rglob("*"))
+                    self.assertEqual(self.record(vault),
+                                     (0, "", f"agentic-vault: checkpoint unavailable ({reason})\n"))
+                    self.assertEqual((sorted(target.rglob("*")), self.records(vault)), (before, 0))
+
+    def test_no_tool_reads_a_record_behind_a_link(self) -> None:
+        for length in (200, 285):
+            with self.subTest(length=length):
+                vault, target = self.folder(length), self.root / f"outside {length}"
+                write_vault(vault)
+                target.mkdir()
+                (target / "operation.json").write_text("{}", encoding="utf-8")
+                extended((vault / RUNTIME).parent).mkdir()
+                self.link(vault / RUNTIME, target)
+                with self.assertRaisesRegex(state.StateError, "unsafe_runtime_path"):
+                    state._Policy(vault).runtime("operation.json")
+
+    def test_a_link_in_place_of_a_vault_folder_is_refused_too(self) -> None:
+        for length in (200, 262):
+            with self.subTest(length=length):
+                vault, alias = self.folder(length), self.root / f"alias {length}"
+                write_vault(vault)
+                self.link(alias, vault)
+                code, stdout, stderr = self.record(alias)
+                self.assertEqual((code, stdout, self.records(vault)), (0, "", 0))
+                self.assertIn("checkpoint unavailable (unsafe_", stderr)
 
     def test_a_folder_is_a_vault_only_with_a_configuration(self) -> None:
         vault = self.folder(self.LENGTHS[0])
