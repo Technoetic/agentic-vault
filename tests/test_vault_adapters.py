@@ -991,7 +991,7 @@ class DenyGuardWiringTests(unittest.TestCase):
                         '"onFailure": "block"', "v2.1.295", "fail-open", "우회하지 말고"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, step)
-        self.assertIn("(4-1·4-2·5·6)", text)
+        self.assertIn("(4-1·4-2·5·6·7-1)", text)
         self.assertNotIn("offer_deny_guard", text[aside:start])
 
     def test_default_templates_carry_no_guard(self) -> None:

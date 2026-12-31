@@ -355,7 +355,8 @@ them being bypassed in a way the documentation does not describe is still welcom
   then offers to save a few sentences about decisions, lessons and blockers there. The command tells
   the agent to show you the exact sentences and the server name first, to save only what you say yes
   to, and never to include secrets, personal data or text of notes marked confidential. Without an
-  answer nothing is saved. This is an instruction to the agent, not a technical barrier.
+  answer nothing is saved. After a save the agent adds one line with the server name and the number
+  of sentences to the log note. This is an instruction to the agent, not a technical barrier.
   `/vault-session-start` only asks the server for stored memories. The hooks and engine scripts
   never contact it.
 - **Legacy capture provenance.** Earlier releases recorded messages from inline bots as `via_bot` starting in v0.26.0. The checker still warns when a privileged note relies on such a capture. Older captures can be labelled `own` or `url`; review their original source before relying on them.
@@ -425,7 +426,7 @@ them being bypassed in a way the documentation does not describe is still welcom
   - 훅 명령은 PowerShell 안에서 `$env:CLAUDE_PROJECT_DIR`로 볼트를 찾으므로 Git Bash·PowerShell 훅 셸 모두 같은 파일을 가리키고, 변수가 없으면 아무것도 실행하지 않는다.
 - git 훅은 이 컴퓨터에서만 도는 검사다. 저장소를 다루는 사람은 `--no-verify`나 `core.hooksPath` 변경으로 건너뛸 수 있다. 건너뛸 수 없는 검사가 필요하면 서버 쪽 검사를 쓴다.
 - 장기 기억 서버를 사용자가 연결한 경우에만 `/vault-session-end`가 결정·교훈·블로커 몇 문장을 그 서버에 저장하자고 제안한다. 저장은 볼트 내용을 이 컴퓨터 밖으로 보내는 일이다.
-  - 보낼 문장과 서버 이름을 먼저 보여 주고 예라고 답한 것만 저장한다. 답이 없으면 저장하지 않는다. 비밀, 개인정보, 기밀로 표시한 노트의 글은 넣지 않는다.
+  - 보낼 문장과 서버 이름을 먼저 보여 주고 예라고 답한 것만 저장한다. 답이 없으면 저장하지 않는다. 저장하면 로그 노트에 서버 이름과 문장 수를 한 줄 남긴다. 비밀, 개인정보, 기밀로 표시한 노트의 글은 넣지 않는다.
   - 에이전트에게 주는 지시이지 기술적 차단은 아니다. 훅과 엔진 스크립트는 이 서버에 접속하지 않는다.
 - 발췌 요약 검사(`vault_handoff_fold.py apply --require-extractive-summaries`)는 켤 때만 돌고 마크다운 렌더러가 아니다. 화면에 나오지 않는 글이라도 인라인 링크의 주소와 제목, 그림의 대체 글, 참조 링크의 라벨, 표시 글이 따로 있는 위키링크의 대상, 머리글보다 많은 표 칸, 마크다운 방언이 따로 빼는 글은 통과할 수 있다. 화면에 나오는 글을 거부하기도 한다.
 - `aside repl` 스크립트가 출력한 내용은 호출한 에이전트와 그 모델 제공자에게 간다. 외부 전송 금지 자료는 원문을 출력하지 않는다.
