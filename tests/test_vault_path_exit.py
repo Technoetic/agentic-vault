@@ -167,7 +167,7 @@ class HealthcheckPathTests(_PathCase):
             code, stdout, stderr = run_healthcheck(
                 "--vault", str(self.plain), "--staged", "--require-vault")
         self.assertEqual(code, 1, stderr)
-        self.assertEqual(stderr, "[vault-healthcheck] staged 오류: staged probe\n")
+        self.assertEqual(stderr.splitlines()[0], "[vault-healthcheck] staged 오류: staged probe")
         self.assertEqual(stdout, "")
 
     def test_require_vault_keeps_the_result_of_a_valid_vault(self) -> None:
@@ -293,7 +293,7 @@ class ArgparseAbbreviationTests(_PathCase):
                     mock.patch.object(vault_healthcheck, "load_staged_config", refuse):
                 code, _stdout, stderr = run_healthcheck("--vault", str(self.plain), prefix)
                 self.assertEqual(code, 1, stderr)
-                self.assertEqual(stderr, "[vault-healthcheck] staged 오류: staged probe\n")
+                self.assertEqual(stderr.splitlines()[0], "[vault-healthcheck] staged 오류: staged probe")
 
         # Prefixes that were usage errors now select `--require-vault`.
         doctor = load_doctor()

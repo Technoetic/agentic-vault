@@ -550,13 +550,15 @@ class BareGitGateTests(unittest.TestCase):
 
 class HealthcheckCallSiteTests(unittest.TestCase):
     VAULT = Path("vault")  # handed to the stand-in as cwd and never opened
+    # The last two keep a folder's own git configuration from starting a program.
+    SETTINGS = ["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
 
     def test_git_passes_the_resolved_absolute_path(self) -> None:
         done = subprocess.CompletedProcess([], 0, stdout="value\n", stderr="")
         with stand_in(BIN, GIT), mock.patch.object(vault_healthcheck.subprocess, "run", return_value=done) as run:
             self.assertEqual(vault_healthcheck._git(self.VAULT, "rev-parse", "HEAD"), "value")
             argv = run.call_args.args[0]
-            self.assertEqual(argv, [GIT, "-c", "core.quotepath=false", "rev-parse", "HEAD"])
+            self.assertEqual(argv, [GIT, *self.SETTINGS, "rev-parse", "HEAD"])
             self.assertTrue(os.path.isabs(argv[0]))
             self.assertEqual(argv[0], vault_healthcheck.git_executable())
         run.assert_called_once()
@@ -564,10 +566,11 @@ class HealthcheckCallSiteTests(unittest.TestCase):
 
     def test_run_git_bytes_passes_the_resolved_absolute_path(self) -> None:
         done = subprocess.CompletedProcess([], 0, stdout=b"value\n", stderr=b"")
-        with stand_in(BIN, GIT), mock.patch.object(vault_healthcheck.subprocess, "run", return_value=done) as run:
+        with stand_in(BIN, GIT), mock.patch.object(vault_healthcheck.subprocess, "run", return_value=done) as run, \
+                mock.patch.object(vault_healthcheck, "_vault_in_tree", return_value=(self.VAULT, "")):
             self.assertEqual(vault_healthcheck._run_git_bytes(self.VAULT, "show", ":note.md"), b"value\n")
             argv = run.call_args.args[0]
-            self.assertEqual(argv, [GIT, "-c", "core.quotepath=false", "show", ":note.md"])
+            self.assertEqual(argv, [GIT, *self.SETTINGS, "show", ":note.md"])
             self.assertTrue(os.path.isabs(argv[0]))
             self.assertEqual(argv[0], vault_healthcheck.git_executable())
         run.assert_called_once()
