@@ -531,6 +531,27 @@ def _rank_units(documents: dict, units) -> tuple[dict, dict, dict]:
     return scores, weights, titles
 
 
+def _heaviest_part(line: str, units, weights: dict) -> str:
+    """The part of a line that a result shows: of a long one, the part that holds most of the question."""
+    clean, size = line.strip(), _legacy.MAX_SNIPPET_CHARS
+    if len(clean) <= size:
+        return clean
+    begins = range(0, len(clean) - size + size // 4, size // 4)
+    values = [sum(weights[key] for key in _count_units(_folded(clean[begin:begin + size]), units)) for begin in begins]
+    # Neighbouring parts often hold the same words: the middle one keeps the text on both sides of them.
+    first = last = values.index(max(values))
+    while last + 1 < len(values) and values[last + 1] == values[first]:
+        last += 1
+    begin = min(begins[(first + last) // 2], len(clean) - size)
+    end = begin + size
+    # Cut at a space where one is near: the filter of the MCP server does not know half of a token.
+    if begin:
+        begin = clean.find(" ", begin - 1, begin + size // 4) + 1 or begin
+    if end < len(clean) and (space := clean.rfind(" ", end - size // 4, end + 1)) >= 0:
+        end = space
+    return ("..." if begin else "") + clean[begin:end] + ("..." if end < len(clean) else "")
+
+
 def _cite_units(doc: dict, match: dict, units, weights: dict) -> None:
     """Cite the line that holds most of the question, by the weights that ranked the note.
 
@@ -565,9 +586,9 @@ def _cite_units(doc: dict, match: dict, units, weights: dict) -> None:
         value = (sum(weights[unit] for unit in counts)
                  + HEADING_SHARE * sum(weights[unit] for unit in above if unit not in counts))
         if best[body] is None or value > best[body][0] + 1e-9:
-            best[body] = (value, number, line, max(counts, key=weights.get))
+            best[body] = (value, number, line)
     if chosen := best[True] or best[False]:
-        match.update(line=chosen[1], snippet=_legacy._snippet(chosen[2], chosen[3], ()))
+        match.update(line=chosen[1], snippet=_heaviest_part(chosen[2], units, weights))
 
 
 def _brief_diagnostics(diagnostics: dict, returned: list[dict], unlisted: set[str], unused: list[str]) -> None:

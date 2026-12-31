@@ -212,6 +212,32 @@ class RankingTests(SearchCase):
                 match = self.search(question)["matches"][0]
                 self.assertEqual((match["line"], match["source"]["line"]), (line, line))
 
+    def test_the_shown_part_of_a_long_line_holds_most_of_the_question(self):
+        rest = "담당자가 바뀌어도 그대로 지킨다. 불편한 점은 게시판에 적는다. 급한 일은 먼저 하고 나중에 적는다. " * 4
+        facts = {"조명 밝기": "밝기는 40룩스로 맞춘다", "환기 횟수": "환기는 한 시간에 세 번 한다",
+                 "바닥 왁스": "왁스는 보름마다 바른다", "야간 순찰": "야간에는 순찰을 네 번 돈다"}
+        line = "강당 이야기를 모았다. " + "".join(f"강당에서 {fact}. {rest}" for fact in facts.values())
+        self.write("20-knowledge/강당.md", f"# 강당\n{line.strip()}\n")
+        for topic, fact in facts.items():
+            with self.subTest(topic=topic):
+                match = self.search(f"강당 {topic}", full_diagnostics=True)["matches"][0]
+                self.assertIn(fact, match["snippet"])
+                self.assertLessEqual(len(match["snippet"]), recall.MAX_SNIPPET_CHARS + len("......"))
+                self.assertIn(match["source"]["quote"], line)
+                if topic in ("환기 횟수", "바닥 왁스"):  # with the text on both sides of it
+                    self.assertGreater(min(map(len, match["snippet"].split(fact))), recall.MAX_SNIPPET_CHARS // 4)
+
+    def test_the_server_does_not_show_half_of_a_token(self):
+        token, fact = "ghp_" + "Q7w2" * 9, "교정기록 보관은 삼 년이다."
+        rest = ("담당자가 바뀌어도 그대로 지킨다. " * 40)[:3 * recall.MAX_SNIPPET_CHARS // 2 - 20] + " "
+        for distance in range(0, 480, 12):
+            between = " " + "가" * distance + " "
+            for line in (rest + token + between + fact + rest, rest + fact + between + token + " " + rest):
+                self.write("20-knowledge/a.md", line + "\n")
+                shown = self.server_recall("교정기록 보관")["matches"][0]["snippet"]
+                self.assertIn(fact, shown)
+                self.assertNotIn("Q7w2", shown)
+
     def test_units_of_a_question(self):
         units = [unit for unit, _ in retrieval._question_units(recall._terms("2024년 점검주기 QRG를 backup 값"))]
         self.assertEqual(units, ["2024", "점검", "검주", "주기", "qrg", "backup", "값"])
