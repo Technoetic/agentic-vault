@@ -3118,7 +3118,7 @@ def _stale_line_hint(vault: Path, config: dict, changes: list[StagedChange], not
         former = _blob_contents(vault, [change.old_oid for change in edited]) if edited else []
         before = {change.path: data.decode("utf-8-sig") for change, data in zip(edited, former)}
         found = vault_stale_lines.stale_lines(notes, before, [change.path for change in changes], config)
-        message = vault_stale_lines.message(found, contains_sensitive) if found else ""
+        message = vault_stale_lines.message(*found, contains_sensitive)
     except Exception:       # whatever goes wrong here, a hint never stops a commit
         return []
     return [{"issue_id": "stale-lines", "code": "stale-lines", "severity": "info", "path": "", "line": 0,

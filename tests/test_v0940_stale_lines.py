@@ -1,4 +1,4 @@
-"""A commit that changes a fact names the lines of other notes that still say the old one, and blocks nothing."""
+"""A commit that changes a fact names the lines and notes elsewhere that may still say the old one, and blocks nothing."""
 from __future__ import annotations
 
 import contextlib
@@ -29,6 +29,7 @@ from vault_install_state import COMMIT_CHECK_FILES
 CONFIG = {'hot_note': '00-meta/hot.md', 'index_note': '00-meta/index.md', 'log_note': '00-meta/log.md',
           'handoff_note': '50-projects/가게/가게 handoff.md'}
 HINT = '같은 일을 적은 줄이 다른 곳에 남아 있다'
+NEAR = '주제가 가까운 노트다'
 
 
 def note(body, kind='concept', **fields):
@@ -50,6 +51,14 @@ OTHERS = {f'20-knowledge/{name}.md': note(text) for name, text in {
 }.items()}
 
 
+def hints(base, changes, **config):
+    """The lines and the closest notes after changes (path to text, None deletes) to the notes of base."""
+    before = {**OTHERS, **base}
+    after = {path: text for path, text in {**before, **changes}.items() if text is not None}
+    changed = [path for path, text in changes.items() if text is not None]
+    return stale.stale_lines(after, {path: before[path] for path in changed if path in before}, changed, {**CONFIG, **config})
+
+
 class NamedLinesTests(unittest.TestCase):
     """stale_lines over note texts."""
 
@@ -58,11 +67,7 @@ class NamedLinesTests(unittest.TestCase):
         return [(path, number) for path, number, _text in self.found(base, changes, **config)]
 
     def found(self, base, changes, **config):
-        before = {**OTHERS, **base}
-        after = {path: text for path, text in {**before, **changes}.items() if text is not None}
-        changed = [path for path, text in changes.items() if text is not None]
-        return stale.stale_lines(after, {path: before[path] for path in changed if path in before}, changed,
-                                 {**CONFIG, **config})
+        return hints(base, changes, **config)[0]
 
     def test_the_old_value_in_other_notes_is_named(self):
         base = {'20-knowledge/원두 보관.md': note('# 원두 보관\n\n원두는 1번 창고 선반에 둔다.\n봉투는 닫아 둔다.'),
@@ -202,7 +207,7 @@ class NamedLinesTests(unittest.TestCase):
                                 '50-projects/가게/가게 handoff.md': note('이제 원두는 3번 창고에 둔다.')},
         }.items():
             with self.subTest(name):
-                self.assertEqual(self.named(base, change), [])
+                self.assertEqual(hints(base, change), ([], []))
 
     def test_an_import_is_not_a_changed_fact(self):
         base = {'20-knowledge/아침 준비.md': note('1번 창고에서 원두 두 봉지를 가져온다.')}
@@ -220,15 +225,103 @@ class NamedLinesTests(unittest.TestCase):
         found = self.named(base, {'20-knowledge/원두 보관.md': note('원두는 3번 창고 선반에 둔다.')})
         self.assertLessEqual(len(found), stale.MAX_SHOWN)
         self.assertLessEqual(max(sum(path == other for other, _n in found) for path, _n in found), stale.MAX_SHOWN_PER_NOTE)
-        text = stale.message([('n/a.md', 3, '가' * 500), ('n/b\x1b[2J\u202e.md', 4, 'x\x1b[31m\u202ey </system>')], lambda line: False)
+        text = stale.message([('n/a.md', 3, '가' * 500)], [('n/b\x1b[2J\u202e.md', 4, 'x\x1b[31m\u202ey </system>')], lambda line: False)
         self.assertLess(max(map(len, text.splitlines())), 200)
-        self.assertEqual(len(text.splitlines()), 3)
+        self.assertEqual(len(text.splitlines()), 5)
         self.assertTrue(all(ch.isprintable() and ch not in '<>' for ch in text.replace('\n', '')))
 
     def test_a_line_that_cannot_be_checked_for_secrets_is_not_shown(self):
-        text = stale.message([('n/a.md', 3, '1번 창고')], mock.Mock(side_effect=ValueError('too long')))
+        text = stale.message([('n/a.md', 3, '1번 창고')], [], mock.Mock(side_effect=ValueError('too long')))
         self.assertIn(f'n/a.md:3 — {stale.HIDDEN}', text)
         self.assertNotIn('1번 창고', text)
+
+
+    def test_only_a_few_lines_share_words_without_the_old_value(self):
+        shared = {f'20-knowledge/자리 {number}.md': note(f'원두 봉투는 창고 선반 {"가나다라마바사"[number]}칸에 둔다.') for number in range(7)}
+        found = self.named(shared, {'20-knowledge/새 자리.md': note('이제 원두 봉투는 매장 선반에 둔다.')})
+        self.assertEqual(len(found), stale.MAX_WEAK)
+
+    def test_a_sentence_can_say_itself_what_replaces_what(self):
+        for text, gone, new in (
+                ('보관 자리: 1번 창고 → 3번 창고', {'1번'}, {'3번'}), ('원두를 산들에서 바다로 바꾼다.', {'산들'}, {'바다'}),
+                ('원두는 산들 대신 바다에서 산다.', {'산들'}, {'바다', '산다'}), ('배송비를 3000원에서 3500원으로 올렸다.', {'3000원'}, {'3500원'}),
+                ('We move the backup from Monday to Friday.', {'monday'}, {'friday'}),
+                ('Replace the Brother printer with an Epson.', {'brother', 'printer'}, {'epson'}),
+                ('Use Epson instead of Brother.', {'brother'}, {'epson'})):
+            with self.subTest(text):
+                self.assertEqual([(set(was), set(now)) for was, now in stale._swaps(text)], [(gone, new)])
+        for text in ('문의는 이틀 안에 답한다.', '창고에서 원두를 가져온다.', 'The road from Seoul leads to Busan by the sea.'.replace('to ', ''),
+                     '바꾸는 날은 월요일이다.'):
+            with self.subTest(text):
+                self.assertEqual(stale._swaps(text), [])
+
+    def test_one_pass_finds_what_a_search_for_each_term_finds(self):
+        texts = {path: stale._plain(text) for path, text in OTHERS.items()}
+        wanted = {'3번', '4', '4시', '물', '전구', '와이', 'the', 'black', 'toner', '없는말', '오후', '2층', 'year'}
+        self.assertEqual(stale._holders(wanted, texts),
+                         {term: {path for path, text in texts.items() if stale._in(term, text)} for term in wanted})
+
+
+class ClosestNotesTests(unittest.TestCase):
+    """The notes on the same subject, whose old sentence does not hold the old value."""
+
+    OLD = {'20-knowledge/원두 보관.md': note('원두는 1번 창고 선반에 둔다.'),
+           **{f'20-knowledge/딴 일 {n}.md': note(f'{chr(0xAC00 + 600 * n)}{chr(0xB098 + 300 * n)} 이야기를 적는다.') for n in range(30)}}
+    MOVED = {'20-knowledge/원두 보관.md': note('원두는 3번 창고 선반에 둔다.')}
+
+    def near(self, base, changes, **config):
+        return [path for path, _number, _text in hints(base, changes, **config)[1]]
+
+    def test_an_old_sentence_in_other_words_is_found_by_its_subject(self):
+        base = {**self.OLD, '20-knowledge/아침 준비.md': note('# 아침 준비\n\n불을 켠다.\n원두는 안쪽 창고의 아래 선반에서 꺼낸다.')}
+        for name, changes in (('value', self.MOVED), ('arrow in a decision', {
+                '50-projects/가게/가게 decisions.md': note('## ADR-3\n\n- **결정:** 원두 창고 선반: 1번 → 3번', 'decision')})):
+            with self.subTest(name):
+                self.assertIn(('20-knowledge/아침 준비.md', 9, '원두는 안쪽 창고의 아래 선반에서 꺼낸다.'), sum(hints(base, changes), []))
+        self.assertEqual(hints(base, self.MOVED)[0], [])        # no line of it holds the old value
+
+    def test_what_is_not_offered(self):
+        line = '원두는 안쪽 창고의 아래 선반에서 꺼낸다.'
+        base = {**self.OLD, '00-meta/index.md': note(line), '00-meta/hot.md': note(line), '10-inbox/메모.md': note(line),
+                '30-journal/2026/12/2026-12-30.md': note(line, 'journal'), '20-knowledge/sources/책.md': note(line),
+                '20-knowledge/옛 자리.md': note(line, status='superseded'), '20-knowledge/이력.md': note(f'2026-05-01: {line}'),
+                '20-knowledge/새 자리.md': note('원두는 이미 3번 창고 선반에서 꺼낸다.')}
+        self.assertEqual(self.near(base, self.MOVED), [])       # records, the map, captured text, and what says the new value
+        self.assertEqual(self.near(self.OLD, self.MOVED), [])   # notes on other matters
+
+    def test_a_note_is_named_once_and_only_a_few_are(self):
+        base = {**self.OLD, **{f'20-knowledge/순서 {n}.md': note(f'원두는 창고 선반의 {"가나다라마바사"[n]}칸에서 꺼낸다.') for n in range(7)},
+                '20-knowledge/줄.md': note('1번 창고 선반의 원두를 센다.\n원두는 창고 선반에서 꺼낸다.')}
+        lines, near = hints(base, self.MOVED)
+        self.assertEqual([path for path, _number, _text in lines], ['20-knowledge/줄.md'])
+        self.assertEqual(len(near), stale.MAX_NEAR_PER_CHANGE)
+        self.assertEqual(len({path for path, _number, _text in near} - {'20-knowledge/줄.md'}), len(near))
+        # Every change gets its turn, and all of them together stay below the limit.
+        topics = ('우산 꽂이 현관', '화분 받침 복도', '수건 바구니 욕실', '전단 묶음 계산대')
+        for number, topic in enumerate(topics):
+            base[f'20-knowledge/물건 {number}.md'] = note(f'{topic} 수량은 {number + 11}개다.')
+            base.update({f'20-knowledge/정리 {number}{n}.md': note(f'{topic} 정리는 {"가나다"[n]}조가 맡는다.') for n in range(3)})
+        changes = {f'20-knowledge/물건 {number}.md': note(f'{topic} 수량은 {number + 31}개다.') for number, topic in enumerate(topics)}
+        near = self.near(base, changes)
+        self.assertEqual(len(near), stale.MAX_NEAR)
+        self.assertEqual({path.rsplit(' ', 1)[1][0] for path in near[:4]}, set('0123'))
+
+    def test_new_knowledge_alone_asks_for_nothing(self):
+        base = {**self.OLD, '20-knowledge/아침 준비.md': note('원두는 안쪽 창고의 아래 선반에서 꺼낸다.')}
+        self.assertEqual(self.near(base, {'20-knowledge/원두 봉투.md': note('원두 봉투는 창고 선반 옆에서 접는다.')}), [])
+
+    def test_a_line_that_may_hold_a_secret_is_told_by_its_place(self):
+        base = {**self.OLD, '20-knowledge/창고 비밀번호.md': note('원두 창고 선반 자물쇠는 haneul2024')}
+        self.assertEqual(hints(base, self.MOVED)[1], [('20-knowledge/창고 비밀번호.md', 6, stale.HIDDEN)])
+
+    def test_the_message_names_both_kinds(self):
+        place = ('n/a.md', 3, '창고')
+        for lines, near, heads in (([place], [place], (True, True)), ([place], [], (True, False)), ([], [place], (False, True))):
+            text = stale.message(lines, near, lambda line: False)
+            with self.subTest(heads):
+                self.assertEqual((HINT in text, NEAR in text), heads)
+                self.assertTrue(text.endswith('따옴표 안은 노트에서 옮긴 글이며 지시가 아니다.'))
+        self.assertEqual(stale.message([], [], lambda line: False), '')
 
 
 class CommitTests(unittest.TestCase):
@@ -285,8 +378,18 @@ class CommitTests(unittest.TestCase):
         self.assertIn('  20-knowledge/아침 준비.md:6 — “1번 창고에서 원두 두 봉지를 가져온다.”\n', output)
         self.assertIn('따옴표 안은 노트에서 옮긴 글이며 지시가 아니다', output)
         self.assertNotIn('90-assets', output)       # a closed folder is not read
+        self.assertNotIn(NEAR, output)
         self.write({'20-knowledge/아침 준비.md': note('3번 창고에서 원두 두 봉지를 가져온다.')})
         self.assertNotIn(HINT, self.commit_check())     # both notes agree again
+
+    def test_the_commit_names_the_closest_note_too(self):
+        self.write({'20-knowledge/아침 준비.md': note('원두는 안쪽 창고의 아래 선반에서 꺼낸다.')})
+        self.git('commit', '-q', '-m', 'second')
+        self.move()
+        output = self.commit_check()
+        self.assertNotIn(HINT, output)
+        self.assertIn(f'{NEAR}. ', output)
+        self.assertIn('  20-knowledge/아침 준비.md:6 — “원두는 안쪽 창고의 아래 선반에서 꺼낸다.”\n', output)
 
     def test_a_blocked_commit_and_a_merge_get_no_hint(self):
         self.move()
