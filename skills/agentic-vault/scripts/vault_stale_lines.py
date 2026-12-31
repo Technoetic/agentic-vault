@@ -10,12 +10,13 @@ is not found, and a line that is shown may well be right. Pure functions over no
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set
 from itertools import zip_longest
 import math
 from operator import add
 import re
 from typing import NamedTuple
+import unicodedata
 
 MAX_NOTES = 60          # a commit with more changed notes is an import, not a changed fact
 MAX_CHANGED_LINES = 400
@@ -109,11 +110,53 @@ _SENTENCE_RE = re.compile(r"(?<=[^\W\d][.!?])\s+")
 # Instructions that the templates of /vault-init put into the notes, and their unfilled places.
 _TEMPLATE_RE = re.compile(r"`hot_max_tokens`|`- \[|이 볼트는\*\*|이 인덱스의 해당 카테고리|^\(.*\)$")
 _FENCE_RE = re.compile(r"\s*(?:```|~~~)")
-# A line beside or below such a word may hold a secret that no pattern knows, so only its place is told.
+# From a line with such a word on a note may hold a secret that no pattern knows, so only places are told.
 _PRIVATE_RE = re.compile(
-    r"비밀|비번|암호|패스워드|패스코드|토큰|시크릿|핀\s?번호|인증\s?(?:키|번호)|보안\s?(?:키|번호)|개인\s?키|액세스\s?키|api\s?키|"
-    r"pass(?:word|wd|code|phrase)|secret|(?<!max_)token|credential|(?<![a-z])(?:p/?wd?|pin(?:code)?)(?![a-z])|"
+    r"비밀|비번|(?<![가-힣])비\s번|암호|패스\s?워드|패스\s?코드|토큰|시크릿|핀\s?(?:번호|코드)|"
+    r"(?:인증|보안|복구|백업|접속|출입)\s?(?:키|번호|코드)|개인\s?키|[액엑]세스\s?키|api\s?키|"
+    r"pass[ _-]?(?:word|wd|code|phrase)|secret|(?<!max_)token|credential|"
+    r"(?:(?<![a-z])p/w|pw)[ds]?s?(?![a-z])|"        # userpw, dbPw: no other word ends so
+    r"(?:(?<![a-z])(?:user|root|admin|my|db|login|wifi|door|card|sim|account|master|guest)?|(?-i:(?<=[a-z])(?=P)))"
+    r"pin(?:[ _-]?code)?s?(?![a-z])|"
     r"(?:api|access|private|recovery)[ _-]?(?:key|code)", re.IGNORECASE)
+
+# Any other line is shown with *** in place of what may be a code: a run of characters with a digit, or with a
+# sign between its letters. Only what is known to be harmless stays: the signs and the forms of numbers below.
+_SIGNS = frozenset("-_.,:/()[]{}'\"`~|→⇒·・—–〜×“”‘’「」『』《》〈〉")
+_FRONT_RE = re.compile(r"(?:_|[^\w!?$€£¥₩%@&^=;\\])+")
+_BACK_RE = re.compile(r"(?:_|[^\w$€£¥₩%@&^=#+<°\\])+$")
+_EMPHASIS_RE = re.compile(r"(?<![^\s(\"'“‘])(\*{1,3}|__?|`|~~|==)(?=\S)(.{1,300}?)(?<=\S)\1(?=[\s가-힣.,:;)\"'”’]|$)")
+_NUMBER = r"(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|(?:0|[1-9][0-9]*)(?:\.[0-9]{1,3})?)"
+_TIME = r"(?:[01]?[0-9]|2[0-4]):[0-5][0-9](?::[0-5][0-9])?(?:am|pm|AM|PM)?"
+_MONTH, _DAY = "(?:0?[1-9]|1[0-2])", "(?:0?[1-9]|[12][0-9]|3[01])"
+_WHEN = (rf"(?:(?:1[89]|2[01])[0-9]{{2}}(?:[-./]{_MONTH}[-./]{_DAY}(?:T{_TIME})?|[-./](?:0[1-9]|1[0-2]))|{_TIME}|{_MONTH}/{_DAY}|{_DAY}/{_MONTH})")
+_SYMBOL = r"(?:mm|cm|km|m|mg|kg|g|ml|mL|kWh?|W|V|mA|k?Hz|MHz|GHz|KB|MB|GB|TB|kB|ms|rpm|km/h|px|pt|°C?|°F|[$€£¥₩]|%p?|KRW|USD|EUR)"
+_LATIN_UNIT = (rf"(?:{_SYMBOL}|L|(?:second|sec|minute|min|hour|hr|day|week|month|year|page|item|word|line|time|dollar|euro|mile|gram|liter|"
+               r"litre|meter|metre)s?|won|percent|people|inch(?:es)?|feet)")
+_UNIT = (rf"(?:{_LATIN_UNIT}(?![A-Za-z0-9])|[천만억]+(?:원|명|개|달러)|억|천|원|달러|유로|엔|명|개|개입|개월|건|장|권|쪽|페이지|대(?!로)|회|호|호실|호기|동|초|분|번째|"
+         r"시간|평|점|석|인분|킬로|킬로그램|그램|미터|킬로미터|센티|센티미터|밀리|밀리미터|리터|밀리리터|톤|퍼센트|세트|박스|상자|봉지|마리|그루|"
+         r"병|잔|포대|줄|자|글자|단어)")
+# These could as well be a particle or a form of 이다 behind a longer number: 4821도 된다, 4821일 때.
+_SMALL_UNIT = (r"(?:번|번지|통|층|월|일|년|년대|시|주|주일|주년|도|세|살|배|만|학년|반|조|칸|차|차선|단|단계|순위|위|호선|호차|관|인|인용|가지|군데|곳|"
+               r"교시|분기|부|편|화|강|절|항|면|컵|큰술|작은술|스푼|인치|박|끼|벌|켤레|종|종류|자리|자루|(?:am|pm|AM|PM|st|nd|rd|th|h|s)(?![A-Za-z0-9]))")
+_AMOUNT = (rf"(?:{_NUMBER}(?:(?:[~–—-]|[x×](?=[0-9.x×]+(?:mm|cm|m))){_NUMBER}){{0,2}}-?{_UNIT}|"
+           rf"(?![0-9]+-[0-9]{{2}}번)[0-9]{{1,2}}(?:[~–—-][0-9]{{1,2}})?{_SMALL_UNIT}|(?:1[89]|2[01])[0-9]{{2}}년(?:도|대)?|365일|[1-9][0-9]{{2}}일(?=간|마다|이내|까지|부터))")
+_TAIL = (r"(?:이상|이하|미만|초과|이내|정도|쯤|씩|마다|째|짜리|간|후|전|뒤|동안|반|경|당|용|들이)?(?:을|를|은|는|이|가|의|과|와|도|만|나|이나|에|에는|에도|"
+         r"에서|에서는|으로|로|까지|까지는|부터|보다|이다|다|이고|이며|이라|였다|이었다|입니다)?")
+_HARMLESS_RE = re.compile(
+    rf"(?:(?:제|약|총|월|주|매|오전|오후|최대|최소)?{_AMOUNT}(?:[~–—-]?{_AMOUNT}){{0,3}}|"
+    rf"{_WHEN}(?:[~–—-](?:{_WHEN}|{_MONTH}[-.]{_DAY}))?|[0-9]{{1,2}}(?:[~→][0-9]{{1,2}})?|"
+    r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|(?:0|[1-9][0-9]*)\.[0-9]{1,3}|[$€£¥₩]" + _NUMBER +
+    r"|v?[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}|v[0-9]{1,3}(?:\.[0-9]{1,3}){3}|"
+    rf"[A-Z]{{1,5}}-[0-9]{{1,3}}|(?:[A-Z]{{1,2}}|v)[0-9]{{1,2}}(?:층|동|호|구역)?){_TAIL}")
+_BARE_RE = re.compile(rf"(?:[0-9]+|(?:[A-Z]{{1,2}}|v)[0-9]{{1,2}}|[A-Za-z]){_TAIL}")      # several of them in a row are a code
+_LONG_NUMBER_RE = re.compile(r"[1-9][0-9]*(?:[~–—-][1-9][0-9]*)?만?")
+_NEXT_UNIT_RE = re.compile(
+    rf"(?:{_SYMBOL}|(?:second|minute|hour|day|week|month|year|page|item|word|line|time|dollar|euro|mile|gram|liter|litre|meter|metre)s|min|"
+    rf"won|percent|people|inches|feet|[천만억]?(?:원|명|개|달러)|유로|퍼센트|그램|킬로그램|미터|리터|페이지|개월)(?!의){_TAIL}")
+# A sign between two parts of a run, but not between digits or beside a Latin letter and a digit.
+_BETWEEN_RE = re.compile(r"(?<![0-9A-Za-z])[/:()\[\]{}'\"`|,·→~“”‘’「」『』《》〈〉]+|[/:()\[\]{}'\"`|,·→~“”‘’「」『』《》〈〉]+(?![0-9A-Za-z])")
+_KNOWN_END_RE = re.compile(_PARTICLE + "$")
 
 
 class Line(NamedTuple):
@@ -122,10 +165,15 @@ class Line(NamedTuple):
     row: str        # the line it stands in
     heading: str
     record: bool    # it tells the past
-    private: bool   # it may hold a secret
+    private: bool   # it, or a line before it, has a word for a secret
 
 
 Place = tuple[str, int, str]    # path, line number and text
+
+
+class Masked(str):
+    """The text of a line with *** in place of its codes."""
+    raw: str        # the line itself, which the check for secrets reads
 
 
 class Change(NamedTuple):
@@ -240,6 +288,69 @@ def _tells_the_past(sentence: str) -> bool:
             or _PAST_TIME_RE.search(sentence) is not None and _PAST_VERB_RE.search(sentence) is not None)
 
 
+def _private(text: str) -> bool:
+    """Whether a text has a word for a secret, also in full-width letters or in the form of file names from a Mac."""
+    return _PRIVATE_RE.search(text) is not None or not text.isascii() and _PRIVATE_RE.search(
+        unicodedata.normalize("NFKC", text)) is not None
+
+
+def _runs(text: str) -> list[tuple[int, int, str]]:
+    """The runs of characters without a blank: where each begins and ends without the punctuation around it, and its
+    characters. The signs of links and emphasis are no part of them."""
+    text = _LINK_RE.sub(lambda link: re.sub(r"[\[\]|#]", " ", link[0]), text)
+    text = _EMPHASIS_RE.sub(lambda part: " " * len(part[1]) + part[2] + " " * len(part[1]), text)
+    runs = []
+    for run in re.finditer(r"\S+", text):
+        front = _FRONT_RE.match(run[0])
+        begin = front.end() if front else 0
+        core = _BACK_RE.sub("", run[0][begin:])
+        if core:
+            runs.append((run.start() + begin, run.start() + begin + len(core), unicodedata.normalize("NFKC", core)))
+    return runs
+
+
+def _known(core: str) -> str:
+    return _KNOWN_END_RE.sub("", core)
+
+
+def _harmless(core: str, behind: str) -> bool:
+    """Whether a run has no digit and no sign inside, or only numbers in forms that a code practically never has."""
+    if not any(map(str.isdigit, core)):
+        signs = {ch for ch in core if not ch.isalnum()} - _SIGNS
+        return not signs if any(map(str.isalnum, core)) else len(signs) < 3
+    if len(core) > SHOWN_CHARS:
+        return False
+    if _HARMLESS_RE.fullmatch(core) or _LONG_NUMBER_RE.fullmatch(core) and _NEXT_UNIT_RE.fullmatch(behind):
+        return True
+    parts = [part for part in _BETWEEN_RE.split(core) if part]
+    bare = [part for part in parts if _BARE_RE.fullmatch(part)]
+    return len(parts) > 1 and (len(bare) < 2 or sum(map(str.isdigit, "".join(bare))) < 3) and all(
+        _harmless(part, "") for part in parts)
+
+
+def _masked(text: str, known: Set[str]) -> str:
+    """The text with *** in place of each run that may be a code and that the commit does not show itself."""
+    runs = _runs(text)
+    codes: set[int] = set()
+    row: list[int] = []         # the last neighbouring runs like 4 8 2 1 or 48 21
+    for i, (begin, _end, core) in enumerate(runs):
+        gap = text[runs[i - 1][1]:begin] if i else ""
+        close = all(ch in " -–*_`~" or not ch.isprintable() for ch in gap)
+        behind = runs[i + 1][2] if i + 1 < len(runs) and text[runs[i][1]:runs[i + 1][0]].isspace() else ""
+        if _known(core) not in known and not _harmless(core, behind):
+            codes.add(i)
+        bare = _BARE_RE.fullmatch(core) and not (len(core) > 2 and _LONG_NUMBER_RE.fullmatch(core) and _NEXT_UNIT_RE.fullmatch(behind))
+        row = [*row[-4:], i] if bare or row and core[0].isdigit() and (close or "번" in core) else []
+        digits = [sum(map(str.isdigit, runs[j][2])) for j in row]
+        if len(digits) - digits.count(0) > 2:
+            codes.update(row)
+        elif close and len(row) > 1 and all(digits[-2:]) and sum(digits[-2:]) > 2:
+            codes.update(row[-2:])
+    for i in sorted(codes, reverse=True):
+        text = text[:runs[i][0]] + "***" + text[runs[i][1]:]
+    return text
+
+
 def _is_table_rule(row: str) -> bool:
     return "-" in row and len(row) <= MAX_ROW and _TABLE_RULE_RE.fullmatch("".join(row.split())) is not None
 
@@ -252,8 +363,7 @@ def statements(text: str) -> list[Line]:
         first = next((i + 1 for i, row in enumerate(rows[1:], 1) if row.strip() == "---"), 0)
     lines: list[Line] = []
     heading, level, record_level, fenced = "", 0, 0, False
-    # The level of the heading whose part has such a word, 0 for the whole note: from there on the part is private.
-    private = 0 if any(map(_PRIVATE_RE.search, rows[:first])) else None
+    private = any(map(_private, rows[:first]))
     for index in range(first, len(rows)):
         row = rows[index]
         match = None if fenced or len(row) > MAX_ROW else _HEADING_RE.match(row)
@@ -263,10 +373,7 @@ def statements(text: str) -> list[Line]:
                 record_level = 0
             if not record_level and _RECORD_HEADING_RE.search(heading):
                 record_level = level
-            if private is not None and level <= private:
-                private = None
-        if private is None and _PRIVATE_RE.search(row, 0, MAX_ROW):
-            private = level
+        private = private or _private(row)
         if match or len(row) > MAX_ROW:
             continue
         if _FENCE_RE.match(row):
@@ -282,7 +389,7 @@ def statements(text: str) -> list[Line]:
         if row.startswith(">") or _TEMPLATE_RE.search(row):
             continue
         record = bool(record_level or _RECORD_LINE_RE.match(row))
-        lines.extend(Line(index + 1, sentence, row, heading, record or _tells_the_past(sentence), private is not None)
+        lines.extend(Line(index + 1, sentence, row, heading, record or _tells_the_past(sentence), private)
                      for sentence in _SENTENCE_RE.split(row) if sum(ch.isalnum() for ch in sentence) >= 4)
     return lines
 
@@ -315,9 +422,10 @@ def _is_content(path: str, config: Mapping[str, object]) -> bool:
 
 
 def changed_facts(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[
-        list[Fact], dict[str, set[int]], list[Change]]:
-    """What the changed notes say differently, the numbers of the lines that they got, and the statements that say a
-    change: 'A → B', a value in place of another one, or what a decision says to change."""
+        list[Fact], dict[str, set[int]], list[Change], set[str]]:
+    """What the changed notes say differently, the numbers of the lines that they got, the statements that say a
+    change: 'A → B', a value in place of another one, or what a decision says to change, and all that the commit
+    itself shows of them."""
     old = {path: statements(text) for path, text in before.items()}
     new = {path: statements(text) for path, text in after.items()}
     old_texts = {line.text for lines in old.values() for line in lines}
@@ -329,6 +437,7 @@ def changed_facts(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[
     spoken: list[frozenset[str]] = []
     changes: list[Change] = []
     numbers: dict[str, set[int]] = {}
+    known: set[str] = set()
     changed = 0
     for path, lines in new.items():
         added = [(line, terms(line.text)) for line in lines if line.text not in old_texts]
@@ -336,7 +445,9 @@ def changed_facts(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[
         numbers[path] = {line.number for line, _now in added}
         changed += len(added) + len(removed)
         if changed > MAX_CHANGED_LINES:
-            return [], {}, []
+            return [], {}, [], set()
+        if not _private(path):
+            known.update(_known(core) for line, _words in added + removed if not line.private for _begin, _end, core in _runs(line.text))
         name = terms(_name(path))
         for line, was in removed:
             around = name | terms(line.heading)
@@ -375,7 +486,7 @@ def changed_facts(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[
     first = [fact._replace(topic=nothing.union(*(said - fact.gone - fact.new for said in spoken if said & value)))
              if (value := frozenset(term for term in fact.gone | fact.new if term[0].isdigit() or len(fact.gone) == 1)) else fact
              for fact in named + replaced]
-    return (first + stated)[:MAX_FACTS], numbers, changes[:MAX_CHANGES]
+    return (first + stated)[:MAX_FACTS], numbers, changes[:MAX_CHANGES], known
 
 
 def _same_statement(was: frozenset[str], now: frozenset[str]) -> bool:
@@ -409,7 +520,7 @@ def stale_lines(notes: Mapping[str, str], before: Mapping[str, str], changed: It
     paths = [path for path in changed if path in notes and _is_content(path, config)]
     if not paths or len(paths) > MAX_NOTES:
         return [], []
-    facts, added, changes = changed_facts(before, {path: notes[path] for path in paths})
+    facts, added, changes, known = changed_facts(before, {path: notes[path] for path in paths})
     if not facts and not changes:
         return [], []
     texts = {path: _plain(f"{_name(path)}\n{text}") for path, text in notes.items()}
@@ -418,18 +529,22 @@ def stale_lines(notes: Mapping[str, str], before: Mapping[str, str], changed: It
                             for term in sorted(group))
     first = list(ordered)[:MAX_TERMS]
     where = _holders({*first, *(term for change in changes for term in change.words | _halves(change.words))}, texts)
-    lines = _closest_lines(facts, {term: where[term] for term in first}, added, notes, readable)
+    lines = _closest_lines(facts, {term: where[term] for term in first}, added, notes, readable, known)
     others = readable - {*paths, *(path for path, _number, _text in lines), config.get("hot_note"), config.get("index_note")}
-    return lines, _closest_notes(changes, where, notes, texts, others)
+    return lines, _closest_notes(changes, where, notes, texts, others, known)
 
 
-def _shown(path: str, line: Line) -> Place:
-    text = line.row if len(line.row) <= SHOWN_CHARS else line.text
-    return path, line.number, HIDDEN if line.private or _PRIVATE_RE.search(path) else text
+def _shown(path: str, line: Line, known: Set[str]) -> Place:
+    if line.private or _private(path):
+        return path, line.number, HIDDEN
+    raw = line.row if len(line.row) <= SHOWN_CHARS else line.text
+    text = Masked(_masked(raw, known))
+    text.raw = raw
+    return path, line.number, text
 
 
 def _closest_lines(facts: list[Fact], holders: Mapping[str, set[str]], added: Mapping[str, set[int]],
-                   notes: Mapping[str, str], readable: set[str]) -> list[Place]:
+                   notes: Mapping[str, str], readable: set[str], known: Set[str]) -> list[Place]:
     """The lines with a former value or with the words of a changed statement, best first."""
     full = math.log((len(notes) + 1) / 1.5)     # the weight of a term that a single note has
     where: dict[str, set[str]] = {}
@@ -480,7 +595,7 @@ def _closest_lines(facts: list[Fact], holders: Mapping[str, set[str]], added: Ma
                 score = (sum(weight[term] * (1.5 if term in gone else 1 if term in subject else 0.5) for term in has)
                          + sum(weight[term] for term in near) / 2)
                 if score >= need:
-                    found.append((score, *_shown(path, line)))
+                    found.append((score, *_shown(path, line, known)))
             found = sorted(found, key=lambda item: (-item[0], item[1:]))[:MAX_PER_FACT]
             if len(found) == MAX_PER_FACT:
                 need = found[-1][0]
@@ -505,7 +620,7 @@ def _halves(words: frozenset[str]) -> set[str]:
 
 
 def _closest_notes(changes: list[Change], where: Mapping[str, set[str]], notes: Mapping[str, str],
-                   texts: Mapping[str, str], others: set[str]) -> list[Place]:
+                   texts: Mapping[str, str], others: set[str], known: Set[str]) -> list[Place]:
     """The best line of each of the notes that share most words with a change, a few for each change in turn."""
     average = sum(map(len, texts.values())) / len(texts)
     weights: dict[str, float] = {}
@@ -539,14 +654,14 @@ def _closest_notes(changes: list[Change], where: Mapping[str, set[str]], notes: 
         line, text = max(lines, default=(None, ""), key=lambda item: sum(
             value for term, value in weights.items() if _in(term, item[1])))
         if line and not any(change.new and all(_in(term, text) for term in change.new) for change in changes):
-            found.append(_shown(path, line))    # its line does not say a new value yet
+            found.append(_shown(path, line, known))    # its line does not say a new value yet
     return found
 
 
 def _quoted(text: str, hidden: Callable[[str], bool]) -> str:
     """The text of a line, or a remark in its place when it may not be shown or cannot be checked."""
     try:
-        if text == HIDDEN or hidden(text):
+        if text == HIDDEN or hidden(getattr(text, "raw", text)):
             return HIDDEN
     except Exception:
         return HIDDEN
