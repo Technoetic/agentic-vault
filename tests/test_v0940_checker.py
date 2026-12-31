@@ -459,6 +459,24 @@ class GitTests(unittest.TestCase):
                             '스테이징 차단: 20-knowledge/가 노트.md — 프런트매터 누락')
         output = self.commit({'20-knowledge/가 노트.md': note(), '00-meta/vault-config.json': None}, 1, folder=tree)
         self.assertIn('[pre-commit] 검사할 볼트를 찾지 못해 커밋을 막았습니다.', output)
+        # A tree below the vault is another tree: the vault around it is not the one to check.
+        self.git('commit', '-q', '-n', '-m', 'no settings', cwd=tree)
+        self.git('worktree', 'add', '-q', '-b', 'inner', '20-knowledge/inner', 'tree')
+        output = self.commit({'20-knowledge/나 노트.md': note()}, 1, folder=self.top / '20-knowledge' / 'inner')
+        self.assertIn('[pre-commit] 검사할 볼트를 찾지 못해 커밋을 막았습니다.', output)
+
+    def test_a_hook_that_is_started_inside_the_vault_finds_it(self):
+        self.build('볼트/', {'볼트/20-knowledge/가 노트.md': note()})
+        top = self.top.as_posix()
+        start = (f'!cd "볼트/20-knowledge" && GIT_DIR="{top}/.git" GIT_INDEX_FILE="{top}/.git/index" GIT_WORK_TREE="{top}" '
+                 f'"{top}/볼트/00-meta/scripts/git-hooks/pre-commit"')
+        write(self.top, {'볼트/20-knowledge/나 노트.md': note()})
+        self.git('add', '-A')
+        self.git('-c', f'alias.check={start}', 'check')
+        write(self.top, {'볼트/20-knowledge/나 노트.md': '머리말 없음\n'})
+        self.git('add', '-A')
+        self.assert_blocked(self.git('-c', f'alias.check={start}', 'check', expected=1),
+                            '스테이징 차단: 20-knowledge/나 노트.md — 프런트매터 누락')
 
     def test_a_caller_that_names_the_index_itself_may_stand_above_the_repository(self):
         broken = '스테이징 차단: 20-knowledge/가 노트.md — 프런트매터 누락'
@@ -479,11 +497,13 @@ class GitTests(unittest.TestCase):
         self.assert_blocked(self.git(f'--git-dir={store}', '--work-tree=.', 'commit', '-m', 'change', expected=1), broken)
 
     def test_a_checker_that_is_empty_missing_or_cut_off_blocks_and_says_how_to_restore_it(self):
-        self.build()
+        self.build(files={'ast.py': 'raise SystemExit\n'})  # a file of the vault is not run in place of Python's own
         checker = self.top / '00-meta' / 'scripts' / 'vault_healthcheck.py'
         whole = checker.read_text(encoding='utf-8')
-        for text, words in (('', '비었거나 망가졌습니다'), (None, '검사기 없음'),
-                            (whole[:whole.index('def main(')] + 'def main(', '파이썬이 읽지 못합니다')):
+        cut = whole[:whole.index('def main(')]
+        compile(cut, 'cut', 'exec')  # Python reads what is left and does nothing
+        for text, words in (('', '비었거나 망가졌습니다'), (None, '검사기 없음'), (cut, '비었거나 망가졌습니다'),
+                            (whole.replace('def main(', '<<<<<<< HEAD\ndef main('), '파이썬이 읽지 못합니다')):
             with self.subTest(words=words):
                 output = self.commit({'00-meta/scripts/vault_healthcheck.py': text, 'plan.txt': words}, 1)
                 self.assertIn(words, output)
