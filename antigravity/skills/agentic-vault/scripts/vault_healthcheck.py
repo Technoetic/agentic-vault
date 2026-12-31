@@ -12,7 +12,8 @@ exit 2로 끝난다.
 검사 섹션:
   1   프런트매터 누락                          (치명)
   1b  프런트매터 YAML 오류 — 닫히지 않은 따옴표·괄호, 탭 들여쓰기, 따옴표 없는 값 안의 ': ',
-      닫는 따옴표·괄호 뒤의 글 (치명, 있을 때만 적음)
+      닫는 따옴표·괄호 뒤의 글, 키도 목록 항목도 아닌 줄, @·`·%·*처럼 YAML이 따로 쓰는 글자로
+      시작하는 따옴표 없는 값 (치명, 있을 때만 적음)
   2   필수 키 누락                             (치명)
   3   Enum 위반                                (치명)
   4   프런트매터 내 따옴표 없는 위키링크       (치명 — YAML 파싱 붕괴 위험)
@@ -1487,6 +1488,8 @@ def estimate_tokens(text: str) -> int:
 # is a root scalar, or an open quote or flow reaches its end or a '...' line);
 # unquoted_frontmatter_link_lines() below.
 UNQUOTED_FM_LINK_RE = re.compile(r"^\s*(?:[\w_]+:|-)\s*\[\[")
+# A single bracket closes the first inner list of [[1, 2], [3, 4]]; a link ends with ']]'.
+_FM_NESTED_LIST_RE = re.compile(r"\[\[[^\[\]]*\](?!\])")
 _FM_BLOCK_HEADER_RE = re.compile(r"[|>](?:[1-9][+-]?|[+-][1-9]?)?[ \t]*(?:#.*)?$")
 _FM_HEADER_DIGIT_RE = re.compile(r"[|>][+-]?([1-9])")
 _FM_DOC_END_RE = re.compile(r"\.\.\.(?:[ \t]|$)")
@@ -1764,7 +1767,8 @@ def unquoted_frontmatter_link_lines(fm: str) -> list[int]:
     A line is reported when YAML reads an unquoted `[[` on it as the start of a nested list
     (or `![[` at a node start), or when the v0.45.1 line rule matches it outside the contexts
     YAML itself makes a scalar: a block scalar's content, a quoted scalar, or a plain
-    continuation of a key's or list item's value.
+    continuation of a key's or list item's value. A list of lists with more than one inner list
+    is no link.
     """
     lines = fm.splitlines()
     scan = _FrontmatterLinkScan()
@@ -1778,7 +1782,7 @@ def unquoted_frontmatter_link_lines(fm: str) -> list[int]:
         later = (number for start, end in cut for number in range(start, end)
                  if UNQUOTED_FM_LINK_RE.match(lines[number]))
         reported = sorted(set(reported).union(later))
-    return reported
+    return [number for number in reported if "[[" in _FM_NESTED_LIST_RE.sub("", lines[number])]
 
 
 # 코드펜스/인라인 코드 내부의 위키링크·사실 값은 렌더링/표기 대상이 아니므로 제외
@@ -2477,8 +2481,13 @@ def split_frontmatter(text: str) -> tuple[str | None, str]:
 # The YAML that notes use, read line by line (iterative, linear). It is no YAML library: it reads the
 # top-level keys and reports only the errors every YAML 1.1 parser reports too: a quote or bracket that
 # is never closed, a tab as indentation, ': ' inside an unquoted value, text after a closing quote or
-# bracket. Any other construct is passed over without an error.
+# bracket, a line that is no key, list item or continuation (a second '---' at the top as well, where
+# Obsidian ends the front matter), an unquoted value or key that begins with a character YAML reserves.
+# Any other construct is passed over without an error.
 _FM_PLAIN_STOP_RE = re.compile(r":(?=[ \t]|$)|(?<=[ \t])#")  # what ends an unquoted value or key
+_FM_TIGHT_KEY_RE = re.compile(r"[^:]*[^:\d]:[^/]")  # `key:value`, unlike 10:30 and https://
+_FM_LONE_LINE = ("키도 목록 항목도 아닌 줄이다. 키의 콜론이나 목록의 - 뒤에 빈칸을 넣고, "
+                 "윗줄에서 이어지는 글이면 그 키보다 더 들여쓴다")
 _FM_FLOW_PAIRS = {"]": "[", "}": "{"}
 
 
@@ -2489,6 +2498,7 @@ class FrontmatterReading:
     values: dict[str, str]  # top-level keys; a list, a map or a block text keeps the text of its first line
     key_lines: dict[str, int]
     errors: list[tuple[int, str]]
+    partial: bool = False  # keys stand in a form that is not followed: `{...}` around them, or `? key`
 
 
 class _FrontmatterReader:
@@ -2500,7 +2510,11 @@ class _FrontmatterReader:
         self.root: int | None = None  # column of the top-level keys
         self.key: str | None = None  # the top-level key whose value is being read
         self.pending = -1  # column of a key or dash whose value has not started on its line
+        self.opened = False  # a key or list item was read
+        self.lone: list[int] = []  # lines that are neither: wrong only beside a key or list item
+        self.partial = False
         self.lost = False  # a construct this reader does not follow: no error from here on
+        self.anchored = "&" in fm  # '*' may then point to a value named with '&'
 
     def read(self) -> FrontmatterReading:
         row = 0
@@ -2513,11 +2527,20 @@ class _FrontmatterReader:
                 break
             else:
                 row = self._block_line(row, len(line) - len(text))
-        return FrontmatterReading(self.values, self.key_lines, sorted(self.errors.items()))
+        for row in self.lone if self.opened else ():
+            self.errors.setdefault(row, _FM_LONE_LINE)
+        return FrontmatterReading(self.values, self.key_lines, sorted(self.errors.items()), self.partial)
 
     def _error(self, row: int, message: str) -> None:
         if not self.lost:
             self.errors.setdefault(row, message)
+
+    def _first_character(self, row: int, i: int) -> None:
+        """Report an unquoted value or key that cannot begin with the character at i."""
+        line = self.lines[row]
+        if (line[i] in _FM_NOT_PLAIN_START or line[i] == "!" or line[i] == "*" and not self.anchored
+                or _fm_indicator(line, i, "?")):
+            self._error(row, f"따옴표 없는 글은 {line[i]} 로 시작할 수 없다. 그 글을 따옴표로 감싼다")
 
     def _value(self, text: str) -> None:
         if self.key is not None:
@@ -2556,16 +2579,21 @@ class _FrontmatterReader:
             char = line[i]
             if start < 0:
                 start = i
-            if char in "&!":  # anchor or tag
-                while i < n and line[i] not in " \t":
+            if char in "&!":  # anchor or tag; `&name:` is the anchor of an empty key
+                opened = i
+                while i < n and line[i] not in " \t" and not (char == "&" and _fm_indicator(line, i, ":")):
                     i += 1
+                if char == "!" and not line[opened:i].isascii():
+                    self._first_character(row, opened)  # a tag has no such letters
                 continue
             if key_allowed and _fm_indicator(line, i, "-"):
                 owner, start, top, self.key = i, -1, False, None
+                self.opened = True
                 i += 1
                 continue
             if key_allowed and _fm_indicator(line, i, "?"):
                 self.lost = True
+                self.partial |= top
             end_row, end = row, i
             if char in "\"'":
                 closed = self._quoted(row, i)
@@ -2577,6 +2605,7 @@ class _FrontmatterReader:
                 end_row, end = closed
                 name = self._text(row, i + 1, end_row, end - 1, char)
             elif char in "[{":
+                self.partial |= top and key_allowed and char == "{"
                 closed = self._flow(row, i)
                 if closed is None:
                     self._by_line(row + 1, len(self.lines))
@@ -2587,7 +2616,12 @@ class _FrontmatterReader:
                 self._value(line[i:].rstrip())
                 return self._block_scalar(row + 1, owner, _FM_HEADER_DIGIT_RE.match(line, i))
             else:
+                self._first_character(row, i)
+                if not key_allowed and _fm_indicator(line, i, "-"):
+                    self._error(row, "키와 같은 줄에서 목록을 시작했다. '- '는 다음 줄에 쓴다")
                 stop = _FM_PLAIN_STOP_RE.search(line, i)
+                if owner < 0 and not self.lost and (stop is None or stop[0] == "#"):
+                    self.lone.append(row)
                 if stop is None:
                     return self._plain(row, i, owner)
                 if stop[0] == "#":
@@ -2604,7 +2638,7 @@ class _FrontmatterReader:
                 i += 1
             if key_allowed and end_row == row and _fm_indicator(line, i, ":"):
                 owner, start, key_allowed = start, -1, False
-                self.key = None
+                self.opened, self.key = True, None
                 if top:
                     self.key = name
                     self.values[name], self.key_lines[name] = "", row
@@ -2616,11 +2650,13 @@ class _FrontmatterReader:
                 where = "" if end_row == row else f"(여기서 연 {closing}가 {end_row - row}줄 아래에서 닫혔다)"
                 self._error(row, f"닫는 {closing} 뒤에 글이 더 있다{where}. 값 전체를 따옴표로 감싼다")
                 self._by_line(row + 1, end_row + 1)
+            elif owner < 0 and not self.lost:
+                self.lone.append(row)
             return end_row + 1
 
     def _plain(self, row: int, i: int, owner: int) -> int:
         """An unquoted value that reaches the end of its line goes on in deeper indented lines."""
-        parts = [self.lines[row][i:].rstrip(" \t")]
+        first, parts = row, [self.lines[row][i:].rstrip(" \t")]
         row += 1
         while row < len(self.lines):
             line = self.lines[row]
@@ -2630,6 +2666,10 @@ class _FrontmatterReader:
                     break
                 stop = _FM_PLAIN_STOP_RE.search(line, len(line) - len(text))
                 if stop is not None:
+                    if stop[0] == ":" and (
+                            owner < 0 or _fm_indent(line) == i and _FM_TIGHT_KEY_RE.match(parts[0])):
+                        self._error(first, _FM_LONE_LINE)
+                        break  # this line has a key of its own
                     if stop[0] == ":":
                         self._error(row, "윗줄에서 이어지는 따옴표 없는 값 안에 ': '가 있다. "
                                          "들여쓰기를 고치거나 값 전체를 따옴표로 감싼다")
@@ -2716,17 +2756,23 @@ class _FrontmatterReader:
                     row, i = closed
                     line, n = self.lines[row], len(self.lines[row])
                     state = "done"
-                elif state == "node" and (char in "&!" or _fm_indicator(line, i, "?")):
+                elif state == "node" and char in "&!?":
                     start = i
                     while i < n and line[i] not in " \t,[]{}":
                         i += 1
-                    if char == "!" and i < n and line[i] not in " \t":
-                        self.lost = True  # YAML 1.1 reads these characters as part of the tag
+                    if char == "!" and not line[start:i].isascii():
+                        self._first_character(row, start)
+                    if char == "!" and i < n and line[i] not in " \t" or char == "?" and i > start + 1:
+                        self.lost = True  # YAML 1.1 reads these characters as part of the tag, and `?x` as a key
                     i = max(i, start + 1)
                 else:
+                    if state == "node":
+                        self._first_character(row, i)
                     state = "plain"
                     i += 1
             row, i = row + 1, 0
+        for swallowed in range(opened + 1, row):  # what was wrong with these lines inside the bracket
+            self.errors.pop(swallowed, None)
         self._error(opened, f"여기서 연 괄호({stack[0]})가 닫히지 않았다"
                     + (". 괄호 안의 # 뒤는 주석으로 읽힌다" if commented else ""))
         return None
@@ -2892,12 +2938,13 @@ def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_k
     commit message and the report alike."""
     lines, numbers = fm.splitlines(), _frontmatter_line_numbers(text, fm)
     links = unquoted_frontmatter_link_lines(fm)
+    linked = set(links)
     problems: dict[str, list[tuple]] = {
         # A line whose link needs quotes gets that message only.
         "yaml": [(numbers[row], f"{message}: `{lines[row].strip()}`")
-                 for row, message in reading.errors if row not in links],
+                 for row, message in reading.errors if row not in linked],
         "keys": [], "enum": [], "link": [(numbers[row], lines[row].strip()) for row in links]}
-    absent = [key for key in required_keys if key not in reading.values]
+    absent = [] if reading.partial else [key for key in required_keys if key not in reading.values]
     if absent:
         named = re.compile(r"[ \t]*[\"']?(?:" + "|".join(map(re.escape, absent)) + r")[\"']?[ \t]*:")
         rows = [str(numbers[row]) for row, line in enumerate(lines) if named.match(line)]
@@ -3147,8 +3194,9 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
         warning_diagnostics is not None or bool(_validated_warning_policy(config)["promoted_codes"]))
     entries: list[tuple[str, str, str]] = []
     if gone or warns:
-        entries = _index_entries(
-            vault, config, "staged Markdown path" if gone else "staged warning inventory")
+        # A note that moved into a deny zone under its name keeps its links: names count there, never text.
+        entries = _index_entries(vault, {**config, "deny_zones": []} if gone else config,
+                                 "staged Markdown path" if gone else "staged warning inventory")
     blobs = _IndexBlobs(vault)
     notes: dict[str, str] = {}
     incomplete = False

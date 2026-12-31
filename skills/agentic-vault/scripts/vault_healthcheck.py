@@ -12,7 +12,8 @@ exit 2로 끝난다.
 검사 섹션:
   1   프런트매터 누락                          (치명)
   1b  프런트매터 YAML 오류 — 닫히지 않은 따옴표·괄호, 탭 들여쓰기, 따옴표 없는 값 안의 ': ',
-      닫는 따옴표·괄호 뒤의 글, 키도 목록 항목도 아닌 줄 (치명, 있을 때만 적음)
+      닫는 따옴표·괄호 뒤의 글, 키도 목록 항목도 아닌 줄, @·`·%·*처럼 YAML이 따로 쓰는 글자로
+      시작하는 따옴표 없는 값 (치명, 있을 때만 적음)
   2   필수 키 누락                             (치명)
   3   Enum 위반                                (치명)
   4   프런트매터 내 따옴표 없는 위키링크       (치명 — YAML 파싱 붕괴 위험)
@@ -2481,7 +2482,8 @@ def split_frontmatter(text: str) -> tuple[str | None, str]:
 # top-level keys and reports only the errors every YAML 1.1 parser reports too: a quote or bracket that
 # is never closed, a tab as indentation, ': ' inside an unquoted value, text after a closing quote or
 # bracket, a line that is no key, list item or continuation (a second '---' at the top as well, where
-# Obsidian ends the front matter). Any other construct is passed over without an error.
+# Obsidian ends the front matter), an unquoted value or key that begins with a character YAML reserves.
+# Any other construct is passed over without an error.
 _FM_PLAIN_STOP_RE = re.compile(r":(?=[ \t]|$)|(?<=[ \t])#")  # what ends an unquoted value or key
 _FM_TIGHT_KEY_RE = re.compile(r"[^:]*[^:\d]:[^/]")  # `key:value`, unlike 10:30 and https://
 _FM_LONE_LINE = ("키도 목록 항목도 아닌 줄이다. 키의 콜론이나 목록의 - 뒤에 빈칸을 넣고, "
@@ -2512,6 +2514,7 @@ class _FrontmatterReader:
         self.lone: list[int] = []  # lines that are neither: wrong only beside a key or list item
         self.partial = False
         self.lost = False  # a construct this reader does not follow: no error from here on
+        self.anchored = "&" in fm  # '*' may then point to a value named with '&'
 
     def read(self) -> FrontmatterReading:
         row = 0
@@ -2531,6 +2534,13 @@ class _FrontmatterReader:
     def _error(self, row: int, message: str) -> None:
         if not self.lost:
             self.errors.setdefault(row, message)
+
+    def _first_character(self, row: int, i: int) -> None:
+        """Report an unquoted value or key that cannot begin with the character at i."""
+        line = self.lines[row]
+        if (line[i] in _FM_NOT_PLAIN_START or line[i] == "!" or line[i] == "*" and not self.anchored
+                or _fm_indicator(line, i, "?")):
+            self._error(row, f"따옴표 없는 글은 {line[i]} 로 시작할 수 없다. 그 글을 따옴표로 감싼다")
 
     def _value(self, text: str) -> None:
         if self.key is not None:
@@ -2570,8 +2580,11 @@ class _FrontmatterReader:
             if start < 0:
                 start = i
             if char in "&!":  # anchor or tag; `&name:` is the anchor of an empty key
+                opened = i
                 while i < n and line[i] not in " \t" and not (char == "&" and _fm_indicator(line, i, ":")):
                     i += 1
+                if char == "!" and not line[opened:i].isascii():
+                    self._first_character(row, opened)  # a tag has no such letters
                 continue
             if key_allowed and _fm_indicator(line, i, "-"):
                 owner, start, top, self.key = i, -1, False, None
@@ -2603,6 +2616,9 @@ class _FrontmatterReader:
                 self._value(line[i:].rstrip())
                 return self._block_scalar(row + 1, owner, _FM_HEADER_DIGIT_RE.match(line, i))
             else:
+                self._first_character(row, i)
+                if not key_allowed and _fm_indicator(line, i, "-"):
+                    self._error(row, "키와 같은 줄에서 목록을 시작했다. '- '는 다음 줄에 쓴다")
                 stop = _FM_PLAIN_STOP_RE.search(line, i)
                 if owner < 0 and not self.lost and (stop is None or stop[0] == "#"):
                     self.lone.append(row)
@@ -2744,10 +2760,14 @@ class _FrontmatterReader:
                     start = i
                     while i < n and line[i] not in " \t,[]{}":
                         i += 1
+                    if char == "!" and not line[start:i].isascii():
+                        self._first_character(row, start)
                     if char == "!" and i < n and line[i] not in " \t" or char == "?" and i > start + 1:
                         self.lost = True  # YAML 1.1 reads these characters as part of the tag, and `?x` as a key
                     i = max(i, start + 1)
                 else:
+                    if state == "node":
+                        self._first_character(row, i)
                     state = "plain"
                     i += 1
             row, i = row + 1, 0

@@ -119,6 +119,17 @@ BROKEN = (
     (f'{GOOD}\nmeta:\n  author:홍\n  year: 2026', 6, '키도 목록 항목도 아닌 줄'),
     (f'{GOOD}\nmeta:\n  첫 줄\n  둘째: 줄', 7, '윗줄에서 이어지는'),
     (f'{GOOD}\ntags: [가, 나\nrelated: ["다"]\ncreated: 2026-12-31', 5, '괄호([)가 닫히지 않았다'),
+    # Characters that YAML keeps for itself.
+    (f'{GOOD}\nowner: @홍길동', 5, '@ 로 시작할 수 없다'),
+    (f'{GOOD}\ncommand: `git log`', 5, '` 로 시작할 수 없다'),
+    (f'{GOOD}\nrate: %50', 5, '% 로 시작할 수 없다'),
+    (f'{GOOD}\nsummary: *중요* 표시', 5, '* 로 시작할 수 없다'),
+    (f'{GOOD}\nsummary: !중요', 5, '! 로 시작할 수 없다'),
+    (f'{GOOD}\nowner: ? 미정', 5, '? 로 시작할 수 없다'),
+    (f'{GOOD}\n@owner: 홍길동', 5, '@ 로 시작할 수 없다'),
+    (f'{GOOD}\ntags: [가, @나]', 5, '@ 로 시작할 수 없다'),
+    (f'{GOOD}\ntags:\n  - 가\n  - `나`', 7, '` 로 시작할 수 없다'),
+    (f'{GOOD}\ntags: - 가', 5, "'- '는 다음 줄에"),
 )
 # Forms that a YAML parser reads and the checker does not follow: it says nothing about them.
 NOT_FOLLOWED = (
@@ -146,6 +157,9 @@ READ = (
     ('related:\n- "[[가]]"\n- \'[[나]]\'\nstatus: active', {'status': 'active'}),
     ('more:\n  status: 안쪽\nstatus: active', {'status': 'active'}),
     ('# 처음\n\n  # 들여쓴 주석\nstatus: active', {'status': 'active'}),
+    ('owner: "@홍길동"\nmail: a@example.invalid\nrate: 50%', {'owner': '@홍길동', 'mail': 'a@example.invalid', 'rate': '50%'}),
+    ('low: -3\nguess: ?아마\nplain: 별표 *하나*\ntext: 첫 줄\n  @둘째 줄', {'low': '-3', 'guess': '?아마', 'plain': '별표 *하나*'}),
+    ('first: &a 값\nsecond: *a\nstatus: active', {'status': 'active'}),
 )
 TITLES = ('title: 노트 {}', 'title: "노트: {}"', "title: '노트 {}: 둘'", 'title: 노트 {} # 임시', 'title : 노트 {}',
           '"title": 노트 {}', 'title: https://example.invalid/{}', 'title: "노트 {}\n  둘째 줄"',

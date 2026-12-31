@@ -382,6 +382,13 @@ class CommitTests(unittest.TestCase):
         self.write({'20-knowledge/아침 준비.md': note('3번 창고에서 원두 두 봉지를 가져온다.')})
         self.assertNotIn(HINT, self.commit_check())     # both notes agree again
 
+    def test_a_closed_folder_stays_closed_when_a_note_is_deleted(self):
+        self.move()
+        self.git('rm', '-q', next(iter(OTHERS)))        # the check now also lists the names in closed folders
+        output = self.commit_check()
+        self.assertIn('  20-knowledge/아침 준비.md:6 — ', output)
+        self.assertNotIn('90-assets', output)
+
     def test_the_commit_names_the_closest_note_too(self):
         self.write({'20-knowledge/아침 준비.md': note('원두는 안쪽 창고의 아래 선반에서 꺼낸다.')})
         self.git('commit', '-q', '-m', 'second')
