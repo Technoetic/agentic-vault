@@ -44,6 +44,7 @@ from __future__ import annotations
 import html as _html
 import re
 import unicodedata
+from typing import NamedTuple
 
 import secret_filter
 
@@ -686,3 +687,343 @@ def masked_line_reasons(text: str,
         for index in block_body:
             masked[index] = "credential_unclosed"
     return masked
+
+
+# --- masking that keeps the other lines ------------------------------------
+#
+# masked_line_reasons() never releases a doubtful line, so one quoted header
+# hides the rest of a note. A session start has to keep that rest, so the two
+# functions below follow the lines instead. private_key_blocks() takes a
+# block from its header through its footer, whatever quote, list, table or
+# label mark stands in front of them, and a block without a footer only as
+# far as the lines look like key text. values_below_labels() finds a value on
+# the line after its label. The shared filter decides which header and which
+# label count; no second list of them is kept here.
+
+_DASHES = "-\u2010-\u2015\u2212"    # typographic replacement writes these
+_DASH_PAIR = re.compile(f"[{_DASHES}]{{2}}")
+_BOUNDARY = re.compile(
+    f"[{_DASHES}]{{2,5}}[ \t]{{0,3}}(begin|end)[ \t]{{1,3}}"
+    f"([^{_DASHES}\n]{{1,60}}?)[ \t]{{0,3}}[{_DASHES}]{{2,5}}")
+_INLINE_TAG = re.compile(r"</?[A-Za-z][^<>\n]{0,200}>")
+_LINE_MARKS = re.compile(
+    r"(?:[\s>|*+#\"'`~_\\\u2010-\u2015\u2022\u2023\u25aa\u25e6\u00b7-]"
+    r"|(?:\(?(?:\d{1,6}|[A-Za-z])[.):]|//|[:;])(?=\s)"
+    r"|\[[ xX]?\]|\[![^\]\n]{1,40}\][+-]?|\[\^[^\]\n]{1,40}\]:)+")
+_KEY_FIELD = re.compile(r"(?:proc-type|dek-info)\s*:", re.IGNORECASE)
+_ARMOR_FIELD = re.compile(
+    r"(?:version|comment|hash|charset|messageid)\s*:", re.IGNORECASE)
+_LEFT_OUT = re.compile(
+    r"[(\[<{]*(?:(?:이하)?생략|중략|snip|truncated|omitted|[.\u22ef]+)[)\]>}]*",
+    re.IGNORECASE)
+_KEY_TOKEN = re.compile(r"[A-Za-z0-9+/_-]+={0,3}")
+_PLAIN_WORD = re.compile(r"[A-Za-z]?[a-z]+|[A-Z]+")
+
+
+def _shown(line: str) -> str:
+    """The line as fold() reads it, but with its letter case and no tags."""
+    return _INLINE_TAG.sub("", secret_filter._normalized(
+        _html.unescape(line)).translate(IGNORABLES))
+
+
+def _bare(text: str) -> str:
+    """The text without the marks in front of it and behind it."""
+    marks = _LINE_MARKS.match(text)
+    if marks:
+        text = text[marks.end():]
+    while True:
+        text = text.rstrip(" \t\r\n\"'`|,;*~+\\")
+        if text[-2:] not in ("\\n", "\\r"):
+            return text
+        text = text[:-2]
+
+
+def _names_private_key(words: str) -> bool:
+    words = " ".join(re.sub(r"[\W\d_]+", " ", words).split())
+    words = words.removesuffix(" block")
+    return (secret_filter._matches_sensitive(f"-----BEGIN {words}-----")
+            or _canonical_tail(_squash(words, False)) is not None)
+
+
+def _key_marks(line: str) -> list[tuple[str, str | None]]:
+    """Every private-key boundary of the line as (verb, what is before it).
+
+    The second item is "" when only line marks or key text stand before the
+    boundary, ":" after a label or in a later table cell, None in prose.
+    """
+    if not _DASH_PAIR.search(line) and "&" not in line:
+        return []
+    marks = []
+    text = _shown(line).casefold()
+    for found in _BOUNDARY.finditer(text):
+        if not _names_private_key(found[2]):
+            continue
+        before = text[:found.start()]
+        rest = _bare(before)
+        frame = None
+        if not rest or rest.isdigit() or _key_text(rest, False):
+            frame = ""
+        elif before.rstrip().endswith("|") or rest.rstrip("([{ ").endswith(
+                (":", "=", ">")):
+            frame = ":"
+        marks.append((found[1], frame))
+    return marks
+
+
+def _key_text(line: str, follows: bool) -> bool | None:
+    """Whether a line looks like the text of a key.
+
+    None is a line that only counts between two such lines: a blank line, an
+    armor field, a remark that something was left out. ``follows`` says that
+    the line directly before belonged to the key; its last line can be short.
+    """
+    kinds = [_key_cell(cell, follows)
+             for cell in map(_bare, _shown(line).split("|")) if cell]
+    if True in kinds:
+        return True
+    return False if False in kinds else None
+
+
+def _key_cell(cell: str, follows: bool) -> bool | None:
+    if _KEY_FIELD.match(cell):
+        return True
+    if _ARMOR_FIELD.match(cell):
+        return None
+    if _LEFT_OUT.fullmatch("".join(cell.split())):
+        return True if "." in cell or "\u22ef" in cell else None
+    *label, last = cell.rstrip(" .\u22ef").split() or [""]
+    if len(label) == 1 and label[0].isdigit():
+        label = []      # a line number
+    if label and not label[-1].endswith((":", "=")):
+        return False
+    token = re.sub(r"\.{2,}|\u22ef", "", last)
+    shortened = token != last or cell.endswith((".", "\u22ef"))
+    # No base64 alphabet has both "/" and "-" or "_": that is a path.
+    if not _KEY_TOKEN.fullmatch(token) \
+            or "/" in token and ("-" in token or "_" in token):
+        return False
+    if shortened or follows and not label and len(token) < 16:
+        return len(token) > 1 and (
+            not _PLAIN_WORD.fullmatch(token) or shortened and token.isupper())
+    if len(token) < 16:
+        return False
+    kinds = (any(map(str.isupper, token)) + any(map(str.islower, token))
+             + any(map(str.isdigit, token)))
+    return True if kinds > 1 else None
+
+
+def private_key_blocks(lines: list[str]) -> dict[int, tuple[int, bool]]:
+    """First line -> (last line, has a footer) of every private-key block.
+
+    A header closes at the next footer that is not mentioned in prose, unless
+    another header comes first. All lines between them belong to the block
+    when both stand as in a key file, or when one of them is key text; a note
+    that only explains the two lines loses its header line and no more.
+    """
+    marks = [(index, found) for index, line in enumerate(lines)
+             if (found := _key_marks(line))]
+    blocks: dict[int, tuple[int, bool]] = {}
+    stop = 0
+    for position, (first, found) in enumerate(marks):
+        if first < stop or all(verb == "end" for verb, _ in found):
+            continue
+        last = first
+        for index, following in marks[position + 1:]:
+            if found[-1][0] == "end":
+                break
+            if following[0] == ("end", None):
+                continue
+            if following[0][0] == "begin" or not (
+                    found[-1][1] is not None and following[0][1] == ""
+                    or any(_key_text(line, False)
+                           for line in lines[last + 1:index])):
+                break
+            last, found = index, following
+        stop = last + 1
+        for index in range(stop, len(lines)):
+            kind = _key_text(lines[index], stop == index)
+            if kind is False:
+                break
+            if kind:
+                stop = index + 1
+        blocks[first] = (stop - 1, found[-1][0] == "end")
+    return blocks
+
+
+# A value that every label pattern of the shared filter accepts.
+_LABEL_PROBE = "Bearer Zq7x9Kw2Lm"
+_RULE_CELL = re.compile(r"\s*:?-+:?\s*")
+_CELL_BORDER = re.compile(r"(?<!\\)\|")
+_NEW_BLOCK = re.compile(r"[\s>]*(?:#{1,6}\s|[-*+]\s+\[[ xX]\]\s)")
+_OPEN_FENCE = re.compile(r"[\s>*+-]*(?:`{3,}|~{3,})[^`]*")
+_UNDERLINE = re.compile(r"[\s>]*(?:={2,}|-{2,})\s*")
+_MIXERS = frozenset("0123456789!@#$%^&*?~+")
+# Written where a value could stand, but none: hidden or open values,
+# placeholders and variables, addresses and paths, dates, versions, sizes and
+# identifiers, names of algorithms, and words of a schema or a status.
+_NO_VALUE = re.compile(
+    r"[*x\u2022._?=~#-]+|<.*>|\[.*\]|\[\[.*|\{.*\}|\(.*\)|\w+\([^()]*\)"
+    r"|\$\{.*\}|\$\(.*\)|(?-i:\$[A-Z_][A-Z0-9_]*)|\$env:\w+|%\w+%"
+    r"|(?:process|os|env|secrets|vars|config|settings)\.\S+"
+    r"|[a-z_][\w.-]*=[^=].*|[a-z][a-z0-9+.-]*://.*"
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?:\.{1,2}|~)?/.*|[a-z]:[\\/].*|\\\\.*"
+    r"|[\w./\\-]*[\w-]\.(?-i:[a-z]{2,10})"
+    r"|\d{4}[-./]\d{1,2}[-./]\d{1,2}(?:t.*)?|\d{1,2}:\d{2}(?::\d{2})?"
+    r"|v?\d+(?:\.\d+)+"
+    r"|[~<>]*(?:\d[\d.,]*[kmgtb]?[-~])?\d[\d.,]*"
+    r"(?:[kmgtb]|[kmgt]i?b|bits?|bytes?|ms|s|sec|mins?|h"
+    r"|hours?|d|days?|weeks?|months?|years?|chars?|tokens?|%|px)(?:/.*)?"
+    r"|(?-i:[A-Z]{1,6}-\d{1,5}|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)"
+    r"|(?:aes|aria|seed|lea)[-_]?(?:128|192|256)\S*|rsa[-_]?\d{3,4}"
+    r"|(?:hmac[-_]?)?sha[-_]?(?:1|2|3|224|256|384|512)(?:[-_/].*)?|md5"
+    r"|[hre]s(?:256|384|512)|p-\d{3}|(?:x|ed)(?:25519|448)|pbkdf2\S*"
+    r"|argon2\w*|[bs]crypt|chacha20\S*|blake[23]\w*|3des|tls\S*|wpa\d?\S*"
+    r"|oauth\S*|base(?:32|58|64)\S*|utf[-_]?\d+|iso[-_]?\d+\S*|rfc[-_]?\d+"
+    r"|1password|bitwarden|dashlane|keepass\w*|lastpass|vaultwarden"
+    r"|none|null|nil|n/?a|tbd|todo|unset|empty|blank|undefined|nullable"
+    r"|required|optional|string|text|number|integer|boolean|true|false"
+    r"|hidden|redacted|masked|hashed|encrypted|unknown|same", re.IGNORECASE)
+_FIELD_NAME = re.compile(r"[a-z]+\d{0,3}(?:_[a-z]+\d{0,3})+")
+
+
+class _Label(NamedTuple):
+    sure: bool       # a separator follows it, or it is a header cell
+    strong: bool     # names a credential and nothing else
+    counted: bool    # "토큰" is also a unit of text
+
+
+_BESIDE = _Label(sure=False, strong=True, counted=False)
+
+
+def _label(text: str, *, cell: bool = False) -> _Label | None:
+    """The label that is all of this text, if the shared filter knows it."""
+    text = _shown(text)
+    if len(text) > 200:
+        return None
+    text = _bare(re.sub(r"\s[|>][+-]?\d?\s*$", "", text))
+    separated = text.endswith((":", "="))
+    text = text.rstrip(":= \t").rstrip(" \t*_~\"'`")
+    short = len(text.split()) <= 4 and not any(c in ".,;!?" for c in text)
+    if not text or not (separated or short) \
+            or not secret_filter._matches_sensitive(f"{text}: {_LABEL_PROBE}"):
+        return None
+    strong = secret_filter._CREDENTIAL_LABEL.search(text) is not None
+    return _Label(cell or separated, strong and short,
+                  not strong and text.endswith("토큰"))
+
+
+def _is_mixed(word: str) -> bool:
+    """ASCII letters with a digit or an inner symbol, and no known shape."""
+    return (word.isascii() and any(map(str.isalpha, word))
+            and (word[-1].isdigit() or not _MIXERS.isdisjoint(word[:-1]))
+            and not word.endswith(":") and not _NO_VALUE.fullmatch(word))
+
+
+def _is_value(text: str, label: _Label, sibling: bool = False) -> bool:
+    """Whether this text is a value for the label rather than a remark on it.
+
+    A value is one ASCII word: letters with digits or symbols below any
+    label; digits alone or letters alone only where the label leaves no doubt.
+    With a remark beside it, one of the first three words has to have eight
+    characters with letters and digits. ``sibling`` marks a line on the
+    level of the label, where "name: value" is the next field.
+    """
+    words = [word.strip("\"'`,;") for word in _bare(_shown(text)).split()]
+    if len(words) > 1:
+        if not label.strong or not label.sure and words[1][:1].isalnum() \
+                or sibling and any(word.endswith((":", "="))
+                                   for word in words[:-1]):
+            return False
+        return any(len(word) >= 8 and any(map(str.isdigit, word))
+                   and _is_mixed(word) for word in words[:3])
+    word = words[0] if words else ""
+    if _is_mixed(word):
+        return len(word) >= (8 if label.counted else 4 if label.sure else 6) \
+            and (label.sure or not _FIELD_NAME.fullmatch(word))
+    if len(word) < 4 or not word.isascii() or word.endswith(":") \
+            or not label.sure or label.counted or _NO_VALUE.fullmatch(word):
+        return False
+    return word.isdigit() or label.strong and any(map(str.isalpha, word))
+
+
+def _cells(line: str) -> list[str]:
+    """The cells of a table row; none for a line without a border."""
+    text = line.lstrip(" \t>").rstrip()
+    if "|" not in text:
+        return []
+    cells = _CELL_BORDER.split(text)
+    if not cells[0].strip():
+        del cells[0]
+    if cells and not cells[-1].strip():
+        del cells[-1]
+    return cells
+
+
+def _level(line: str) -> tuple[int, bool]:
+    """Indentation and whether the line is a list item, to compare lines."""
+    text = line.lstrip(" \t>")
+    return len(line) - len(text), text.startswith(("- ", "* ", "+ "))
+
+
+def values_below_labels(lines: list[str]) -> dict[int, int]:
+    """Value line -> label line of every secret written below its label.
+
+    The label stands alone: as a line, a heading, a list item or a table
+    cell. Only the next line that is not blank is looked at (behind an opening
+    code fence, the first one inside), in a table the same column of every row
+    below a header cell, and the cell beside a label.
+    """
+    found: dict[int, int] = {}
+    columns: dict[int, _Label] = {}
+    header = 0
+    table = False
+    for index, line in enumerate(lines):
+        cells = _cells(line)
+        if cells and all(map(_RULE_CELL.fullmatch, cells)):
+            header = max(index - 1, 0)
+            table = True
+            columns = {position: label
+                       for position, cell in enumerate(_cells(lines[header]))
+                       if (label := _label(cell, cell=True))}
+            continue
+        if not cells:
+            columns = {}
+            table = False
+        for position, label in columns.items():
+            if position < len(cells) and _is_value(cells[position], label):
+                found[index] = header
+        # Outside a table "|" is mostly a shell pipe or a pattern.
+        if table or line.lstrip(" \t>").startswith("|"):
+            for left, right in zip(cells, cells[1:]):
+                if not _MIXERS.isdisjoint(right) and _is_value(right, _BESIDE) \
+                        and (label := _label(left)) and label.strong:
+                    found.setdefault(index, index)
+        if len(cells) > 1 or not line.strip():
+            continue
+        below = _next_line(lines, index)
+        if below and _may_be_label(line, lines[below]) \
+                and not _NEW_BLOCK.match(lines[below]) \
+                and (label := _label(line)) and _is_value(
+                    lines[below], label, _level(lines[below]) <= _level(line)):
+            found[below] = index
+    return found
+
+
+def _next_line(lines: list[str], index: int) -> int:
+    """The next line that is no blank line, heading underline or first fence."""
+    fenced = False
+    for below in range(index + 1, len(lines)):
+        if below == index + 1 and _UNDERLINE.fullmatch(lines[below]):
+            continue
+        if not fenced and _OPEN_FENCE.fullmatch(lines[below].rstrip()):
+            fenced = True
+        elif lines[below].strip():
+            return below
+    return 0
+
+
+def _may_be_label(line: str, below: str) -> bool:
+    """A cheap test that spares most lines the look at the shared filter."""
+    text = line.rstrip(" \t\r\n*_~\"'`|>+-0123456789")
+    return text.endswith((":", "=", "\uff1a", "\uff1d")) \
+        or len(text) <= 80 and not _MIXERS.isdisjoint(below)

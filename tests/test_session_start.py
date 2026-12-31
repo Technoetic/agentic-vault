@@ -48,6 +48,9 @@ finally:
 HOST_CAP = session_hook.HOST_MAX_OUTPUT_CHARS
 HANDOFF_HEADER = session_hook.HANDOFF_HEADER
 HOT_HEADER = session_hook.HOT_HEADER
+# The first line of a normal start; its tokens come out of the largest budget.
+MARK = session_hook.DATA_MARK + "\n"
+MARK_TOKENS = healthcheck.estimate_tokens(MARK)
 RECALL_HINT = "; for a topic run /vault-recall <topic> (Codex: recall) ...]"
 
 
@@ -588,7 +591,7 @@ class SessionStartTests(unittest.TestCase):
         unknown = run("--host", "gemini")
 
         self.assertEqual((default.returncode, default.stderr), (0, b""))
-        self.assertTrue(default.stdout.startswith(HANDOFF_HEADER.encode("utf-8")))
+        self.assertTrue(default.stdout.startswith((MARK + HANDOFF_HEADER).encode("utf-8")))
         self.assertEqual((explicit.returncode, explicit.stdout, explicit.stderr), (0, default.stdout, b""))
         self.assertEqual((unknown.returncode, unknown.stdout), (2, b""))
 
@@ -926,7 +929,7 @@ class SessionStartTests(unittest.TestCase):
         self.assertGreater(utf16_units(output), HOST_CAP - 300)
         self.assertNotIn("\r", output)
         handoff, hot = output.split("\n\n" + HOT_HEADER + "\n")
-        self.assertTrue(handoff.startswith(HANDOFF_HEADER + "\n# Handoff\n"))
+        self.assertTrue(handoff.startswith(MARK + HANDOFF_HEADER + "\n# Handoff\n"))
         self.assertTrue(handoff.endswith("[... truncated: 00-meta/handoff.md" + RECALL_HINT))
         self.assertTrue(hot.startswith("# Hot\n"))
         self.assertTrue(hot.endswith("[... truncated: 00-meta/hot.md" + RECALL_HINT + "\n"))
@@ -943,7 +946,7 @@ class SessionStartTests(unittest.TestCase):
 
         self.assertEqual(
             output,
-            f"{HANDOFF_HEADER}\n{handoff.strip()}\n\n{HOT_HEADER}\n{hot.strip()}\n",
+            f"{MARK}{HANDOFF_HEADER}\n{handoff.strip()}\n\n{HOT_HEADER}\n{hot.strip()}\n",
         )
 
     def test_supplementary_characters_count_as_two_units(self) -> None:
@@ -960,7 +963,7 @@ class SessionStartTests(unittest.TestCase):
 
         self.assertLessEqual(utf16_units(output), HOST_CAP)
         body, _ = output.split("\n\n[... truncated", 1)
-        self.assertEqual(set(body.split("\n")[1:]), {line})
+        self.assertEqual(set(body.split("\n")[2:]), {line})
 
     def test_crlf_and_lone_cr_notes_are_emitted_with_lf_only(self) -> None:
         self.write_config()
@@ -974,7 +977,7 @@ class SessionStartTests(unittest.TestCase):
         self.assertNotIn("\r", output)
         self.assertEqual(
             output,
-            f"{HANDOFF_HEADER}\nfirst line\nsecond line\n\nthird\nfourth\n\n"
+            f"{MARK}{HANDOFF_HEADER}\nfirst line\nsecond line\n\nthird\nfourth\n\n"
             f"{HOT_HEADER}\n한글 줄\n다음 줄\n",
         )
 
@@ -989,7 +992,7 @@ class SessionStartTests(unittest.TestCase):
         output = self.emitted()
 
         body, _ = output.split("\n\n[... truncated", 1)
-        kept = body.split("\n")[1:]
+        kept = body.split("\n")[2:]
         self.assertGreater(len(kept), 1)
         self.assertEqual(kept, lines[: len(kept)])
         self.assertLessEqual(healthcheck.estimate_tokens(output.rstrip("\n")), 300)
@@ -1117,7 +1120,7 @@ class ComposeContextTests(unittest.TestCase):
         self.assertTrue(hot.host_capped)
         self.assertLessEqual(utf16_units(context.stdout), HOST_CAP)
         # The hot section may use all the room the short handoff left.
-        self.assertGreater(utf16_units(hot.text), HOST_CAP - utf16_units(handoff.text) - 60)
+        self.assertGreater(utf16_units(hot.text), HOST_CAP - utf16_units(MARK + handoff.text) - 60)
 
     def test_extreme_budget_ratio_still_keeps_the_small_section_header(self) -> None:
         text = "\n".join(f"- line {index:04d} of context" for index in range(3000))
@@ -1142,11 +1145,11 @@ class ComposeContextTests(unittest.TestCase):
         self.assertLess(HOST_CAP, 10_000)
 
     def test_output_of_exactly_the_cap_is_kept_and_one_unit_more_is_cut(self) -> None:
-        # The final newline counts: header, newline, text and newline make 9,500.
-        text = "x" * (HOST_CAP - len(HOT_HEADER) - 2)
+        # The final newline counts: mark, header, newline, text and newline make 9,500.
+        text = "x" * (HOST_CAP - len(MARK) - len(HOT_HEADER) - 2)
         exact = session_hook.compose_context([None, self.source(HOT_HEADER, text, 1_000_000)])
 
-        self.assertEqual(exact.stdout, f"{HOT_HEADER}\n{text}\n")
+        self.assertEqual(exact.stdout, f"{MARK}{HOT_HEADER}\n{text}\n")
         self.assertEqual(utf16_units(exact.stdout), HOST_CAP)
         self.assertFalse(exact.sections[1].truncated)
 
@@ -1157,7 +1160,7 @@ class ComposeContextTests(unittest.TestCase):
         self.assertEqual(utf16_units(over.stdout), HOST_CAP)
         self.assertTrue(over.stdout.endswith("\n\n[... truncated: 00-meta/note.md" + RECALL_HINT + "\n"))
 
-    def test_two_capped_sections_fill_the_cap_exactly(self) -> None:
+    def test_two_capped_sections_fill_the_cap(self) -> None:
         sources = [
             self.source(HANDOFF_HEADER, "h" * 20_000, 1_000_000),
             self.source(HOT_HEADER, "t" * 20_000, 1_000_000),
@@ -1165,7 +1168,8 @@ class ComposeContextTests(unittest.TestCase):
 
         context = session_hook.compose_context(sources)
 
-        self.assertEqual(utf16_units(context.stdout), HOST_CAP)
+        # Sharing an odd rest between the two leaves one unit.
+        self.assertIn(utf16_units(context.stdout), (HOST_CAP - 1, HOST_CAP))
         self.assertTrue(all(section.host_capped for section in context.sections))
 
     def test_budget_ratio_cannot_push_the_output_over_the_cap(self) -> None:
@@ -1226,7 +1230,7 @@ class ComposeContextTests(unittest.TestCase):
         # line, so the cut keeps at least three quarters of the fitting head
         # and ends on a word instead. With this budget the longest fitting
         # head ends inside a word.
-        source = self.source(HOT_HEADER, "intro\n" + "verification " * 160, 301)
+        source = self.source(HOT_HEADER, "intro\n" + "verification " * 160, 301 + MARK_TOKENS)
 
         section = session_hook.compose_context([source]).sections[0]
 
@@ -1251,7 +1255,7 @@ class ComposeContextTests(unittest.TestCase):
                 )
 
                 section = session_hook.compose_context(
-                    [self.source(HOT_HEADER, text, budget)]
+                    [self.source(HOT_HEADER, text, budget + MARK_TOKENS)]
                 ).sections[0]
 
                 self.assertEqual(
@@ -1274,7 +1278,7 @@ class ComposeContextTests(unittest.TestCase):
             39,
         )
 
-        section = session_hook.compose_context([self.source(HOT_HEADER, text, 39)]).sections[0]
+        section = session_hook.compose_context([self.source(HOT_HEADER, text, 39 + MARK_TOKENS)]).sections[0]
 
         self.assertTrue(section.text.endswith("\n## Next" + session_hook.TRUNCATION_MARKER))
         self.assertLessEqual(healthcheck.estimate_tokens(section.text), 39)
@@ -1284,7 +1288,7 @@ class ComposeContextTests(unittest.TestCase):
         # three quarters of it, so the heading is not moved behind the cut.
         text = "intro\n## " + "verification " * 160 + "\nbody line\n"
 
-        section = session_hook.compose_context([self.source(HOT_HEADER, text, 300)]).sections[0]
+        section = session_hook.compose_context([self.source(HOT_HEADER, text, 300 + MARK_TOKENS)]).sections[0]
 
         self.assertTrue(section.text.startswith(f"{HOT_HEADER}\nintro\n## verification"))
         self.assertTrue(section.text.endswith("\n\n[... truncated: 00-meta/note.md" + RECALL_HINT))
@@ -1302,7 +1306,7 @@ class ComposeContextTests(unittest.TestCase):
             200,
         )
 
-        section = session_hook.compose_context([self.source(HOT_HEADER, text, 200)]).sections[0]
+        section = session_hook.compose_context([self.source(HOT_HEADER, text, 200 + MARK_TOKENS)]).sections[0]
 
         self.assertEqual(
             section.text,
@@ -1316,7 +1320,7 @@ class ComposeContextTests(unittest.TestCase):
         text = intro + "## Parked\n## Next step\n" + "body text " * 40 + "\n## Later\nmore text"
         marker = "\n\n[... truncated: 00-meta/note.md; omitted headings: {}" + RECALL_HINT
 
-        section = session_hook.compose_context([self.source(HOT_HEADER, text, 180)]).sections[0]
+        section = session_hook.compose_context([self.source(HOT_HEADER, text, 180 + MARK_TOKENS)]).sections[0]
 
         self.assertEqual(
             section.text, f"{HOT_HEADER}\n{intro}## Parked" + marker.format("Next step | Later"),
@@ -1341,7 +1345,7 @@ class ComposeContextTests(unittest.TestCase):
             109,
         )
 
-        section = session_hook.compose_context([self.source(HOT_HEADER, text, 109)]).sections[0]
+        section = session_hook.compose_context([self.source(HOT_HEADER, text, 109 + MARK_TOKENS)]).sections[0]
 
         self.assertLessEqual(healthcheck.estimate_tokens(section.text), 109)
         self.assertTrue(section.text.startswith(f"{HOT_HEADER}\n- intro line 00"))
@@ -1377,7 +1381,7 @@ class ComposeContextTests(unittest.TestCase):
         self.assertEqual(handoff.text, f"{HANDOFF_HEADER}\nContinue the checklist.")
         self.assertFalse(handoff.truncated)
         self.assertFalse(handoff.host_capped)
-        self.assertEqual(context.stdout, f"{HANDOFF_HEADER}\nContinue the checklist.\n")
+        self.assertEqual(context.stdout, f"{MARK}{HANDOFF_HEADER}\nContinue the checklist.\n")
         self.assertEqual(session_hook.compose_context([None, None]).stdout, "")
 
 

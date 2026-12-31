@@ -263,8 +263,15 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
         # Line alignment is what ties masking to the original text;
         # without it nothing is released.
         return WITHHELD_TEXT, redactions + 1
-    masked = _scan.masked_line_reasons(text, cleaned)
-    for index, line in enumerate(visible.split("\n")):
+    masked = set(_scan.masked_line_reasons(text, cleaned))
+    lines = visible.split("\n")
+    # A value on the line after its label goes, and the label with it where
+    # the two together would still read as a secret and withhold the note.
+    for value, label in _scan.values_below_labels(lines).items():
+        masked.add(value)
+        if _is_sensitive(f"{lines[label]}\n{REDACTION_MARKER}"):
+            masked.add(label)
+    for index, line in enumerate(lines):
         if index in masked:
             redactions += 1
             out_lines.append(REDACTION_MARKER)
