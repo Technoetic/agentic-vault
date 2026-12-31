@@ -10,7 +10,7 @@
 - `50-projects/` — 활성 프로젝트(context/tasks/handoff/decisions/mistakes).
 - `90-assets/` — 이미지·PDF·원시 데이터. 바이너리를 읽지 말고 본문에서 `![[파일명.png]]` 임베드로만 참조하라.
 - **DENY ZONE (읽기·스캔 절대 금지, 검색 범위에서도 제외):** `10-inbox/_processed/`, `20-knowledge/_archive/`, `50-projects/_completed/`, `90-assets/`, `.obsidian/`
-  이곳으로는 **셸 move로 옮기고 파일명은 바꾸지 마라**. 옮긴 뒤에는 읽지도 고치지도 못하므로 프런트매터(`status: archive`, `ai_priority: archive`)를 먼저 고쳐라.
-- `00-meta/scratch/step_archive/` — 임시 조사 산출물(스크린샷·원시 데이터)만 둔다. 지식 노트를 두지 마라.
+  이곳으로는 **셸 move로 옮기고 파일명은 바꾸지 마라**. 프런트매터(`status: archive`, `ai_priority: archive`)는 반드시 옮기기 전에 고쳐라.
+- `00-meta/scratch/step_archive/` — 임시 조사 산출물(스크린샷·원시 데이터)을 둔다. 지식 노트를 두지 마라.
 - `00-meta/scripts/` 하위의 `.env`(비밀키)를 읽거나 출력하지 마라.
-- 이 구조 밖이나 볼트 루트에 파일·폴더를 임의로 만들지 마라(예외: CLAUDE.md·AGENTS.md 같은 최상위 계약 파일).
+- 이 구조 밖에 파일·폴더를 임의로 만들지 마라. 볼트 루트에는 새 파일을 만들지 마라(예외: CLAUDE.md·AGENTS.md 같은 최상위 계약 파일).

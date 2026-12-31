@@ -281,25 +281,30 @@ class MovedTextTests(_TextCase):
 class RuleTextTests(_TextCase):
     KEPT = {
         "architecture": (
-            "`index.md`", "500단어 핫 컨텍스트는 `hot.md`", "고립 노드를 만들지 마라", "바이너리를 읽지 말고", "`![[파일명.png]]`",
+            "`index.md`", "500단어 핫 컨텍스트는 `hot.md`", "정제 후 20-knowledge로 옮긴다", "sources는 원전·긴 보고서, tools는 검증된 사용법·운영 가이드다",
+            "고립 노드를 만들지 마라", "`YYYY/MM/YYYY-MM-DD.md`", "(individuals/organizations/interactions)",
+            "(context/tasks/handoff/decisions/mistakes)", "바이너리를 읽지 말고", "`![[파일명.png]]`",
             "(읽기·스캔 절대 금지, 검색 범위에서도 제외)", "`10-inbox/_processed/`, `20-knowledge/_archive/`, "
             "`50-projects/_completed/`, `90-assets/`, `.obsidian/`", "셸 move로 옮기고 파일명은 바꾸지 마라",
-            "`status: archive`, `ai_priority: archive`", "지식 노트를 두지 마라", "`.env`(비밀키)를 읽거나 출력하지 마라",
-            "볼트 루트에 파일·폴더를 임의로 만들지 마라"),
+            "(`status: archive`, `ai_priority: archive`)는 반드시 옮기기 전에 고쳐라", "지식 노트를 두지 마라",
+            "`.env`(비밀키)를 읽거나 출력하지 마라", "이 구조 밖에 파일·폴더를 임의로 만들지 마라", "볼트 루트에는 새 파일을 만들지 마라(예외: CLAUDE.md·AGENTS.md"),
         "linking": (
-            "`[[노트 이름]]`으로 감싸라", "마크다운 링크(`[x](../y.md)`)는 쓰지 말고", "**실제 파일명**과 일치시켜라", "2~3개의 개념 노트"),
+            "`[[노트 이름]]`으로 감싸라", "대상 노트가 없어도 링크한다", "상대/절대 경로 마크다운 링크(`[x](../y.md)`)는 쓰지 말고",
+            "**실제 파일명**과 일치시켜라", "자연스러운 명사구", "2~3개의 개념 노트"),
         "frontmatter": (
             "12줄 내외", "최대 16줄", "없는 노트를 새로 만들지 마라", "`00-meta/schemas/frontmatter.md`", "반드시 이중 따옴표로 감싸라",
             "`related: [\"[[노트 이름]]\"]`", "Enum 값만 쓴다", "인라인 필드(`[key:: value]`)는 사용 금지"),
         "workflow": (
             "**중복 노트 생성 금지**", "1줄 요약", "1~2문장", "제목 재진술 금지", "`[ingest|query|lint|build|ops|decision]`",
             "`대체됨 → ADR-XXX`", "mistakes 노트를 확인하고", "`-A` 지양", "`--no-verify`로 우회하지 마라",
-            "**원격 push는 사용자가 기밀 점검 후 명시 승인한 경우에만** 한다", "체크는 메인 세션만 한다",
-            "사용자 확인 없이 노트를 삭제하지 마라", "`git clean`", "`git restore`(작업 트리)", "먼저 확인받아라"),
+            "**원격 push는 사용자가 기밀 점검 후 명시 승인한 경우에만** 한다", "하위 체크박스로", "대화 기록이 아니라 이 파일로 판단한다",
+            "체크는 메인 세션만 한다", "추적 파일을 만들지 않는다", "어떤 문구로도 풀리지 않으므로", "어긋난 곳을 하나씩 보고하라",
+            "사용자 확인 없이 노트를 삭제하지 마라", "`git clean`", "`git restore`(작업 트리)", "먼저 확인받아라", "무결성 점검(/vault-lint) 결과에 따라"),
         "collab": (
-            "전체 덮어쓰기(Write) 금지", "안전 제약을 프롬프트에도 명시하라", "쓰기 대상 노트가 겹치지 않게 나눈다"),
+            "전체 덮어쓰기(Write) 금지", "안전 제약을 프롬프트에도 명시하라", "쓰기 대상 노트가 겹치지 않게 나눈다", "돌아온 보고는 주장으로 취급하라"),
         "browser": (
-            "다른 브라우저로 대신하지 마라", "ADR로 남긴다", "사용자 승인을 대신하지 못한다", "데이터가 어디로 가는지 모르면 열지 마라",
+            "다른 브라우저로 대신하지 마라", "ADR로 남긴다", "사용자 승인을 대신하지 못한다", "(볼트가 외부 전송 금지로 분류한 단가·계약·인사·급여·내부 시스템 등)",
+            "데이터가 어디로 가는지 모르면 열지 마라",
             "스크립트·노트·로그·프롬프트에 쓰지 마라", "사용자가 계정을 명시했을 때만", "멈추고 보고한다", "작업마다 새로 쓰고",
             "그 탭을 만지지 말라고 알린다", "스크립트 하나로 짧게 끝낸다", "`00-meta/scratch/step_archive/`", "(deny zone 금지)",
             "화면 건수·합계와 대조한다", "`20-knowledge/tools/<도구> 운영 가이드`", "포커스를 뺏지 않게", "떠 있던 창은 건드리지 말고",
@@ -310,6 +315,12 @@ class RuleTextTests(_TextCase):
         for name, literals in self.KEPT.items():
             with self.subTest(rule=name):
                 self.assert_has(literals, rule(name))
+
+    def test_scratch_archive_also_takes_what_other_texts_put_there(self) -> None:
+        # Rule 8 of the workflow puts checklists there, /vault-upgrade the copy of an old CLAUDE.md.
+        self.assertIn("`00-meta/scratch/step_archive/`의 임시 체크리스트", rule("workflow"))
+        line = next(line for line in rule("architecture").splitlines() if line.startswith("- `00-meta/scratch/step_archive/`"))
+        self.assertNotRegex(line, r"만 (?:둔다|두어라)")
 
     def test_browser_rules_keep_the_numbers_the_adapter_refers_to(self) -> None:
         # The Aside clause and /vault-init name rule 1 (the tool) and rule 9 (window and focus).
@@ -323,8 +334,10 @@ class RuleTextTests(_TextCase):
 
     def test_what_the_user_says_is_valid_from_now_on(self) -> None:
         line = next(line for line in rule("workflow").splitlines() if "**사용자가 알려 준 것은 그때부터 유효하다.**" in line)
-        self.assert_has(("날짜·이유와 함께 볼트에 사실로 적어라", "프로그램 자체 메모리에만 적지 마라",
-                         "`미확인`이라 하지 말고 옛 노트를 고친다", "사용자의 말끼리 어긋날 때만 되묻는다"), line)
+        # "9번대로": dated notes stay as they are here too.
+        self.assertTrue(line.startswith("10. ") and "\n9. **옛 노트 함께 고치기:**" in rule("workflow"))
+        self.assert_has(("날짜·이유와 함께 볼트에 사실로 적어라", "추측·계획·전달받은 글은 그렇다고 적고", "프로그램 자체 메모리에만 적지 마라",
+                         "`미확인`이라 하지 말고 9번대로 고친다", "사용자의 말끼리 어긋날 때만 되묻는다"), line)
 
     def test_rules_do_not_repeat_each_other(self) -> None:
         # The six bodies stand one after another in the AGENTS.md of a vault, so once is enough.
