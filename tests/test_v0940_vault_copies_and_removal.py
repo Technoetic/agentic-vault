@@ -81,6 +81,17 @@ def without_clock(text: str) -> str:
     return re.sub(r"\d\d:\d\d(:\d\d)?|\d{4}-\d\d-\d\d|\d+일", "TIME", text)
 
 
+def refused(name: str, stopped, error: BaseException | None = None):
+    """os.<name> that fails for the target paths for which stopped() is true, as for a file that is in use."""
+    real = getattr(os, name)
+
+    def call(*args, **kwargs):
+        if stopped(Path(args[-1]).name):
+            raise error or PermissionError(13, "in use")
+        return real(*args, **kwargs)
+    return mock.patch.object(os, name, side_effect=call)
+
+
 def run_cli(*args: str) -> tuple[int, str]:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -297,6 +308,45 @@ class CopyCheckTests(VaultCase):
             self.assertEqual((report["status"], report["reason_code"]), ("review_needed", "vault_newer_than_plugin"))
             self.assertEqual((self.vault / CHECKER).read_bytes(), newer)
 
+    def test_a_copy_that_breaks_off_leaves_the_vault_as_it_was(self) -> None:
+        self.install()
+        added, blocked = f"{VAULT_SCRIPTS}/vault_ssot.py", f"{VAULT_SCRIPTS}/vault_evidence.py"
+        self.append(CHECKER)
+        self.append(blocked)
+        (self.vault / added).unlink()
+        before = tree(self.vault)
+        call = ("copy-check", "--vault", str(self.vault), "--apply", "--replace-changed", CHECKER, "--replace-changed", blocked)
+        name = Path(blocked).name
+
+        with refused("replace", lambda target: target == name):
+            code, out = run_cli(*call)
+            text = run_cli(*call, "--format", "text")[1]
+        report = json.loads(out)
+        self.assertEqual((code, report["status"], report["written"]), (2, "not_copied", []))
+        self.assertEqual(report["failed"], {"path": blocked, "error": "os_error:in use", "not_restored": []})
+        self.assertEqual(tree(self.vault), before)  # neither a new file nor a temporary one
+        for part in (f"{blocked}에 쓰지 못했습니다", "복사하기 전과 같습니다", "다시 실행하세요"):
+            self.assertIn(part, text)
+
+        with refused("replace", lambda target: target == name, KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            run_cli(*call)
+        self.assertEqual(tree(self.vault), before)
+
+        seen: list[str] = []
+
+        def in_use_later(target: str) -> bool:
+            seen.append(target)
+            return target == name or seen.count(Path(CHECKER).name) > 1
+
+        with refused("replace", in_use_later):
+            report = json.loads(run_cli(*call)[1])
+        self.assertEqual(report["failed"]["not_restored"], [CHECKER])
+        self.assertIn("버전이 섞여 있습니다", "\n".join(state.copy_check_text(report)))
+        self.assertEqual({rel for rel, digest in tree(self.vault).items() if before.get(rel) != digest}, {CHECKER})
+
+        self.assertEqual(run_cli(*call)[0], 0)
+        self.assertEqual((self.vault / blocked).read_bytes(), state._bundled_bytes(blocked))
+
     def test_a_folder_in_place_of_a_file_is_not_replaced(self) -> None:
         (self.vault / CHECKER).mkdir(parents=True)
         report = self.install()
@@ -361,6 +411,85 @@ class RemovalTests(VaultCase):
         self.assertEqual(sorted(report["removed"]), sorted(edited[:3]))
         self.assertTrue((self.vault / "AGENTS.md").is_file())
         self.assertEqual(mine.read_text(encoding="utf-8"), "print('mine')\n")
+
+    def test_words_in_the_title_or_the_version_text_are_an_edit(self) -> None:
+        edits = {
+            "AGENTS.md": ("# TestVault ", "# TestVault (담당 가나다, 월요일에는 재고 노트부터) "),
+            CHECKER: ('ENGINE_VERSION = "', 'ENGINE_VERSION = "read by the lab, '),
+            f"{HOOKS}/pre-push": ("hook engine=", "hook engine=ours-"),
+            WORKFLOW_RULE: ("rule engine=", "rule engine=ours-"),
+        }
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                self.vault = self.new_vault(f"words-{recorded}")
+                self.install()
+                if recorded:
+                    state.record_install_state(self.vault)
+                for rel, (old, new) in edits.items():
+                    before = (self.vault / rel).read_bytes().decode("utf-8")
+                    self.assertIn(old, before)
+                    self.write(rel, before.replace(old, new, 1))
+                expected = dict.fromkeys(edits, "modified_by_user" if recorded else "differs")
+
+                checked = state.copy_commit_check(self.vault)
+                found = {item["path"]: item["found"] for item in checked["files"] + checked["other_engine_files"]}
+                self.assertEqual({rel: found[rel] for rel in edits}, expected)
+                report = state.uninstall_managed(self.vault, apply=True)
+                self.assertEqual({rel: self.found(report)[rel] for rel in edits}, expected)
+                self.assertEqual(self.engine_files(), set(edits))
+
+    def test_a_changed_number_counts_only_against_a_record_and_line_ends_never(self) -> None:
+        self.install()
+        state.record_install_state(self.vault)
+        helper = f"{VAULT_SCRIPTS}/vault_paths.py"
+        self.write(CHECKER, re.sub(rb"engine=\S+", b"engine=0.1.0", (self.vault / CHECKER).read_bytes(), count=1))
+        for rel in (helper, "AGENTS.md"):
+            self.write(rel, (self.vault / rel).read_bytes().replace(b"\n", b"\r\n"))
+        found = self.found(state.uninstall_managed(self.vault))
+        self.assertEqual([found[rel] for rel in (CHECKER, helper, "AGENTS.md")], ["modified_by_user", "identical", "identical"])
+        (self.vault / state.STATE_REL).unlink()
+        self.assertEqual(self.found(state.uninstall_managed(self.vault))[CHECKER], "identical")
+
+    def test_agents_md_is_known_by_the_name_of_its_vault(self) -> None:
+        def found() -> str:
+            return self.found(state.uninstall_managed(self.vault))["AGENTS.md"]
+
+        config = json.loads((self.vault / "00-meta/vault-config.json").read_text(encoding="utf-8"))
+        claude_md = (self.vault / "CLAUDE.md").read_bytes()
+        self.assertEqual((config["vault_name"], found()), ("TestVault", "identical"))
+        self.write("AGENTS.md", (self.vault / "AGENTS.md").read_bytes().replace(b"# TestVault", "# 연구볼트".encode(), 1))
+        self.assertEqual(found(), "differs")
+        self.write("CLAUDE.md", claude_md.replace(b"# TestVault", "# 연구볼트".encode(), 1))
+        self.assertEqual(found(), "identical")
+        self.write("CLAUDE.md", claude_md)
+        self.write("00-meta/vault-config.json", json.dumps({**config, "vault_name": "연구볼트"}))
+        self.assertEqual(found(), "identical")
+
+    def test_every_file_at_an_engine_path_can_be_named(self) -> None:
+        named = [f"{HOOKS}/pre-commit", WORKFLOW_RULE, "AGENTS.md"]
+        own_rule = ".claude/rules/vault-mine.md"
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                self.vault = self.new_vault(f"named-{recorded}")
+                self.install()
+                if recorded:
+                    state.record_install_state(self.vault)
+                for rel in named:  # the line that marks it as the plugin's file is gone
+                    lines = (self.vault / rel).read_bytes().splitlines(keepends=True)
+                    self.write(rel, b"".join(line for line in lines if b"agentic-vault:" not in line))
+                self.write(own_rule, "# my own rule\n")
+
+                planned = state.uninstall_managed(self.vault)
+                self.assertEqual({self.found(planned)[rel] for rel in named}, {"missing_engine_stamp" if recorded else "not_ours"})
+                self.assertEqual(sorted(planned["removable_if_named"]), sorted(named))
+                hint = next(line for line in state.removal_text(planned) if "--remove-changed" in line)
+                self.assertTrue(all(rel in hint for rel in named) and own_rule not in hint)
+                with self.assertRaises(state.InstallStateError):
+                    state.uninstall_managed(self.vault, apply=True, remove_changed=[own_rule])
+
+                report = state.uninstall_managed(self.vault, apply=True, remove_changed=named)
+                self.assertLessEqual(set(named), set(report["removed"]))
+                self.assertEqual(self.engine_files(), {own_rule})
 
     def test_only_changed_engine_files_can_be_named(self) -> None:
         self.install()
@@ -438,6 +567,24 @@ class RemovalTests(VaultCase):
             remove(self.vault, apply=True)
             self.assertEqual({rel for rel in self.engine_files() if rel.endswith(".py")}, before)
         self.assertFalse((self.vault / HOOKS / "pre-commit").exists())
+
+    def test_a_hook_that_names_a_script_without_its_folder_keeps_the_scripts(self) -> None:
+        self.install_full_set()
+        script = f"{VAULT_SCRIPTS}/vault_doctor.py"
+        for command, kept in (
+            ("cd 00-meta/scripts && python vault_doctor.py --vault ../..", True),
+            ("cd 00-meta/scripts\nvault_doctor.py --vault ../..", True),
+            ("cd 00-meta\\scripts; python -m Vault_Doctor", True),
+            ('python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_doctor.py" --vault .', False),
+            ("python tools/my_vault_doctor.py", False),
+        ):
+            with self.subTest(command=command):
+                hook = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}
+                self.write(".claude/settings.json", json.dumps(hook))
+                for remove in (state.remove_unneeded, state.uninstall_managed):
+                    report = remove(self.vault)
+                    self.assertEqual(self.found(report)[script], "called_by_settings" if kept else "identical")
+                    self.assertEqual(script in report["removable"], not kept)
 
     def test_linked_folders_and_hard_links_are_never_followed(self) -> None:
         for folder in (VAULT_SCRIPTS, ".claude/rules"):
@@ -519,6 +666,26 @@ class OldVaultTests(VaultCase):
         with self.assertRaises(state.InstallStateError):
             state.remove_unneeded(self.vault, apply=True, remove_changed=[CHECKER])
 
+    def test_a_record_that_could_not_be_changed_is_repaired_by_the_next_run(self) -> None:
+        self.install_full_set()
+        state.record_install_state(self.vault)
+        with refused("replace", lambda target: target == Path(state.STATE_REL).name):
+            code, out = run_cli("remove-unneeded", "--vault", str(self.vault), "--apply")
+        report = json.loads(out)
+        self.assertEqual((code, report["status"], report["reason_code"], report["record"]), (1, "applied", "partly_removed", "failed"))
+        self.assertGreater(len(report["removed"]), 50)
+        self.assertIn(state.STATE_REL, "\n".join(state.removal_text(report)))
+        self.assertEqual(state.diagnose_install_state(self.vault)["status"], "drift_detected")
+        code, out = run_cli("remove-unneeded", "--vault", str(self.vault), "--apply")
+        self.assertEqual((code, json.loads(out)["record"]), (0, "updated"))
+        self.assertEqual(state.diagnose_install_state(self.vault)["status"], "clean")
+
+    def test_an_empty_folder_that_was_not_emptied_here_stays(self) -> None:
+        self.install_full_set()
+        shutil.rmtree(self.vault / ".claude/rules")
+        self.assertGreater(len(state.remove_unneeded(self.vault, apply=True)["removed"]), 50)
+        self.assertTrue((self.vault / ".claude").is_dir())
+
     def test_uninstall_removes_the_whole_old_set(self) -> None:
         self.install_full_set()
         report = state.uninstall_managed(self.vault, apply=True)
@@ -572,10 +739,10 @@ class GitVaultTests(VaultCase):
         self.assertNotIn("__pycache__", self.git("status", "--porcelain", "--ignored", "-uall").stdout)
 
         report = json.loads(run_cli("uninstall", "--vault", str(self.vault))[1])["after_removal"]
-        self.assertEqual(report["hooks_path"], {"value": HOOKS, "points_here": True, "action": "would_unset"})
+        self.assertEqual((report["hooks_path"]["value"], report["hooks_path"]["action"]), (HOOKS, "would_unset"))
         self.assertEqual(self.git("config", "--local", "--get", "core.hooksPath").stdout.strip(), HOOKS)
         report = json.loads(run_cli("uninstall", "--vault", str(self.vault), "--apply")[1])["after_removal"]
-        self.assertEqual(report["hooks_path"], {"value": HOOKS, "points_here": True, "action": "unset"})
+        self.assertEqual((report["hooks_path"]["value"], report["hooks_path"]["action"]), (HOOKS, "unset"))
         self.assertEqual((report["commits_checked"], report["pushes_blocked"]), (False, False))
         self.assertEqual(self.git("config", "--local", "--get", "core.hooksPath", check=False).stdout, "")
         self.assertEqual(self.engine_files(), set())
@@ -584,15 +751,78 @@ class GitVaultTests(VaultCase):
     def test_another_hooks_path_is_named_and_kept(self) -> None:
         self.init(self.vault)
         self.install()
-        for value, points_here in ((".husky", False), (f"./{HOOKS}", True)):
+        for value, points_here, reason in ((".husky", False, "points_elsewhere"), (f"./{HOOKS}", True, "other_value")):
             with self.subTest(value=value):
                 self.git("config", "core.hooksPath", value)
-                report = state.uninstall_managed(self.vault)["after_removal"]
-                self.assertEqual(report["hooks_path"], {"value": value, "points_here": points_here, "action": "kept"})
+                setting = state.uninstall_managed(self.vault)["after_removal"]["hooks_path"]
+                self.assertEqual((setting["value"], setting["points_here"], setting["action"], setting["reason"]),
+                                 (value, points_here, "kept", reason))
         applied = run_cli("uninstall", "--vault", str(self.vault), "--apply", "--format", "text")[1]
         self.assertIn(f"core.hooksPath(./{HOOKS})", applied)
-        self.assertIn("git config --local --unset core.hooksPath", applied)
+        self.assertIn("git config --local --unset-all core.hooksPath", applied)
         self.assertEqual(self.git("config", "--get", "core.hooksPath").stdout.strip(), f"./{HOOKS}")
+
+    def test_the_command_for_a_kept_setting_removes_it(self) -> None:
+        self.init(self.vault)
+        self.install()
+        settings, included = self.root / "global.cfg", self.root / "included.cfg"
+        environment = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(settings)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.git("config", "extensions.worktreeConfig", "true")
+        self.git("config", "include.path", included.as_posix())
+        real = state._git_text
+
+        def without_scopes(vault: Path, *args: str) -> str | None:  # git before 2.26
+            return None if "--show-scope" in args else real(vault, *args)
+
+        for reason, place, ask in (
+            ("global", ("--global",), real), ("worktree", ("--worktree",), real),
+            ("other_file", ("--file", str(included)), real), ("other_file", ("--global",), without_scopes),
+        ):
+            with self.subTest(place=place[0], scopes=ask is real):
+                self.git("config", *place, "core.hooksPath", HOOKS)
+                with mock.patch.object(state, "_git_text", side_effect=ask):
+                    report = state.uninstall_managed(self.vault)
+                setting = report["after_removal"]["hooks_path"]
+                self.assertEqual((setting["action"], setting["reason"], setting["points_here"]), ("kept", reason, True))
+                self.assertIn(setting["command"], "\n".join(state.removal_text(report)))
+                self.git(*shlex.split(setting["command"])[1:])
+                self.assertEqual(self.git("config", "--get", "core.hooksPath", check=False).stdout, "")
+
+    def test_a_git_that_gives_no_answer_is_named(self) -> None:
+        self.init(self.vault)
+        self.install()
+        self.git("config", "core.hooksPath", HOOKS)
+        with mock.patch("vault_commit.git_executable", return_value=None):
+            planned = run_cli("uninstall", "--vault", str(self.vault), "--format", "text")
+            applied = run_cli("uninstall", "--vault", str(self.vault), "--apply", "--format", "text")
+        self.assertEqual((planned[0], applied[0]), (0, 1))
+        for out in (planned[1], applied[1]):
+            self.assertIn("core.hooksPath를 확인하지 못했습니다", out)
+            self.assertIn("git config --local --unset-all core.hooksPath", out)
+        self.assertFalse((self.vault / CHECKER).exists())
+        self.assertEqual(self.git("config", "--get", "core.hooksPath").stdout.strip(), HOOKS)
+
+    def test_a_record_that_cannot_be_removed_does_not_end_the_uninstall(self) -> None:
+        self.init(self.vault)
+        self.install()
+        self.git("config", "core.hooksPath", HOOKS)
+        state.record_install_state(self.vault)
+        with refused("unlink", lambda target: target == Path(state.STATE_REL).name):
+            code, out = run_cli("uninstall", "--vault", str(self.vault), "--apply")
+        report = json.loads(out)
+        self.assertEqual((code, report["status"], report["reason_code"], report["record"]), (1, "applied", "partly_removed", "failed"))
+        self.assertLessEqual(set(NEEDED), set(report["removed"]))
+        self.assertEqual(report["after_removal"]["hooks_path"]["action"], "unset")
+        self.assertEqual(self.git("config", "--get", "core.hooksPath", check=False).stdout, "")
+        text = "\n".join(state.removal_text(report))
+        for part in (CHECKER, state.STATE_REL, "커밋할 때 노트를 검사하지 않습니다"):
+            self.assertIn(part, text)
+
+        code, out = run_cli("uninstall", "--vault", str(self.vault), "--apply")
+        self.assertEqual((code, json.loads(out)["record"]), (0, "removed"))
+        self.assertFalse((self.vault / state.STATE_REL).exists())
 
     def test_an_edited_hook_that_still_runs_without_its_checker_is_named(self) -> None:
         self.init(self.vault)
@@ -618,25 +848,50 @@ class GitVaultTests(VaultCase):
         self.assertEqual(report["hooks_no_longer_run"], [f"{HOOKS}/post-commit"])
         self.assertTrue((self.vault / HOOKS / "post-commit").is_file())
 
-    def test_a_setting_shared_with_other_folders_stays(self) -> None:
+    def test_the_setting_of_a_repository_around_the_vault_stays(self) -> None:
         project = self.root / "project"
         project.mkdir()
         self.init(project)
         self.vault = self.new_vault("project/notes")
         self.git("config", "core.hooksPath", f"notes/{HOOKS}")
         self.install()
-        report = state.uninstall_managed(self.vault, apply=True)["after_removal"]
-        self.assertEqual(report["hooks_path"], {"value": f"notes/{HOOKS}", "points_here": True, "action": "kept"})
+        setting = state.uninstall_managed(self.vault, apply=True)["after_removal"]["hooks_path"]
+        self.assertEqual((setting["value"], setting["points_here"], setting["action"]), (f"notes/{HOOKS}", True, "kept"))
 
-        main = self.new_vault("main")
+    def test_the_check_of_a_linked_folder_stays_on_until_its_own_removal(self) -> None:
+        main, linked = self.vault, self.root / "linked"
         self.init(main)
-        self.git("commit", "-q", "--allow-empty", "-m", "start", folder=main)
-        self.git("config", "core.hooksPath", HOOKS, folder=main)
-        self.git("worktree", "add", "-q", str(self.root / "linked"), "-b", "linked", folder=main)
-        (self.root / "linked/00-meta").mkdir()
-        report = state.uninstall_managed(self.root / "linked", apply=True)["after_removal"]
-        self.assertEqual(report["hooks_path"], {"value": HOOKS, "points_here": True, "action": "kept"})
-        self.assertEqual(self.git("config", "--get", "core.hooksPath", folder=main).stdout.strip(), HOOKS)
+        self.install()
+        self.git("add", "--", ".")
+        self.git("commit", "-q", "-m", "first files")
+        self.git("config", "core.hooksPath", HOOKS)
+        self.git("worktree", "add", "-q", str(linked), "-b", "linked")
+
+        for apply in (False, True):
+            report = state.uninstall_managed(main, apply=apply)
+            setting = report["after_removal"]["hooks_path"]
+            self.assertEqual((setting["action"], setting["reason"]), ("kept", "other_folders"))
+            self.assertEqual([Path(folder) for folder in setting["other_folders"]], [linked])
+            text = "\n".join(state.removal_text(report))
+            self.assertIn(setting["other_folders"][0], text)
+            self.assertIn(setting["command"], text)
+        self.vault = linked
+        self.assertNotEqual(self.commit_note("Bad note", "# No front matter\n").returncode, 0)
+
+        setting = state.uninstall_managed(linked, apply=True)["after_removal"]["hooks_path"]
+        self.assertEqual((setting["action"], setting["other_folders"]), ("unset", []))
+        self.assertEqual(self.git("config", "--get", "core.hooksPath", folder=main, check=False).stdout, "")
+
+    def test_folders_that_share_the_hook_files_themselves_are_named(self) -> None:
+        self.init(self.vault)
+        self.install()
+        self.git("commit", "-q", "--allow-empty", "-m", "start")
+        self.git("config", "core.hooksPath", (self.vault / HOOKS).as_posix())
+        self.git("worktree", "add", "-q", str(self.root / "linked"), "-b", "linked")
+        report = state.uninstall_managed(self.vault, apply=True)
+        setting = report["after_removal"]["hooks_path"]
+        self.assertEqual([Path(folder) for folder in setting["other_folders"]], [self.root / "linked"])
+        self.assertIn(f"다른 작업 폴더도 커밋을 검사하지 않습니다: {setting['other_folders'][0]}", "\n".join(state.removal_text(report)))
 
     def test_the_short_list_gives_the_output_of_the_full_set_with_every_option_on(self) -> None:
         self.init(self.vault)
