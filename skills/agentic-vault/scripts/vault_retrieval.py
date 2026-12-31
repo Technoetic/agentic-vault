@@ -76,7 +76,8 @@ TITLE_SHARE = 0.5
 HEADING_SHARE = 0.5
 INSIDE_SHARE = 0.2
 RETIRED_SHARE = 0.8
-_ASKED_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
+_ASKED_YEAR = re.compile(r"(?<![^\W_])((?:19|20)\d{2})(?:\s?(학?년)|(?![^\W_]))")
+_NOTED_YEAR = re.compile(r"^(?:created|updated):[ \t]*[\"']?((?:19|20)\d{2})-", re.MULTILINE)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 _ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\Z")
 _FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$")
@@ -550,6 +551,21 @@ def _rank_units(documents: dict, units) -> tuple[dict, dict, dict]:
         scores[rel] = sum(weights[key] * (count * 2.2 / (count + length) + (TITLE_SHARE if key in named else 0.0))
                           for key, count in counts.items())
     return scores, weights, titles
+
+
+def _asks_for_the_past(phrase: str, documents: dict) -> bool:
+    """Whether the question names a year before the newest one in the created and updated dates of the notes.
+
+    ``2000원`` is an amount. A number alone (``2024``) is a year only when the notes go back that far.
+    """
+    asked = [(int(year), marked) for year, marked in _ASKED_YEAR.findall(phrase)]
+    if not asked:
+        return False
+    noted = [int(year) for doc in documents.values() if doc["text"].startswith("---")
+             for year in _NOTED_YEAR.findall(doc["text"][:4096].partition("\n---")[0])]
+    today = datetime.now().year
+    present = min(max(noted, default=today), today)
+    return any(year < present and (marked or year >= min(noted, default=present)) for year, marked in asked)
 
 
 def _heaviest_part(line: str, units, weights: dict) -> str:
@@ -1289,12 +1305,13 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     or a vault-relative <=64KiB JSON sidecar. Other provider fields are ignored.
     excluded_sources only adds deny scope. Links use literal unique filenames.
     backend="auto" enables local query expansion and reads every note up to
-    MAX_AUTO_FILES and MAX_AUTO_READ_BYTES. It ranks with one BM25 over whole
-    words and Hangul syllable pairs (_question_units) and cites the line that
-    holds most of them. A replaced, withdrawn or archived note keeps
-    RETIRED_SHARE of its score, unless as_of is given or the question names a
-    year. Its diagnostics cover the returned notes and the scope only;
-    full_diagnostics=True adds every note read and the scores of each match.
+    MAX_AUTO_FILES and MAX_AUTO_READ_BYTES. It ranks with one BM25 over words
+    and Hangul syllable pairs (_question_units) and cites the line that holds
+    most of them. A replaced, withdrawn or archived note keeps RETIRED_SHARE of
+    its score, unless as_of is given or the question names a past year
+    (_asks_for_the_past). Its diagnostics cover the returned notes and the
+    scope only; full_diagnostics=True adds every note read and the scores of
+    each match.
     lexical_ngrams: None (default, unchanged output) or "hangul2". "hangul2"
     ranks the same eligible notes with a separate in-memory BM25 over Hangul
     syllable bigrams and adds rrf_bm25_hangul2 to the RRF sum of the bm25 and
@@ -1627,7 +1644,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         lexical_matches = {rel: {"path": rel, "line": 0, "title": title[:_legacy.MAX_TITLE_CHARS], "snippet": ""}
                            for rel, title in unit_titles.items()}
         lexical_scores = {}
-        if temporal_time is None and not _ASKED_YEAR.search(phrase):
+        if temporal_time is None and not _asks_for_the_past(phrase, documents):
             for rel in bm25:
                 metadata = eligible[rel]["metadata"]
                 if metadata["lifecycle_status"] or "superseded_by" in metadata["fields"]:

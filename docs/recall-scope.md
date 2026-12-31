@@ -104,7 +104,10 @@ The source line of a passage says what the note's frontmatter says about the not
 
 Every backend and the MCP server show the marks. Under `auto` such a note keeps 0.8 of
 its score, so a current note with similar words comes first. The score stays whole when
-the call gives `--as-of` or the question names a year (`19xx`, `20xx`).
+the call gives `--as-of` or the question names a past year. A year is past when the clock
+and the newest `created` or `updated` date of the notes (if any has one) are both beyond
+it. A number alone (`2019`) counts as a year only when the notes go back that far, and
+`2000원` is an amount.
 
 ## Size of the `auto` result
 

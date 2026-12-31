@@ -3,6 +3,7 @@
 All notes are made up. Small patched limits stand in for thousands of files.
 """
 import contextlib
+from datetime import datetime
 import errno
 import io
 import json
@@ -332,6 +333,26 @@ class OldNoteTests(OldNoteCase):
         self.assertAlmostEqual(dated["20-knowledge/b 보관.md"] / dated["20-knowledge/z 현행.md"], 1, delta=0.05)
         as_of = scores(self.search("용접 전류 기준", as_of="2030-01-01"))
         self.assertAlmostEqual(as_of["20-knowledge/b 보관.md"] / as_of["20-knowledge/z 현행.md"], 1, delta=0.05)
+
+    def test_a_present_year_or_an_amount_does_not_ask_for_the_past(self):
+        note = "---\nstatus: {}\ncreated: 2018-03-01\nupdated: 2021-05-02\n---\n{}\n"
+        self.write("30-journal/a.md", note.format("superseded", "보관료는 3,000원이다."))
+        # The longer text would put the current note behind an old one that keeps its whole score.
+        self.write("30-journal/b.md", note.format("active", "보관료는 4,500원이다. 선불로 낸다."))
+        for number in range(6):
+            self.write(f"20-knowledge/{number}.md", note.format("active", "식대는 그대로이다."))
+        first = {question: self.paths(self.search(question))[0][11:12] for question in (
+            "보관료", "2021년 보관료", "2021 보관료", "2030년 보관료", "보관료가 2000원이 맞아?", "보관료 2000 원", "보관료 1950",
+            "2018년 보관료", "2018 보관료", "2019년도 보관료", "2020 보관료", "1999년 보관료")}
+        self.assertEqual("".join(first.values()), "bbbbbbbaaaaa", first)
+
+    def test_without_dates_in_the_notes_the_clock_gives_the_present_year(self):
+        later = datetime.now().year + 1
+        undated, ahead = {}, {"a.md": {"text": "---\ncreated: 2099-01-01\n---\n"}}
+        for documents in (undated, ahead):
+            for phrase, past in (("2019년 단가", True), (f"{later}년 단가", False), ("2019 단가", False)):
+                with self.subTest(documents=documents, phrase=phrase):
+                    self.assertEqual(retrieval._asks_for_the_past(phrase, documents), past)
 
     def test_readers_of_the_source_line_accept_the_mark(self):
         result = self.search("용접 전류 기준")
