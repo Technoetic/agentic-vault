@@ -897,7 +897,7 @@ class GeneratorRefusalTests(unittest.TestCase):
         # more on Windows. The longest path it adds is the TEMP folder plus 104 characters (this class folder,
         # the variant, antigravity/ and the longest package path), so the step fits a TEMP of up to 155.
         git("add", "-A")
-        hooks = ("assets/git-hooks/pre-commit", "assets/git-hooks/pre-push")
+        hooks = tuple(f"assets/git-hooks/{name}" for name in ("pre-commit", "pre-merge-commit", "pre-push"))
         copies = tuple(f"antigravity/{path}" for path in hooks)
         git("update-index", "--chmod=+x", *hooks)
         git("update-index", "--chmod=-x", *copies)

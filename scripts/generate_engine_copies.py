@@ -34,7 +34,7 @@ FOLDERS = {
     SCRIPTS: ("00-meta/scripts", re.compile(
         r"(?:vault_[a-z0-9_]+|secret_filter|jev_client|jev_ask|bizrouter_client)\.py")),
     f"{SCRIPTS}/resources": ("00-meta/scripts/resources", re.compile(r"lint-benign-v1\.json")),
-    "assets/git-hooks": ("00-meta/scripts/git-hooks", re.compile(r"pre-commit|pre-push")),
+    "assets/git-hooks": ("00-meta/scripts/git-hooks", re.compile(r"pre-commit|pre-merge-commit|pre-push")),
     "assets/templates/rules": (".claude/rules", re.compile(r"vault-[a-z0-9-]+\.md")),
     "assets/adapters/aside": ("00-meta/scripts", re.compile(r"aside-up\.ps1")),
     "assets/adapters/deny-guard": ("00-meta/scripts", re.compile(r"deny-guard\.py|ps-parse\.ps1")),

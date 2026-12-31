@@ -1341,7 +1341,7 @@ class DefaultOutputUnchangedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             vault = staged_link_vault(Path(tmp).resolve() / 'vault')
             code, _, err = self.same_with_oracles(names, lambda: staged_healthcheck(vault))
-        referrers = {line.split(' — ')[0].removeprefix('스테이징 차단: ') for line in err.splitlines()
+        referrers = {re.sub(r'^스테이징 차단: |:\d+$', '', line.split(' — ')[0]) for line in err.splitlines()
                      if line.startswith('스테이징 차단: ') and '백링크' in line}
         self.assertIn('notes/plain.md', referrers)
         self.assertNotIn('notes/n1.md', referrers)  # its '[[' names neither stem

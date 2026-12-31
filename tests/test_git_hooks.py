@@ -57,7 +57,8 @@ class PreCommitHookTests(unittest.TestCase):
 
     def install_checker(self, source: str) -> Path:
         checker = self.vault / "00-meta" / "scripts" / "vault_healthcheck.py"
-        checker.write_text(source, encoding="utf-8", newline="\n")
+        stamp = "#!/usr/bin/env python3\n# agentic-vault:healthcheck engine=test\n"  # the hook looks for it
+        checker.write_text(stamp + source, encoding="utf-8", newline="\n")
         return checker
 
     def install_fake_dirname(self, fake_bin: Path) -> None:

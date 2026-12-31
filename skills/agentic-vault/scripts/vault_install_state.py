@@ -81,7 +81,7 @@ COMMIT_CHECK_FILES: tuple[str, ...] = (
     "resources/lint-benign-v1.json",
 )
 # The files of assets/git-hooks, copied after the files above.
-GIT_HOOKS: tuple[str, ...] = ("pre-commit", "pre-push")
+GIT_HOOKS: tuple[str, ...] = ("pre-commit", "pre-merge-commit", "pre-push")
 
 # Canonical engine-managed surfaces and their stamp markers (aligned with
 # commands/vault-upgrade.md). Files at these paths without a matching stamp

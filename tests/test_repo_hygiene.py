@@ -18,7 +18,7 @@ TEXT_EXTENSIONS = frozenset({
     ".py", ".md", ".json", ".yml", ".yaml", ".sh", ".ps1", ".txt", ".toml", ".in",
 })
 EXTENSIONLESS_TEXT_FILES = frozenset({
-    "pre-commit", "pre-push", ".gitattributes", ".gitignore", "LICENSE",
+    "pre-commit", "pre-merge-commit", "pre-push", ".gitattributes", ".gitignore", "LICENSE",
 })
 PLACEHOLDER_USERS = frozenset({
     "example", "me", "user", "username", "you", "yourname", "yourusername",
