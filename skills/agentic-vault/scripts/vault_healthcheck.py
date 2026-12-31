@@ -3192,6 +3192,7 @@ def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]], blobs
             incomplete = True
             continue
         selected[path] = oid
+    selected = dict(sorted(selected.items()))
     sizes = blobs.sizes(selected.values())
     total = 0
     for path, oid in sorted(selected.items(), key=lambda item: (item[0] not in committed, item)):
@@ -3202,7 +3203,7 @@ def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]], blobs
         total += sizes[oid]
     blobs.keep(selected.values())
     notes: dict[str, str] = {}
-    for path, oid in sorted(selected.items()):
+    for path, oid in selected.items():
         try:
             notes[path] = blobs.kept[oid].decode("utf-8-sig")
         except UnicodeError:
