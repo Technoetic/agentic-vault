@@ -37,7 +37,8 @@ exit 2로 끝난다.
       ※ 13은 결번 — 포크 볼트(NS)의 루트 allowlist 검사 번호와 충돌 회피.
   15  확장 경고 — 경고 전용 (관리성). 선택 키 sync_conflict_check·checkpoint_drift_check를
       켜면 동기화 충돌·임시 파일 이름과 마지막 checkpoint 이후 바뀐 엔진 노트도 여기에
-      더한다(full 모드만, 기본 꺼짐 — 키가 없으면 출력이 그대로다).
+      더한다(full 모드만, 기본 꺼짐 — 키가 없으면 출력이 그대로다). 복사된 git 훅이 있는데
+      이 저장소의 설정이 그 훅을 실행하지 않으면 그것도 적는다(full 모드만).
 
 종료 코드(fail-closed):
   0 = 볼트 아님(설정 파일이 없는 폴더, 또는 --vault 없이 정한 경로 — 조용히 통과)
@@ -130,6 +131,7 @@ ENGINE_VERSION = "0.94.0"
 HEALTHCHECK_SUMMARY_SCHEMA = "agentic-vault/healthcheck-summary/v1"
 CONFIG_RELPATH = "00-meta/vault-config.json"
 ENGINE_RUNTIME_RELPATH = "00-meta/.agentic-vault/runtime"
+GIT_HOOKS_RELPATH = "00-meta/scripts/git-hooks"
 HOOK_ENVIRONMENT = "AGENTIC_VAULT_HOOK"  # set to 1 by hooks/run_python_hook.sh
 # Fixed text: the error line on stderr can quote a path or a value of the configuration.
 HOOK_FAILURE = (
@@ -816,6 +818,8 @@ WARNING_HELP = {
                      "진짜 값이면 새 값으로 바꾼다",
     "egress-url-secret": "주소 안에 토큰이나 비밀번호로 보이는 값이 있다. 밖으로 보내기 전에 확인한다",
     "lint-extension-unavailable": "볼트에 설치된 검사기는 확장 경고를 보지 않는다. 확장 경고까지 보려면 /vault-lint를 쓴다",
+    "git-hooks-off": "이 볼트의 커밋 검사가 꺼져 있다. 복제하거나 되살린 볼트에는 Git 훅 설정이 따라오지 않는다. "
+                     "/vault-upgrade를 실행하면 다시 켜진다",
     "invalid-date": "날짜 칸이 비었거나 YYYY-MM-DD가 아니거나 없는 날짜다",
     "lint-incomplete": "이 절의 검사가 끝까지 돌지 못했다. 읽지 못한 노트나 너무 많은 결과가 원인일 수 있다",
     "missing-anchor": "링크의 # 뒤에 적은 제목이나 블록 표시가 그 노트에 없다",
@@ -1333,6 +1337,28 @@ def scan_worktree_heads(vault: Path) -> tuple[int, list[str]]:
 # As in CommonMark, only a space or a tab after the hashes opens the heading.
 ENTRY_HEADING_RE = re.compile(r" {0,3}##[ \t]+(ADR|M)-([0-9]+)")
 ENTRY_STATE_UNKNOWN = "커밋 여부를 확인하지 못했다. 번호를 바꾸기 전에 참조를 확인한다."
+
+
+def _hooks_place(folder: str) -> tuple | None:
+    """The repository of a folder with a pre-commit hook, and the folder's place in its working tree. The same
+    folder in a linked tree gives the same answer: its hook checks the vault of the tree that commits."""
+    real = os.path.realpath(folder)
+    top = _git_toplevel(real)
+    if top is None or not os.path.isfile(os.path.join(real, "pre-commit")):
+        return None
+    return repository_common(top), vault_prefix(real, top)
+
+
+def commit_check_off(vault: Path) -> bool:
+    """True when the hooks were copied into this vault but git does not run them: core.hooksPath is a setting
+    of one copy of the repository, so a clone has the files without it. False when git gives no answer."""
+    place = _hooks_place(str(vault / GIT_HOOKS_RELPATH))
+    top = _git(vault, "rev-parse", "--show-toplevel") if place else None
+    value = _git(vault, "config", "--path", "--default", "", "--get", "core.hooksPath") if top else None
+    if value is None:
+        return False
+    folder = os.path.normpath(os.path.join(top, value))  # a relative value counts from the top of the tree
+    return not value or _other_share(folder, str(vault)) or _hooks_place(folder) != place
 
 
 def _entry_key(kind: str, digits: str) -> tuple[str, str]:
@@ -4253,7 +4279,12 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     # 없으면 위 extension_warnings가 이미 lint-extension-unavailable을 보고한다.
     sync_name_count = 0
     checkpoint_change_count = 0
+    hooks_note = ""
     if _EXTENSIONS_AVAILABLE:
+        if commit_check_off(vault):
+            hooks_note = f" ⚠️{WARNING_HELP['git-hooks-off']}(§15)"
+            extension_diagnostics.append(make_warning(
+                "git-hooks-off", "", 0, "Git does not run the commit check that was copied into this vault"))
         if file_entries is not None:
             sync_findings, sync_name_count = sync_name_warnings(vault, file_entries, cfg)
             extension_diagnostics.extend(sync_findings)
@@ -4505,14 +4536,14 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     shown_name = vault_name[:80] + "…" if args.hook and len(vault_name) > 80 else vault_name
     line = (f"[vault-healthcheck] '{shown_name}' 노트 {len(targets)}개 검사, "
             f"이슈 {total_issues}건(치명 {critical}건) → {out}{drift_note}{read_note}{link_note}"
-            f"{sync_note}{checkpoint_note}{unknown_key_note}")
+            f"{sync_note}{checkpoint_note}{unknown_key_note}{hooks_note}")
     # Counts only. Evidence reads skipped by the byte budget are not read
     # failures; linked worktree copies are skipped on purpose.
     evidence_skipped = sum(reason in EVIDENCE_BUDGET_REASONS for _rel, reason in unreadable)
     if not args.hook:
         print(line)
     elif (critical or drift_summary or len(unreadable) > evidence_skipped or link_skipped
-          or sync_name_count or checkpoint_change_count or unknown_keys):
+          or sync_name_count or checkpoint_change_count or unknown_keys or hooks_note):
         print(hook_answer(line))
     # validate_config accepted the policy, so every "fatal" level is promoted.
     policy_levels = (cfg.get("warning_policy") or {}).get("levels") or {}

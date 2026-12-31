@@ -549,7 +549,10 @@ python skills/agentic-vault/scripts/backup_vault.py --restore "E:/vault-backups/
 
 복구는 먼저 검증하고 **존재하지 않는 새 디렉터리**로 내보낸다. 기존 볼트에
 병합하거나 덮어쓰지 않는다. 내보내는 것은 작업 파일이며, Git 이력은 스냅샷의
-`history.bundle`에서 별도로 clone해 복구한다. 파일 원본이 동시 수정되는 경우에는 일관된 한
+`history.bundle`에서 별도로 clone해 복구한다. 커밋 검사를 켜는 Git 설정 `core.hooksPath`는
+clone에 들어 있지 않으므로, clone한 볼트에서 `/vault-upgrade`를 실행하거나
+`git config core.hooksPath 00-meta/scripts/git-hooks`로 다시 켠다(볼트가 저장소의 하위 폴더면 값 앞에
+그 폴더를 붙인다. 예: `notes/00-meta/scripts/git-hooks`). 파일 원본이 동시 수정되는 경우에는 일관된 한
 시점의 스냅샷을 보장할 수 없으므로 쓰기 작업을 멈춘 뒤 백업하는 것이 좋다.
 동일 대상의 동시 백업은 잠금으로 차단한다. 프로세스가 비정상 종료된 뒤
 남은 잠금이나 staging 디렉터리는 실행 중인 백업이 없는지 확인한 뒤 처리한다.

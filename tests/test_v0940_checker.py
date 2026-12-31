@@ -824,6 +824,59 @@ class GitTests(unittest.TestCase):
         self.assertIn(f'anchor `{anchor}`', (self.top / REPORT).read_text(encoding='utf-8'))
         self.assertFalse(marker.exists(), 'the check started a program that .git/config names')
 
+    def commit_check_off(self, vault):
+        """Whether the full check says so; it may ask git twice at most."""
+        with mock.patch.object(health.subprocess, 'run', side_effect=subprocess.run) as run:
+            out = run_main(vault)[1]
+        self.assertLessEqual(run.call_count, 2)
+        report = (vault / REPORT).read_text(encoding='utf-8')
+        self.assertEqual('[git-hooks-off] 이 볼트의 커밋 검사가 꺼져 있다.' in report, '이 볼트의 커밋 검사가 꺼져 있다.' in out)
+        return '[git-hooks-off]' in report
+
+    def test_a_clone_says_that_its_commit_check_is_off(self):
+        self.build(files={'20-knowledge/가 노트.md': note()})
+        self.assertFalse(self.commit_check_off(self.top))
+        folder = self.top.parent
+        self.git('clone', '-q', str(self.top), str(folder / 'clone'), cwd=folder)
+        self.git('bundle', 'create', str(folder / 'history.bundle'), '--all')
+        self.git('clone', '-q', str(folder / 'history.bundle'), str(folder / 'restored'), cwd=folder)
+        for name in ('clone', 'restored'):
+            self.assertTrue(self.commit_check_off(folder / name), name)
+        with mock.patch.dict(os.environ, {health.HOOK_ENVIRONMENT: '1'}):  # what a session gets to read at its start
+            answer = json.loads(run_main(folder / 'clone')[1])['hookSpecificOutput']['additionalContext']
+            self.assertEqual(run_main(self.top)[1:], ('', ''))
+        self.assertIn('이 볼트의 커밋 검사가 꺼져 있다. 복제하거나 되살린 볼트에는 Git 훅 설정이 따라오지 않는다. '
+                      '/vault-upgrade를 실행하면 다시 켜진다', answer)
+        self.git('config', 'core.hooksPath', '00-meta/scripts/git-hooks', cwd=folder / 'clone')
+        self.assertFalse(self.commit_check_off(folder / 'clone'))
+        with mock.patch.dict(os.environ, {'PATH': str(folder)}):  # no git, no answer
+            self.assertFalse(self.commit_check_off(folder / 'restored'))
+        shutil.rmtree(folder / 'restored/00-meta/scripts/git-hooks')  # nothing was copied into this vault
+        self.assertFalse(self.commit_check_off(folder / 'restored'))
+        shutil.copytree(self.top / '00-meta', folder / 'plain/00-meta')  # a folder without git
+        self.assertFalse(self.commit_check_off(folder / 'plain'))
+
+    def test_the_setting_is_compared_as_git_reads_it(self):
+        hooks = 'notes/00-meta/scripts/git-hooks'
+        self.build('notes/', {'notes/20-knowledge/가 노트.md': note()})
+        absolute = str(self.top / hooks)
+        other = self.top.parent / 'other' / hooks
+        shutil.copytree(self.top / hooks, other)
+        for value, off in ((hooks, False), (f'./{hooks}/', False), (absolute, False), (Path(absolute).as_posix(), False),
+                           ('00-meta/scripts/git-hooks', True), ('.husky', True), ('', True), (other.as_posix(), True),
+                           ('//made-up.invalid/share/git-hooks', True), *([(absolute.upper(), False)] if os.name == 'nt' else [])):
+            with self.subTest(value=value):
+                self.git('config', 'core.hooksPath', value)
+                self.assertEqual(self.commit_check_off(self.top / 'notes'), off)
+        # In a linked tree a relative value leads to its own hooks, and an absolute one to hooks that check its vault.
+        tree = self.top.parent / 'tree'
+        self.git('worktree', 'add', '-q', '-b', 'tree', str(tree))
+        for value in (hooks, absolute):
+            self.git('config', 'core.hooksPath', value)
+            self.assertFalse(self.commit_check_off(tree / 'notes'), value)
+        self.git('config', '--unset', 'core.hooksPath')
+        self.assertTrue(self.commit_check_off(tree / 'notes'))
+
 
 if __name__ == '__main__':
     unittest.main()
