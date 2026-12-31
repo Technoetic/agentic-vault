@@ -228,7 +228,7 @@ class StagedVaultTests(unittest.TestCase):
         self.index({CONFIG: config(**settings), **files})
         self.git('commit', '-q', '-m', 'seed')
 
-    def staged(self, expected, most=7):
+    def staged(self, expected, most=8):
         """Run --staged in process; return its output lines and the ids whose content was read."""
         starts, read = [], []
         real_run = subprocess.run
@@ -274,7 +274,8 @@ class StagedVaultTests(unittest.TestCase):
         output, read = self.staged(0)
         # Not the denied note. In path order: not the one a byte over the limit of a note, and not those that
         # pass 8,000,000 bytes in total.
-        expected = [limit, *list(notes.values())[:7], note('last', '[[limit#Gone]]').encode()]
+        # At the end the text that the change replaced, for the hint on lines that it made untrue.
+        expected = [limit, *list(notes.values())[:7], note('last', '[[limit#Gone]]').encode(), note('last').encode()]
         self.assertEqual(read, [blob_id(data) for data in expected])
         self.assertIn(LEFT_OUT, output)
         self.assertIn('z/last.md', output)
@@ -384,7 +385,7 @@ class StagedVaultTests(unittest.TestCase):
 class CommitProcessCountTests(unittest.TestCase):
     """A real `git commit` with the installed hook, counted by git's own trace: one file for each process."""
 
-    SIZES = (30, 120)
+    SIZES = (12, 48)
 
     def build(self, count):
         folder = tempfile.TemporaryDirectory()

@@ -88,6 +88,11 @@ leads through it in Korean and English.
 | `/vault-session-end` | writes the handoff, one log line and the decisions; with git it then commits on this computer |
 | `/vault-upgrade` | brings the files that the plugin copied into a vault to the installed version |
 
+In a git vault every commit is checked first. A note whose header is missing or cannot be read, or a link to
+a note that the commit deletes, stops it. If the commit changes a fact, the check also names lines in other
+notes that may still say the old one. Those lines do not stop the commit, and only lines that share words
+with the change are found.
+
 ## What it writes
 
 - the folders from `00-meta/` to `90-assets/`, the settings in `00-meta/vault-config.json` and the system notes;
@@ -121,8 +126,8 @@ that you agree to.
 - The model writes the summaries. They can be wrong or incomplete, so read the handoff yourself.
 - The search finds notes that share words with your question. It does not find other words with the same
   meaning. In a very large vault it skips the rest of the notes and tells you how many.
-- The commit check can be passed by, for example with `git commit --no-verify`, with `git rebase`, or by a
-  program that does not run git hooks. `/vault-lint` checks everything afterwards.
+- The commit check can be skipped, for example with `git commit --no-verify`, with `git rebase`, or by a
+  program that does not run git hooks. Run `/vault-lint` to check the whole vault afterwards.
 - When notes are loaded at the start, passwords and keys are hidden only in known forms, for example after
   `password:` or with the beginning `ghp_`. Search results hide nothing. Do not write secrets into notes.
 - The small record that is written when a session is closed can be missing, without a message.
