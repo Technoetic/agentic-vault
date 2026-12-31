@@ -11,6 +11,8 @@ exit 2로 끝난다.
 
 검사 섹션:
   1   프런트매터 누락                          (치명)
+  1b  프런트매터 YAML 오류 — 닫히지 않은 따옴표·괄호, 탭 들여쓰기, 따옴표 없는 값 안의 ': ',
+      닫는 따옴표·괄호 뒤의 글 (치명, 있을 때만 적음)
   2   필수 키 누락                             (치명)
   3   Enum 위반                                (치명)
   4   프런트매터 내 따옴표 없는 위키링크       (치명 — YAML 파싱 붕괴 위험)
@@ -647,6 +649,55 @@ def _validated_warning_policy(config: dict) -> dict:
     return result
 
 
+# Two extra checks stop at a size: vault_egress reads the first 256 notes, vault_provenance none when
+# there are more, and both stop at 2 MiB. The limits stay as they are, because both files are bound to
+# the warning certificate; these numbers only say how far the checks came.
+EXTRA_CHECK_NOTES = 256
+EXTRA_CHECK_BYTES = 2 * 1024 * 1024
+_EGRESS_FINDING_LIMIT = 127  # vault_egress gives the same reason when it has this many findings
+
+
+def _extra_check_reach(notes: dict[str, str]) -> int:
+    """How many notes, in path order, fit into the size limit of an extra check."""
+    total = 0
+    for count, path in enumerate(sorted(notes)):
+        total += len(notes[path].encode("utf-8", errors="replace"))
+        if count >= EXTRA_CHECK_NOTES or total > EXTRA_CHECK_BYTES:
+            return count
+    return len(notes)
+
+
+def _explain_size_limit(findings: list[dict], notes: dict[str, str],
+                        consumer_paths: set[str] | None) -> list[dict]:
+    """Put one finding of severity "info" in place of the "not everything was read" findings that
+    only come from the size of the vault: nothing in the notes can repair them."""
+    consumers = {path: text for path, text in notes.items()
+                 if consumer_paths is None or path in consumer_paths}
+    secret_reach = _extra_check_reach(consumers)
+    source_reach = 0 if len(notes) > EXTRA_CHECK_NOTES else _extra_check_reach(notes)
+    secrets_found = sum(x["code"].startswith("egress-") and x["code"] != "egress-incomplete"
+                        for x in findings)
+    by_size = {"egress-incomplete": secret_reach < len(consumers) and secrets_found < _EGRESS_FINDING_LIMIT,
+               "provenance-incomplete": source_reach < len(notes)}
+
+    def only_size(finding: dict) -> bool:
+        return (by_size.get(finding["code"], False) and not finding["path"]
+                and finding["details"].get("reason") == "inventory_limit")
+
+    kept = [x for x in findings if not only_size(x)]
+    if len(kept) == len(findings):
+        return findings
+    if not any(x["code"] in by_size for x in kept):
+        kept = [x for x in kept if x["code"] != "lint-incomplete"
+                or x["details"].get("reasons") != ["extension input incomplete"]]
+    return [*kept, {
+        "issue_id": "extra-check-size", "code": "extra-check-size", "severity": "info", "path": "", "line": 0,
+        "message": f"노트가 많아 덧붙인 검사 둘은 일부만 봤다. 비밀 값 검사는 노트 {len(consumers):,}개 중 "
+                   f"{secret_reach:,}개, 출처 검사는 {len(notes):,}개 중 {source_reach:,}개를 봤다. "
+                   "검사 크기의 한도이며 고칠 것은 없다.",
+        "details": {}}]
+
+
 def extension_warnings(notes: dict[str, str], config: dict, *, input_complete: bool = True,
                        consumer_paths: set[str] | None = None) -> list[dict]:
     """Reusable warning entry point; certified promotion is disabled on incomplete input."""
@@ -654,6 +705,8 @@ def extension_warnings(notes: dict[str, str], config: dict, *, input_complete: b
     if not _EXTENSIONS_AVAILABLE:
         return [_extension_unavailable_warning()]
     findings = analyze_notes(notes, config, consumer_paths=consumer_paths)
+    if not promotion["promoted_codes"]:  # a promoted code needs the complete scan, so its gap stays visible
+        findings = _explain_size_limit(findings, notes, consumer_paths)
     if not input_complete:
         findings = [x for x in findings if x["code"] != "missing-link-path"]
         findings.append(make_warning("lint-incomplete", "", 0,
@@ -670,6 +723,50 @@ def format_extension_warning(finding: dict) -> str:
     detail = json.dumps(finding.get("details", {}), ensure_ascii=False, sort_keys=True)
     detail = detail[:1024] + ("..." if len(detail) > 1024 else "")
     return f'{finding["severity"]}: {location} [{finding["code"]}] {finding["message"]} {detail} ({finding["issue_id"]})'
+
+
+# What each warning code means and what to do. The messages themselves are English and mostly come from
+# files bound to the warning certificate.
+WARNING_HELP = {
+    "alias-collision": "별칭(aliases)이 다른 노트의 이름이나 별칭과 같다. 같은 대상을 다룬 노트가 둘인지 본다",
+    "ambiguous-link": "같은 이름의 노트가 여럿이라 링크가 어느 것을 가리키는지 알 수 없다. 폴더까지 적거나 이름을 바꾼다",
+    "checked-at-stale": "checked_at 날짜가 오래됐다. 내용을 다시 확인하고 날짜를 고친다",
+    "checkpoint-drift": "마지막 자동 기록 뒤에 이 노트가 바뀌었거나 없어졌다. 누가 고쳤는지 확인한다",
+    "egress-incomplete": "비밀 값 검사가 끝까지 돌지 못했다. 이 결과로 안전하다고 볼 수 없다",
+    "egress-korean-id": "주민등록번호처럼 보이는 숫자가 있다. 밖으로 보내기 전에 확인한다",
+    "egress-secret": "비밀번호나 키처럼 보이는 값이 있다. 밖으로 보내기 전에 확인한다",
+    "egress-url-secret": "주소 안에 토큰이나 비밀번호로 보이는 값이 있다. 밖으로 보내기 전에 확인한다",
+    "invalid-date": "날짜 칸이 비었거나 YYYY-MM-DD가 아니거나 없는 날짜다",
+    "lint-incomplete": "이 절의 검사가 끝까지 돌지 못했다. 읽지 못한 노트나 너무 많은 결과가 원인일 수 있다",
+    "missing-anchor": "링크의 # 뒤에 적은 제목이나 블록 표시가 그 노트에 없다",
+    "missing-link-path": "폴더까지 적은 링크가 가리키는 노트가 그 자리에 없다",
+    "provenance-body-mismatch": "수집한 원문의 본문이 기록해 둔 해시와 다르다. 수집한 뒤에 바뀌었는지 확인한다",
+    "provenance-incomplete": "출처 검사가 끝까지 돌지 못했다",
+    "provenance-invalid": "수집한 원문의 출처 기록이 형식에 맞지 않는다",
+    "provenance-unresolved": "세션마다 읽히는 노트가 믿을 수 없는 출처의 글에 기댄다. 근거를 따로 확인한다",
+    "review-by-passed": "review_by 날짜가 지났다. 내용을 다시 검토한다",
+    "ssot-confirmed-source-missing": "사실 표에서 확정으로 적은 행에 출처가 없다",
+    "ssot-duplicate-column": "사실 표에 같은 뜻의 열이 둘 이상이다",
+    "ssot-empty-fact": "사실 표의 행에 대상, 관계, 값 가운데 빈칸이 있다",
+    "ssot-invalid-date": "사실 표의 날짜가 YYYY-MM-DD가 아니거나 시작이 끝보다 늦다",
+    "ssot-invalid-row": "사실 표에서 이 행의 칸 수가 머리글과 다르다",
+    "ssot-legacy-schema": "사실 표에 유효 기간, 기록일, 출처 같은 열이 빠져 있다",
+    "ssot-open-ended-conflict": "사실 표에서 기간을 알 수 없는 두 행이 같은 대상에 다른 값을 적었다",
+    "ssot-temporal-conflict": "사실 표에서 같은 기간에 같은 대상의 값이 둘이다",
+    "ssot-unknown-recorded": "사실 표에서 기록일이 비어 있다",
+    "ssot-unknown-validity": "사실 표에서 유효 기간의 시작이 비어 있다",
+    "staged-token-growth": "세션마다 읽히는 노트가 예산을 넘어 더 길어졌다. 줄일 수 있는지 본다",
+    "staged-token-growth-unverified": "이 노트의 지난 커밋 내용을 읽지 못해 길이를 비교하지 못했다",
+    "sync-conflict-copy": "동기화 프로그램이 만든 충돌 사본처럼 보이는 이름이다. 원본과 비교해 합친다",
+    "sync-temp-file": "동기화 중에 남은 임시 파일처럼 보이는 이름이다",
+    "sync-user-pattern": "설정의 sync_conflict_patterns에 맞는 파일 이름이다",
+}
+
+
+def warning_help_lines(findings: list[dict]) -> list[str]:
+    """One Korean line for each warning code among the findings."""
+    return [f"  [{code}] {WARNING_HELP[code]}"
+            for code in sorted({x["code"] for x in findings}) if code in WARNING_HELP]
 
 
 def _ensure_vault_path(vault: Path, path: Path, label: str, deny_zones=()) -> Path:
@@ -943,6 +1040,12 @@ HANGUL_RE = re.compile(r"[가-힣ㄱ-ㅎㅏ-ㅣ]")
 ANCHOR_RE = re.compile(r"\*\*기준 커밋\(anchor\):\*\*\s*`(?:([0-9a-fA-F]{7,40})|\(없음\))`")
 
 
+# A folder's own git configuration can name programs that git starts: core.fsmonitor for a command that
+# reads the index, gpg.program through log.showSignature for a log. A check that runs by itself must
+# start none of them.
+_GIT_SETTINGS = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
+
+
 def _git(vault: Path, *args: str, strip: bool = True) -> str | None:
     """git 명령 1회 실행. 실패(비리포·미설치·해석불가·타임아웃)면 None —
     조용히 넘기지 않고 호출부가 리포트에 사유를 남긴다. strip=False면 출력의 앞뒤 공백을
@@ -951,7 +1054,7 @@ def _git(vault: Path, *args: str, strip: bool = True) -> str | None:
         executable = git_executable()
         if executable is None:
             return None
-        r = subprocess.run([executable, "-c", "core.quotepath=false", *args],
+        r = subprocess.run([executable, *_GIT_SETTINGS, *args],
                            cwd=vault, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=15)
     except (OSError, subprocess.TimeoutExpired):
@@ -1522,12 +1625,17 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 #   소급 적용하려면 없는 시각을 지어내야 하므로 데이터 오염이기도 하다.
 #   태그 규약의 목적은 grep 가능성이지 시각 기록이 아니다.
 LOG_ENTRY_RE = re.compile(r"^- (\d{4}-\d{2}-\d{2})(?:\s+[\d:]+)?\s*\|[^|]*\|\s*(.*)$")
-# 넓은 게이트: 불릿 + 어딘가에 날짜 → 로그형 라인 후보 (fail-closed의 핵심 —
-# 엄격 형식을 벗어난 로그형 라인이 조용히 감사를 회피하지 못하게 한다)
-LOG_LIKE_RE = re.compile(r"^\s*[-*]\s.*?(\d{4}-\d{2}-\d{2})")
+# 넓은 게이트: 들여쓰지 않은 목록 줄이 날짜로 시작하면 로그 항목이다(fail-closed의 핵심 — 엄격 형식을
+# 벗어난 항목이 조용히 감사를 회피하지 못하게 한다). 날짜는 2026/12/03, 2026.12.03처럼 다르게 쓴 것도
+# 받는다. 글머리표가 없으면 날짜 뒤에 '|'가 올 때만 항목이다. 들여쓴 줄과 날짜가 링크 안이나 문장
+# 뒤쪽에 있는 줄은 항목이 아니다.
+LOG_START_RE = re.compile(
+    r"([-*+][ \t]+)?[*_]{0,3}(\d{4})[ \t]?[-/.년][ \t]?(\d{1,2})[ \t]?[-/.월][ \t]?(\d{1,2})(?!\d)")
+LOG_BARE_TAIL_RE = re.compile(r"[*_일]{0,4}[ \t]*[\d:]*[ \t]*\|")
+LOG_FENCE_RE = re.compile(r"[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 LOG_TAG_RE = re.compile(r"^\[([\w-]+)\]")  # 본문 맨 앞의 [op] 태그
-# 확장자가 붙은 링크 대상 판별 (자산 임베드 [[image.png]] 등)
-FILE_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+# 확장자가 붙은 링크 대상 판별 (자산 임베드 [[image.png]] 등). 숫자뿐인 끝(회의 2026.12.31)은 확장자가 아니다
+FILE_EXT_RE = re.compile(r"\.(?=[0-9]*[A-Za-z])[A-Za-z0-9]{1,8}$")
 # 볼트 노트 스키마의 적용 대상이 아닌 도구/리포 문서 (위치 불문 이름으로 제외)
 SKIP_FILENAMES = {"claude.md", "agents.md", "readme.md"}
 
@@ -1552,7 +1660,12 @@ def read_note_text(p: Path, vault: Path | None = None, deny_zones=()) -> tuple[s
     try:
         if vault is not None:
             _ensure_vault_path(vault, p, f"note {p.name}", deny_zones)
-        return read_text(p), None
+        text = read_text(p)
+        if "\ufffd" in text:  # what read_text puts in place of a wrong byte; a note may hold it too
+            p.read_bytes().decode("utf-8")
+        return text, None
+    except UnicodeDecodeError:
+        return None, "UTF-8이 아님. 편집기에서 인코딩을 UTF-8로 바꿔 다시 저장한다"
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc}"
 
@@ -2158,14 +2271,272 @@ def split_frontmatter(text: str) -> tuple[str | None, str]:
     return text[opening + 1:closing], text[_SPACE_RUN_RE.match(text, closing + 4).end():]
 
 
+# The YAML that notes use, read line by line (iterative, linear). It is no YAML library: it reads the
+# top-level keys and reports only the errors every YAML 1.1 parser reports too: a quote or bracket that
+# is never closed, a tab as indentation, ': ' inside an unquoted value, text after a closing quote or
+# bracket. Any other construct is passed over without an error.
+_FM_PLAIN_STOP_RE = re.compile(r":(?=[ \t]|$)|(?<=[ \t])#")  # what ends an unquoted value or key
+_FM_FLOW_PAIRS = {"]": "[", "}": "{"}
+
+
+@dataclass(frozen=True)
+class FrontmatterReading:
+    """What read_frontmatter found. Lines are 0-based indices into fm.splitlines()."""
+
+    values: dict[str, str]  # top-level keys; a list, a map or a block text keeps the text of its first line
+    key_lines: dict[str, int]
+    errors: list[tuple[int, str]]
+
+
+class _FrontmatterReader:
+    def __init__(self, fm: str) -> None:
+        self.lines = fm.splitlines()
+        self.values: dict[str, str] = {}
+        self.key_lines: dict[str, int] = {}
+        self.errors: dict[int, str] = {}
+        self.root: int | None = None  # column of the top-level keys
+        self.key: str | None = None  # the top-level key whose value is being read
+        self.pending = -1  # column of a key or dash whose value has not started on its line
+        self.lost = False  # a construct this reader does not follow: no error from here on
+
+    def read(self) -> FrontmatterReading:
+        row = 0
+        while row < len(self.lines):
+            line = self.lines[row]
+            text = line.lstrip(" \t")
+            if not text or text[0] == "#":
+                row += 1
+            elif _FM_DOC_END_RE.match(line):
+                break
+            else:
+                row = self._block_line(row, len(line) - len(text))
+        return FrontmatterReading(self.values, self.key_lines, sorted(self.errors.items()))
+
+    def _error(self, row: int, message: str) -> None:
+        if not self.lost:
+            self.errors.setdefault(row, message)
+
+    def _value(self, text: str) -> None:
+        if self.key is not None:
+            self.values[self.key] = text
+            self.key = None
+
+    def _by_line(self, start: int, end: int) -> None:
+        """Keys of lines that a broken quote or bracket swallowed, so that they do not count as missing."""
+        for row in range(start, end):
+            if _fm_indent(self.lines[row]) == self.root:
+                for name, value in read_frontmatter(self.lines[row]).values.items():
+                    if name not in self.values:
+                        self.values[name], self.key_lines[name] = value, row
+
+    def _block_line(self, row: int, i: int) -> int:
+        """Read the nodes that start on this line; the first line after them."""
+        line, n = self.lines[row], len(self.lines[row])
+        indent = _fm_indent(line)
+        if indent < i:
+            self._error(row, "탭으로 들여썼다. 들여쓰기에는 빈칸만 쓴다")
+        if self.root is None:
+            self.root = i
+        owner = self.pending if indent > self.pending else -1
+        self.pending = -1
+        if self.key is not None and owner < 0:
+            self.key = None  # the key above has no value
+        top = i == self.root and owner < 0
+        key_allowed = True
+        start = -1  # column of the node being read, its anchor or tag included
+        while True:
+            while i < n and line[i] in " \t":
+                i += 1
+            if i >= n or _fm_comment_start(line, i):
+                self.pending = owner
+                return row + 1
+            char = line[i]
+            if start < 0:
+                start = i
+            if char in "&!":  # anchor or tag
+                while i < n and line[i] not in " \t":
+                    i += 1
+                continue
+            if key_allowed and _fm_indicator(line, i, "-"):
+                owner, start, top, self.key = i, -1, False, None
+                i += 1
+                continue
+            if key_allowed and _fm_indicator(line, i, "?"):
+                self.lost = True
+            end_row, end = row, i
+            if char in "\"'":
+                closed = self._quoted(row, i)
+                if closed is None:
+                    self._error(row, f"여기서 연 따옴표({char})가 닫히지 않았다")
+                    self._value(line[i + 1:].rstrip(" \t"))
+                    self._by_line(row + 1, len(self.lines))
+                    return len(self.lines)
+                end_row, end = closed
+                name = self._text(row, i + 1, end_row, end - 1, char)
+            elif char in "[{":
+                closed = self._flow(row, i)
+                if closed is None:
+                    self._by_line(row + 1, len(self.lines))
+                    return len(self.lines)
+                end_row, end = closed
+                name = line[i:end] if end_row == row else line[i:]
+            elif char in "|>" and _FM_BLOCK_HEADER_RE.match(line, i):
+                self._value(line[i:].rstrip())
+                return self._block_scalar(row + 1, owner, _FM_HEADER_DIGIT_RE.match(line, i))
+            else:
+                stop = _FM_PLAIN_STOP_RE.search(line, i)
+                if stop is None:
+                    return self._plain(row, i, owner)
+                if stop[0] == "#":
+                    self._value(line[i:stop.start()].rstrip(" \t"))
+                    return row + 1
+                end = stop.start()
+                name = line[i:end].rstrip(" \t")
+                if not key_allowed:
+                    self._error(row, "따옴표 없는 값 안에 ': '가 있다. 값 전체를 따옴표로 감싼다")
+                    self._value(line[i:].rstrip(" \t"))
+                    return row + 1
+            line, n, i = self.lines[end_row], len(self.lines[end_row]), end
+            while i < n and line[i] in " \t":
+                i += 1
+            if key_allowed and end_row == row and _fm_indicator(line, i, ":"):
+                owner, start, key_allowed = start, -1, False
+                self.key = None
+                if top:
+                    self.key = name
+                    self.values[name], self.key_lines[name] = "", row
+                i += 1
+                continue
+            self._value(name)
+            if i < n and line[i] != "#":
+                closing = "따옴표" if char in "\"'" else "괄호"
+                where = "" if end_row == row else f"(여기서 연 {closing}가 {end_row - row}줄 아래에서 닫혔다)"
+                self._error(row, f"닫는 {closing} 뒤에 글이 더 있다{where}. 값 전체를 따옴표로 감싼다")
+                self._by_line(row + 1, end_row + 1)
+            return end_row + 1
+
+    def _plain(self, row: int, i: int, owner: int) -> int:
+        """An unquoted value that reaches the end of its line goes on in deeper indented lines."""
+        parts = [self.lines[row][i:].rstrip(" \t")]
+        row += 1
+        while row < len(self.lines):
+            line = self.lines[row]
+            text = line.lstrip(" \t")
+            if text:
+                if _fm_indent(line) <= owner or text[0] == "#" or _FM_DOC_END_RE.match(line):
+                    break
+                stop = _FM_PLAIN_STOP_RE.search(line, len(line) - len(text))
+                if stop is not None:
+                    if stop[0] == ":":
+                        self._error(row, "윗줄에서 이어지는 따옴표 없는 값 안에 ': '가 있다. "
+                                         "들여쓰기를 고치거나 값 전체를 따옴표로 감싼다")
+                    parts.append(line[:stop.start()].strip(" \t"))
+                    row += 1
+                    break
+                parts.append(text.rstrip(" \t"))
+            row += 1
+        self._value(" ".join(parts))
+        return row
+
+    def _block_scalar(self, row: int, owner: int, digit: re.Match | None) -> int:
+        content = max(owner, 0) + int(digit[1]) if digit else None
+        while row < len(self.lines):
+            line = self.lines[row]
+            if not _fm_blank(line):
+                indent = _fm_indent(line)
+                if content is None and indent > owner:
+                    content = indent
+                if content is None or indent < content:
+                    break
+            row += 1
+        return row
+
+    def _quoted(self, row: int, i: int) -> tuple[int, int] | None:
+        """(line, column) after the quote that closes the one at i, or None."""
+        quote, i = self.lines[row][i], i + 1
+        while row < len(self.lines):
+            end = _fm_close_quote(self.lines[row], i, quote)
+            if end is not None:
+                return row, end
+            row, i = row + 1, 0
+        return None
+
+    def _text(self, row: int, i: int, end_row: int, end: int, quote: str) -> str:
+        if row == end_row:
+            text = self.lines[row][i:end]
+        else:
+            text = " ".join([self.lines[row][i:].rstrip(" \t"),
+                             *[line.strip(" \t") for line in self.lines[row + 1:end_row]],
+                             self.lines[end_row][:end].lstrip(" \t")])
+        return text.replace("''", "'") if quote == "'" else re.sub(r'\\(["\\/])', r"\1", text)
+
+    def _flow(self, row: int, i: int) -> tuple[int, int] | None:
+        """(line, column) after the bracket that closes the one at i, or None (reported) when none does."""
+        opened = row
+        stack: list[str] = []
+        state = "node"  # node: a value may start; plain: inside an unquoted value; done: a value ended
+        commented = False
+        while row < len(self.lines):
+            line, n = self.lines[row], len(self.lines[row])
+            while i < n:
+                char = line[i]
+                if char in " \t":
+                    i += 1
+                elif char == "#" and (state != "plain" or _fm_comment_start(line, i)):
+                    commented = True
+                    break
+                elif char in "]}":
+                    if stack.pop() != _FM_FLOW_PAIRS[char]:
+                        self._error(row, f"여는 괄호와 닫는 괄호({char})의 짝이 맞지 않다")
+                    state = "done"
+                    i += 1
+                    if not stack:
+                        return row, i
+                elif char == ",":
+                    state = "node"
+                    i += 1
+                elif state == "done" and char != ":":
+                    self._error(row, "괄호 안에서 닫는 따옴표나 괄호 뒤에 글이 더 있다. 쉼표가 빠졌는지 본다")
+                    state = "plain"
+                elif char in "[{":
+                    stack.append(char)
+                    state = "node"
+                    i += 1
+                elif char == ":" and (state == "done" or i + 1 == n or line[i + 1] in " \t,[]{}"):
+                    state = "node"
+                    i += 1
+                elif state == "node" and char in "\"'":
+                    closed = self._quoted(row, i)
+                    if closed is None:
+                        self._error(row, f"여기서 연 따옴표({char})가 닫히지 않았다")
+                        return None
+                    row, i = closed
+                    line, n = self.lines[row], len(self.lines[row])
+                    state = "done"
+                elif state == "node" and (char in "&!" or _fm_indicator(line, i, "?")):
+                    start = i
+                    while i < n and line[i] not in " \t,[]{}":
+                        i += 1
+                    if char == "!" and i < n and line[i] not in " \t":
+                        self.lost = True  # YAML 1.1 reads these characters as part of the tag
+                    i = max(i, start + 1)
+                else:
+                    state = "plain"
+                    i += 1
+            row, i = row + 1, 0
+        self._error(opened, f"여기서 연 괄호({stack[0]})가 닫히지 않았다"
+                    + (". 괄호 안의 # 뒤는 주석으로 읽힌다" if commented else ""))
+        return None
+
+
+def read_frontmatter(fm: str) -> FrontmatterReading:
+    """Top-level keys with their values and lines, and the YAML errors that make a parser stop."""
+    return _FrontmatterReader(fm).read()
+
+
 def parse_simple_yaml_keys(fm: str) -> dict[str, str]:
-    """최상위 'key: value' 쌍만 단순 추출한다 (완전한 YAML 파서 아님)."""
-    keys: dict[str, str] = {}
-    for line in fm.splitlines():
-        m = re.match(r"^([\w_]+):\s*(.*)$", line)
-        if m:
-            keys[m.group(1)] = m.group(2).strip().strip('"').strip("'")
-    return keys
+    """최상위 키와 값(주석과 감싼 따옴표를 뗀 글). read_frontmatter 참조."""
+    return read_frontmatter(fm).values
 
 
 # 위키링크도 선형 시간으로 찾는다. 예전 WIKILINK_RE(r"\[\[((?:[^\]|#]|\](?!\]))+)(?:[#|][^\]]*)?\]\]")는 '[['마다
@@ -2210,19 +2581,51 @@ def wikilink_targets(text: str) -> list[str]:
     return [target for _start, _end, target in _wikilink_matches(text)]
 
 
-def normalize_link_target(raw: str) -> str | None:
-    """위키링크 대상을 노트 이름(stem)으로 정규화한다.
+def link_text(raw: str) -> str:
+    """A target as written, without the backslash that a table needs before the '|' of an alias."""
+    text = raw.strip()
+    return text[:-1].rstrip() if text.endswith("\\") else text
+
+
+def normalize_link_target(raw: str, known: set[str] | frozenset[str] = frozenset()) -> str | None:
+    """위키링크 대상을 노트 이름(stem)으로 정규화한다. 이름끼리는 fold_path_part로 접어 비교한다
+    (옵시디언처럼 대소문자와 NFC/NFD 표기 차이를 무시한다). known은 접은 노트 이름이다.
+    - 표 안의 별칭 링크 [[note\\|별칭]] → 'note'
     - 경로형 [[folder/note]] → 'note'
+    - known에 있는 이름 → 그대로 ('A.png'라는 노트)
     - .md 확장자 명시 → 제거
-    - 그 외 확장자([[image.png]] 등 자산 임베드) → None (노트 링크 아님)"""
-    base = raw.split("/")[-1].strip()
+    - 글자가 든 그 외 확장자([[image.png]] 등 자산 임베드) → None (노트 링크 아님)"""
+    base = link_text(raw).split("/")[-1].strip()
     if not base:
         return None
+    if fold_path_part(base) in known:
+        return base
     if FILE_EXT_RE.search(base):
         if base.lower().endswith(".md"):
             return base[:-3].strip() or None
         return None
     return base
+
+
+def _outside_code(text: str) -> str:
+    """The text without fenced and inline code; every line keeps its number."""
+    return INLINE_CODE_RE.sub("", CODE_FENCE_RE.sub(lambda m: "\n" * m[0].count("\n"), text))
+
+
+def _wikilink_lines(text: str) -> dict[str, int]:
+    """The first line of each wiki link target outside code."""
+    kept = _outside_code(text)
+    lines: dict[str, int] = {}
+    number, position = 1, 0
+    for start, _end, target in _wikilink_matches(kept):
+        number += kept.count("\n", position, start)
+        position = start
+        lines.setdefault(target, number)
+    return lines
+
+
+def _at_line(rel: str, number: int) -> str:
+    return f"{rel}:{number}" if number else rel
 
 
 def _decode_nul_paths(data: bytes, label: str) -> list[str]:
@@ -2257,6 +2660,47 @@ def _is_at_or_below(path: str, prefix: str) -> bool:
     return path == prefix or path.startswith(prefix + "/")
 
 
+RETIRED_STATUS = ("withdrawn", "superseded")  # docs/note-lifecycle.md
+
+
+def _frontmatter_line_numbers(text: str, fm: str) -> list[int]:
+    """The line in the note of each fm.splitlines() entry, counted by line feeds as an editor does."""
+    number = text.count("\n", 0, _SPACE_RUN_RE.match(text, 3).end()) + 1
+    numbers = []
+    for piece in fm.splitlines(keepends=True):
+        numbers.append(number)
+        number += piece.count("\n")
+    return numbers
+
+
+def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_keys,
+                     enums: dict) -> dict[str, list[tuple]]:
+    """The fatal problems of one front matter by kind, each starting with its line (0: none), for the
+    commit message and the report alike."""
+    lines, numbers = fm.splitlines(), _frontmatter_line_numbers(text, fm)
+    links = unquoted_frontmatter_link_lines(fm)
+    problems: dict[str, list[tuple]] = {
+        # A line whose link needs quotes gets that message only.
+        "yaml": [(numbers[row], f"{message}: `{lines[row].strip()}`")
+                 for row, message in reading.errors if row not in links],
+        "keys": [], "enum": [], "link": [(numbers[row], lines[row].strip()) for row in links]}
+    absent = [key for key in required_keys if key not in reading.values]
+    if absent:
+        named = re.compile(r"[ \t]*[\"']?(?:" + "|".join(map(re.escape, absent)) + r")[\"']?[ \t]*:")
+        rows = [str(numbers[row]) for row, line in enumerate(lines) if named.match(line)]
+        problems["keys"].append((0, ", ".join(absent) + (
+            f" ({'·'.join(rows)}행에 그 이름이 있지만 맨 위 키로 읽히지 않는다. 들여쓰기, 콜론 뒤 빈칸, "
+            "앞줄의 닫히지 않은 따옴표를 본다)" if rows else "")))
+    for field, allowed in enums.items():
+        value = reading.values.get(field)
+        if value is not None and value not in allowed:
+            hint = f"허용: {', '.join(allowed)}"
+            if field == "status" and value in RETIRED_STATUS:
+                hint += f". 이 값을 쓰려면 {CONFIG_RELPATH}의 enums.status에 {value}를 더한다"
+            problems["enum"].append((numbers[reading.key_lines[field]], field, value, hint))
+    return problems
+
+
 def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
     policy = VaultPolicy.from_config(config)
     if not any(_is_at_or_below(path, root) for root in policy.frontmatter_roots):
@@ -2268,24 +2712,13 @@ def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
     if fm is None:
         return [f"스테이징 차단: {path} — 프런트매터 누락"]
 
-    errors: list[str] = []
-    keys = parse_simple_yaml_keys(fm)
-    absent = [key for key in config.get("required_keys", ()) if key not in keys]
-    if absent:
-        errors.append(
-            f"스테이징 차단: {path} — 필수 키 누락: {', '.join(sorted(absent))}"
-        )
-    for field, allowed in sorted((config.get("enums") or {}).items()):
-        value = keys.get(field)
-        if value is not None and value not in allowed:
-            errors.append(f"스테이징 차단: {path} — Enum 위반: {field}={value}")
-    lines = fm.splitlines()
-    for index in unquoted_frontmatter_link_lines(fm):
-        errors.append(
-            f"스테이징 차단: {path} — 프런트매터 내 따옴표 없는 위키링크: "
-            f"{lines[index].strip()}"
-        )
-    return errors
+    problems = _schema_problems(text, fm, read_frontmatter(fm), config.get("required_keys", ()),
+                                config.get("enums") or {})
+    return [f"스테이징 차단: {_at_line(path, line)} — {message}" for line, message in (
+        *((line, f"프런트매터 YAML 오류: {what}") for line, what in problems["yaml"]),
+        *((line, f"필수 키 누락: {what}") for line, what in problems["keys"]),
+        *((line, f"Enum 위반: {field}={value} ({hint})") for line, field, value, hint in problems["enum"]),
+        *((line, f"프런트매터 내 따옴표 없는 위키링크: {what}") for line, what in problems["link"]))]
 
 
 def _grep_index_backlink_paths(vault: Path, config: dict) -> list[str]:
@@ -2507,45 +2940,65 @@ def validate_staged(vault: Path, config: dict, *, warning_diagnostics: list[dict
     return sorted(set(errors))
 
 
+def _fenced_lines(lines: list[str]) -> set[int]:
+    """Indices of the lines of ``` and ~~~ fences, the fence lines included. An opening that nothing
+    closes counts as text, so that it cannot hide the entries below it."""
+    fenced: set[int] = set()
+    unclosed: dict[str, int] = {}  # shortest opening known to stay open: a longer one stays open too
+    index = 0
+    while index < len(lines):
+        opening = LOG_FENCE_RE.match(lines[index])
+        if opening:
+            char, size = opening[1][0], len(opening[1])
+            if size < unclosed.get(char, size + 1):
+                for end in range(index + 1, len(lines)):
+                    closing = LOG_FENCE_RE.match(lines[end])
+                    if (closing and closing[1][0] == char and len(closing[1]) >= size
+                            and not closing[2].strip()):
+                        fenced.update(range(index, end + 1))
+                        index = end
+                        break
+                else:
+                    unclosed[char] = size
+        index += 1
+    return fenced
+
+
 def scan_log_tag_gaps(vault: Path, log_path: Path, valid_ops: set[str],
                       epoch: date, deny_zones=()) -> tuple[list[str], list[str]]:
-    """log 노트에서 (태그 누락/형식오류 항목, 미승인 태그 항목)을 반환한다.
+    """log 노트에서 (태그 누락/형식오류 항목, 미승인 태그 항목)을 줄 번호와 함께 반환한다.
     epoch(태그 도입일) 이후 항목만 검사한다 — 과거 로그는 소급 대상이 아니므로
     '도입일 이후 로그는 100% 태그됨'이 결정론적으로 검증 가능한 사실이 된다.
-    fail-closed: 도입일 이후 로그형 라인이 엄격 형식을 벗어나면 조용히 넘기지 않고
+    fail-closed: 도입일 이후 항목이 엄격 형식을 벗어나면 조용히 넘기지 않고
     'malformed'로 색출한다(무태그 항목이 형식 변형으로 감사를 회피하는 것 방지)."""
     missing: list[str] = []
     unknown: list[str] = []
-    # 헤더의 형식 예시 등 코드펜스 안의 라인은 실제 로그가 아니므로 제외
-    text = CODE_FENCE_RE.sub("", read_vault_text(vault, log_path, "log_note", deny_zones))
-    for raw in text.splitlines():
-        strict = LOG_ENTRY_RE.match(raw)
-        excerpt = raw[:80]
-        if strict:
-            try:
-                entry_d = datetime.strptime(strict.group(1), "%Y-%m-%d").date()
-            except ValueError:
-                continue
-            if entry_d < epoch:
-                continue  # 도입일 이전 = 소급 대상 아님
-            summary = strict.group(2).lstrip()
-            tag_m = LOG_TAG_RE.match(summary)
-            if not tag_m:
-                missing.append(excerpt)
-            elif tag_m.group(1) not in valid_ops:
-                unknown.append(f"{excerpt}  (태그: [{tag_m.group(1)}])")
-            continue
-        # 엄격 패턴에 안 맞음 — 로그형(불릿+날짜) 후보인지 넓은 게이트로 재검사
-        loose = LOG_LIKE_RE.match(raw)
-        if not loose:
-            continue  # 로그 항목이 아님(헤더·산문·표 등) → 검사 대상 아님
+    text = read_vault_text(vault, log_path, "log_note", deny_zones)
+    lines = text.split("\n")
+    header, fenced = _frontmatter_line_count(text), _fenced_lines(lines)
+    for index, raw in enumerate(lines):
+        entry = LOG_START_RE.match(raw)
+        if (not entry or index < header or index in fenced
+                or not (entry[1] or LOG_BARE_TAIL_RE.match(raw, entry.end()))):
+            continue  # 로그 항목이 아님(헤더·산문·표·들여쓴 설명·코드 견본 등)
+        year, month, day = int(entry[2]), int(entry[3]), int(entry[4])
+        if (year, month, day) < (epoch.year, epoch.month, epoch.day):
+            continue  # 도입일 이전 = 소급 대상 아님
+        excerpt = f"{index + 1}행 `{raw[:80]}`"
         try:
-            entry_d = datetime.strptime(loose.group(1), "%Y-%m-%d").date()
+            date(year, month, day)
         except ValueError:
+            missing.append(f"{excerpt}  (형식오류: 달력에 없는 날짜)")
             continue
-        if entry_d < epoch:
+        strict = LOG_ENTRY_RE.match(raw)
+        if not strict:
+            missing.append(f"{excerpt}  (형식오류: `- YYYY-MM-DD HH:MM | 행위자 |` 벗어남)")
             continue
-        missing.append(f"{excerpt}  (형식오류: `- YYYY-MM-DD HH:MM | 행위자 |` 벗어남)")
+        tag = LOG_TAG_RE.match(strict.group(2).lstrip())
+        if not tag:
+            missing.append(excerpt)
+        elif tag.group(1) not in valid_ops:
+            unknown.append(f"{excerpt}  (태그: [{tag.group(1)}])")
     return missing, unknown
 
 
@@ -2566,6 +3019,16 @@ def compile_fact_patterns(ssot_facts, warnings: list[str]) -> list[tuple[str, re
         except re.error as e:
             warnings.append(f"ssot_facts '{label}' 정규식 컴파일 실패({e}) — 건너뜀.")
     return compiled
+
+
+def _fact_line(patterns: list[tuple[str, re.Pattern]], label: str, value: str, text: str) -> int:
+    """The first line of the note outside code where a pattern of this label finds this value (0: none)."""
+    kept = _outside_code(text)
+    for name, rx in patterns:
+        for m in rx.finditer(kept) if name == label else ():
+            if (m.group(1) if m.groups() else m.group(0)) == value:
+                return kept.count("\n", 0, m.start()) + 1
+    return 0
 
 
 # 규칙 제목 줄(#~###)과 그 정규화는 선형 시간으로 처리한다. 예전 정규식은 게으른 (.+?)나
@@ -2776,12 +3239,21 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
             diagnostics = validate_staged(vault, cfg, warning_diagnostics=extension_diagnostics)
         except (OSError, ValueError, HealthcheckError) as e:
             print(f"[vault-healthcheck] staged 오류: {e}", file=sys.stderr)
+            print("[vault-healthcheck] 검사를 끝내지 못해 커밋을 막았다. 위에 적힌 까닭을 고치고 다시 커밋한다. "
+                  "검사기 파일이 망가졌으면 /vault-upgrade가 다시 설치한다.", file=sys.stderr)
             return 1
         for diagnostic in diagnostics:
             print(diagnostic, file=sys.stderr)
         for finding in extension_diagnostics:
-            if finding["severity"] != "fatal":
+            if finding["severity"] == "info":
+                print(f"[vault-healthcheck] 참고: {finding['message']}", file=sys.stderr)
+            elif finding["severity"] != "fatal":
                 print(format_extension_warning(finding), file=sys.stderr)
+        for line in warning_help_lines(extension_diagnostics):
+            print(line, file=sys.stderr)
+        if diagnostics:
+            print("[vault-healthcheck] 커밋을 막았다. 위에 적힌 곳을 고쳐 git add 한 뒤 다시 커밋한다. "
+                  "여러 곳이면 /vault-lint가 한 번에 고친다.", file=sys.stderr)
         return 1 if diagnostics else 0
 
     # --- 볼트 감지: 00-meta/vault-config.json 이 없으면 조용히·정중히 무동작 ---
@@ -2838,8 +3310,8 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     deny_prefixes, deny_names = build_deny_rules(cfg.get("deny_zones"))
     exclude_names = {str(d).strip() for d in (cfg.get("exclude_dirs") or []) if str(d).strip()}
     required_keys = [str(k) for k in (cfg.get("required_keys") or [])]
-    enum_sets = {k: set(v) for k, v in (cfg.get("enums") or {}).items()
-                 if isinstance(v, list) and v}
+    enum_lists = {k: v for k, v in (cfg.get("enums") or {}).items()
+                  if isinstance(v, list) and v}
     try:
         fm_max_lines = int(cfg.get("frontmatter_max_lines") or 16)
     except (TypeError, ValueError):
@@ -2911,7 +3383,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         v = norm_cfg_path(cfg.get(key))
         if v:
             special_rels.add(v)
-    hub_stems = {Path(v).stem for v in special_rels}
+    hub_stems = {fold_path_part(Path(v).stem) for v in special_rels}
 
     # --- 파일 수집 ------------------------------------------------------------
     link_skipped: list[str] = []
@@ -2924,8 +3396,8 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     # 링크 해석용 인덱스는 deny zone 포함 전체(아카이브로 이동한 노트 링크는 유효),
     # 린트 대상은 deny zone·도구 문서·리포트 자신을 제외한 활성 영역만.
     # 주의: 옵시디언 frontmatter aliases 는 원시 위키링크를 해석하지 못한다 —
-    # 파일명(stem)만 해석 대상이다.
-    name_index = {p.stem for p in all_md}
+    # 파일명(stem)만 해석 대상이고, 옵시디언처럼 대소문자와 NFC/NFD 표기 차이는 무시한다.
+    name_index = {fold_path_part(p.stem) for p in all_md}
     targets: list[Path] = []
     tree_zone_notes: set[str] = set()
     for p in all_md:
@@ -2953,15 +3425,16 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
 
     # --- 본 검사 루프 ----------------------------------------------------------
     missing_fm: list[str] = []
-    missing_keys: list[tuple[str, list[str]]] = []
-    enum_violations: list[tuple[str, str, str]] = []
+    yaml_errors: list[str] = []
+    missing_keys: list[str] = []
+    enum_violations: list[str] = []
     unquoted_links: list[str] = []
     oversized_fm: list[tuple[str, int]] = []
     dead_links: list[tuple[str, str]] = []
     stale: list[tuple[str, str]] = []
     unreadable: list[tuple[str, str]] = []
     outgoing: dict[str, set[str]] = {}
-    incoming: dict[str, int] = {p.stem: 0 for p in targets}
+    incoming: dict[str, int] = {fold_path_part(p.stem): 0 for p in targets}
     note_types: dict[str, str] = {}
     fact_hits: dict[str, dict[str, list[str]]] = {label: {} for label, _ in fact_patterns}
     approved_note_texts: dict[str, str] = {}
@@ -3024,26 +3497,24 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
             fm_lines = len(fm.splitlines())
             if fm_lines > fm_max_lines:
                 oversized_fm.append((rel, fm_lines))
-            keys = parse_simple_yaml_keys(fm)
+            reading = read_frontmatter(fm)
+            keys = reading.values
             note_types[rel] = keys.get("type", "")
-            is_retired = keys.get("status", "") in ("withdrawn", "superseded")
+            is_retired = keys.get("status", "") in RETIRED_STATUS
             if exclude_retired and is_retired:
                 retired_excluded += 1
-            absent = [k for k in required_keys if k not in keys]
-            if absent:
-                missing_keys.append((rel, absent))
-            for field, allowed in enum_sets.items():
-                v = keys.get(field)
-                if v is not None and v not in allowed:
-                    enum_violations.append((rel, field, v))
-            fm_text_lines = fm.splitlines()
-            for index in unquoted_frontmatter_link_lines(fm):
-                unquoted_links.append(f"{rel} → `{fm_text_lines[index].strip()}`")
+            problems = _schema_problems(text, fm, reading, required_keys, enum_lists)
+            yaml_errors += [f"{_at_line(rel, line)} → {what}" for line, what in problems["yaml"]]
+            missing_keys += [f"{rel} → 누락: {what}" for _line, what in problems["keys"]]
+            enum_violations += [f"{_at_line(rel, line)} → {field}: `{value}` ({hint})"
+                                for line, field, value, hint in problems["enum"]]
+            unquoted_links += [f"{_at_line(rel, line)} → `{what}`" for line, what in problems["link"]]
             if stale_days > 0 and not (exclude_retired and is_retired):
                 try:
                     upd_d = datetime.strptime(keys.get("updated", ""), "%Y-%m-%d").date()
                     if (date.today() - upd_d).days > stale_days:
-                        stale.append((rel, keys.get("updated", "")))
+                        number = _frontmatter_line_numbers(text, fm)[reading.key_lines["updated"]]
+                        stale.append((_at_line(rel, number), keys.get("updated", "")))
                 except ValueError:
                     pass  # 날짜 미기재/형식 오류는 필수 키 검사 쪽에서 다룸
 
@@ -3051,17 +3522,22 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         clean_text = INLINE_CODE_RE.sub("", CODE_FENCE_RE.sub("", text))
 
         links: set[str] = set()
+        dead_here: list[str] = []
         for raw_target in wikilink_targets(clean_text):
-            base = normalize_link_target(raw_target)
+            base = normalize_link_target(raw_target, name_index)
             if base is None:
                 continue  # 자산 임베드([[img.png]] 등) — 노트 그래프 밖
+            base = fold_path_part(base)
             if base in incoming:
                 incoming[base] += 1
             if base not in name_index and base not in links:
                 # 같은 파일 안의 동일 데드링크는 1건으로 집계 (occurrence 중복 방지)
-                dead_links.append((rel, raw_target.strip()))
+                dead_here.append(raw_target)
             links.add(base)
-        outgoing[p.stem] = links
+        outgoing[fold_path_part(p.stem)] = links
+        if dead_here:
+            link_lines = _wikilink_lines(text)
+            dead_links += [(_at_line(rel, link_lines.get(raw, 0)), link_text(raw)) for raw in dead_here]
 
         if not (exclude_retired and is_retired):
             for label, rx in fact_patterns:
@@ -3074,7 +3550,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     if targets and len(unreadable) == len(targets):
         # 침묵 통과(silent green) 방지: 전 노트가 읽기 실패면 검사가 수행되지 않은 것이다.
         print("[vault-healthcheck] 오류: 검사 대상 전부를 읽지 못했습니다 — "
-              "잠금·권한·클라우드 하이드레이션 상태를 확인하세요.", file=sys.stderr)
+              "잠금·권한·클라우드 하이드레이션 상태와 파일 인코딩(UTF-8)을 확인하세요.", file=sys.stderr)
         return 1
 
     # Legacy schema/graph consumers exclude contract docs and the generated
@@ -3112,17 +3588,12 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         rel = rel_posix(p, vault)
         return rel == rules_dir_rel or rel.startswith(rules_dir_rel + "/")
 
-    unreadable_stems = {Path(rel).stem for rel, _ in unreadable}
-    orphans = [p for p in targets
-               if p.stem not in unreadable_stems
-               and not is_rule_doc(p)
-               and not outgoing.get(p.stem) and incoming.get(p.stem, 0) == 0
-               and p.stem not in hub_stems]
-    semi_orphans = [p for p in targets
-                    if p.stem not in unreadable_stems
-                    and not is_rule_doc(p)
-                    and incoming.get(p.stem, 0) == 0 and p.stem not in hub_stems
-                    and p not in orphans]
+    skipped_stems = hub_stems | {fold_path_part(Path(rel).stem) for rel, _ in unreadable}
+    unreferenced = [p for p in targets
+                    if incoming.get(fold_path_part(p.stem), 0) == 0
+                    and fold_path_part(p.stem) not in skipped_stems and not is_rule_doc(p)]
+    orphans = [p for p in unreferenced if not outgoing.get(fold_path_part(p.stem))]
+    semi_orphans = [p for p in unreferenced if outgoing.get(fold_path_part(p.stem))]
 
     # --- 인덱스 미등록 ----------------------------------------------------------
     unindexed: list[str] = []
@@ -3139,18 +3610,19 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
             return 1
         idx_links = set()
         for raw_target in wikilink_targets(idx_text):
-            base = normalize_link_target(raw_target)
+            base = normalize_link_target(raw_target, name_index)
             if base:
-                idx_links.add(base)
+                idx_links.add(fold_path_part(base))
         if args.positive_control:
             # Verify index entries against actual on-disk markdown files (Guarantee #2),
             # stripping inline code spans to match section 5 dead-link rules.
             phantom_idx_links = set()
             for raw_target in wikilink_targets(INLINE_CODE_RE.sub("", idx_text)):
-                base = normalize_link_target(raw_target)
+                base = normalize_link_target(raw_target, name_index)
                 if base:
                     phantom_idx_links.add(base)
-            index_phantom_links = sorted(link for link in phantom_idx_links if link not in name_index)
+            index_phantom_links = sorted(link for link in phantom_idx_links
+                                         if fold_path_part(link) not in name_index)
         scopes = [norm_cfg_path(s) for s in (cfg.get("index_scopes") or []) if norm_cfg_path(s)]
         meta_top = index_rel.split("/")[0] if "/" in index_rel else ""
         for p in targets:
@@ -3166,7 +3638,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                     continue
                 if note_types.get(rel) == "journal":
                     continue
-            if p.stem not in idx_links:
+            if fold_path_part(p.stem) not in idx_links:
                 unindexed.append(rel)
     else:
         index_skip_note = "- 검사 생략 (config의 index_note 미설정 또는 파일 없음)"
@@ -3278,6 +3750,8 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
             drift_findings = checkpoint_drift_warnings(vault, cfg)
             checkpoint_change_count = len(drift_findings)
             extension_diagnostics.extend(drift_findings)
+    size_notes = [x["message"] for x in extension_diagnostics if x["severity"] == "info"]
+    extension_diagnostics = [x for x in extension_diagnostics if x["severity"] != "info"]
     promoted_count = sum(x["severity"] == "fatal" for x in extension_diagnostics)
 
     # --- 섹션 14c: 분기·태그 밖 HEAD를 가진 연결 작업 트리 (선택, v0.50.0) ---------
@@ -3294,7 +3768,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         positive_control_passed, positive_control_checks = run_positive_control()
 
     # --- 집계 ------------------------------------------------------------------
-    total_issues = (len(missing_fm) + len(missing_keys) + len(enum_violations)
+    total_issues = (len(missing_fm) + len(yaml_errors) + len(missing_keys) + len(enum_violations)
                     + len(unquoted_links) + len(oversized_fm)
                     + len(dead_links) + len(orphans) + len(semi_orphans)
                     + len(unindexed) + len(stale) + len(fact_conflicts)
@@ -3315,7 +3789,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
     #   로그 태그 누락·미승인·형식오류 → grep 데이터 계약 위반
     # 관리성(과대 프런트매터·데드링크·고아·미등록·노화·SSOT 대기)은 리포트만 남기고 0 —
     # 매번 exit 1 이면 신호가 무의미해진다.
-    critical = (len(missing_fm) + len(missing_keys) + len(enum_violations)
+    critical = (len(missing_fm) + len(yaml_errors) + len(missing_keys) + len(enum_violations)
                 + len(unquoted_links) + len(log_tag_missing) + len(log_tag_unknown)
                 + promoted_count
                 + (0 if positive_control_passed else 1))
@@ -3350,11 +3824,13 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
         f"## 1. 프런트매터 누락 — 치명 ({len(missing_fm)})",
         *([f"- {x}" for x in missing_fm] or ["- 없음"]),
         "",
+        *([f"## 1b. 프런트매터 YAML 오류 — 치명 ({len(yaml_errors)})",
+           *[f"- {x}" for x in yaml_errors], ""] if yaml_errors else []),
         f"## 2. 필수 키 누락 — 치명 ({len(missing_keys)})",
-        *([f"- {f} → 누락: {', '.join(ks)}" for f, ks in missing_keys] or ["- 없음"]),
+        *([f"- {x}" for x in missing_keys] or ["- 없음"]),
         "",
         f"## 3. Enum 위반 — 치명 ({len(enum_violations)})",
-        *([f"- {f} → {k}: `{v}`" for f, k, v in enum_violations] or ["- 없음"]),
+        *([f"- {x}" for x in enum_violations] or ["- 없음"]),
         "",
         f"## 4. 프런트매터 내 따옴표 없는 위키링크 — 치명·YAML 붕괴 위험 ({len(unquoted_links)})",
         *([f"- {x}" for x in unquoted_links] or ["- 없음"]),
@@ -3389,7 +3865,9 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
                for label, vals in fact_conflicts
                for line in (
                    [f"- **{label}**: {len(vals)}개 값 충돌"]
-                   + [f"    - `{val}` → {', '.join(notes)}" for val, notes in sorted(vals.items())]
+                   + ["    - `{}` → {}".format(val, ", ".join(
+                       _at_line(rel, _fact_line(fact_patterns, label, val, approved_note_texts[rel]))
+                       for rel in notes)) for val, notes in sorted(vals.items())]
                )] or ["- 없음"]),
         ]
     else:
@@ -3481,11 +3959,13 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
               or ["- 인덱스 유령 링크: 없음"]),
             "",
         ]
-    if extension_diagnostics:
+    if extension_diagnostics or size_notes:
         lines += [
-            f"## 15. Markdown warning extensions ({len(extension_diagnostics)})",
-            "  (New checks warn by default; fatal promotion requires current checker/corpus hashes and zero-FP replay.)",
+            f"## 15. 확장 경고 ({len(extension_diagnostics)})",
+            "  (경고만 하는 검사다. 치명으로 올리려면 지금 검사기와 시험 자료의 해시, 거짓 경보 0건 기록이 있어야 한다)",
+            *warning_help_lines(extension_diagnostics),
             *[f"- {format_extension_warning(x)}" for x in extension_diagnostics],
+            *[f"  참고: {message}" for message in size_notes],
             "",
         ]
 

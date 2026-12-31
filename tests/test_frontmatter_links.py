@@ -173,7 +173,12 @@ PLAIN_INDICATOR_CASES = [
     ('P3', 'title: :x\n  - [[B]]', []),
 ]
 NOTE_PATH = "20-knowledge/note.md"
-LINK_MESSAGE = "스테이징 차단: " + NOTE_PATH + " — 프런트매터 내 따옴표 없는 위키링크: "
+
+
+def link_message(text: str, line: int) -> str:
+    """The message for one line of a case, which starts in line 3 of its note."""
+    return (f"스테이징 차단: {NOTE_PATH}:{line + 3} — 프런트매터 내 따옴표 없는 위키링크: "
+            f"{text.splitlines()[line].strip()}")
 
 
 class CaseTableTests(unittest.TestCase):
@@ -238,8 +243,7 @@ class GateTests(unittest.TestCase):
             text, lines = CASE[case_id]
             with self.subTest(case=case_id):
                 self.assertEqual(len(lines), 1)
-                stripped = text.splitlines()[lines[0]].strip()
-                self.assertEqual(self.link_messages(case_id), [LINK_MESSAGE + stripped])
+                self.assertEqual(self.link_messages(case_id), [link_message(text, lines[0])])
 
     def assert_not_reported(self, case_ids: tuple[str, ...]) -> None:
         for case_id in case_ids:
@@ -266,7 +270,7 @@ class GateTests(unittest.TestCase):
             with self.subTest(case=case_id):
                 note = '---\ntitle: "T"\n' + text + "\n---\nbody\n"
                 errors = vault_healthcheck._staged_schema_errors(NOTE_PATH, note, self.config)
-                expected = [LINK_MESSAGE + text.splitlines()[line].strip() for line in lines]
+                expected = [link_message(text, line) for line in lines]
                 self.assertEqual([error for error in errors if "따옴표 없는 위키링크" in error], expected)
 
     def test_properties_before_quoted_flow_items_are_not_reported(self) -> None:
@@ -308,7 +312,7 @@ class FullModeTests(unittest.TestCase):
         self.assertIn("치명 3건", result.stdout)
         for number, case_id in enumerate(("C02", "C03", "C04"), start=1):
             with self.subTest(case=case_id):
-                self.assertIn(f"20-knowledge/form {number}.md → `{CASE[case_id][0]}`", report)
+                self.assertIn(f"20-knowledge/form {number}.md:3 → `{CASE[case_id][0]}`", report)
 
 
 class TemplateTests(unittest.TestCase):

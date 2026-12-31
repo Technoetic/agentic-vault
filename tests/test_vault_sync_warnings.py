@@ -6,7 +6,8 @@ already contains sync-style names and a drifted checkpoint, so the default path
 is compared byte for byte (report text is compared after universal-newline
 decoding because the engine writes it in text mode). Its section15 case adds a
 link to a missing heading, so v0.24.0 already writes report section 15 there,
-the section the opt-in warnings extend.
+the section the opt-in warnings extend. CHANGED_TEXT lists the report texts that
+were changed on purpose since then.
 """
 from __future__ import annotations
 
@@ -42,10 +43,24 @@ RUNTIME = "00-meta/.agentic-vault/runtime"
 SYNC_CODES = {"sync-conflict-copy", "sync-temp-file", "sync-user-pattern", "checkpoint-drift"}
 OPT_IN = {"sync_conflict_check": True, "sync_conflict_patterns": ["*.conflict-copy.md"],
           "checkpoint_drift_check": True}
+CHANGED_TEXT = (
+    ("- 20-knowledge/Plan.md → [[Missing note]]", "- 20-knowledge/Plan.md:4 → [[Missing note]]"),
+    ("## 15. Markdown warning extensions (1)\n"
+     "  (New checks warn by default; fatal promotion requires current checker/corpus hashes and zero-FP replay.)\n",
+     "## 15. 확장 경고 (1)\n"
+     "  (경고만 하는 검사다. 치명으로 올리려면 지금 검사기와 시험 자료의 해시, 거짓 경보 0건 기록이 있어야 한다)\n"
+     "  [missing-anchor] 링크의 # 뒤에 적은 제목이나 블록 표시가 그 노트에 없다\n"),
+)
 
 
 def load_golden() -> dict:
-    return json.loads(GOLDEN.read_text(encoding="utf-8"))
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    for old, new in CHANGED_TEXT:
+        reports = [case["expected"] for case in golden["cases"].values() if old in case["expected"]["report"]]
+        assert reports, f"the fixture no longer holds {old!r}"
+        for expected in reports:
+            expected["report"] = expected["report"].replace(old, new)
+    return golden
 
 
 def fixed_date(today: str) -> type:
@@ -117,7 +132,7 @@ def section_15_lines(report: str) -> list[str]:
 
 
 class DefaultOutputGoldenTests(unittest.TestCase):
-    """Without the new keys the engine must print and write what v0.24.0 did."""
+    """Without the new keys the engine must print and write what v0.24.0 did, CHANGED_TEXT aside."""
 
     def setUp(self) -> None:
         self.golden = load_golden()
@@ -155,7 +170,7 @@ class DefaultOutputGoldenTests(unittest.TestCase):
         expected = self.golden["cases"]["section15"]["expected"]
         default_section = section_15_lines(expected["report"])
         # v0.24.0 already writes section 15 here: one missing-anchor warning, no sync code.
-        self.assertEqual(default_section[0], "## 15. Markdown warning extensions (1)")
+        self.assertEqual(default_section[0], "## 15. 확장 경고 (1)")
         self.assertEqual(len(default_section), 2)
         self.assertIn(" [missing-anchor] ", default_section[1])
         self.assertEqual(section_15_codes(expected["report"]), [])
@@ -167,7 +182,7 @@ class DefaultOutputGoldenTests(unittest.TestCase):
         codes = {code for _path, code in section_15_codes(result["report"])}
         self.assertEqual(codes, SYNC_CODES)
         self.assertEqual(opted_section[0],
-                         f"## 15. Markdown warning extensions ({len(opted_section) - 1})")
+                         f"## 15. 확장 경고 ({len(opted_section) - 1})")
         self.assertEqual(result["exit"], expected["exit"])
         self.assertIn("(치명 0건)", result["stdout"])
 

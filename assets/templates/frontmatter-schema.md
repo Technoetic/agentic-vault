@@ -21,7 +21,7 @@ AI는 노트 생성 전 반드시 이 스키마를 따른다. 본문 인라인 �
 ---
 title: "고유한 식별자이자 명확한 제목 (String, 필수)"
 type: concept | guide | reference | tool | pattern | journal | person | organization | meeting | decision | project   # Enum, 필수
-status: active | draft | archive           # 문서 생명주기, 필수
+status: active | draft | archive | withdrawn | superseded   # 문서 생명주기, 필수
 ai_priority: high | medium | low | archive # AI 스캔 우선순위, 필수
 tags: [최소 1개 이상의 소문자 태그]        # 필수
 domain: "상위 폴더와 일치하는 도메인명"     # 선택 (예: meta, 지식 도메인명)
@@ -50,8 +50,12 @@ aliases는 명시적인 query expansion에만 쓰며 위키링크 대상 파일�
    따옴표 없는 대괄호는 YAML 중첩 배열로 오파싱되어 Dataview 등 프런트매터 소비자 전체가 붕괴한다.
 2. 다중 링크는 하이픈 리스트 + 항목별 이중 따옴표를 권장한다.
 3. `type`, `status`, `ai_priority`는 위에 열거된 Enum 값만 사용한다. 임의의 값 발명 금지.
+   `withdrawn`은 근거가 철회된 노트에 `withdrawn_reason`과 함께, `superseded`는 새 노트로 대체된 노트에
+   `superseded_by: "[[새 노트]]"`와 함께 쓴다.
 4. `updated`는 본문을 수정할 때마다 오늘 날짜로 갱신한다.
 5. 날짜는 ISO 8601(`YYYY-MM-DD`)만 사용한다.
+6. 값 안에 `: `이 있거나 값이 따옴표·괄호로 시작하면 값 전체를 따옴표로 감싼다(`title: "새: 둘"`).
+   들여쓰기에는 탭을 쓰지 않는다.
 
 ## Dataview 활용 예시
 
