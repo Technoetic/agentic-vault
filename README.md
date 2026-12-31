@@ -133,7 +133,7 @@ Claude Code에는 자동 기억이 들어 있다. 표에서 자동 기억 쪽은
 
 agentic-vault는 여기에 정해진 자리에 남는 인계, git 이력, 커밋 전 검사를 더한다. 이 검사는 커밋이 어떤 사실을 바꿨을 때 다른 노트에 옛 값으로 남은 줄과 주제가 가까운 노트도 알려 준다([고칠 곳 알림](docs/stale-lines.md)).
 
-**원래 있는 기억으로 충분한 경우:** 혼자서 Claude Code만 쓰고, 프로젝트가 짧고, 나중에 사람이 읽을 노트가 필요 없다면 이 플러그인은 없어도 된다. 작은 볼트에서 규칙 몇 줄만 적어 둔 경우와 견주었을 때 맞힌 답은 더 많지 않았고 비용은 더 들었다. <<COMPARISON>>
+**원래 있는 기억으로 충분한 경우:** 혼자서 Claude Code만 쓰고, 프로젝트가 짧고, 나중에 사람이 읽을 노트가 필요 없다면 이 플러그인은 없어도 된다. `CLAUDE.md`에 규칙 일곱 줄만 적어 둔 경우와 견주었을 때 맞힌 답도 고친 옛 노트도 더 많지 않았고, 비용은 더 들었다. 노트 448개인 볼트에서 Opus는 1.3배, Haiku는 2.4배였다([견준 방법과 숫자](docs/rules-comparison.md)).
 
 **함께 쓸 때:** 사실과 결정은 볼트에 적는다. Claude Code가 스스로 남기는 기억은 켜 두어도 된다. 둘이 다르면 볼트를 따른다.
 
@@ -268,12 +268,12 @@ sequenceDiagram
 <!-- md-viz:end:repo-kpi -->
 
 <details>
-<summary>추적 파일 1,252개 영역별 구성 보기 (v0.94.0 기준)</summary>
+<summary>추적 파일 1,255개 영역별 구성 보기 (v0.94.0 기준)</summary>
 
 <!-- md-viz:start:repo-composition -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/art/repo-composition-dark.svg">
-  <img src="docs/art/repo-composition.svg" width="640" alt="추적 파일 1,252개 중 시험과 문서가 64%를 차지한다. v0.94.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 395개 · 31.5%; 문서 · docs/: 409개 · 32.7%; 패키지 · antigravity/: 210개 · 16.8%; 스킬·엔진 · skills/: 90개 · 7.2%; 저장소 도구 · scripts/: 72개 · 5.8%; 템플릿·훅 · assets/: 35개 · 2.8%; 명령·훅·설정 (기타): 41개 · 3.3%">
+  <img src="docs/art/repo-composition.svg" width="640" alt="추적 파일 1,255개 중 시험과 문서가 64%를 차지한다. v0.94.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 395개 · 31.5%; 문서 · docs/: 412개 · 32.8%; 패키지 · antigravity/: 210개 · 16.7%; 스킬·엔진 · skills/: 90개 · 7.2%; 저장소 도구 · scripts/: 72개 · 5.7%; 템플릿·훅 · assets/: 35개 · 2.8%; 명령·훅·설정 (기타): 41개 · 3.3%">
 </picture>
 <!-- md-viz:end:repo-composition -->
 

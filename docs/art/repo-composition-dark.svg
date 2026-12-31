@@ -1,34 +1,34 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="341" viewBox="0 0 640 341" role="img" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif">
 <!-- md-viz donut dark -->
-<title>추적 파일 1,252개 중 시험과 문서가 64%를 차지한다</title>
-<desc>추적 파일 1,252개 중 시험과 문서가 64%를 차지한다. v0.94.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 395개 · 31.5%; 문서 · docs/: 409개 · 32.7%; 패키지 · antigravity/: 210개 · 16.8%; 스킬·엔진 · skills/: 90개 · 7.2%; 저장소 도구 · scripts/: 72개 · 5.8%; 템플릿·훅 · assets/: 35개 · 2.8%; 명령·훅·설정 (기타): 41개 · 3.3%</desc>
+<title>추적 파일 1,255개 중 시험과 문서가 64%를 차지한다</title>
+<desc>추적 파일 1,255개 중 시험과 문서가 64%를 차지한다. v0.94.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 395개 · 31.5%; 문서 · docs/: 412개 · 32.8%; 패키지 · antigravity/: 210개 · 16.7%; 스킬·엔진 · skills/: 90개 · 7.2%; 저장소 도구 · scripts/: 72개 · 5.7%; 템플릿·훅 · assets/: 35개 · 2.8%; 명령·훅·설정 (기타): 41개 · 3.3%</desc>
 <rect x="0.75" y="0.75" width="638.5" height="339.5" rx="12" fill="#0d1117"/>
-<text x="20" y="39.52" font-size="24" fill="#f0f6fc" font-weight="600">추적 파일 1,252개 중 시험과 문서가 64%를 차지한다</text>
+<text x="20" y="39.52" font-size="24" fill="#f0f6fc" font-weight="600">추적 파일 1,255개 중 시험과 문서가 64%를 차지한다</text>
 <text x="20" y="64.64" font-size="18" fill="#9198a1">v0.94.0 기준 git ls-tree 집계 (단위: 파일)</text>
-<path data-share="0.315495" d="M120 104A100 100 0 0 1 212.43 242.16L177.31 227.66A62 62 0 0 0 120 142Z" fill="#4493f8"/>
-<path data-share="0.326677" d="M211.65 244A100 100 0 0 1 43.35 268.23L72.48 243.82A62 62 0 0 0 176.82 228.8Z" fill="#e76624"/>
-<path data-share="0.167732" d="M42.09 266.68A100 100 0 0 1 26.28 169.11L61.9 182.37A62 62 0 0 0 71.69 242.86Z" fill="#00a888"/>
-<path data-share="0.071885" d="M27 167.24A100 100 0 0 1 50.91 131.71L77.16 159.18A62 62 0 0 0 62.34 181.21Z" fill="#d28e05"/>
-<path data-share="0.057508" d="M52.37 130.34A100 100 0 0 1 80.93 111.95L95.78 146.93A62 62 0 0 0 78.07 158.33Z" fill="#e24d8b"/>
-<path data-share="0.027955" d="M82.78 111.19A100 100 0 0 1 97.62 106.54L106.12 143.57A62 62 0 0 0 96.92 146.46Z" fill="#0aac23"/>
-<path data-share="0.032748" d="M99.57 106.11A100 100 0 0 1 118 104.02L118.76 142.01A62 62 0 0 0 107.33 143.31Z" fill="#9887ef"/>
-<text x="120" y="204" font-size="28" fill="#f0f6fc" text-anchor="middle" font-weight="600">1,252개</text>
+<path data-share="0.314741" d="M120 104A100 100 0 0 1 212.61 241.72L177.42 227.39A62 62 0 0 0 120 142Z" fill="#4493f8"/>
+<path data-share="0.328287" d="M211.84 243.57A100 100 0 0 1 43.01 267.82L72.27 243.57A62 62 0 0 0 176.94 228.53Z" fill="#e76624"/>
+<path data-share="0.167331" d="M41.75 266.27A100 100 0 0 1 26.38 168.84L61.96 182.2A62 62 0 0 0 71.49 242.6Z" fill="#00a888"/>
+<path data-share="0.071713" d="M27.11 166.98A100 100 0 0 1 51.04 131.58L77.24 159.1A62 62 0 0 0 62.41 181.05Z" fill="#d28e05"/>
+<path data-share="0.057371" d="M52.5 130.22A100 100 0 0 1 81.01 111.91L95.83 146.91A62 62 0 0 0 78.15 158.26Z" fill="#e24d8b"/>
+<path data-share="0.027888" d="M82.86 111.15A100 100 0 0 1 97.66 106.53L106.15 143.57A62 62 0 0 0 96.97 146.43Z" fill="#0aac23"/>
+<path data-share="0.032669" d="M99.62 106.1A100 100 0 0 1 118 104.02L118.76 142.01A62 62 0 0 0 107.36 143.3Z" fill="#9887ef"/>
+<text x="120" y="204" font-size="28" fill="#f0f6fc" text-anchor="middle" font-weight="600">1,255개</text>
 <text x="120" y="227" font-size="18" fill="#9198a1" text-anchor="middle">추적 파일</text>
 <rect x="250" y="90" width="14" height="14" fill="#4493f8" rx="3"/>
 <text x="274" y="104.6" font-size="20" fill="#f0f6fc">시험 · tests/</text>
 <text x="620" y="104" font-size="18" fill="#9198a1" text-anchor="end">395개 · 31.5%</text>
 <rect x="250" y="124" width="14" height="14" fill="#e76624" rx="3"/>
 <text x="274" y="138.6" font-size="20" fill="#f0f6fc">문서 · docs/</text>
-<text x="620" y="138" font-size="18" fill="#9198a1" text-anchor="end">409개 · 32.7%</text>
+<text x="620" y="138" font-size="18" fill="#9198a1" text-anchor="end">412개 · 32.8%</text>
 <rect x="250" y="158" width="14" height="14" fill="#00a888" rx="3"/>
 <text x="274" y="172.6" font-size="20" fill="#f0f6fc">패키지 · antigravity/</text>
-<text x="620" y="172" font-size="18" fill="#9198a1" text-anchor="end">210개 · 16.8%</text>
+<text x="620" y="172" font-size="18" fill="#9198a1" text-anchor="end">210개 · 16.7%</text>
 <rect x="250" y="192" width="14" height="14" fill="#d28e05" rx="3"/>
 <text x="274" y="206.6" font-size="20" fill="#f0f6fc">스킬·엔진 · skills/</text>
 <text x="620" y="206" font-size="18" fill="#9198a1" text-anchor="end">90개 · 7.2%</text>
 <rect x="250" y="226" width="14" height="14" fill="#e24d8b" rx="3"/>
 <text x="274" y="240.6" font-size="20" fill="#f0f6fc">저장소 도구 · scripts/</text>
-<text x="620" y="240" font-size="18" fill="#9198a1" text-anchor="end">72개 · 5.8%</text>
+<text x="620" y="240" font-size="18" fill="#9198a1" text-anchor="end">72개 · 5.7%</text>
 <rect x="250" y="260" width="14" height="14" fill="#0aac23" rx="3"/>
 <text x="274" y="274.6" font-size="20" fill="#f0f6fc">템플릿·훅 · assets/</text>
 <text x="620" y="274" font-size="18" fill="#9198a1" text-anchor="end">35개 · 2.8%</text>

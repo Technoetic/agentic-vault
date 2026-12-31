@@ -18,7 +18,7 @@ codex plugin add agentic-vault@agentic-vault-local
 <details>
 <summary>버전별 변경 사항과 호환성 기록</summary>
 
-## v0.94.0 — Front matter as YAML reads it, a search that reads every note and a clean removal
+## v0.94.0 — More broken front matter stopped, a search of up to 20,000 notes and a clean removal
 
 The commit check reads front matter, links and log lines as YAML and Obsidian do. It stops notes whose properties are broken, lets harmless spellings pass, and also judges merges and a vault in a folder of a larger repository. When a commit changes a fact, it names lines of other notes that may still say the old one, and other notes on the same subject; `skip_stale_lines` turns this off. The default search of `$vault-recall` reads up to 20,000 notes and 256 MiB, cites the line that answers best and marks superseded, withdrawn and archived notes. A git vault gets only the files that the commit check needs, and one command takes them out again. Session start withholds private keys behind quote, list or table marks and values on the line below their label. Outside a vault the session hooks start no Python, and in a folder inside a vault one line says to open the session at its top. The closing command is shorter and asks before anything is saved to a memory server. In Codex the changed rules reach the generated `AGENTS.md` with `$vault-upgrade`.
 

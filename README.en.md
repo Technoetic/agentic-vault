@@ -15,8 +15,9 @@ should use the same notes, or if you want to read and correct what is remembered
 
 You do not need it if you work alone, use only Claude Code, have short projects and nobody wants to
 read the notes. The memory that is built into Claude Code is enough for that. You may leave it on when
-you use a vault, too. If the two differ, follow the vault. Compared with a few written rules in a small
-vault, the plugin did not give more right answers, and it cost more.
+you use a vault, too. If the two differ, follow the vault. Compared with seven written rules in a vault
+of 448 notes, the plugin did not give more right answers, and it cost more
+([numbers, in Korean](docs/rules-comparison.md)).
 
 ## What you need
 

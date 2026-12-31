@@ -7757,7 +7757,7 @@ class V0930ReleaseMetadataTests(unittest.TestCase):
 
 
 class V0940ReleaseMetadataTests(unittest.TestCase):
-    CODEX_EN = "## v0.94.0 — Front matter as YAML reads it, a search that reads every note and a clean removal"
+    CODEX_EN = "## v0.94.0 — More broken front matter stopped, a search of up to 20,000 notes and a clean removal"
 
     def test_release_and_contract(self):
         note = (REPO_ROOT / "docs/releases/v0.94.0.md").read_text(encoding="utf-8")
