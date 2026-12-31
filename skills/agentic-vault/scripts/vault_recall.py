@@ -954,8 +954,8 @@ def _legacy_recall(
                 match["line"], line = proof
                 match["snippet"] = _snippet(line, phrase, query_terms)
                 supporting_paths.add(rel_path)
-            superseded_by = lc_meta["fields"].get("superseded_by")
-            lc_status = lc_meta["lifecycle_status"] or ("superseded" if superseded_by else None)
+            superseded_by = lc_meta["fields"].get("superseded_by") if lc_meta["replaced"] else None
+            lc_status = lc_meta["lifecycle_status"] or ("superseded" if lc_meta["replaced"] else None)
             if lc_status is not None:
                 match["lifecycle_status"] = lc_status
                 if isinstance(superseded_by, str) and superseded_by:

@@ -63,6 +63,7 @@ _SEMANTIC_HEADER_KEYS = frozenset(("title", "aliases", "tags", "summary"))
 RRF_K = 60
 LEXICAL_NGRAM_MODES = ("hangul2",)
 MAX_NGRAM_QUERY_TERMS = 128
+MAX_QUESTION_UNITS = 512  # of backend="auto": 32 terms of 17 syllables each
 # Precomposed Hangul syllables U+AC00..U+D7A3. Jamo and other scripts are not split.
 _HANGUL_FIRST, _HANGUL_LAST = chr(0xAC00), chr(0xD7A3)
 _HANGUL_SEGMENT = re.compile(f"[{_HANGUL_FIRST}-{_HANGUL_LAST}]+|[^{_HANGUL_FIRST}-{_HANGUL_LAST}]+")
@@ -82,6 +83,9 @@ _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 _ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)\Z")
 _FIELD = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$")
 _LINK = re.compile(r"\[\[([^\[\]\n]{1,512})\]\]")
+# YAML values that say nothing, and a value or a list item on a line below its key.
+_NO_VALUE = re.compile(r"(?:null|~|\"\s*\"|'\s*'|\[\s*\])?(?:(?:^|\s+)#.*)?", re.IGNORECASE)
+_BELOW_KEY = re.compile(r"(?:\s*-(?=\s|$)|\s)(.*)")
 _TEMPORAL_FIELDS = {"valid_from", "valid_until", "checked_at", "superseded_by"}
 _RETIRED_LIFECYCLE_STATUSES = frozenset({"withdrawn", "superseded", "archive"})
 # Statuses that drop a source when an explicit as_of is given. "annotate_only"
@@ -195,11 +199,17 @@ def _status_scalar(value: str) -> str:
     return s.strip().casefold()
 
 
+def _says_nothing(value: str) -> bool:
+    """Whether a YAML value is null, ~, an empty string or list, or only a comment."""
+    return _NO_VALUE.fullmatch(value.strip()) is not None
+
+
 def _metadata(text: str) -> dict:
     lines = text.splitlines()
     fields: dict[str, str] = {}
     errors: list[str] = []
     lifecycle_status: str | None = None
+    replaced = below = False  # superseded_by holds a value; its value may stand on the next lines
     if lines and lines[0].strip() == "---":
         closed = False
         seen: set[str] = set()
@@ -207,6 +217,10 @@ def _metadata(text: str) -> dict:
             if line.strip() == "---":
                 closed = True
                 break
+            if below and not _says_nothing(line):
+                item = _BELOW_KEY.match(line)
+                below = item is not None
+                replaced = replaced or below and not _says_nothing(item[1])
             if line.lstrip().startswith("<<:"):
                 errors.append("inherited_temporal_metadata")
             match = _FIELD.match(line)
@@ -234,6 +248,9 @@ def _metadata(text: str) -> dict:
                 continue
             if name not in _TEMPORAL_FIELDS:
                 continue
+            if name == "superseded_by":
+                below = _says_nothing(value)
+                replaced = replaced or not below
             if name in seen:
                 errors.append("duplicate_" + name)
                 continue
@@ -253,7 +270,7 @@ def _metadata(text: str) -> dict:
                 errors.append("invalid_" + name)
     if "valid_from" in dates and "valid_until" in dates and dates["valid_from"] >= dates["valid_until"]:
         errors.append("nonpositive_validity_interval")
-    return {"fields": fields, "dates": dates, "errors": sorted(set(errors)), "lifecycle_status": lifecycle_status}
+    return {"fields": fields, "dates": dates, "errors": sorted(set(errors)), "lifecycle_status": lifecycle_status, "replaced": replaced}
 
 
 def _filename(target: str) -> str | None:
@@ -279,8 +296,13 @@ def _temporal(doc: dict, documents: dict, filenames: dict, as_of: datetime | Non
     fields, dates = meta["fields"], meta["dates"]
     lifecycle_status = meta.get("lifecycle_status")
     result = {"status": "unknown", "currentness": "unknown", **fields, "errors": meta["errors"]}
+    if not meta["replaced"]:
+        result.pop("superseded_by", None)  # null, ~ or an empty string
     if lifecycle_status in _RETIRED_LIFECYCLE_STATUSES:
         result["lifecycle_status"] = lifecycle_status
+    elif meta["replaced"] and "superseded_by" not in fields:
+        # The name cannot be read here (a comment behind it, a list): the note is marked without it.
+        result["lifecycle_status"] = "superseded"
     if meta["errors"]:
         result["status"] = "invalid"
         return result
@@ -506,7 +528,7 @@ def _question_units(query_terms) -> list[tuple[str, re.Pattern | None, str]]:
                 open_end = len(segment) >= 4 and segment.isalpha()
                 word = re.compile(f"(?<!{beside}){re.escape(segment)}{particle}" + ("" if open_end else f"(?!{beside})"))
                 units[segment] = word, term if len(segment) == 1 or segment.isdigit() else segment
-    return [(unit, word, inside) for unit, (word, inside) in units.items()][:MAX_NGRAM_QUERY_TERMS]
+    return [(unit, word, inside) for unit, (word, inside) in units.items()]
 
 
 def _count_units(folded: str, units) -> dict[tuple[str, bool], int]:
@@ -581,7 +603,7 @@ def _heaviest_part(line: str, units, weights: dict) -> str:
         last += 1
     begin = min(begins[(first + last) // 2], len(clean) - size)
     end = begin + size
-    # Cut at a space where one is near: the filter of the MCP server does not know half of a token.
+    # Cut at a space where one is near.
     if begin:
         begin = clean.find(" ", begin - 1, begin + size // 4) + 1 or begin
     if end < len(clean) and (space := clean.rfind(" ", end - size // 4, end + 1)) >= 0:
@@ -1308,7 +1330,7 @@ def _abstention_gate(ranked: list[dict], withheld_out: set, dropped: set,
         "note": "the gate reads the two strongest channel signals, never the fused rank; thresholds are the caller's calibration",
     }
 
-def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None, abstain_margin=None, abstain_floor=None, lineage_tags=False, lineage_gate=False, lineage_approve=(), include_blast_radius=False, corroboration_boost=False, skeletonize_siblings=False, full_diagnostics=False, _withheld_paths=()) -> dict:
+def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *, as_of=None, expand_links=0, backend="lexical", external_candidates=None, excluded_sources=(), expand_query=False, query_mapping=None, lexical_ngrams=None, temporal_filter="exclude", exclude_withdrawn=False, exclude_superseded=False, raw_snippets=False, miss_diagnostics=False, separate_channel_scores=False, include_null_control=False, origin_occupancy=False, max_untrusted_results=None, abstain_margin=None, abstain_floor=None, lineage_tags=False, lineage_gate=False, lineage_approve=(), include_blast_radius=False, corroboration_boost=False, skeletonize_siblings=False, full_diagnostics=False, _withheld_paths=(), _mask_line=None) -> dict:
     """Retrieve source-bound review context; explicit temporal bounds are half-open.
 
     as_of: ISO date (UTC midnight) or zoned ISO datetime. checked_at is an
@@ -1649,6 +1671,9 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         diagnostics["query_terms_used"] = len(query_terms)
     if automatic:
         units = _question_units(query_terms)
+        if len(units) > MAX_QUESTION_UNITS:
+            units = units[:MAX_QUESTION_UNITS]
+            query_limits = tuple(dict.fromkeys((*query_limits, "query_term_limit")))
         bm25, unit_weights, unit_titles = _rank_units(eligible, units)
         lexical_matches = {rel: {"path": rel, "line": 0, "title": title[:_legacy.MAX_TITLE_CHARS], "snippet": ""}
                            for rel, title in unit_titles.items()}
@@ -1656,7 +1681,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
         if temporal_time is None and not _asks_for_the_past(phrase, documents):
             for rel in bm25:
                 metadata = eligible[rel]["metadata"]
-                if metadata["lifecycle_status"] or "superseded_by" in metadata["fields"]:
+                if metadata["lifecycle_status"] or metadata["replaced"]:
                     bm25[rel] *= RETIRED_SHARE
     else:
         rank_document = _query_expansion.rank_expanded if expand_query else _legacy._rank_document
@@ -1952,6 +1977,11 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 # Only the file name matched.
                 match.update(_fallback(doc, phrase, query_terms), score=match["score"])
             match["source"] = _source(doc, match)
+        if _mask_line is not None and match["line"]:
+            # The MCP server hides secrets in the whole line: its filter does not know a piece of one.
+            line = documents[match["path"]]["text"].splitlines()[match["line"] - 1]
+            if (masked := _mask_line(line)) != line:
+                match["snippet"] = _heaviest_part(masked, units, unit_weights)
         selected.append(match)
         if len(selected) >= limit:
             break

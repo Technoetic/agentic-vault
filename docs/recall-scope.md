@@ -11,13 +11,17 @@ was not read.
 | Bytes of all notes | 256 MiB, or `recall.max_total_read_bytes` if that is larger | 16 MiB, or `recall.max_total_read_bytes` |
 | Bytes of one note | 512 KiB | 512 KiB |
 | Folder entries | 20,000 | 20,000 |
+| Question | 1,000 characters and 32 words; of these the first 512 words and syllable pairs | 1,000 characters and 32 words |
 
 `auto` reads every note once and holds the text in memory until the search ends. The MCP
-server searches with `auto` too, but shows only the first 64 MiB of notes. When a
-limit cuts something, text output adds a `recall left out: ...` line with the number of
+server searches with `auto` too, but reads the notes in the order of their paths until
+64 MiB are full, and `recall.priority_paths` does not change that. When a limit of the
+command cuts something, text output adds a `recall left out: ...` line with the number of
 notes and the setting that helps: `recall.priority_paths` puts the named folders in
 front, `recall.max_total_read_bytes` raises the byte limit. In JSON the numbers are
-`omitted_file_limit` and `omitted_total_byte_limit`.
+`omitted_file_limit` and `omitted_total_byte_limit`. A question that is cut makes the search
+incomplete, too: `query_truncated` is 1 and `omissions` names `query_character_limit` or
+`query_term_limit`.
 
 `auto`, `bm25` and `hybrid` read the notes that they return a second time to check that
 they did not change. That reading has a budget of its own, so a found note is never left
@@ -102,11 +106,12 @@ The source line of a passage says what the note's frontmatter says about the not
 
 | Frontmatter | Mark |
 |---|---|
-| `status: superseded` or `superseded_by` | `[Source: path:line] (대체됨 → successor)`; only `(대체됨)` when `superseded_by` is missing or holds a path with `/` |
+| `status: superseded` or `superseded_by` | `[Source: path:line] (대체됨 → successor)`; only `(대체됨)` when `superseded_by` is missing, holds a path with `/`, or is not one plain or quoted name (a comment behind it, a list, `[[link]]` without quotes) |
 | `status: withdrawn` | `[Source: path:line] (철회됨)` |
 | `status: archive` | `[Source: path:line] (보관)` |
 
-Every backend and the MCP server show the marks. Under `auto` such a note keeps 0.8 of
+A `superseded_by` that is empty, `null`, `~` or an empty string names no newer note and adds no
+mark. Every backend and the MCP server show the marks. Under `auto` a marked note keeps 0.8 of
 its score, so a current note with similar words comes first. The score stays whole when
 the call gives `--as-of` or the question names a past year. A year is past when the clock
 and the newest `created` or `updated` date of the notes (if any has one) are both beyond

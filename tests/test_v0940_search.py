@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -70,6 +71,15 @@ class SearchCase(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = recall.main(["--vault", str(self.vault), *args])
         return code, out.getvalue(), err.getvalue()
+
+    def server_caller(self):
+        """One server for many questions; the notes may change between them."""
+        server = mcp.VaultMcpServer(self.vault)
+        server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": mcp.LATEST_PROTOCOL_VERSION, "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"}}})
+        return lambda query, **options: server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "vault_recall", "arguments": {"query": query, **options}}})["result"]["structuredContent"]
 
     def server_recall(self, query, visible=None):
         server = mcp.VaultMcpServer(self.vault)
@@ -242,6 +252,69 @@ class RankingTests(SearchCase):
                 self.assertIn(fact, shown)
                 self.assertNotIn("Q7w2", shown)
 
+    TOKENS = {"api key": "sk-proj-" + "Q7w2" * 39, "web token": "eyJ" + "Q7w2" * 24 + "." + "Q7w2" * 25 + "." + "Q7w2" * 24,
+              "labelled": "api_key=" + "Q7w2" * 50, "wide letters": "\uff53\uff4b-proj-" + "Q7w2" * 39}
+
+    def test_the_server_shows_no_piece_of_a_long_token(self):
+        fact, rest = "교정기록 보관은 삼 년이다.", "담당자가 바뀌어도 그대로 지킨다. " * 41
+        server = self.server_caller()
+        for kind, token in self.TOKENS.items():
+            for distance in range(0, 460, 45):
+                between = " " + "가" * distance + " "
+                for line in (rest + token + between + fact + rest, rest + fact + between + token + " " + rest):
+                    self.write("20-knowledge/a.md", line + "\n")
+                    result = server("교정기록 보관")
+                    shown = result["matches"][0]["snippet"]
+                    with self.subTest(kind=kind, distance=distance):
+                        self.assertIn(fact, shown)
+                        self.assertNotIn("Q7w2", shown + result["context"])
+                        self.assertLessEqual(len(shown), recall.MAX_SNIPPET_CHARS + len("......"))
+                        # Counted once in the snippet and once in the context.
+                        self.assertEqual(result["redactions"], 2 * shown.count(mcp.REDACTION_MARKER))
+
+    def test_the_context_of_the_server_does_not_end_inside_a_token(self):
+        server = self.server_caller()
+        for kind, token in self.TOKENS.items():
+            for length in range(0, 180, 20):
+                for number in range(6):
+                    self.write(f"20-knowledge/{number}.md", f"교정기록 보관은 삼 년이다. {'가' * length} {token}\n")
+                with self.subTest(kind=kind, length=length):
+                    self.assertNotIn("Q7w2", server("교정기록 보관", limit=6)["context"])
+
+    def test_the_server_still_shows_a_harmless_long_line_like_the_command(self):
+        fact = "교정기록 보관은 삼 년이다."
+        for name, rest in (("words", "담당자가 바뀌어도 그대로 지킨다. " * 5000), ("data", "0123456789abcdef" * 6000), ("no space", "가나다라" * 20000)):
+            with self.subTest(name=name):
+                self.write("20-knowledge/a.md", f"{rest} {fact} {rest}\n")
+                shown = self.server_recall("교정기록 보관")
+                self.assertIn(fact, shown["matches"][0]["snippet"])
+                self.assertEqual(shown["matches"][0]["snippet"], self.search("교정기록 보관")["matches"][0]["snippet"])
+                self.assertEqual(shown["redactions"], 0)
+
+    def test_the_end_of_a_long_question_counts(self):
+        self.write("20-knowledge/a.md", "굴착기 유압호스 교체는 반년마다 한다.\n")
+        self.write("20-knowledge/b.md", "창고 정리를 했다.\n")
+        # 26 words of 8 syllables hold 182 pairs, all of them before the words that stand in the note.
+        words = ["".join(chr(ord("가") + 28 * (8 * word + index)) for index in range(8)) for word in range(26)]
+        question = " ".join(words) + " 굴착기 유압호스 교체"
+        self.assertGreater(len(retrieval._question_units(recall._terms(question))), 180)
+        for result in (self.search(question), self.server_recall(question)):
+            self.assertEqual(self.paths(result), ["20-knowledge/a.md"])
+            self.assertTrue(result["diagnostics"]["search_complete"])
+
+    def test_a_question_that_is_cut_does_not_give_a_complete_search(self):
+        self.write("20-knowledge/a.md", "굴착기 유압호스 교체는 반년마다 한다.\n")
+        words = ["".join(chr(ord("가") + 28 * index + word) for index in range(30)) for word in range(28)]
+        for question, paths in ((" ".join(words) + " 굴착기", []), ("굴착기 " + " ".join(words), ["20-knowledge/a.md"])):
+            result = self.search(question)
+            diagnostics = result["diagnostics"]
+            self.assertEqual(self.paths(result), paths)
+            self.assertEqual((diagnostics["omissions"], diagnostics["query_truncated"], diagnostics["search_complete"]),
+                             (["query_term_limit"], 1, False))
+            self.assertEqual(self.server_recall(question)["diagnostics"]["scope_state"], "partial")
+        _, _, errors = self.command("--backend", "auto", "--query", " ".join(words) + " 굴착기")
+        self.assertIn("recall incomplete: omitted query_term_limit", errors)
+
     def test_units_of_a_question(self):
         units = [unit for unit, *_ in retrieval._question_units(recall._terms("2024년 점검주기 QRG를 backup 값"))]
         self.assertEqual(units, ["2024", "점검", "검주", "주기", "qrg", "backup", "값"])
@@ -368,6 +441,49 @@ class OldNoteTests(OldNoteCase):
             support.assess_support(forged, contract)
         found = [evaluate_korean_memory._SOURCE.fullmatch(line) for line in result["context"].splitlines()]
         self.assertEqual([match[1] for match in found if match], self.paths(result))
+
+
+class SuccessorSpellingTests(SearchCase):
+    NOTHING = ("null", "NULL", "~", '""', "''", "null  # 아직 없음", "# 아직 없음", "[]", "\n  - null", "\n# 다음 줄\ntags: x", "")
+    NAMED = ('"[[새것]]"', "'[[새것|이름]]'", "새것")
+    UNNAMED = ('"[[새것]]" # 교체', "[[새것]]", '["[[새것]]"]', '\n  - "[[새것]]"', '\n- "[[새것]]"', '\n\n  # 교체\n  "[[새것]]"', '"[[20-knowledge/새것]]"')
+
+    def note(self, value, status="active"):
+        self.write("20-knowledge/a.md", f"---\nstatus: {status}\nsuperseded_by: {value}\n---\n연삭기 회전수 기준은 9이다.\n".replace(": \n", ":\n"))
+
+    def source_line(self, backend):
+        return self.search("연삭기 회전수 기준", backend=backend)["context"].splitlines()[0]
+
+    def test_every_value_gives_the_mark_and_no_value_gives_none(self):
+        for values, mark in ((self.NOTHING, ""), (self.NAMED, " (대체됨 → 새것)"), (self.UNNAMED, " (대체됨)")):
+            for value in values:
+                self.note(value)
+                for backend in BACKENDS:
+                    with self.subTest(value=value, backend=backend):
+                        self.assertRegex(self.source_line(backend), r"\A\[Source: [^]]+\]" + re.escape(mark) + r"\Z")
+
+    def test_the_state_of_the_note_stays_without_a_successor(self):
+        for value in ("null", '""', '"[[새것]]" # 교체'):
+            self.note(value, status="superseded")
+            for backend in BACKENDS:
+                with self.subTest(value=value, backend=backend):
+                    self.assertTrue(self.source_line(backend).endswith("] (대체됨)"))
+
+    def test_only_a_marked_note_loses_a_part_of_its_score(self):
+        for values, share in ((self.NOTHING, 1.0), ((*self.NAMED, *self.UNNAMED), retrieval.RETIRED_SHARE)):
+            for value in values:
+                self.note(value)
+                score = self.search("연삭기 회전수 기준")["matches"][0]["score"]
+                with self.subTest(value=value), mock.patch.object(retrieval, "RETIRED_SHARE", 1.0):
+                    self.assertAlmostEqual(score / self.search("연삭기 회전수 기준")["matches"][0]["score"], share)
+
+    def test_as_of_judges_the_same_values_as_before(self):
+        for value, status in (("null", "supersession_unknown"), ('""', "supersession_unknown"), ("", "invalid"),
+                              ('"[[새것]]"', "supersession_unknown"), ('"[[새것]]" # 교체', "invalid")):
+            self.write("20-knowledge/a.md", f"---\nsuperseded_by: {value}\n---\n연삭기 회전수 기준은 9이다.\n")
+            with self.subTest(value=value):
+                result = self.search("연삭기 회전수 기준", as_of="2026-01-01", full_diagnostics=True)
+                self.assertEqual((result["matches"], result["diagnostics"]["temporal"][0]["status"]), ([], status))
 
 
 class ResultSizeTests(SearchCase):
@@ -622,6 +738,19 @@ class DocumentTests(SearchCase):
 
     def test_the_scope_document_says_that_a_threshold_for_auto_has_to_be_measured_again(self):
         self.assertIn("A floor or margin that was chosen for `auto` with an earlier ranking has to be measured again", self.scope())
+
+    def test_the_scope_document_says_what_the_server_leaves_out(self):
+        for number in range(3):
+            self.write(f"20-knowledge/{number}.md", "창고 정리를 했다. " * 20)
+        self.write("50-projects/a.md", "승강기 적재 한도는 1,200kg이다.\n")
+        self.configure(recall={"priority_paths": ["50-projects"]})
+        with mock.patch.object(mcp, "MAX_VISIBLE_TOTAL_BYTES", 1000):
+            result = self.server_recall("승강기 적재 한도")
+        self.assertEqual((result["matches"], result["diagnostics"]["answer_state"]), ([], "not_enough_scope"))
+        self.assertEqual(self.paths(self.search("승강기 적재 한도")), ["50-projects/a.md"])
+        self.assertIn(f"in the order of their paths until {mcp.MAX_VISIBLE_TOTAL_BYTES // 1024 ** 2} MiB are full, "
+                      "and `recall.priority_paths` does not change that", self.scope())
+        self.assertIn(f"the first {retrieval.MAX_QUESTION_UNITS} words and syllable pairs", self.scope())
 
     def test_the_documents_name_the_limits_and_the_marks(self):
         for name in ("commands/vault-recall.md", "docs/recall-scope.md"):
