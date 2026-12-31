@@ -8,6 +8,11 @@ import sys
 import tempfile
 
 
+def _note(title: str, kind: str, body: str) -> str:
+    return (f"---\ntitle: \"{title}\"\ntype: {kind}\nstatus: active\nai_priority: medium\ntags: [practice]\n"
+            f"created: 2026-01-05\nupdated: 2026-01-05\n---\n\n{body}")
+
+
 def create_demo_vault(target: Path | None = None) -> Path:
     """Populate a fresh shelf-label demo vault and return its resolved path."""
     if target is None:
@@ -24,19 +29,23 @@ def create_demo_vault(target: Path | None = None) -> Path:
     meta = vault / "00-meta"
     meta.mkdir()
     (meta / "vault-config.json").write_text(
-        json.dumps({"handoff_note": "handoff.md"}) + "\n", encoding="utf-8"
+        # The practice folder is no git repository, so the handoff has no commit to compare with.
+        json.dumps({"handoff_note": "handoff.md", "anchor_drift_threshold": 0}) + "\n", encoding="utf-8"
     )
     (vault / "handoff.md").write_text(
-        "# Shelf labels\n\n"
-        "Decision: Use 14-point type for the shelf labels.\n"
-        "Next: Print one label at actual size.\n",
+        _note("Shelf labels", "project",
+              "# Shelf labels\n\n"
+              "Decision: Use 14-point type for the shelf labels.\n"
+              "Next: Print one label at actual size.\n\n"
+              "Related note: [[label-trial]]\n"),
         encoding="utf-8",
     )
     notes = vault / "notes"
     notes.mkdir()
     (notes / "label-trial.md").write_text(
-        "# Comparing sample labels\n\n"
-        "Reading trial: all three readers could read 14-point type at arm's length.\n",
+        _note("Comparing sample labels", "reference",
+              "# Comparing sample labels\n\n"
+              "Reading trial: all three readers could read 14-point type at arm's length.\n"),
         encoding="utf-8",
     )
     return vault

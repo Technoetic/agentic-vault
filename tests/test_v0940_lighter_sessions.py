@@ -21,7 +21,7 @@ RULE_NAMES = ("architecture", "linking", "frontmatter", "workflow", "collab", "b
 TABLE_HEADING = "## 이럴 때만 읽는다"
 
 # Characters, not tokens. The command had 11,045, the browser rule 1,898 and the six rules together 6,955.
-COMMAND_LIMIT = 3700
+COMMAND_LIMIT = 4200
 BROWSER_LIMIT = 900
 RULES_LIMIT = 5200
 

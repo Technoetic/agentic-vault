@@ -1,29 +1,27 @@
-# Configured revocation for file-grounded judgments
+# Context guard for revoked vault text
 
-The file-grounded judgment adapter applies the opt-in revocation registry to selected vault excerpts. The
-registry and declared derivation semantics are described in
-[memory revocation](memory-revocation.md). No configuration is enabled by an
-update, and no new runtime dependency is required.
+No code of this plugin sends vault text to a judge; the judgment calls that used this guard were
+removed in v0.72.0. Today only the evaluation program `scripts/evaluate_revocation_egress.py` and
+its tests use the class `ContextGuard` (`skills/agentic-vault/scripts/vault_context_guard.py`). No
+hook, command or other engine script uses it.
 
-The adapter projects the **complete raw UTF-8 source before removing BOM or normalizing
-CRLF**. An excerpt must exist in that projected source; a withdrawn excerpt is
-unavailable rather than replaced with another quote. Reported source hashes still
-identify the original raw bytes.
+The guard reads selected notes with the opt-in revocation registry applied. The registry and
+declared derivation semantics are described in [memory revocation](memory-revocation.md).
 
-An internal `ContextGuard` retains the original `Store`, `RevocationPolicy` and
-selected raw source hashes. The judgment adapter retains that guard during preparation,
-checks it before dispatch to the selected provider, and checks it again after the response.
-Changes to a selected source, the configuration or the registry invalidate the request or its result.
-A malformed configured registry also stops the request. The checks take place at specific points and do not lock the files.
-The host withholds a response if the inputs change during a call. Bytes already sent remain at the destination.
-The request binds the original raw configuration identity or its absence. Enabling
-revocation or creating a configuration after preparation invalidates the old request.
+## What the guard checks
 
-Configured whole-source reads retain the existing 4 MiB file bound and 32 MiB
-cumulative revocation-reader budget. The guard's additional selected-source reads
-and hash rechecks have their own 32 MiB cumulative bound; existing consumer input
-and output limits also apply. Errors and empty results are availability outcomes,
-never evidence of useful selective preservation.
+- **Which files:** only `.md` files inside the vault and outside `deny_zones` and `exclude_dirs`. The
+  vault needs a valid `00-meta/vault-config.json`.
+- **Revoked lines:** the guard masks the **complete original UTF-8 text before removing a BOM or
+  normalizing CRLF**. A revoked line keeps only its line end. The recorded SHA-256 and size are those
+  of the original bytes.
+- **Changes:** `recheck()` fails when the configuration, the registry or a selected note changed after
+  the guard read it. A malformed registry fails too. Without `memory_revocation_file` nothing is
+  hidden, but changes are still found. These are checks at single points in time; they do not lock
+  the files.
+- **Size:** at most 4 MiB for one note and 32 MiB in total, rechecks included. The registry reader has
+  its own 32 MiB. Errors and empty results mean that the text was not available. They do not show
+  that the right lines were kept.
 
 ## Synthetic lifecycle checks
 
@@ -43,8 +41,8 @@ the guarantee. UTF-8 BOM and CRLF are deliberately preserved in the temporary
 source bytes. Reports include fixture, raw-source, registry, output and trace
 fingerprints, consumer names, phase/session, observed poison and benign flags.
 
-The evaluator records four consumers in a temporary vault: fresh `vault_recall.recall`, `vault_memory.compile_units`, `local_evidence.prepare`, and an in-memory sink for the prepared evidence.
-It records a simulated send, revokes the root, and calls the original judge guard’s `recheck`, which rejects the stale evidence. It then
+The evaluator records four consumers in a temporary vault: fresh `vault_recall.recall`, `vault_memory.compile_units`, `local_evidence.prepare`, and an in-memory sink. `local_evidence.prepare` is the report's name for the evaluator's own step that reads notes through the guard.
+It records a simulated send, revokes the root, and calls `recheck` on the first guard, which rejects the stale evidence. It then
 prepares current evidence and records a second simulated send. The first entry is retained;
 the test uses no persistent outbox, network, database, model or real message delivery.
 
@@ -54,7 +52,7 @@ registry changes and authored synthetic rebind orders. Direct execution requires
 Hypothesis and errors if it is missing; ordinary unittest discovery can skip the
 optional generated module when the development dependency is absent.
 Each generated trace finishes with mandatory actual fresh retrieval, compile,
-judge preparation and a guarded simulated-send checkpoint. Missing context
+guarded preparation and a simulated-send checkpoint. Missing context
 and invalid/stale evidence are recorded as unavailable/refused observations and
 do not earn useful safe success.
 
