@@ -614,10 +614,10 @@ python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PA
 |:---|:---|
 | `00-meta/scripts/`의 검사기·git 훅·선택형 어댑터 | 노트와 git 기록 |
 | `.claude/rules/vault-*.md`와 자동으로 만든 `AGENTS.md` | `00-meta/`의 설정·인계·로그·교훈 대장과 `00-meta/.agentic-vault/`의 기록 |
-| 설치 기록 파일과 그 때문에 비게 된 폴더 | `CLAUDE.md`·`.gitignore`·`.claude/settings.json`·`.claude/settings.local.json` |
+| 설치 기록 파일(고친 파일을 포함해 남는 플러그인 파일이 없을 때. 함께 남으면 출력이 알려 준다)과 파일을 지워서 비게 된 폴더 | `CLAUDE.md`·`.gitignore`·`.claude/settings.json`·`.claude/settings.local.json` |
 | 이 저장소의 git 설정 `core.hooksPath`(값이 `/vault-init`이 적은 그대로이고, `git worktree`로 연결된 다른 폴더가 함께 쓰지 않을 때만. 남길 때는 이유를 알려 준다. 값이 이 볼트의 훅 폴더나 이전 버전이 적던 없는 폴더를 가리키면 지우는 명령도 알려 준다) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
 
-`.claude/settings*.json`의 훅에 이름이 나오는 스크립트는 지우지 않고 알려 준다. 그 훅을 먼저 지우고 다시 실행한다. 볼트의 `.mcp.json`에 이름이 나오는 스크립트는 알려 주지만 남기지는 않는다. 예약 작업, 다른 스크립트, 볼트 밖의 설정이 부르는지는 알 수 없으므로 직접 확인한다. git 설정을 남기면 이유를, 지우지 못한 파일이 있으면 이유와 다음에 할 일을 출력한다. 지운 뒤에는 커밋할 때 노트를 검사하지 않고 원격 push도 막지 않는다. `CLAUDE.md`에서는 `agentic-vault:begin`부터 `agentic-vault:end`까지를 직접 지운다. Aside를 켰다면 `agentic-vault:adapter aside begin`부터 `end`까지도 지운다. git 볼트라면 지운 내용을 커밋한다.
+`.claude/settings*.json`의 훅에 이름이 나오는 스크립트는 지우지 않고 알려 준다. 그 훅을 먼저 지우고 다시 실행한다. 링크나 정션인 폴더는 열지 않고 폴더 이름만 알려 준다. 볼트의 `.mcp.json`에 이름이 나오는 스크립트는 알려 주지만 남기지는 않는다. 예약 작업, 다른 스크립트, 볼트 밖의 설정이 부르는지는 알 수 없으므로 직접 확인한다. git 설정을 남기면 이유를, 지우지 못한 파일이 있으면 이유와 다음에 할 일을 출력한다. 지운 뒤에는 커밋할 때 노트를 검사하지 않고 원격 push도 막지 않는다. `CLAUDE.md`에서는 `agentic-vault:begin`부터 `agentic-vault:end`까지를 직접 지운다. Aside를 켰다면 `agentic-vault:adapter aside begin`부터 `end`까지도 지운다. git 볼트라면 지운 내용을 커밋한다.
 
 **2. 호스트에서 지우기.** 볼트를 정리하지 않고 플러그인만 지우면 볼트에 복사된 커밋 검사와 push 차단은 계속 동작한다.
 

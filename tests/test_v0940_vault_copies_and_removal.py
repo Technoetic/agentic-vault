@@ -143,6 +143,20 @@ class VaultCase(unittest.TestCase):
         return {rel for rel in tree(self.vault)
                 if rel.startswith((f"{VAULT_SCRIPTS}/", ".claude/rules/")) or rel == "AGENTS.md"}
 
+    def move_behind_link(self, folder: str) -> Path:
+        """Put the folder outside the vault and leave a link in its place; returns where it is now."""
+        target = self.root / f"{self.vault.name}-outside"
+        (self.vault / folder).rename(target)
+        if os.name == "nt":
+            make_junction(self.vault / folder, target)
+        else:
+            (self.vault / folder).symlink_to(target, target_is_directory=True)
+        return target
+
+    def move_back(self, folder: str, target: Path) -> None:
+        (os.rmdir if os.name == "nt" else os.unlink)(self.vault / folder)
+        target.rename(self.vault / folder)
+
     def found(self, report: dict) -> dict[str, str]:
         return {item["path"]: item["found"] for item in report["files"]}
 
@@ -686,15 +700,9 @@ class RemovalTests(VaultCase):
     def test_linked_folders_and_hard_links_are_never_followed(self) -> None:
         for folder in (VAULT_SCRIPTS, ".claude/rules"):
             with self.subTest(folder=folder):
-                name = folder.rpartition("/")[2]
-                self.vault = self.new_vault(f"vault-{name}")
+                self.vault = self.new_vault(f"vault-{folder.rpartition('/')[2]}")
                 self.install()
-                target = self.root / f"outside-{name}"
-                (self.vault / folder).rename(target)
-                if os.name == "nt":
-                    make_junction(self.vault / folder, target)
-                else:
-                    (self.vault / folder).symlink_to(target, target_is_directory=True)
+                target = self.move_behind_link(folder)
                 (target / "vault_paths.py").write_bytes(b"# an edited file\n")
                 before = tree(target)
                 self.install()
@@ -710,6 +718,76 @@ class RemovalTests(VaultCase):
         os.link(self.vault / helper, self.root / "second-name.py")
         self.assertEqual(self.found(state.uninstall_managed(self.vault, apply=True))[helper], "unsafe_path")
         self.assertTrue((self.vault / helper).is_file())
+
+    def test_a_linked_folder_is_named_instead_of_files_that_were_not_seen(self) -> None:
+        folders = (".claude", ".claude/rules", ".claude/commands", VAULT_SCRIPTS, HOOKS, f"{VAULT_SCRIPTS}/resources")
+        for number, (folder, recorded) in enumerate((folder, recorded) for folder in folders for recorded in (True, False)):
+            with self.subTest(folder=folder, recorded=recorded):
+                self.vault = self.new_vault(f"linked-{number}")
+                self.install()
+                (self.vault / ".claude/commands").mkdir()
+                if folder == ".claude/commands":
+                    self.write(state.RETIRED_COMMAND_REL, "steps\n")
+                if recorded:
+                    state.record_install_state(self.vault)
+                target = self.move_behind_link(folder)
+                before = tree(target)
+                for apply in ((), ("--apply",)):
+                    report = json.loads(run_cli("uninstall", "--vault", str(self.vault))[1])
+                    self.assertEqual(report["linked_folders"], [folder])
+                    self.assertFalse([item["path"] for item in report["files"] if item["path"].startswith(f"{folder}/")])
+                    code, out = run_cli("uninstall", "--vault", str(self.vault), "--format", "text", *apply)
+                    self.assertEqual(code, 0)
+                    self.assertEqual([line for line in out.splitlines() if "링크여서 열지 않은 폴더" in line],
+                                     [f"링크여서 열지 않은 폴더: {folder}. 복사한 파일이 남아 있을 수 있으니 직접 확인하세요."])
+                    self.assertNotIn(f"{folder}/", out)
+                    self.assertNotIn(state.RETIRED_COMMAND_REL, out)
+                    self.assertEqual("링크를 없앤 뒤 다시 실행하세요" in out, recorded and folder != ".claude/commands")
+                self.assertEqual(tree(target), before)
+
+                self.move_back(folder, target)  # what the text says is true
+                out = run_cli("uninstall", "--vault", str(self.vault), "--apply", "--format", "text")[1]
+                self.assertNotIn("링크", out)
+                self.assertEqual(state.RETIRED_COMMAND_REL in out, folder == ".claude/commands")
+                self.assertEqual(self.engine_files(), set())
+                self.assertFalse((self.vault / state.STATE_REL).exists())
+
+    def test_a_linked_00_meta_is_named_and_no_record_is_blamed(self) -> None:
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                self.vault = self.new_vault(f"meta-{recorded}")
+                self.install()
+                if recorded:
+                    state.record_install_state(self.vault)
+                target = self.move_behind_link("00-meta")
+                before = tree(self.vault), tree(target)
+                code, out = run_cli("uninstall", "--vault", str(self.vault), "--apply", "--format", "text")
+                self.assertEqual((code, (tree(self.vault), tree(target))), (2, before))
+                self.assertIn("00-meta가 링크여서 열지 않았고 아무것도 지우지 않았습니다", out)
+                self.assertIn("링크를 실제 폴더로 바꾸고 같은 명령을 다시 실행하세요", out)
+                self.assertNotIn("기록 파일", out)
+
+                self.move_back("00-meta", target)  # what the text says is true
+                self.assertEqual(run_cli("uninstall", "--vault", str(self.vault), "--apply")[0], 0)
+                self.assertEqual(self.engine_files(), set())
+
+    def test_a_record_that_stays_is_named_and_goes_with_the_last_file(self) -> None:
+        call = ("uninstall", "--vault", str(self.vault), "--format", "text")
+        record = self.vault / state.STATE_REL
+        self.install()
+        state.record_install_state(self.vault)
+        self.assertNotIn(state.STATE_REL, run_cli(*call)[1])
+        self.append(WORKFLOW_RULE)
+        for apply in ((), ("--apply",)):
+            out = run_cli(*call, *apply)[1]
+            self.assertEqual([line for line in out.splitlines() if state.STATE_REL in line], [
+                f"설치 기록 {state.STATE_REL}도 남습니다. 남는 플러그인 파일까지 모두 지워지면 이 명령이 기록도 지웁니다."])
+            self.assertTrue(record.is_file())
+        out = run_cli(*call, "--apply", "--remove-changed", WORKFLOW_RULE)[1]
+        self.assertNotIn(state.STATE_REL, out)
+        self.assertFalse(record.exists())
+        removal = (ROOT / "README.md").read_text(encoding="utf-8").split("\n## 제거하기\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("설치 기록 파일(고친 파일을 포함해 남는 플러그인 파일이 없을 때. 함께 남으면 출력이 알려 준다)", removal)
 
     def test_the_lines_of_claude_md_are_listed_and_not_edited(self) -> None:
         self.append("CLAUDE.md", "\nSee .claude/rules/vault-linking.md first.\nNothing here.\n")
@@ -935,6 +1013,20 @@ class GitVaultTests(VaultCase):
         report = state.uninstall_managed(self.vault, apply=True)["after_removal"]
         self.assertEqual((report["hooks_path"]["action"], report["commits_may_fail"]), ("unset", False))
         self.assertEqual(self.git("commit", "-q", "-m", "note", check=False).returncode, 0)
+
+    def test_a_checker_behind_a_link_is_not_called_missing(self) -> None:
+        self.init(self.vault)
+        self.install()
+        self.move_behind_link(VAULT_SCRIPTS)
+        self.git("config", "core.hooksPath", f"./{HOOKS}")
+        text = "\n".join(state.removal_text(state.uninstall_managed(self.vault, apply=True)))
+        for part in ("모든 커밋이 막힐 수 있습니다", "커밋할 때 노트를 검사하지 않습니다", "원격 push를 막지 않습니다"):
+            self.assertNotIn(part, text)
+        self.assertNotEqual(self.commit_note("Bad note", "# No front matter\n").returncode, 0)  # it still runs
+        self.git("config", "core.hooksPath", HOOKS)
+        text = "\n".join(state.removal_text(state.uninstall_managed(self.vault, apply=True)))
+        self.assertIn("커밋할 때 노트를 검사하지 않습니다", text)
+        self.assertNotIn("더는 실행되지 않는 훅", text)
 
     def test_a_hook_of_the_user_that_stops_running_is_named(self) -> None:
         self.init(self.vault)
