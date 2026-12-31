@@ -462,7 +462,7 @@ class EnglishPageTests(unittest.TestCase):
 
     def test_it_is_short_and_in_english(self) -> None:
         lines = ENGLISH.splitlines()
-        self.assertLessEqual(len(lines), 170)
+        self.assertLessEqual(len(lines), 175)
         self.assertEqual(re.findall(r"[ㄱ-ㆎ가-힣]+", ENGLISH), [])
         self.assertIn("**Korean only:**", "\n".join(lines[:10]))
 

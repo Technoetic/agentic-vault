@@ -88,10 +88,9 @@ leads through it in Korean and English.
 | `/vault-session-end` | writes the handoff, one log line and the decisions; with git it then commits on this computer |
 | `/vault-upgrade` | brings the files that the plugin copied into a vault to the installed version |
 
-In a git vault every commit is checked first. A note whose header is missing or cannot be read, or a link to
-a note that the commit deletes, stops it. If the commit changes a fact, the check also names lines in other
-notes that may still say the old one. Those lines do not stop the commit, and only lines that share words
-with the change are found.
+In a git vault every commit is checked first. A broken note header or a link to a deleted note stops it. If
+the commit changes a fact, the check names lines in other notes that may still say the old one. These do not
+stop the commit, and only lines that share words with the change are found.
 
 ## What it writes
 

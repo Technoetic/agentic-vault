@@ -32,6 +32,7 @@ description: 기존 볼트를 현재 엔진 기능으로 업그레이드 — 레
 먼저 `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_install_state.py" copy-check --vault . --format json`을 한 번 실행한다(읽기 전용). 1-1·3번의 엔진 파일 비교는 이 답의 `found`를 쓴다. `files`는 커밋 검사에 필요한 파일이고 `other_engine_files`는 볼트에 있는 rules·AGENTS.md·어댑터다. `identical`은 내용이 원본과 같다는 뜻이며 **스탬프의 버전 글자만 다른 파일도 여기에 든다**. 이런 파일은 교체하지도 묻지도 않는다(rules를 바꿨으면 AGENTS.md는 1-1대로 다시 만든다).
 
 1. **vault-config 일반 누락 키 보충**: 템플릿 vault-config.json과 현재 파일을 키 수준에서 대조해 **없는 키만** 기본값으로 추가하라(Edit — 기존 키의 값은 절대 변경 금지). 대표 누락: `rules_dir`·`rules_max_lines`(v0.7.0), `hot_max_tokens`·`handoff_max_tokens`(v0.8.0), `gates`(v0.13.0). `stale_days`와 `index_scopes`는 템플릿에 없는 선택 키이므로 추가하지 마라. 없으면 노화 검사는 꺼져 있고(`stale_days` 0), 인덱스 등록 검사는 메타 폴더와 journal 노트를 뺀 전체를 본다. 사용자가 이 동작을 바꾸려 할 때만 값을 물어 넣어라.
+   - `enums.status`에 `withdrawn`이나 `superseded`가 없으면 그 상태를 적은 노트의 커밋이 막힌다. 두 값을 더할지 묻고 승인하면 더한다.
    - **호환 범위 키 예외**: `frontmatter_roots`와 `frontmatter_exempt_paths`는 단순 기본값이 아니라 레거시 full 모드의 검사 범위를 선택하는 부재 marker다. 두 키를 일반 누락 키 보충에서 제외하라. 기존 config에 둘 중 하나라도 없으면 그 부재를 그대로 보존하고, 다른 키가 이미 있더라도 빠진 키를 자동 추가하지 마라.
    - `frontmatter_exempt_paths`가 없고 `fm_exempt_zones`가 있으면 기존 키가 호환 alias로 계속 적용된다. 템플릿 기본 `frontmatter_exempt_paths`를 넣어 alias를 가리지 마라.
    - 두 키 중 빠진 키를 추가하는 작업은 별도 **검사 범위 마이그레이션**이다. 추가 전 현재 full 모드의 유효 범위와 템플릿 값을 적용한 뒤의 범위를 비교해 보여주고, 범위가 넓어지거나 좁아지는 경로와 기존 alias 대체 여부를 설명하라. 그 뒤 사용자가 해당 키 추가를 명시적으로 승인한 경우에만 추가하고, 거부하거나 답이 없으면 config를 그대로 유지하라.
@@ -45,7 +46,7 @@ description: 기존 볼트를 현재 엔진 기능으로 업그레이드 — 레
    - **내용이 동일**(`identical`): `이미 있음(건너뜀)`.
    - **로컬 수정**(`differs`·`modified_by_user`)과 **스탬프 없음**(`not_ours`·`user_owned`·`missing_engine_stamp`): 원본과의 diff를 보여주되 **자동 덮어쓰기 금지**이며 기존 파일을 유지한다. 사용자가 diff를 보고 명시 승인한 파일만 `--replace-changed <경로>`를 붙여 교체한다. 검사기 쪽 파일이 하나라도 이렇게 남으면 버전이 섞이지 않도록 명령이 아무것도 복사하지 않는다.
    - **설치 버전이 높음**(`newer`): 신버전 또는 별도 배포본으로 보고 절대 다운그레이드하지 않는다. 기존 파일을 유지하고 플러그인 갱신을 안내한다.
-   - 복사: 위 `copy-check`를 `--apply --format text`로 다시 실행한다. 검사기 쪽을 먼저, 훅을 나중에 쓰고 내용을 다시 대조하며 LF·`engine=` 스탬프·훅의 실행 권한을 지킨다. 한 파일이라도 쓰지 못하면 바꾼 파일을 모두 되돌리고 그 파일을 알려 준다. 종료 코드가 0이 아니면 이유를 보고하고 hooksPath를 활성화하지 않는다.
+   - 복사: 위 `copy-check`를 `--apply --format text`로 다시 실행한다. 한 파일이라도 쓰지 못하면 바꾼 파일을 모두 되돌리고 그 파일을 알려 준다. 종료 코드가 0이 아니면 이유를 보고하고 hooksPath를 활성화하지 않는다.
    - 파일 처리가 끝나면 `git config --get core.hooksPath`로 유효값을 본다. 맞는 값은 `00-meta/scripts/git-hooks`이고, `git rev-parse --show-prefix`가 빈 줄이 아니면(볼트가 더 큰 저장소의 하위 폴더) 앞에 그 출력을 붙인 값이다. 맞으면 유지하고, 없으면 사용자 확인 후 `git config core.hooksPath <맞는 값>`을 실행한다. **다른 값**이면 보여주고 교체할지 **명시적 확인**을 받아라. 물을 때 저장소 전체의 네트워크 push가 막히고 `.git/hooks`의 훅은 돌지 않는다고 알려라. 승인 없이는 그대로 유지한다.
    - 효과 1줄 안내: "pre-commit은 설치된 staged 검사기의 결과를 그대로 반영하고 Python·검사기 부재 시 fail-closed, pre-merge-commit은 `git merge`가 만드는 커밋에 같은 검사, pre-push는 네트워크 push 차단(로컬 미러 허용)". 세 훅은 로컬 강제 장치이며 `--no-verify`로 명시 우회할 수 있다.
 4. **handoff anchor**: `handoff_note`가 설정돼 있고 그 파일 제목 아래에 "기준 커밋(anchor)" 줄이 없으면 삽입하라 — git 볼트면 `git rev-parse --short HEAD` 값으로, 아니면 `(없음)`으로.
@@ -92,7 +93,7 @@ dry-run을 준비하고 값·추가 열·본문의 보존과 diff를 검토한�
 
 - `0.9.0`은 Codex에서도 같은 엔진을 사용한다. `$agentic-vault:agentic-vault session-start`·`recall <질의>`·`session-end`·`lint`·`backup` 진입점을 안내하라. Codex 플러그인 훅은 `/hooks`에서 현재 정의를 검토하고 신뢰해야 실행되며, 주입이 없으면 스킬의 `session-start`로 복원한다. 생성 AGENTS의 사용자 규칙 참조와 rules 여섯 본문이 모두 보존됐는지 확인한다. 이 업그레이드로 Codex 전역 설정이나 Claude 권한 설정을 변경하지 않는다.
 - `0.9.0`의 세션 주입은 예산을 실제 출력에 적용하며 0은 주입 비활성화다. 주입은 검사기 `validate_config` 전체를 통과해야 동작한다 — 어떤 키든 형식 오류(정수 키에 문자열·실수, `null`, `./` 접두·끝 슬래시 경로, 확장자가 `.md`가 아닌 `hot_note`·`handoff_note`, 빈 enum 등)면 handoff·hot이 둘 다 빠지고 그 사실을 알리는 `=== SESSION START NOTICE` 알림만 대화에 들어가니, 업그레이드 직후 healthcheck로 config 오류부터 확인하라. 구판 설정값은 유지하고 이 의미 변경을 안내하라. 절대경로·상위 경로·deny zone·심볼릭 링크/정션을 가리키는 상태 파일은 주입되지 않으므로, 설정 오류를 우회하지 말고 사용자에게 정상적인 볼트 내부 경로를 제시하라.
-- 새 `/vault-recall`은 플러그인 안의 `vault_recall.py`와 `vault_paths.py`, `vault_healthcheck.py`를 함께 사용한다. 스크립트 하나만 볼트에 복사하지 마라. 플러그인 갱신으로 세 파일을 같은 버전에서 로드한다. 기존 standalone healthcheck·git 훅 설치 절차는 유지한다.
+- 새 `/vault-recall`은 플러그인 안의 `vault_recall.py`와 `vault_paths.py`, `vault_healthcheck.py`를 함께 사용한다. 스크립트 하나만 볼트에 복사하지 마라. 플러그인 갱신으로 세 파일을 같은 버전에서 로드한다.
 - 새 백업은 `backup_target/snapshots/`에 독립 사본을 추가한다. 기존 `mirror/`·`bundles/`를 삭제하거나 덮어쓰지 않는다. 새 스냅샷을 검증한 뒤 필요하면 새 디렉터리로 복구할 수 있음을 `docs/reliability.md`의 CLI로 안내하라.
 
 - 볼트가 git 저장소이고 훅을 설치했으면: 임시 검증 없이 다음 실제 커밋이 게이트를 통과하는지로 확인된다는 점을 안내하라.
