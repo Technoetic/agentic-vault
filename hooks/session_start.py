@@ -21,6 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from secret_filter import _matches_sensitive
+from vault_evidence import fs_path
 from vault_healthcheck import (
     HealthcheckError, config_key_display, estimate_tokens, split_frontmatter, validate_config,
 )
@@ -1088,7 +1089,11 @@ def main(argv: list[str] | None = None) -> int:
         if vault is None:
             vault = Path(project_dir) if project_dir else Path.cwd()
         if not (vault / CONFIG_REL).is_file():
-            return 0
+            # Windows can find a path of about 260 characters or more only in its extended-length
+            # form, and then every read below needs that form as well.
+            vault = fs_path(vault / CONFIG_REL).parents[1]
+            if not (vault / CONFIG_REL).is_file():
+                return 0
     except (OSError, RuntimeError, ValueError):
         # Nothing shows that this folder is a vault, so its conversation gets no notice.
         print(INVALID_CONFIG_DIAGNOSTIC, file=sys.stderr)
