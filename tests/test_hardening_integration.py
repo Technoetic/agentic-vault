@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,8 +117,15 @@ class HardeningHookIntegrationTests(unittest.TestCase):
                     input=json.dumps(payload).encode(), env=environment, stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE, timeout=3)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'', b''))
+                # A process of its own writes the record after the hook has returned. The lock is gone
+                # when it has finished, so that the temporary folder can be removed.
+                runtime = vault / '00-meta/.agentic-vault/runtime'
+                deadline = time.monotonic() + 300
+                while time.monotonic() < deadline and (
+                        not list(runtime.glob('checkpoint-*.json')) or list(runtime.glob('lock-*'))):
+                    time.sleep(0.05)
+                self.assertTrue(list(runtime.glob('checkpoint-*.json')))
                 self.assertEqual(hashlib.sha256(note.read_bytes()).hexdigest(), before)
-                self.assertTrue(list((vault / '00-meta/.agentic-vault/runtime').glob('checkpoint-*.json')))
 
 
 if __name__ == '__main__':
