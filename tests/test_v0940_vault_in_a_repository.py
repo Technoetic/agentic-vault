@@ -75,6 +75,23 @@ class VaultBelowTheTopTests(unittest.TestCase):
         unchecked = self.git("commit", "-q", "-m", "unchecked", check=False)
         self.assertEqual((unchecked.returncode, unchecked.stdout + unchecked.stderr), (0, ""))
 
+    def test_a_deletion_in_a_folder_that_git_left_out_of_the_working_tree_is_seen(self) -> None:
+        self.git("config", "core.hooksPath", f"notes/{HOOKS}")
+        text = "---\ntitle: \"{0}\"\ntype: concept\ndomain: \"\"\nstatus: active\nai_priority: medium\ntags: []\ncreated: 2026-01-05\nupdated: 2026-01-05\n---\n\n{1}\n"
+        for name, body in (("20-knowledge/Kept.md", "See [[Gone]]."), ("40-people/Gone.md", "Nothing else.")):
+            path = self.vault / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text.format(path.stem, body), encoding="utf-8")
+        self.git("add", "--", ".")
+        self.git("commit", "-q", "-m", "two notes")
+        self.git("sparse-checkout", "set", "--cone", "--sparse-index", "notes/00-meta", "notes/20-knowledge", folder=self.top)
+        self.assertFalse((self.vault / "40-people").exists())
+        self.git("rm", "-r", "-q", "--cached", "--sparse", "notes/40-people", folder=self.top)
+        blocked = self.git("commit", "-q", "-m", "without the linked note", check=False)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("20-knowledge/Kept.md", blocked.stdout + blocked.stderr)
+        self.assertIn("Gone", blocked.stdout + blocked.stderr)
+
     def test_a_commit_of_other_files_passes(self) -> None:
         self.git("config", "core.hooksPath", f"notes/{HOOKS}")
         (self.top / "main.py").write_text("print(1)\n", encoding="utf-8")

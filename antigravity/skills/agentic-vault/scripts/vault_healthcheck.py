@@ -911,8 +911,10 @@ def git_executable() -> str | None:
 
 # A folder's own git configuration can name programs that git starts: core.fsmonitor for a command that
 # reads the index, gpg.program through log.showSignature for a log. A check that runs by itself must
-# start none of them.
-_GIT_SETTINGS = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false")
+# start none of them. A sparse index holds a folder outside the sparse checkout as one entry, and git then
+# lists nothing in it for *.md, so the index is read in full and without git's remark on that.
+_GIT_SETTINGS = ("-c", "core.quotepath=false", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false",
+                 "-c", "index.sparse=false", "-c", "advice.sparseIndexExpanded=false")
 
 
 def _vault_in_tree(vault: Path) -> tuple[Path, str]:
