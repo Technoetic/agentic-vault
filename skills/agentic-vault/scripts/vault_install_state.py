@@ -79,6 +79,7 @@ COMMIT_CHECK_FILES: tuple[str, ...] = (
     "vault_worktrees.py",
     "vault_period.py",
     "vault_stale_lines.py",
+    "vault_credential_scan.py",
     "resources/lint-benign-v1.json",
 )
 # The files of assets/git-hooks, copied after the files above.

@@ -58,7 +58,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 
 | 입력 | 산출 |
 |:---|:---|
-| `/vault-init 연구볼트` | 표준 폴더(말단 폴더 19개) + 설정 파일 `vault-config.json` + 시스템 노트(프로젝트 이름을 함께 주면 인계·할 일·결정 노트도) + 에이전트가 지킬 규칙(rules 6종 + `CLAUDE.md` + `AGENTS.md`). git을 켜면 커밋 검사에 필요한 파일 17개(약 0.6MB)도 볼트에 복사하고 첫 커밋을 만든다. git 이름이나 메일이 하나라도 비어 있으면 그 전에 무엇을 넣을지 묻는다 |
+| `/vault-init 연구볼트` | 표준 폴더(말단 폴더 19개) + 설정 파일 `vault-config.json` + 시스템 노트(프로젝트 이름을 함께 주면 인계·할 일·결정 노트도) + 에이전트가 지킬 규칙(rules 6종 + `CLAUDE.md` + `AGENTS.md`). git을 켜면 커밋 검사에 필요한 파일 18개(약 0.6MB)도 볼트에 복사하고 첫 커밋을 만든다. git 이름이나 메일이 하나라도 비어 있으면 그 전에 무엇을 넣을지 묻는다 |
 | `/vault-session-start` | handoff → hot → index 순서로 직전 상태 복원 + 4항목 브리핑(다시 해 볼 작업이 있으면 한 줄 추가) |
 | `/vault-ingest 보고서.md` | 소스 1건 → 원자 노트 분해 + 위키링크 + 기존 노트 갱신 + index 등록 + `[ingest]` 로그 |
 | `/vault-process-inbox` | `10-inbox/` 대기열 정제 → 영구 지식 병합 → 원본 `_processed/` 격리 |
@@ -793,7 +793,7 @@ full 모드는 개별 노트의 읽기 실패(클라우드 하이드레이션·�
 
 SessionStart 훅으로 돌 때는 리포트를 똑같이 쓰되, 치명 이슈나 설정 오류가 있어도 0으로 끝낸다. Claude Code에서는 챙길 일이 있을 때만 요약 한 줄을 대화에 전한다(Codex가 전하는지는 확인하지 않았으므로 Codex에서는 보고서를 본다): 치명 이슈, 세션 종료 누락 의심, 읽기 실패, 따라가지 않은 링크, 동기화 충돌 이름, checkpoint 이후 바뀐 노트, 알 수 없는 설정 키, 끝내지 못한 검사. 그 밖의 관리성 이슈만 있으면 대화에는 아무 말도 하지 않으므로 리포트에서 본다.
 
-무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 커밋 검사에 필요한 파일 17개(약 0.6MB)만 볼트의 `00-meta/scripts/`에 복사하고 `core.hooksPath`로 활성화한다. 검사기 쪽 14개와 `assets/git-hooks/`의 훅 3개이며, 커밋할 때는 볼트에 있는 이 사본이 돈다. 예전 버전이 더 복사해 둔 파일은 `/vault-upgrade`가 목록을 보여 주고 지울지 한 번 묻는다.
+무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 커밋 검사에 필요한 파일 18개(약 0.6MB)만 볼트의 `00-meta/scripts/`에 복사하고 `core.hooksPath`로 활성화한다. 검사기 쪽 15개와 `assets/git-hooks/`의 훅 3개이며, 커밋할 때는 볼트에 있는 이 사본이 돈다. 예전 버전이 더 복사해 둔 파일은 `/vault-upgrade`가 목록을 보여 주고 지울지 한 번 묻는다.
 
 pre-commit은 스테이징된 노트의 프런트매터·필수 키·Enum·YAML 위키링크와 삭제·개명 백링크를 Git index 기준으로 검사하며, Python이나 설치된 검사기가 없거나 검사 중 오류가 나도 fail-closed로 차단한다. 차단할 때는 파일과 줄, 틀린 값에 쓸 수 있는 값, 다음에 할 일을 적는다. 커밋이 노트에 적힌 사실을 바꾸면 같은 일을 적은 다른 노트의 줄과 주제가 가까운 노트를 최대 8개씩 보여 준다([고칠 곳 알림](docs/stale-lines.md)). 이 알림은 커밋을 막지 않는다. `git merge`가 만드는 커밋은 pre-merge-commit이 같은 검사로 막는다. 볼트가 더 큰 저장소의 하위 폴더면 그 볼트의 노트만 검사한다. pre-push는 네트워크 원격(https·ssh·git 프로토콜·UNC 경로) push를 차단하되 같은 머신의 bare 미러처럼 절대 경로로 지정한 로컬 원격은 허용하고 상대 경로 원격은 막는다.
 

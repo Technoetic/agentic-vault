@@ -1339,26 +1339,22 @@ ENTRY_HEADING_RE = re.compile(r" {0,3}##[ \t]+(ADR|M)-([0-9]+)")
 ENTRY_STATE_UNKNOWN = "커밋 여부를 확인하지 못했다. 번호를 바꾸기 전에 참조를 확인한다."
 
 
-def _hooks_place(folder: str) -> tuple | None:
-    """The repository of a folder with a pre-commit hook, and the folder's place in its working tree. The same
-    folder in a linked tree gives the same answer: its hook checks the vault of the tree that commits."""
-    real = os.path.realpath(folder)
-    top = _git_toplevel(real)
-    if top is None or not os.path.isfile(os.path.join(real, "pre-commit")):
-        return None
-    return repository_common(top), vault_prefix(real, top)
-
-
 def commit_check_off(vault: Path) -> bool:
-    """True when the hooks were copied into this vault but git does not run them: core.hooksPath is a setting
-    of one copy of the repository, so a clone has the files without it. False when git gives no answer."""
-    place = _hooks_place(str(vault / GIT_HOOKS_RELPATH))
-    top = _git(vault, "rev-parse", "--show-toplevel") if place else None
+    """True when the hooks were copied into this vault and git runs no pre-commit hook here at all: core.hooksPath
+    is a setting of one copy of the repository, so a clone has the files without it. A hook of another tool can
+    call the copied one, so it is no sign that the check is off. False when git gives no answer."""
+    if not os.path.isfile(vault / GIT_HOOKS_RELPATH / "pre-commit"):
+        return False
+    top = _git(vault, "rev-parse", "--show-toplevel")
     value = _git(vault, "config", "--path", "--default", "", "--get", "core.hooksPath") if top else None
-    if value is None:
+    common = repository_common(top) if value == "" else None
+    if value is None or not (value or common):
         return False
     folder = os.path.normpath(os.path.join(top, value))  # a relative value counts from the top of the tree
-    return not value or _other_share(folder, str(vault)) or _hooks_place(folder) != place
+    if common:
+        folder = os.path.join(common, "hooks")
+    hook = os.path.join(folder, "pre-commit")
+    return not _other_share(folder, str(vault)) and not (os.path.isfile(hook) and os.access(hook, os.X_OK))
 
 
 def _entry_key(kind: str, digits: str) -> tuple[str, str]:
@@ -1840,8 +1836,15 @@ class _FrontmatterLinkScan:
         return None
 
 
+def _frontmatter_lines(fm: str) -> list[str]:
+    """The lines of a front matter as YAML counts them. str.splitlines() also breaks at U+2028, a form feed and
+    the like, which are ordinary characters of a title."""
+    lines = _LINE_BREAK_RE.split(fm)
+    return lines if lines[-1] else lines[:-1]
+
+
 def unquoted_frontmatter_link_lines(fm: str) -> list[int]:
-    """0-based indices into fm.splitlines() of the lines to report.
+    """0-based indices into _frontmatter_lines(fm) of the lines to report.
 
     A line is reported when YAML reads an unquoted `[[` on it as the start of a nested list
     (or `![[` at a node start), or when the v0.45.1 line rule matches it outside the contexts
@@ -1849,7 +1852,7 @@ def unquoted_frontmatter_link_lines(fm: str) -> list[int]:
     continuation of a key's or list item's value. A list of lists with more than one inner list
     is no link.
     """
-    lines = fm.splitlines()
+    lines = _frontmatter_lines(fm)
     scan = _FrontmatterLinkScan()
     reported = [number for number, line in enumerate(lines) if scan.line(line, number)]
     cut = list(scan.cut)
@@ -2535,6 +2538,7 @@ def checkpoint_drift_warnings(vault: Path, config: dict) -> list[dict]:
 # 식은 tests/test_linear_line_parsers.py에 대조용으로만 남는다. full 모드는 텍스트 모드로 읽어 CR이 '\n'으로
 # 바뀌고, --staged는 index blob을 그대로 디코드해 CR이 남는다. 어느 쪽이든 결과는 예전과 같다.
 _SPACE_RUN_RE = re.compile(r"\s*")
+_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
 
 
 def split_frontmatter(text: str) -> tuple[str | None, str]:
@@ -2575,7 +2579,7 @@ _FM_FLOW_PAIRS = {"]": "[", "}": "{"}
 
 @dataclass(frozen=True)
 class FrontmatterReading:
-    """What read_frontmatter found. Lines are 0-based indices into fm.splitlines()."""
+    """What read_frontmatter found. Lines are 0-based indices into _frontmatter_lines(fm)."""
 
     values: dict[str, str]  # top-level keys; a list, a map or a block text keeps the text of its first line
     key_lines: dict[str, int]
@@ -2585,7 +2589,7 @@ class FrontmatterReading:
 
 class _FrontmatterReader:
     def __init__(self, fm: str) -> None:
-        self.lines = fm.splitlines()
+        self.lines = _frontmatter_lines(fm)
         self.values: dict[str, str] = {}
         self.key_lines: dict[str, int] = {}
         self.errors: dict[int, str] = {}
@@ -3005,12 +3009,12 @@ RETIRED_STATUS = ("withdrawn", "superseded")  # docs/note-lifecycle.md
 
 
 def _frontmatter_line_numbers(text: str, fm: str) -> list[int]:
-    """The line in the note of each fm.splitlines() entry, counted by line feeds as an editor does."""
+    """The line in the note of each _frontmatter_lines(fm) entry, counted by line feeds as an editor does."""
     number = text.count("\n", 0, _SPACE_RUN_RE.match(text, 3).end()) + 1
-    numbers = []
-    for piece in fm.splitlines(keepends=True):
+    numbers = [number]
+    for found in _LINE_BREAK_RE.finditer(fm):
+        number += found[0].count("\n")
         numbers.append(number)
-        number += piece.count("\n")
     return numbers
 
 
@@ -3048,7 +3052,7 @@ def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_k
                      enums: dict) -> dict[str, list[tuple]]:
     """The fatal problems of one front matter by kind, each starting with its line (0: none), for the
     commit message and the report alike."""
-    lines, numbers = fm.splitlines(), _frontmatter_line_numbers(text, fm)
+    lines, numbers = _frontmatter_lines(fm), _frontmatter_line_numbers(text, fm)
     links = unquoted_frontmatter_link_lines(fm)
     errors = dict(reading.errors)
     for row in links:  # a line whose link needs quotes gets that message only
@@ -3211,9 +3215,13 @@ def _read_warning_notes(config: dict, entries: list[tuple[str, str, str]], blobs
     return notes, incomplete
 
 
-# The signs that Markdown sets around words, as blanks: they stand between a label and its value
-# ("**Password:** x"), and the secret pattern takes "_" in DB_PASSWORD=x for a letter of the word.
-_MARKUP_AS_BLANKS = str.maketrans("*_`~", "    ")
+def _values_named(text: str) -> str:
+    """A line that the secret pattern knows for each line with a value that a session start hides because of its
+    label ("**Password:** x", DB_PASSWORD=x, a value below its label), and an empty one for each other line."""
+    from vault_credential_scan import values_below_labels
+    lines = text.splitlines()
+    values = values_below_labels(lines)
+    return "\n".join("password: here" if row in values else "" for row in range(len(lines)))
 
 
 def _secrets_in_commit(notes: dict[str, str], config: dict) -> tuple[list[dict], int]:
@@ -3224,11 +3232,16 @@ def _secrets_in_commit(notes: dict[str, str], config: dict) -> tuple[list[dict],
     except ImportError:
         return [], 0
     found = secret_warnings(notes, config)
-    read = _extra_check_reach(notes) - sum(x["code"] == "egress-incomplete" and bool(x["path"]) for x in found)
+    reach = _extra_check_reach(notes)
+    unread = {x["path"] for x in found if x["code"] == "egress-incomplete" and x["path"]}
+    read = reach - len(unread)
     if len(found) > _EGRESS_FINDING_LIMIT and not found[-1]["path"]:  # it stopped at this many findings
         read = min(read, sum(path <= found[-2]["path"] for path in notes))
-    plain = {path: text.translate(_MARKUP_AS_BLANKS) for path, text in notes.items()}
-    found += [x for x in secret_warnings(plain, config) if x["code"] == "egress-secret" and x["line"]]
+    try:
+        named = {path: _values_named(notes[path]) for path in sorted(notes)[:reach] if path not in unread}
+        found += secret_warnings(named, config)
+    except ImportError:  # the vault has only some files of the check
+        pass
     return [x for x in found if x["path"]], read
 
 
@@ -3998,7 +4011,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
             # 쓴다. 노트 필수 키(title·type·tags…)를 요구하면 전량 오탐이 된다(실측 9건).
             pass
         else:
-            fm_lines = len(fm.splitlines())
+            fm_lines = len(_frontmatter_lines(fm))
             if fm_lines > fm_max_lines:
                 oversized_fm.append((rel, fm_lines))
             reading = read_frontmatter(fm)

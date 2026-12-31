@@ -374,6 +374,16 @@ class MessageTests(unittest.TestCase):
         config = health.validate_config(CONFIG)
         self.assertIn('n.md:6 — Enum', health._staged_schema_errors('20-knowledge/n.md', text, config)[0])
 
+    def test_a_character_that_only_python_takes_for_a_line_break_breaks_nothing(self):
+        """U+2028, U+2029 and U+0085 come with copied text; Obsidian reads them as part of the value."""
+        for sign in '\u2028\u2029\x85':
+            front = f'title: 가{sign}노트\ntype: concept\nstatus: active'
+            with self.subTest(sign=ascii(sign)):
+                self.assertEqual(commit_errors(front), [])
+                self.assertEqual(health.read_frontmatter(front).values['title'], f'가{sign}노트')
+                self.assertIn('n.md:5 — 프런트매터 YAML 오류', commit_errors(f'{front}\nowner: @a')[0])
+                self.assertIn('n.md:5 — 프런트매터 내 따옴표 없는 위키링크', commit_errors(f'{front}\nrelated: [[가]]')[0])
+
     def test_withdrawn_and_superseded_pass_in_a_new_vault_and_name_the_setting_in_an_old_one(self):
         enums = json.loads((TEMPLATES / 'vault-config.json').read_text(encoding='utf-8'))['enums']
         for status in ('withdrawn', 'superseded'):
@@ -546,17 +556,27 @@ class SecretInCommitTests(unittest.TestCase):
         found, remark = self.staged({**notes, **dict.fromkeys(paths[-200:], note(body=self.SECRET))}, paths[-200:])
         self.assertEqual(found, [(path, 6) for path in paths[-200:-73]])
         self.assertIn('이 커밋의 노트 200개 중 127개를 봤다', remark)
-        self.assertIn('이 커밋의 노트 2개 중 1개를 봤다', self.staged({**notes, paths[-1]: 'a' * 262_145}, paths[-2:])[1])
+        found, remark = self.staged({**notes, paths[-1]: '**비밀번호:** hunter2xyz9\n' + 'a' * 262_145}, paths[-2:])
+        self.assertEqual(found, [])
+        self.assertIn('이 커밋의 노트 2개 중 1개를 봤다', remark)
 
-    def test_the_signs_of_markdown_hide_no_label(self):
-        for line, named in (('**Password:** hunter2secret', True), ('DB_PASSWORD=hunter2secret', True),
-                            ('`password`: hunter2secret', True), ('~~secret~~: hunter2secret', True),
-                            ('ghp_' + 'a1B2' * 9, True), ('password: hunter2secret', True),
-                            ('password_reset=true', False), ('`비밀번호`: 관리자에게 묻는다', False), ('**Secret:** 없음', False),
-                            ('**Password:**\n\n비밀번호는 금고에 둔다', False), ('900101_1234567', False)):
-            with self.subTest(line=line):
-                notes = {'20-knowledge/n.md': note(body=f'글\n{line}\n')}
-                self.assertEqual(self.staged(notes, notes)[0], [('20-knowledge/n.md', 7)] * named)
+    def test_a_value_is_named_where_a_session_start_hides_it(self):
+        """The value of a label in bold or in a longer name, below its label and in a table."""
+        for text, *lines in (('password: hunter2secret', 7), ('ghp_' + 'a1B2' * 9, 7), ('**Password:** hunter2secret', 7),
+                             ('DB_PASSWORD=hunter2secret', 7), ('`password`: hunter2secret', 7), ('**API key:** abcd1234efgh', 7),
+                             ('**비밀번호:**\n\nhunter2xyz9', 9), ('## 비밀번호\nhunter2xyz9', 8), ('| 비밀번호 | hunter2xyz9 |', 7),
+                             ('| 계정 | 비밀번호 |\n|---|---|\n| a | hunter2xyz9 |', 9),
+                             ('password: hunter2secret\n\n**비밀번호:**\nhunter2xyz9', 7, 10),
+                             # Fields of a form, settings, variables and remarks.
+                             ('- `password`: string, required',), ('**Password:** required',), ('reset_password: true',),
+                             ('`client_secret`: optional',), ('DB_PASSWORD=${DB_PASS}',), ('DB_PASSWORD=<password>',),
+                             ('password_reset=true',), ('`비밀번호`: 관리자에게 묻는다',), ('**Secret:** 없음',),
+                             ('**Password:**\n\n비밀번호는 금고에 둔다',), ('900101_1234567',)):
+            with self.subTest(text=text):
+                notes = {'20-knowledge/n.md': note(body=f'글\n{text}\n')}
+                self.assertEqual(self.staged(notes, notes)[0], [('20-knowledge/n.md', line) for line in lines])
+        with mock.patch.dict(sys.modules, {'vault_credential_scan': None}):  # a vault with only some files of the check
+            self.assertEqual(self.staged({'n.md': note(body=self.SECRET)}, ['n.md'])[0], [('n.md', 6)])
 
     def test_the_notes_of_the_commit_are_read_before_the_size_limit_of_the_vault_is_used_up(self):
         class Blobs:
@@ -864,15 +884,15 @@ class GitTests(unittest.TestCase):
         shutil.copytree(self.top / '00-meta', folder / 'plain/00-meta')  # a folder without git
         self.assertFalse(self.commit_check_off(folder / 'plain'))
 
-    def test_the_setting_is_compared_as_git_reads_it(self):
+    def test_the_setting_is_read_as_git_reads_it(self):
         hooks = 'notes/00-meta/scripts/git-hooks'
         self.build('notes/', {'notes/20-knowledge/가 노트.md': note()})
         absolute = str(self.top / hooks)
-        other = self.top.parent / 'other' / hooks
-        shutil.copytree(self.top / hooks, other)
         for value, off in ((hooks, False), (f'./{hooks}/', False), (absolute, False), (Path(absolute).as_posix(), False),
-                           ('00-meta/scripts/git-hooks', True), ('.husky', True), ('', True), (other.as_posix(), True),
-                           ('//made-up.invalid/share/git-hooks', True), *([(absolute.upper(), False)] if os.name == 'nt' else [])):
+                           ('00-meta/scripts/git-hooks', True), ('.husky', True), ('', True),
+                           # Another computer is not asked, and then nothing is said.
+                           ('//made-up.invalid/share/git-hooks', os.name != 'nt'),
+                           *([(absolute.upper(), False)] if os.name == 'nt' else [])):
             with self.subTest(value=value):
                 self.git('config', 'core.hooksPath', value)
                 self.assertEqual(self.commit_check_off(self.top / 'notes'), off)
@@ -884,6 +904,16 @@ class GitTests(unittest.TestCase):
             self.assertFalse(self.commit_check_off(tree / 'notes'), value)
         self.git('config', '--unset', 'core.hooksPath')
         self.assertTrue(self.commit_check_off(tree / 'notes'))
+        # The hook of another tool may call the check, so nothing is said. Off Windows, git passes over a hook that is
+        # not executable.
+        for folder in ('.git/hooks', '.husky', hooks):
+            write(self.top, {f'{folder}/pre-commit': '#!/bin/sh\n'})
+            if folder != '.git/hooks':
+                self.git('config', 'core.hooksPath', folder)
+            for mode, off in ((0o755, False), (0o644, os.name != 'nt')):
+                (self.top / folder / 'pre-commit').chmod(mode)
+                with self.subTest(folder=folder, mode=mode):
+                    self.assertEqual(self.commit_check_off(self.top / 'notes'), off)
 
 
 if __name__ == '__main__':
