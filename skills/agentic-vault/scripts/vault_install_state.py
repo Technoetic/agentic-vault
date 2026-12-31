@@ -1984,7 +1984,7 @@ def _after_removal_text(after: dict, applied: bool) -> list[str]:
         "would_unset": [f"git 설정 core.hooksPath({hooks_path['value']})도 지웁니다."],
         "failed": [f"git 설정 core.hooksPath를 지우지 못했습니다. 직접 지우세요: {command}"],
         "kept": [
-            f"git 설정 core.hooksPath({hooks_path['value']})는 이 볼트의 훅 폴더를 가리키지만, 플러그인이 넣는 값과 다르거나 "
+            f"git 설정 core.hooksPath({hooks_path['value']})는 이 볼트의 훅 폴더를 가리키지만, 값이 {HOOKS_REL}이 아니거나 "
             f"다른 작업 폴더와 함께 쓰는 설정이라 그대로 둡니다. 직접 지우려면: {command}" if hooks_path["points_here"] else
             f"git 설정 core.hooksPath({hooks_path['value']})는 이 볼트의 훅 폴더를 가리키지 않아 그대로 둡니다."
         ],

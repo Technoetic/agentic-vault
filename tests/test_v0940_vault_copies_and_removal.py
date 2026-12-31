@@ -25,9 +25,11 @@ from unittest import mock
 
 try:
     from _git_env import isolate_git
+    from _winfs import make_junction
     from test_vault_init_cleanliness import _scaffold_vault
 except ImportError:  # run as tests.<module> from the repository root
     from tests._git_env import isolate_git
+    from tests._winfs import make_junction
     from tests.test_vault_init_cleanliness import _scaffold_vault
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +76,11 @@ def tree(vault: Path) -> dict[str, str]:
     }
 
 
+def without_clock(text: str) -> str:
+    """The text without times, dates and ages in days, so that two runs can be compared at any hour."""
+    return re.sub(r"\d\d:\d\d(:\d\d)?|\d{4}-\d\d-\d\d|\d+일", "TIME", text)
+
+
 def run_cli(*args: str) -> tuple[int, str]:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -118,7 +125,7 @@ class VaultCase(unittest.TestCase):
         for source in [*SCRIPTS.glob("vault_*.py"), SCRIPTS / "secret_filter.py", SCRIPTS / "resources/lint-benign-v1.json"]:
             self.write(f"{VAULT_SCRIPTS}/{source.relative_to(SCRIPTS).as_posix()}", lf(source))
         for name in state.GIT_HOOKS:
-            self.write(f"{HOOKS}/{name}", lf(ROOT / "assets/git-hooks" / name))
+            self.write(f"{HOOKS}/{name}", lf(ROOT / "assets/git-hooks" / name)).chmod(0o755)
 
     def engine_files(self) -> set[str]:
         return {rel for rel in tree(self.vault)
@@ -432,6 +439,34 @@ class RemovalTests(VaultCase):
             self.assertEqual({rel for rel in self.engine_files() if rel.endswith(".py")}, before)
         self.assertFalse((self.vault / HOOKS / "pre-commit").exists())
 
+    def test_linked_folders_and_hard_links_are_never_followed(self) -> None:
+        for folder in (VAULT_SCRIPTS, ".claude/rules"):
+            with self.subTest(folder=folder):
+                name = folder.rpartition("/")[2]
+                self.vault = self.new_vault(f"vault-{name}")
+                self.install()
+                target = self.root / f"outside-{name}"
+                (self.vault / folder).rename(target)
+                if os.name == "nt":
+                    make_junction(self.vault / folder, target)
+                else:
+                    (self.vault / folder).symlink_to(target, target_is_directory=True)
+                (target / "vault_paths.py").write_bytes(b"# an edited file\n")
+                before = tree(target)
+                self.install()
+                state.remove_unneeded(self.vault, apply=True)
+                state.record_install_state(self.vault)
+                report = state.uninstall_managed(self.vault, apply=True)
+                self.assertEqual(tree(target), before)
+                self.assertFalse([rel for rel in report["removed"] if rel.startswith(folder)])
+
+        self.vault = self.new_vault("hard-link")
+        self.install()
+        helper = f"{VAULT_SCRIPTS}/vault_paths.py"
+        os.link(self.vault / helper, self.root / "second-name.py")
+        self.assertEqual(self.found(state.uninstall_managed(self.vault, apply=True))[helper], "unsafe_path")
+        self.assertTrue((self.vault / helper).is_file())
+
     def test_the_lines_of_claude_md_are_listed_and_not_edited(self) -> None:
         self.append("CLAUDE.md", "\nSee .claude/rules/vault-linking.md first.\nNothing here.\n")
         before = (self.vault / "CLAUDE.md").read_bytes()
@@ -631,10 +666,8 @@ class GitVaultTests(VaultCase):
             for args in (["--staged"], ["--worktree-heads", "--json-summary", "--output", "00-meta/health-report.md"]):
                 result = subprocess.run([sys.executable, "-B", "-X", "utf8", CHECKER, "--vault", ".", *args], cwd=self.vault,
                                         capture_output=True, encoding="utf-8", timeout=300, check=False)
-                seen.append((result.returncode, *(re.sub(r"\d\d:\d\d(:\d\d)?", "TIME", text)
-                                                  for text in (result.stdout, result.stderr))))
-            report = (self.vault / "00-meta/health-report.md").read_text(encoding="utf-8")
-            seen.append(re.sub(r"\d\d:\d\d(:\d\d)?", "TIME", report))
+                seen.append((result.returncode, without_clock(result.stdout), without_clock(result.stderr)))
+            seen.append(without_clock((self.vault / "00-meta/health-report.md").read_text(encoding="utf-8")))
             return seen
 
         short = outputs()
