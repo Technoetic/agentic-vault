@@ -278,11 +278,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_only_one_job_can_write_to_the_repository_and_every_command_goes_through_the_gate(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
         # The job that waits for the checks may restart them, and the job that publishes may not.
-        waiting, publishing = workflow.split("\n  publish:\n")
-        self.assertEqual(re.findall(r"\w+: write", waiting), ["actions: write"])
+        waiting, rest = workflow.split("\n  publish:\n")
+        publishing, attesting = rest.split("\n  attest:\n")
+        self.assertEqual(re.findall(r"[\w-]+: write", waiting), ["actions: write"])
         self.assertLess(waiting.index("\n  check:\n"), waiting.index("actions: write"))
-        self.assertEqual(re.findall(r"\w+: write", publishing), ["contents: write"])
-        self.assertEqual(set(re.findall(r"uses: (\S+)", workflow)), {"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"})
+        self.assertEqual(re.findall(r"[\w-]+: write", publishing), ["contents: write"])
+        self.assertEqual(set(re.findall(r"uses: (\S+)", waiting + publishing)),
+                         {"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"})
+        # The one job with another action has these two permissions and no others, so it cannot write to the repository.
+        granted = attesting.split("\n    permissions:\n")[1].split("\n    steps:\n")[0]
+        self.assertEqual(re.findall(r"(?m)^ +([\w-]+: \w+)", granted), ["id-token: write", "attestations: write"])
+        self.assertEqual(re.findall(r"uses: (\S+)", attesting), ["actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"])
         self.assertNotIn("continue-on-error", workflow)
         script = (ROOT / ".github/release/release.cjs").read_text(encoding="utf-8")
         body = script[script.index("async function main("):]
