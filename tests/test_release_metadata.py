@@ -7809,6 +7809,7 @@ class V0950ReleaseMetadataTests(unittest.TestCase):
         for literal in ("v0.95.0-review.json", "before the merge and before the tag",
                         "tests.test_v0950_service_keys", "tests.test_v0950_session_start",
                         "tests.test_v0950_removal_and_messages", "tests.test_v0950_tool_server_search",
+                        "tests.test_v0950_linear_scan",
                         "tests.test_v0950_readme", "tests.test_v0950_provenance_and_init", "engine=0.67.0"):
             self.assertIn(literal, verification)
         guide = (REPO_ROOT / "docs/codex.md").read_text(encoding="utf-8")
