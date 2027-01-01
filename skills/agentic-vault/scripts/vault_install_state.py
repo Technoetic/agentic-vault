@@ -52,6 +52,7 @@ PLUGIN_PIN_SCHEMA = "agentic-vault/plugin-sha-pins/v1"
 SURFACE_CONSISTENCY_SCHEMA = "agentic-vault/surface-consistency/v1"
 STATE_REL = "00-meta/.vault-install-state.json"
 MAX_STATE_BYTES = 1024 * 1024
+MAX_STATE_LEVELS = 16  # lists and objects inside one another; a record written here has three
 MAX_SURFACE_BYTES = 4 * 1024 * 1024
 MAX_PINNED_PLUGINS = 256
 MAX_GIT_META_BYTES = 64 * 1024
@@ -1129,6 +1130,19 @@ def record_install_state(
     }
 
 
+def _too_many_levels(doc: dict) -> bool:
+    """Whether lists and objects stand deeper in one another than ``MAX_STATE_LEVELS``.
+
+    With indentation a text grows with the square of its levels, and since Python 3.14 writing it no longer stops at
+    a thousand of them: a record of 200 KB could take all memory.
+    """
+    holders: list = [doc]
+    for _ in range(MAX_STATE_LEVELS):
+        holders = [item for holder in holders for item in (holder.values() if isinstance(holder, dict) else holder)
+                   if isinstance(item, (dict, list))]
+    return bool(holders)
+
+
 def _load_manifest(vault: Path) -> tuple[dict | None, str, str]:
     data, state = _read_regular_bytes(vault, STATE_REL, limit=MAX_STATE_BYTES)
     if state == "missing":
@@ -1143,7 +1157,8 @@ def _load_manifest(vault: Path) -> tuple[dict | None, str, str]:
         )
     except (UnicodeError, ValueError, RecursionError):
         return None, "invalid_json", "invalid"
-    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA or not isinstance(doc.get("entries"), list):
+    if (not isinstance(doc, dict) or doc.get("schema") != SCHEMA or not isinstance(doc.get("entries"), list)
+            or _too_many_levels(doc)):
         return None, "invalid_schema", "invalid"
     seen_paths: set[str] = set()
     for entry in doc["entries"]:
@@ -2167,10 +2182,10 @@ _FOUND_TEXT = {
     "older_version": "고치지 않은 이전 버전",
     "recorded": "설치한 뒤 바뀌지 않음",
     "newer": "이 플러그인보다 새 버전",
-    "differs": "플러그인이 배포한 내용과 다름",
+    "differs": "이 플러그인이 아는 배포본과 다름",
     "modified_by_user": "기록한 뒤 내용이 바뀜",
     "missing_engine_stamp": "엔진 표시(engine=)가 지워짐",
-    "not_ours": "플러그인이 볼트에 넣는 파일이 아님",
+    "not_ours": "플러그인이 넣은 파일로 확인되지 않음",
     "unfinished_copy": "복사하다 끊겨 남은 임시 파일. 직접 지워도 됨",
     "install_record": "설치 기록(이 기록으로 확인할 엔진 파일이 남지 않으므로 함께 지움)",
     "retired_command": "이전 버전이 복사하던 명령 파일. 고쳤을 수 있어 남기며, 쓰지 않으면 직접 삭제",

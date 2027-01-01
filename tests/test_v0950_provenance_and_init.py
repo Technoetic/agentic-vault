@@ -151,7 +151,7 @@ class InitInAFolderWithNotesTextTests(unittest.TestCase):
         self.assertIn("이미 있던 노트의 위반은 고치지 말고 수만 보고한다", _section(self.text, "## 7. "))
         self.assertIn("커밋 검사를 켰으면 그 노트를 건드린 커밋은 속성을 다 채울 때까지 막힌다", _section(self.text, "## 7. "))
         line, = [line for line in _section(self.text, "## 7. ").splitlines() if "`UTF-8이 아님`" in line]
-        for literal in ("`읽기 실패`", "14절", "어느 폴더에 있든", "커밋은 막힌다", "인계 노트가 그러면"):
+        for literal in ("`읽기 실패`", "14절", "`UnicodeDecodeError`", "커밋 검사를 켰으면 어느 폴더든", "그 파일의 커밋이 막힌다", "인계 노트가 그러면"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, line)
         report = _folded(_section(self.text, "## 9. "))
@@ -229,16 +229,21 @@ class InitInAFolderWithNotesSettingsTests(unittest.TestCase):
 
     def test_a_note_that_is_not_utf_8_is_named_and_its_commit_refused_in_any_folder(self) -> None:
         self.first_commit()
-        (self.vault / "notes" / "old.md").write_bytes("# 오래된 노트\n".encode("cp949"))
+        for name in ("notes/old.md", "README.md"):
+            (self.vault / name).write_bytes("# 오래된 노트\n".encode("cp949"))
         report = self.base / "report.md"
         result = self.python(HEALTHCHECK, "--vault", self.vault, "--output", report, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("읽기 실패 1건(§14)", result.stdout)
+        self.assertIn("읽기 실패 2건(§14)", result.stdout)
+        # /vault-init counts both reasons: a file that the check does not take for a note has the second one.
         self.assertRegex(report.read_text(encoding="utf-8"), r"(?m)^- notes/old\.md — UTF-8이 아님")
-        self.git("add", "notes/old.md")
-        result = self.python(HEALTHCHECK, "--vault", self.vault, "--staged", env=git_environment(), stdin=subprocess.DEVNULL)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("UTF-8이 아닌 노트: notes/old.md", result.stderr)
+        self.assertRegex(report.read_text(encoding="utf-8"), r"(?m)^- README\.md — UnicodeDecodeError")
+        for name in ("notes/old.md", "README.md"):
+            self.git("add", name)
+            result = self.python(HEALTHCHECK, "--vault", self.vault, "--staged", env=git_environment(), stdin=subprocess.DEVNULL)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"UTF-8이 아닌 노트: {name}", result.stderr)
+            self.git("reset", "-q", "--", name)
 
     def test_a_commit_that_touches_a_failing_note_is_refused_only_in_a_listed_folder(self) -> None:
         self.first_commit()

@@ -1737,12 +1737,12 @@ def holds_key_block(text: str) -> bool:
                 pattern.search(squashed, 3) for pattern in _CREDENTIAL_PATTERNS)
             verb = _FRAMED_VERB.search(squashed)
             if verb and any(pattern.search(squashed, verb.end()) for pattern in _FRAMED_WORDS):
-                return True
+                return contains_credential_block(text)
         # Blank lines can stand between the parts of a header.
         lines, bare = ([line for line in form.split("\n") if line.strip()] for form in (variant, _without_words(variant)))
         letters = [_NOT_A_LETTER.sub("", line) for line in bare]
         for index in range(len(lines)):
             if _THREE_OF_BEGIN.search("".join(letters[index:index + 3])) and _header_in(
                     "\n".join(lines[index:index + 3]), "\n".join(bare[index:index + 3])):
-                return True
-    return (footer or _holds_key_text(text.splitlines())) and _wide_header(variants)
+                return contains_credential_block(text)
+    return (footer or _holds_key_text(text.splitlines())) and _wide_header(variants) and contains_credential_block(text)

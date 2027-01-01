@@ -88,6 +88,21 @@ class RemovalTests(unittest.TestCase):
             self.assertIn(f"    - {GUARD}\n", out[out.index("남는 파일 1개"):])
         self.assertEqual(self.files(), {"note.md", GUARD, ".claude/settings.json"})
 
+    def test_the_words_for_a_file_that_stays_are_true_for_each(self) -> None:
+        # Without a record: a checker without its stamp, a user's AGENTS.md, a plugin program copied by hand, a user's program.
+        checker = self.vault / CHECKER
+        checker.write_text(checker.read_text(encoding="utf-8").replace("engine=", "motor="), encoding="utf-8", newline="\n")
+        (self.vault / "AGENTS.md").write_text("# mine\n", encoding="utf-8")
+        shutil.copyfile(SCRIPTS / "backup_vault.py", self.vault / "00-meta/scripts/backup_vault.py")
+        (self.vault / "00-meta/scripts/my.py").write_text("print()\n", encoding="utf-8")
+        edited = self.vault / UNNEEDED.replace("vault_recall", "vault_credential_scan")
+        edited.write_text(edited.read_text(encoding="utf-8") + "# mine\n", encoding="utf-8", newline="\n")
+        out = run_cli("uninstall", "--vault", str(self.vault), "--format", "text")[1]
+        groups = dict(re.findall(r"(?m)^  (\S.*)\n((?:    - .*\n)+)", out[out.index("남는 파일"):]))
+        self.assertEqual({line.removeprefix("    - ") for line in groups["플러그인이 넣은 파일로 확인되지 않음"].splitlines()},
+                         {"AGENTS.md", CHECKER, "00-meta/scripts/backup_vault.py", "00-meta/scripts/my.py"})
+        self.assertIn(edited.name, groups["이 플러그인이 아는 배포본과 다름"])
+
     def test_preview_and_result_name_the_files_that_go(self) -> None:
         def edited() -> None:
             (self.vault / CHECKER).write_bytes(b"# mine\n")
@@ -137,6 +152,7 @@ class RemovalTests(unittest.TestCase):
             "a leading slash": lambda doc: doc["entries"][0].update(path="/" + doc["entries"][0]["path"]),
             "a doubled slash": lambda doc: doc["entries"][0].update(path=doc["entries"][0]["path"].replace("/", "//", 1)),
             "a dot as a folder": lambda doc: doc["entries"][0].update(path=doc["entries"][0]["path"].replace("/", "/./", 1)),
+            "200 levels": lambda doc: json.dumps(doc)[:-1] + ', "n": ' + "[" * 200 + "]" * 200 + "}",
         }
         before = self.files()
         for name, change in broken.items():
@@ -156,6 +172,23 @@ class RemovalTests(unittest.TestCase):
         self.assertEqual(run_cli("record", "--vault", str(self.vault))[0], 0)
         self.assertEqual(run_cli("status", "--vault", str(self.vault))[0], 0)
         self.assertEqual(run_cli("uninstall", "--vault", str(self.vault), "--apply")[0], 0)
+
+    def test_a_record_of_more_than_16_levels_is_damaged_before_anything_writes_it(self) -> None:
+        # Since Python 3.14 nothing but the memory ends the writing of 100,000 levels with indentation.
+        state.record_install_state(self.vault)
+        whole = (self.vault / state.STATE_REL).read_bytes()
+        write, written = state._record_bytes, []
+        for brackets, readable in ((15, True), (16, False), (900, False), (100_000, False)):
+            for opening, closing in ("[]", ('{"a":', "}")):
+                with self.subTest(levels=brackets + 1, opening=opening):
+                    (self.vault / state.STATE_REL).write_bytes(whole)
+                    self.damage(lambda doc: json.dumps(doc)[:-1] + ', "n": ' + opening * brackets + "1" + closing * brackets + "}")
+                    written.clear()
+                    with mock.patch.object(state, "_record_bytes", lambda doc: written.append(1) or write(doc)):
+                        answer = json.loads(run_cli("status", "--vault", str(self.vault))[1])
+                    self.assertEqual((answer["status"] != "invalid_state", bool(written)), (readable, readable), answer["status"])
+                    if brackets in (16, 900):
+                        self.assertEqual(state._load_manifest(self.vault)[1:], ("invalid_schema", "invalid"))
 
     def test_odd_values_in_a_record_end_in_an_answer(self) -> None:
         digest = "0" * 64

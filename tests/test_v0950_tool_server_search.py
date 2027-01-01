@@ -322,6 +322,19 @@ class DoubtfulNoteTests(SearchCase):
         self.assertEqual([match["snippet"] for match in matches if match["skeleton"]],
                          ["[skeleton | type=untyped] 물탱크; 봄  청소"] * 3)
 
+    def test_a_title_or_heading_hidden_in_part_comes_without_markup(self) -> None:
+        line = f"물탱크 password: {LOGIN} 이력"
+        self.write("notes/a.md", f"# {line}\n\n{PLAIN}\n")
+        self.write("notes/b.md", f'---\ntitle: "{line}"\n---\n\n{PLAIN}\n')
+        found = {match["path"]: match["title"] for match in
+                 self.call("vault_recall", query="물탱크 청소")["structuredContent"]["matches"]}
+        self.assertEqual(found, dict.fromkeys(("notes/a.md", "notes/b.md"), "물탱크 [redacted] 이력"))
+        for name in "cdef":
+            self.write(f"notes/{name}.md", f"# 펌프\n\n## {line}\n\n" + "펌프 점검은 가을에 한다." * 12)
+        matches = self.call("vault_recall", query="펌프 점검", skeletonize_siblings=True)["structuredContent"]["matches"]
+        self.assertEqual([match["snippet"] for match in matches if match["skeleton"]],
+                         ["[skeleton | type=untyped] 펌프; 물탱크 [redacted] 이력"] * 3)
+
     def test_a_name_is_judged_by_itself(self) -> None:
         # A note without a title goes by its file name, which vault_read_note does not hide.
         self.write(f"notes/물탱크 {LOGIN}.md", f"login 안내\n\nkey는 분기마다 바꾼다.\n\n{PLAIN}\n")
@@ -401,6 +414,15 @@ class KeyBlockTests(SearchCase):
             answer = self.call("vault_recall", query="물탱크 청소", **options)
             self.assertEqual(len(answer["structuredContent"]["matches"]), 4)
             self.assert_hides(answer, KEYS, str(options))
+
+    def test_a_note_that_was_searched_before_is_not_left_out(self) -> None:
+        # Without the inner tag the letters join to the verb of a header; the wide question takes the quoted tag away whole.
+        for number, text in enumerate(('<span title="gi<br>n the password">x</span>', '<td title="gi<br/>n and tonic, password">x</td>')):
+            with self.subTest(text=text):
+                self.assertEqual((scan.contains_credential_block(text), scan.holds_key_block(text)), (False, False))
+                self.write(f"notes/{number}.md", f"# 물탱크\n\n{PLAIN}\n\n{text}\n")
+                answer = self.call("vault_recall", query="물탱크 청소")["structuredContent"]
+                self.assertEqual(len(answer["matches"]), number + 1)
 
     def test_the_wide_answer_of_the_other_callers_is_kept(self) -> None:
         for text in (*ORDINARY, "begin the private key ceremony", B):

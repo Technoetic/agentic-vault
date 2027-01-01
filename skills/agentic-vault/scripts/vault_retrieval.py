@@ -714,8 +714,8 @@ def _blank_non_rendering(text: str) -> str:
 def _masked_part(part: str, lines: list[str], number: int, mask_line) -> str:
     """The title or heading in line ``number`` with its secrets hidden. It can be a line of a key, which only its
     note shows: then the line goes whole. A heading has no element that is not rendered, its line can have one."""
-    whole = mask_line(lines, number)
-    return mask_line([part], 1) if whole == lines[number - 1] or part in whole else whole
+    whole, alone = mask_line(lines, number), mask_line([part], 1)
+    return alone if whole == lines[number - 1] or part in whole or alone in whole else whole
 
 
 def _note_header_and_headings(text: str, mask_line=None) -> tuple[str, str, str, str, list[str]]:
