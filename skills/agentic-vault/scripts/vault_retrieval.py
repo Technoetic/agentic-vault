@@ -752,7 +752,7 @@ def _note_header_and_headings(text: str, mask_line=None) -> tuple[str, str, str,
     headings: list[str] = []
     fence_char = ""
     fence_len = 0
-    for line in body_text.splitlines()[:512]:
+    for number, line in enumerate(body_text.splitlines()[:512], body_start + 1):
         if line.startswith("\t"):
             continue
         lead = len(line) - len(line.lstrip(" "))
@@ -780,7 +780,11 @@ def _note_header_and_headings(text: str, mask_line=None) -> tuple[str, str, str,
             if 1 <= hashes <= 3 and rest and rest[0] in (" ", "\t"):
                 label = rest.strip().rstrip("#").strip()
                 if label:
-                    headings.append((mask_line([label], 1) if mask_line else label)[:80])
+                    if mask_line:
+                        whole = mask_line(lines, number)
+                        # A heading can be a line of a key, which only its note shows.
+                        label = mask_line([label], 1) if label in whole else whole
+                    headings.append(label[:80])
                     if len(headings) >= MAX_SKELETON_HEADINGS:
                         break
     return note_type, role, note_status, " ".join(header_parts), headings
@@ -1858,7 +1862,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     complete_graph = bool(complete_names and diagnostics["search_complete"])
     if need_graph_meta:
         for rel, doc in eligible.items():
-            ntype, nrole, nstatus, nheader, nheads = _note_header_and_headings(doc["text"], _mask_line)
+            ntype, nrole, nstatus, nheader, nheads = _note_header_and_headings(doc["text"])
             note_types[rel] = ntype
             note_roles[rel] = nrole
             note_statuses[rel] = nstatus
@@ -1983,7 +1987,10 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             if (masked := _mask_line(lines, match["line"])) != lines[match["line"] - 1]:
                 match["snippet"] = _heaviest_part(masked, units, unit_weights)
             title = unit_titles.get(match["path"], match["title"])  # not cut yet
-            if (masked := _mask_line([title], 1)) != title:
+            title_line = _legacy._title(lines, Path(match["path"]).stem)[1]
+            # The title can be a line of a key, which only its note shows.
+            whole = _mask_line(lines, title_line) if title_line else title
+            if (masked := _mask_line([title], 1) if title in whole else whole) != title:
                 match["title"] = masked[:_legacy.MAX_TITLE_CHARS]
             successor = match["temporal"].get("superseded_by", "").strip("[]")
             if (masked := _mask_line([successor], 1)) != successor:
@@ -2059,6 +2066,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 if idx == 0 or rel in spine_paths:
                     match["skeleton"] = False
                     continue
+                if _mask_line is not None and rel in note_headings:
+                    note_headings[rel] = _note_header_and_headings(documents[rel]["text"], _mask_line)[4]
                 skel = _skeleton_snippet(
                     note_types.get(rel, "untyped"),
                     note_statuses.get(rel, ""),

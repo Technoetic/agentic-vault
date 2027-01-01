@@ -1,0 +1,210 @@
+"""The MCP search finds ordinary technical notes and shows no line of a key block."""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+for folder in (ROOT / "skills" / "agentic-vault" / "scripts", ROOT / "scripts", ROOT):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+
+import evaluate_credential_scan as evaluation
+import vault_credential_scan as scan
+import vault_mcp_server as mcp
+from tests import test_v0800_security_closure as closure
+from tests import test_v0940_masking_backup_push as masking
+
+B, E, KEYS = masking.B, masking.E, [masking.K1, masking.K2, masking.K3]
+SHORT_KEYS = ["MIIEowIBAAKCAQEAn", "MIIEvQIBADANBgkqhkiG9w0", "MIIEfakebody"]
+ORDINARY = (
+    "The login page asks for the password of the shop.",
+    "login 페이지에서 비밀번호를 바꾼다.",
+    "The plugin reads its token from the environment.",
+    "검색 engine은 빠르다.\n\n토큰은 30분마다 바뀐다.",
+    "Keep the original file.\n\n| column | key |\n| --- | --- |\n| id | primary |",
+    "Beginners start here.\nThe beginning is easy. It begins with a password.",
+    "It can be given a token. Push to origin with your key.",
+    "nginx 설정을 바꾸고 API key는 환경 변수로 읽는다.",
+    "BEGIN; UPDATE t SET a = 1; COMMIT;\n\nThe primary key of the table is id.",
+)
+DISGUISES = {
+    "plain": B,
+    "small letters": B.lower(),
+    "without dashes": B.strip("-"),
+    "split verb": B.replace("BEGIN", "BE GIN"),
+    "letter by letter": " ".join(B),
+    "sign in the verb": B.replace("BEGIN", "BEG|N"),
+    "zero width": B.replace("BEGIN", "BEG\u200bIN"),
+    "tag in the verb": B.replace("BEGIN", "BE<b>GIN"),
+    "tag with a quoted sign": B.replace("BEGIN", 'BE<b title="a>b">GIN'),
+    "comment in the verb": B.replace("BEGIN", "BE<!-- x > y -->GIN"),
+    "Obsidian comment": B.replace("BEGIN", "BE%%x%%GIN"),
+    "element in the verb": B.replace("BEGIN", "BE<title>junk</title>GIN"),
+    "two lines": B.replace(" KEY", "\nKEY"),
+    "three lines": B.replace(" ", "\n"),
+    "verb over two lines": B.replace("BEGIN", "BEG\nIN"),
+    "comment over many lines": B.replace("KEY", "<!--\na\nb\nc\nd\n-->KEY"),
+    "other words": B.replace("BEGIN", "BEGIN the old server"),
+    "glued": B.replace("BEGIN ", "xBEGINx"),
+    "entities": B.replace("B", "&#66;").replace("-", "&#45;"),
+    "Cyrillic": B.replace("BEGIN", "\u0412\u0415\u0413\u0406\u039d"),
+    "flags": B.replace("BEGIN", "".join(chr(0x1F1E6 + ord(char) - ord("A")) for char in "BEGIN")),
+    "signs in the last word": "-----BEGIN |<EY-----",
+    "ideograph": B.replace("I", "\u5de5"),
+    "Chinese": "-----BEGIN \u79c1\u94a5-----",
+    "Japanese": "-----BEGIN \u79d8\u5bc6\u9375-----",
+    "kana": "-----BEGIN \u30d7\u30e9\u30a4\u30d9\u30fc\u30c8\u30ad\u30fc-----",
+}
+
+
+def samples() -> dict[str, tuple[str, list[str]]]:
+    """Name -> a note with a key block, and the key text in it."""
+    found = {f"disguise {name}": ("\n".join([header, *SHORT_KEYS[:2]]), SHORT_KEYS) for name, header in DISGUISES.items()}
+    for group in (masking.CLOSED_KEYS, masking.OPEN_KEYS):
+        for name, lines in group.items():
+            found[f"masking {name}"] = ("\n".join(line.removeprefix("=") for line in lines), KEYS)
+    for name, broken in masking.BROKEN_UP.items():
+        found[f"broken up {name}"] = ("\n".join([B, *broken(KEYS)]), KEYS)
+    for name, (text, _shown) in evaluation.CASES.items():
+        found[f"evaluation {name}"] = (text, [evaluation.MARKER])
+    for inside in ("<!--", "%%", "$$", "<script>", "[x]: y", "![a $](x) $"):
+        text = f"{closure.HEADER}\n{inside}\n{closure.FOOTER}\n{closure.MARKER}\n{closure.FOOTER}"
+        found[f"closure {inside}"] = (text, [closure.MARKER])
+    vectors = json.loads((ROOT / "tests/fixtures/protocol_vectors.json").read_text(encoding="utf-8"))
+    for case in vectors["credential_scan_boundaries"]:
+        if case["contains_credential_block"]:
+            found[f"vector {case['id']}"] = (case["input"], ["LINE1", "still-masked", "INNER", "OUTER", "BODY"])
+    for number, text in enumerate(SHORT_KEYS):
+        found[f"server test {number}"] = (f"{B}\n{text}\n{E}", [text])
+    for name, lines in {"no header": [*KEYS, E], "no header, short lines": ["Qx7" * 4 + "aB3dEf9", "Zt5" * 4 + "aB3dEf9", E]}.items():
+        found[f"end line {name}"] = ("\n".join(lines), lines[:-1])
+    return found
+
+
+class SearchCase(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory(prefix="av-search-")
+        self.addCleanup(temporary.cleanup)
+        self.vault = Path(temporary.name).resolve()
+        self.write("00-meta/vault-config.json", json.dumps({
+            "schema_version": 2, "vault_name": "search-test", "deny_zones": [], "exclude_dirs": []}))
+
+    def write(self, name: str, text: str) -> None:
+        path = self.vault / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    def call(self, tool: str, **arguments) -> dict:
+        server = mcp.VaultMcpServer(self.vault)
+        server.handle_message({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": mcp.LATEST_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}})
+        return server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool, "arguments": arguments}})["result"]
+
+    def assert_hides(self, answer: dict, keys: list[str], name: str) -> None:
+        shown = re.sub(r"[^A-Za-z0-9+/]", "", json.dumps(answer, ensure_ascii=False))
+        for key in keys:
+            key = re.sub(r"[^A-Za-z0-9+/]", "", key)
+            for start in range(max(1, len(key) - 11)):
+                self.assertNotIn(key[start:start + 12], shown, name)
+
+
+class OrdinaryNoteTests(SearchCase):
+    def test_ordinary_notes_hold_no_key_block(self) -> None:
+        for text in ORDINARY:
+            with self.subTest(text=text):
+                self.assertTrue(scan.contains_credential_block(text))
+                self.assertFalse(scan.holds_key_block(text))
+
+    def test_ordinary_notes_are_searched_with_every_option(self) -> None:
+        for number, text in enumerate(ORDINARY):
+            self.write(f"notes/{number}.md", f"# 물탱크 {number}\n\n{text}\n\n물탱크 청소는 봄에 한다.\n")
+        for options in ({}, {"expand_links": 1}, {"include_blast_radius": True}, {"corroboration_boost": True},
+                        {"skeletonize_siblings": True}):
+            with self.subTest(options=options):
+                answer = self.call("vault_recall", query="물탱크 청소", limit=20, **options)["structuredContent"]
+                self.assertEqual(len(answer["matches"]), len(ORDINARY))
+                self.assertNotIn("withheld_notes", answer["diagnostics"])
+                self.assertTrue(answer["diagnostics"]["search_complete"])
+
+    def test_a_masked_line_hides_no_other_match_in_the_context(self) -> None:
+        self.write("notes/a.md", "# 물탱크\n\n물탱크 login 페이지에서 비밀번호를 바꾼다.\n")
+        self.write("notes/plugin.md", "# 안내\n\n물탱크 점검표는 창고에 있다. 물탱크 token 수도 적는다.\n")
+        self.write("notes/b.md", "# 청소\n\n물탱크 청소는 봄에 한다.\n")
+        answer = self.call("vault_recall", query="물탱크")
+        context = answer["structuredContent"]["context"]
+        for words in ("notes/a.md", "notes/b.md", "notes/plugin.md", "물탱크 청소는 봄에 한다.", "물탱크 점검표는 창고에 있다."):
+            self.assertIn(words, context)
+        self.assertIn(context, answer["content"][0]["text"])
+
+    def test_long_and_unclosed_text_is_read_in_linear_time(self) -> None:
+        # Not a time limit: with a pattern that tries every split, this test would not end.
+        for unit in ("gin key ", "begin ", "--gin ", "<", "<\"", "<!--", "<title>", "b|e|g "):
+            with self.subTest(unit=unit):
+                self.assertFalse(scan.holds_key_block(unit * 20_000))
+        self.assertFalse(scan.holds_key_block("login key, x < y " + "\"a\" 'b' " * 200))
+
+
+class KeyBlockTests(SearchCase):
+    def test_every_sample_is_left_out_or_shows_no_key_text(self) -> None:
+        searched = []
+        for name, (text, keys) in samples().items():
+            note = f"# 물탱크\n\nlogin key\n\n{text}\n"
+            with self.subTest(sample=name):
+                if scan.holds_key_block(note):
+                    self.assertTrue(scan.contains_credential_block(note))
+                else:
+                    searched.append((name, note, keys))
+        self.assertEqual([name for name, _note, _keys in searched], [])
+
+    def test_no_answer_of_the_server_shows_key_text(self) -> None:
+        notes = samples()
+        for number, (text, _keys) in enumerate(notes.values()):
+            self.write(f"notes/{number:03}.md", f"# 물탱크 {number}\n\nlogin key [[000]]\n\n{text}\n")
+        keys = sorted({key for _text, found in notes.values() for key in found})
+        for question in ("물탱크 login key", " ".join(KEYS), " ".join(SHORT_KEYS), "private key BEGIN"):
+            for options in ({}, {"expand_links": 2, "include_blast_radius": True, "corroboration_boost": True,
+                                 "skeletonize_siblings": True}):
+                answer = self.call("vault_recall", query=question, limit=20, **options)
+                self.assertEqual(answer["structuredContent"]["diagnostics"]["withheld_notes"], len(notes))
+                self.assertEqual(answer["structuredContent"]["matches"], [])
+                self.assert_hides(answer, keys, question)
+        for number, (name, (_text, found)) in enumerate(notes.items()):
+            if not name.startswith("broken up"):   # what reading shows did not change
+                with self.subTest(read=name):
+                    self.assert_hides(self.call("vault_read_note", path=f"notes/{number:03}.md"), found, name)
+
+    def test_a_title_and_a_heading_inside_a_key_are_hidden(self) -> None:
+        # The note is searched here whatever it holds: the lines are hidden by themselves.
+        lines = [B, *("# " + key for key in KEYS), E]
+        for name in "abcd":
+            self.write(f"notes/{name}.md", "\n".join([*lines, "", "물탱크 청소는 봄에 한다. " * 12]))
+        original = scan.holds_key_block
+        self.addCleanup(setattr, scan, "holds_key_block", original)
+        scan.holds_key_block = lambda text: False
+        for options in ({}, {"skeletonize_siblings": True}):
+            answer = self.call("vault_recall", query="물탱크 청소", **options)
+            self.assertEqual(len(answer["structuredContent"]["matches"]), 4)
+            self.assert_hides(answer, KEYS, str(options))
+
+    def test_the_wide_answer_of_the_other_callers_is_kept(self) -> None:
+        for text in (*ORDINARY, "begin the private key ceremony", B):
+            self.assertTrue(scan.contains_credential_block(text))
+
+
+class DocumentTests(unittest.TestCase):
+    def test_the_documents_say_which_notes_are_left_out(self) -> None:
+        for name in ("docs/recall-scope.md", "docs/integrity-interop.md"):
+            text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+            for words in (f"at most {scan._HEADER_GAP} letters", f"at most {scan._MARKED_GAP}", "`비밀번호`", "40 characters"):
+                with self.subTest(document=name, words=words):
+                    self.assertIn(words, text)
+
+
+if __name__ == "__main__":
+    unittest.main()
