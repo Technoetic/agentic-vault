@@ -3067,7 +3067,7 @@ def _links_outside_values(lines: list[str], reading: FrontmatterReading, links) 
     """The rows at the margin whose link can be no part of a value. The reader finds no place for such a
     line, or it is an item of a list that cannot be the list of the key above: that key has its value, or a
     list of its own further in, or a heading below a blank line stands between them."""
-    faulty = {row for row, _message in reading.errors}
+    links, faulty = set(links), {row for row, _message in reading.errors}
     filled = {row: bool(reading.values.get(key)) for key, row in reading.key_lines.items()}
     outside: set[int] = set()
     taken = blank = False
