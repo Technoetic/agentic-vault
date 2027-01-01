@@ -433,6 +433,20 @@ class NamedLinesTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(stale._swaps(text), [])
 
+    def test_a_line_is_read_once_however_many_changed_facts_lead_to_it(self):
+        """One name that stands in many notes, replaced in one of them and in twenty."""
+        base = {f'20-knowledge/매장 {place}{i}.md': note('\n'.join(
+            f'한빛상사가 {thing} {place} 일을 맡는다.' for thing in ('창고', '선반', '계단', '마당')))
+            for place in ('동쪽', '서쪽', '남쪽', '북쪽') for i in range(10)}
+        base.update({f'20-knowledge/Rack {i}.md': note(f'Visitors park bicycle {i} behind the kitchen.') for i in range(40)})
+        looked_up = []
+        for count in (1, 20):
+            change = {path: text.replace('한빛상사가', '푸른상사가') for path, text in list(base.items())[:count]}
+            with mock.patch.object(stale, '_in', wraps=stale._in) as search:
+                self.assertEqual(len(self.named(base, change)), stale.MAX_SHOWN)
+            looked_up.append(search.call_count)
+        self.assertLess(looked_up[1], 2 * looked_up[0])
+
     def test_one_pass_finds_what_a_search_for_each_term_finds(self):
         texts = {path: stale._plain(text) for path, text in OTHERS.items()}
         wanted = {'3번', '4', '4시', '물', '전구', '와이', 'the', 'black', 'toner', '없는말', '오후', '2층', 'year'}
