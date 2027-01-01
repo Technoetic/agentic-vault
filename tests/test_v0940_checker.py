@@ -571,6 +571,10 @@ class SecretInCommitTests(unittest.TestCase):
                              ('| 계정 | 비밀번호 |\n|---|---|\n| a | hunter2xyz9 |\n| b | hunter3xyz9 |\n\nDB_PASSWORD=abcd1234y', 9, 10, 12),
                              ('password: hunter2secret\npassword: hunter3secret\n글\n**API key:** abcd1234efgh', 7, 8, 10),
                              ('비밀번호:\n\nhunter2xyz9', 9), ('password:\nhunter2xyz9', 8),
+                             # Line 0: a value over two lines that no label gives away stands beside a named one.
+                             ('토큰:\nabcdefghijkl\n\n**비밀번호:** hunter2xyz9', 0, 10),
+                             ('Authorization:\nBearer abcDEF123456xyz\n\nDB_PASSWORD=abcd1234y', 0, 10),
+                             ('password: hunter2secret\n\n토큰:\nabcdefghijkl', 0, 7),
                              # Lines are counted as an editor counts them.
                              ('가\u2028나\x0c다\x85라\npassword: hunter2secret\n**Password:** hunter2secret', 8, 9),
                              # Fields of a form, settings, variables and remarks.
@@ -899,6 +903,10 @@ class GitTests(unittest.TestCase):
         self.assertFalse(self.commit_check_off(folder / 'clone'))
         with mock.patch.dict(os.environ, {'PATH': str(folder)}):  # no git, no answer
             self.assertFalse(self.commit_check_off(folder / 'restored'))
+        ask = health._git
+        with mock.patch.object(health, '_git', lambda vault, *args, **kind: None if args[0] == 'config' else ask(vault, *args, **kind)):
+            self.assertFalse(health.commit_check_off(folder / 'restored'))
+        self.assertTrue(health.commit_check_off(folder / 'restored'))
         shutil.rmtree(folder / 'restored/00-meta/scripts/git-hooks')  # nothing was copied into this vault
         self.assertFalse(self.commit_check_off(folder / 'restored'))
         shutil.copytree(self.top / '00-meta', folder / 'plain/00-meta')  # a folder without git
