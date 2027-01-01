@@ -38,7 +38,9 @@ Dates, plain versions such as 0.95.0 and names of files whose ending has only le
 `install.ps1`, `setup-video.mp4` or `v1.2.3-beta1` do not. A mail address, the rest of an address, a
 path of more than two parts and a path below a folder like `20-knowledge` can stay, also with a
 password in them, when no part is jumbled, that is, has letters between digits or a sign between
-letters. Shorter values and values of letters or of digits alone stay, and `path` is shown. In the
+letters. Names in capitals such as `DB_KEY_2024`, codes such as `ABCD-1234-5678`, variables such as `%NAME%`
+and words that begin like the name of a method, such as `oauth-` or `tls`, stay also with a value in
+them. So do shorter values and values of letters or of digits alone, and `path` is shown. In the
 documents of this repository about one line in twelve of such notes is hidden. The
 search can also cite text that
 `vault_read_note` leaves out because it is not rendered, such as the content of `<textarea>` or an
