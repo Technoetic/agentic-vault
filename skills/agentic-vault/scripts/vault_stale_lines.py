@@ -285,11 +285,12 @@ def _known(piece: str) -> str:
     return _THOUSANDS_RE.sub("", unicodedata.normalize("NFKC", piece)).casefold()
 
 
-def _forms(run: str) -> list[str]:
-    """A run as it is compared, and what is left of it without one, two or three endings: 5톤까지는, 5톤까지, 5톤."""
-    forms = [_known(run)]
-    while len(forms) < 4 and (ending := _ENDING_RE.search(forms[-1], max(len(forms[-1]) - 6, 0))):
-        forms.append(forms[-1][:ending.start()])
+def _forms(run: str) -> set[str]:
+    """A run as it is compared, and what is left of it without one, two or three endings, taken off in every way: 5톤까지만
+    is 5톤까지 with 만 and 5톤, and not only 5톤까 with 지만. No ending has more than three letters."""
+    forms = {_known(run)}
+    for _ in range(3):
+        forms |= {form[:-length] for form in forms for length in (1, 2, 3) if _ENDING_RE.fullmatch(form[-length:])}
     return forms
 
 
