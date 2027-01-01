@@ -1105,7 +1105,7 @@ class CallerPreconditionTests(unittest.TestCase):
             (vault / '00-meta' / 'vault-config.json').write_text('{}', encoding='utf-8')
             (vault / 'n.md').write_bytes((front + body).encode('utf-8'))
             counts = {}
-            for caller, mask in (('_rank_units', None), ('retrieve', lambda lines, line: lines[line - 1])):
+            for caller, mask in (('_rank_units', None), ('retrieve', lambda lines, number, note: lines[number - 1])):
                 with self.subTest(caller=caller), recorded(self, PAIR['recall title value']) as calls:
                     found = vault_retrieval.retrieve(vault, 'alpha', backend='auto', _mask_line=mask)
                 self.assertEqual([match['path'] for match in found['matches']], ['n.md'])
