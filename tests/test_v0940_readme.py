@@ -334,16 +334,20 @@ class StartTests(TemporaryFolder):
         self.assertGreater(wider, characters + 500, "a larger budget gives Korean notes more room")
 
     def test_the_examples_of_hidden_and_shown_values(self) -> None:
-        labels, beginnings, shown = re.search(
-            r"\| \*\*비밀을 가리는 기능은[^|\n]*?\*\* (.+?) 같은 이름표 뒤에 적은 영문·숫자 값\(네 글자 이상\)과 (.+?)처럼 "
-            r"알려진 앞머리로 시작하는 키는 가린다\. “(.+?)”처럼 둘 다 없는 값", README).groups()
+        labels, strict, beginnings, shown = re.search(
+            r"\| \*\*비밀을 가리는 기능은[^|\n]*?\*\* (.+?) 같은 이름표 뒤에 적은 영문·숫자 값\(네 글자 이상, `([^`]+)` 뒤에서는 "
+            r"여덟 글자 이상의 뒤섞인 값\)과 (.+?)처럼 알려진 앞머리로 시작하는 키는 가린다\. “(.+?)”처럼 둘 다 없는 값", README).groups()
         hidden = [f"{label} a1b2" for label in re.findall(r"`([^`]+)`", labels)]
-        hidden += [beginning + "A1" * (8 if beginning == "AKIA" else 18) for beginning in re.findall(r"`([^`]+)`", beginnings)]
-        self.assertEqual(len(hidden), 6)
+        # The rest in three characters or more: two that repeat are a placeholder, not a key.
+        hidden += [beginning + ("A1" * 8 if beginning == "AKIA" else "Q7x" * 12) for beginning in re.findall(r"`([^`]+)`", beginnings)]
+        hidden.append(f"{strict} q7Rt2mZk")
+        self.assertEqual(len(hidden), 9)
+        visible = [shown, f"{strict} a1b2"]
         # An ordinary line between them: the line after a hidden one can be hidden as a part of it.
-        body = "\n\nAn ordinary line.\n\n".join([*hidden, shown])
+        body = "\n\nAn ordinary line.\n\n".join([*hidden, *visible])
         text = self.start(make_vault(self.base / "secrets", {"00-meta/hot.md": note("Hot", body)}))
-        self.assertIn(shown, text)
+        for line in visible:
+            self.assertIn(line, text)
         for line in hidden:
             with self.subTest(hidden=line[:6]):
                 self.assertNotIn(line, text)

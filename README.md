@@ -56,7 +56,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 
 | 입력 | 산출 |
 |:---|:---|
-| `/vault-init 연구볼트` | 표준 폴더(말단 폴더 19개) + 설정 파일 `vault-config.json` + 시스템 노트(프로젝트 이름을 함께 주면 인계·할 일·결정 노트도) + 에이전트가 지킬 규칙(rules 6종 + `CLAUDE.md` + `AGENTS.md`). git을 켜면 커밋 검사에 필요한 파일 18개(약 0.6MB)도 볼트에 복사하고 첫 커밋을 만든다. git 이름이나 메일이 하나라도 비어 있으면 그 전에 무엇을 넣을지 묻는다 |
+| `/vault-init 연구볼트` | 표준 폴더(말단 폴더 19개) + 설정 파일 `vault-config.json` + 시스템 노트(프로젝트 이름을 함께 주면 인계·할 일·결정 노트도. 폴더에 그런 노트가 이미 있으면 그대로 쓸지 묻는다) + 에이전트가 지킬 규칙(rules 6종 + `CLAUDE.md` + `AGENTS.md`). git을 켜면 커밋 검사에 필요한 파일 18개(약 0.6MB)도 볼트에 복사하고 첫 커밋을 만든다. git 이름이나 메일이 하나라도 비어 있으면 그 전에 무엇을 넣을지 묻는다 |
 | `/vault-session-start` | handoff → hot → index 순서로 직전 상태 복원 + 4항목 브리핑(다시 해 볼 작업이 있으면 한 줄 추가) |
 | `/vault-ingest 보고서.md` | 소스 1건 → 원자 노트 분해 + 위키링크 + 기존 노트 갱신 + index 등록 + `[ingest]` 로그 |
 | `/vault-process-inbox` | `10-inbox/` 대기열 정제 → 영구 지식 병합 → 원본 `_processed/` 격리 |
@@ -66,7 +66,7 @@ Claude Code는 아래 `/vault-*` 명령을 사용한다. Codex는 `$agentic-vaul
 | `/vault-doctor` | 기억 주입의 설정·파일·예산 상태와 다음 조치를 원문 없이 진단 + 도구 어댑터(Aside·deny zone 가드·교훈 단서)의 설치 상태 + 선택 점검 `--capacity`·`--plugin-scope`·`--host-version` (볼트에서 플러그인 파일을 지워 달라고 할 때 말고는 읽기 전용 · 플러그인 범위·세션 기록 진단은 Claude Code 기준, Antigravity 설치 상태는 `agy plugin list --json`으로 확인) |
 | `/vault-harden 작업` | 출처·공유 상태·시간 대장·교훈 델타·정제 품질·토큰 보정 등 보강 도구 한 가지를 명시적으로 실행 ([보강 도구 안내](docs/hardening.md)) |
 | `/vault-lint` | fail-closed 무결성 검사 → 치명 즉시 치유, 관리성은 사용자 확인 후 처리 |
-| `/vault-session-end` | 인계(handoff)와 **기준 커밋(anchor)**, 로그 한 줄, 이번에 내린 결정을 적고, git을 켠 볼트면 이 컴퓨터에 커밋한다. `hot`은 볼트 전체에 걸리는 것이 바뀌었거나 거기 적힌 내용이 틀리게 됐을 때만 고친다(`handoff_note`를 비워 둔 볼트에서는 매번). 같은 교훈이 3번 되풀이되면 규칙으로 올릴지 제안한다. 드문 경우의 절차는 [세부 절차](docs/session-end-details.md)에서 해당하는 절만 읽는다 |
+| `/vault-session-end` | 인계(handoff)와 **기준 커밋(anchor)**, 로그 한 줄, 이번에 내린 결정을 적고, git을 켠 볼트면 이 컴퓨터에 커밋한다. `hot`은 볼트 전체에 걸리는 것이 바뀌었거나, 거기 적힌 내용이 틀리게 됐거나, 템플릿의 자리표시가 남아 있을 때만 고친다(`handoff_note`를 비워 둔 볼트에서는 매번). 같은 교훈이 3번 되풀이되면 규칙으로 올릴지 제안한다. 드문 경우의 절차는 [세부 절차](docs/session-end-details.md)에서 해당하는 절만 읽는다 |
 | `/vault-upgrade` | **기존 볼트**를 현재 엔진으로 — 누락된 lessons 대장(+기각 대장 섹션)·git 훅·anchor 멱등 설치 + **`.claude/rules/` 3층 계약 마이그레이션**(사용자 값 불변, 엔진 소유 rules만 내용을 비교해 교체) |
 
 ### 호스트별 동작 비교 (Claude Code · Codex · Antigravity)
@@ -146,7 +146,7 @@ Claude Code 대화창에 “agentic-vault 플러그인을 깔아줘. Technoetic/
 /plugin install agentic-vault@agentic-vault
 ```
 
-Release ZIP은 풀기 전에 같은 릴리스의 `SHA256SUMS`로 대조할 수 있고, `gh release verify-asset`으로 GitHub가 게시한 파일과 같은지도 확인할 수 있다(선택 사항, [릴리스 무결성 확인](docs/release-integrity.md)). 태그가 있는 저장소 사본에서 `release_rebuild.py check`로 태그에서 다시 만들어 대조할 수도 있다(선택 사항, [재빌드 명세](docs/release-integrity.md#zip-재현과-재빌드-명세)).
+Release ZIP은 풀기 전에 같은 릴리스의 `SHA256SUMS`로 대조할 수 있고, `gh release verify-asset`으로 GitHub가 게시한 파일과 같은지도, `gh attestation verify`로 이 저장소의 워크플로가 만든 파일인지도 확인할 수 있다(선택 사항, [릴리스 무결성 확인](docs/release-integrity.md)). 태그가 있는 저장소 사본에서 `release_rebuild.py check`로 태그에서 다시 만들어 대조할 수도 있다(선택 사항, [재빌드 명세](docs/release-integrity.md#zip-재현과-재빌드-명세)).
 
 ### Codex 설치
 
@@ -193,7 +193,7 @@ claude                 # 또는 agy (Antigravity CLI)
 /vault-init 연구볼트
 ```
 
-이미 노트가 있는 볼트에서 만들면, 설정 `frontmatter_roots`에 적힌 폴더(처음에는 `00-meta`·`20-knowledge`·`30-journal`·`40-people`·`50-projects`) 밖에 있는 노트의 속성(프런트매터)은 검사하지 않는다.
+이미 노트가 있는 폴더에서 만들면, 인계·결정·할 일을 이미 맡은 노트를 그대로 쓸지와 노트가 있는 폴더도 커밋할 때 속성을 검사할지를 한 번에 묻는다. 있던 노트는 고치거나 옮기지 않는다. 폴더를 더하지 않으면, 설정 `frontmatter_roots`에 적힌 폴더(처음에는 `00-meta`·`20-knowledge`·`30-journal`·`40-people`·`50-projects`) 밖에 있는 노트의 속성(프런트매터)은 검사하지 않는다.
 
 명령은 프로젝트 이름, git을 켤지, 백업 폴더를 둘지, 읽기 차단과 선택형 도구를 넣을지를 하나씩 묻고 승인한 것만 켠다. 만드는 폴더는 `00-meta/`부터 `90-assets/`까지다([볼트 트리](docs/repository-tree.md#vault-init이-만드는-볼트-트리-말단-폴더-19개--읽기-금지-구역-4곳-포함)). 폴더·노트·규칙 말고도 설치 기록 `00-meta/.vault-install-state.json`을 쓴다. git을 켜면 `.gitignore`와 git 설정 `core.hooksPath`도 쓴다(볼트가 더 큰 저장소의 하위 폴더면 그 저장소의 설정이다). 읽기 차단은 `.claude/settings.json`에, 선택형 도구의 훅은 `.claude/settings.local.json`에 넣는다. 볼트 밖에 남는 것은 호스트의 플러그인 폴더에 든 플러그인, 사용자가 정한 백업·출력 폴더, 운영체제 임시 폴더의 빈 표시 파일이다. 표시 파일은 Antigravity 훅과 선택형 교훈 단서 훅이 같은 일을 두 번 하지 않으려고 만든다.
 
@@ -244,7 +244,7 @@ python skills/agentic-vault/scripts/vault_install_state.py uninstall --vault "PA
 |:---|:---|
 | `00-meta/scripts/`의 검사기·git 훅·선택형 어댑터 | 노트와 git 기록 |
 | `.claude/rules/vault-*.md`와 자동으로 만든 `AGENTS.md` | `00-meta/`의 설정·인계·로그·교훈 대장과 `00-meta/.agentic-vault/`의 기록 |
-| 설치 기록 파일(기록한 뒤 고친 파일이나 지우지 못한 파일이 남으면 함께 남고, 출력이 알려 준다)과 파일을 지워서 비게 된 폴더 | `CLAUDE.md`·`.gitignore`·`.claude/settings.json`·`.claude/settings.local.json` |
+| 설치 기록 파일(기록에 엔진 파일로 적힌 파일이 하나라도 남으면 함께 남고, 출력이 알려 준다)과 파일을 지워서 비게 된 폴더 | `CLAUDE.md`·`.gitignore`·`.claude/settings.json`·`.claude/settings.local.json` |
 | 이 저장소의 git 설정 `core.hooksPath`(값이 `/vault-init`이 적은 그대로이고, `git worktree`로 연결된 다른 폴더가 함께 쓰지 않을 때만. 남길 때는 이유를 알려 준다. 값이 이 볼트의 훅 폴더나 이전 버전이 적던 없는 폴더를 가리키면 지우는 명령도 알려 준다) | 직접 고친 파일. 그 파일도 지우려면 파일마다 `--remove-changed <경로>`를 붙인다 |
 
 `.claude/settings*.json`의 훅에 이름이 나오는 스크립트는 지우지 않고 알려 준다. 그 훅을 먼저 지우고 다시 실행한다. 링크나 정션인 폴더는 열지 않고 폴더 이름만 알려 준다. 볼트의 `.mcp.json`에 이름이 나오는 스크립트는 알려 주지만 남기지는 않는다. 예약 작업, 다른 스크립트, 볼트 밖의 설정이 부르는지는 알 수 없으므로 직접 확인한다. git 설정을 남기면 이유를, 지우지 못한 파일이 있으면 이유와 다음에 할 일을 출력한다. 지운 뒤에는 커밋할 때 노트를 검사하지 않고 원격 push도 막지 않는다. `CLAUDE.md`에서는 `agentic-vault:begin`부터 `agentic-vault:end`까지를 직접 지운다. Aside를 켰다면 `agentic-vault:adapter aside begin`부터 `end`까지도 지운다. git 볼트라면 지운 내용을 커밋한다.
@@ -283,8 +283,9 @@ git을 켠 볼트에서는 커밋할 때마다 이번에 바꾼 노트를 검사
 | **요약과 교훈 판단은 모델이 한다.** 틀리거나 빠뜨릴 수 있다 | 인계와 결정 노트를 직접 읽고 고친다 |
 | **세션을 닫을 때의 기록이 빠질 수 있다.** 남기지 못해도 알리지 않는다 | 다음 대화가 읽을 인계는 `/vault-session-end`로 남긴다 |
 | **검색은 낱말이 겹치는 노트만 찾는다.** `/vault-recall`은 노트 20,000개, 합계 256 MiB, 파일 하나에 512 KiB까지 읽고 나머지는 건너뛴다 | 건너뛴 노트 수를 결과에서 알린다. 폴더와 다른 파일까지 합쳐 20,000항목을 넘으면 거기서 멈추고, 남은 노트 수는 모른다고 알린다. 다른 말로 다시 묻거나 `recall.priority_paths`에 먼저 읽을 폴더를 적는다 |
-| **커밋 검사를 거치지 않는 길이 있다.** `git commit --no-verify`, 바꾼 `core.hooksPath`, `git cherry-pick`·`git rebase`·`git revert`·`git am`, fast-forward 병합, git 훅을 실행하지 않는 다른 프로그램이다 | 그 뒤에 `/vault-lint`로 볼트 전체를 검사한다. 꼭 막아야 하면 원격 CI나 서버 정책을 따로 둔다. 복제하거나 되살린 볼트에는 git 훅 설정이 없다. `/vault-lint`가 이를 알리고(Claude Code에서는 세션을 시작할 때도 알린다) `/vault-upgrade`로 켤 수 있다 |
-| **비밀을 가리는 기능은 정해 둔 모양만 알아본다.** `비밀번호:`·`password:`·`API_KEY=` 같은 이름표 뒤에 적은 영문·숫자 값(네 글자 이상)과 `ghp_`·`sk-`·`AKIA`처럼 알려진 앞머리로 시작하는 키는 가린다. “현관 번호는 4711”처럼 둘 다 없는 값, 목록에 없는 서비스의 키, 다른 이름표나 다른 언어 뒤에 적은 값, 쪼개거나 base64·hex로 바꾼 값, 그림과 첨부 파일 속의 값은 놓친다. 세션 시작 때 넣는 글과 MCP 서버의 답에는 쓰지만, `/vault-recall`이 보여 주는 줄에는 쓰지 않는다 | 비밀은 노트에 적지 않는다. 밖으로 보내는 글은 직접 읽고 경로·개인정보·비밀을 뺀다([보안 정책](SECURITY.md)) |
+| **커밋 검사를 거치지 않는 길이 있다.** `git commit --no-verify`, 바꾼 `core.hooksPath`, `git cherry-pick`·`git rebase`·`git revert`·`git am`, fast-forward 병합, git 훅을 실행하지 않는 다른 프로그램이다 | 그 뒤에 `/vault-lint`로 볼트 전체를 검사한다. 꼭 막아야 하면 원격 CI나 서버 정책을 따로 둔다. 복제하거나 되살린 볼트에는 git 훅 설정이 없다. `/vault-lint`가 이를 알리고(Claude Code에서는 세션을 시작할 때도 알린다) `/vault-upgrade`로 켤 수 있다. 다만 다른 도구의 pre-commit 훅이 실행되는 볼트에서는 이 플러그인의 커밋 검사가 꺼져 있어도 알리지 않는다 |
+| **Windows에서 볼트 경로가 길면 일부가 빠진다.** 긴 경로 지원이 꺼진 Windows에서는 볼트의 전체 경로가 200자 이상이면 커밋 검사 파일을 복사하지 못하고, 260자 이상이면 압축과 세션 종료 기록도 남지 않는다 | 볼트를 짧은 경로에 두거나 Windows의 긴 경로 지원을 켠다 |
+| **비밀을 가리는 기능은 정해 둔 모양만 알아본다.** `비밀번호:`·`password:`·`API_KEY=` 같은 이름표 뒤에 적은 영문·숫자 값(네 글자 이상, `token:` 뒤에서는 여덟 글자 이상의 뒤섞인 값)과 `ghp_`·`sk-`·`AKIA`·`glpat-`·`npm_`처럼 알려진 앞머리로 시작하는 키는 가린다. “현관 번호는 4711”처럼 둘 다 없는 값, 목록에 없는 서비스의 키, 다른 이름표나 다른 언어 뒤에 적은 값, 쪼개거나 base64·hex로 바꾼 값, 그림과 첨부 파일 속의 값은 놓친다. 세션 시작 때 넣는 글과 MCP 서버의 답에는 쓰지만, `/vault-recall`이 보여 주는 줄에는 쓰지 않는다 | 비밀은 노트에 적지 않는다. 밖으로 보내는 글은 직접 읽고 경로·개인정보·비밀을 뺀다([보안 정책](SECURITY.md)) |
 | **볼트는 이 컴퓨터에만 두는 것이 기본이다(로컬 전용).** git 볼트의 pre-push 훅이 네트워크 원격 push를 막는다. 볼트가 더 큰 저장소의 하위 폴더면 그 저장소 전체의 push를 막는다 | 원격에 올려야 하면 기밀을 뺀 브랜치를 만들고 `git push --no-verify`로 직접 푼다 |
 | **백업은 저절로 돌지 않는다.** `backup_target`이 비어 있으면 권하지도 않는다. 같은 디스크에 둔 백업은 디스크가 고장 나면 함께 잃는다 | 다른 디스크나 다른 곳의 폴더를 적고, `/vault-session-end`가 물을 때 실행한다 |
 | **파일이 제자리에 있는지는 검사하지 않는다**(볼트 루트에 잘못 둔 파일 등) | 규칙(`.claude/rules/`)에 글로만 적혀 있다 |

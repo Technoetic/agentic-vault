@@ -134,7 +134,7 @@ and the closing command shows you the sentences first and sends only those that 
 - The commit check can be skipped, for example with `git commit --no-verify`, with `git rebase`, or by a
   program that does not run git hooks. Run `/vault-lint` to check the whole vault afterwards.
 - When notes are loaded at the start, passwords and keys are hidden only in known forms, for example after
-  `password:` or with the beginning `ghp_`. The search command hides nothing. Do not write secrets into notes.
+  `password:` or with the beginning `ghp_` or `npm_`. The search command hides nothing. Do not write secrets in notes.
 - The small record that is written when a session is closed can be missing, without a message.
 - Backups do not run by themselves. A backup on the same disk does not help when the disk breaks.
 - One person maintains the plugin and promises no time for an answer. Only the newest version gets corrections,
