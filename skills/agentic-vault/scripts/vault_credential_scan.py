@@ -1465,7 +1465,13 @@ _WORD_ENDS = (
     (re.compile(r"[^!-~]+|\]\("), True),
     (re.compile(r"[^!-~]|[\"'`<>()\[\]{},;|=]|:(?![\\/])|&(?=[\w.-]+=)"), True),
     (re.compile(r"[^!-~]|[\"'`<>()\[\]{},;|=:/\\?#&]"), False),
+    (re.compile(r"[^!-~]|[\"'`<>()\[\]{},;|=:/\\?#&@]"), False),
 )
+# The name or the password before the "@" of an address: https://x@host, user:x@host, user/x@db.
+_LOGIN_PART = re.compile(r"[:/\\]([!-.0-9;-\[\]-~]{8,})@")
+# One slash stands in a login pair (admin/x) as in a path, so each side counts by itself. Not where the first
+# side is a folder for sure: "..", or one with a number as in this plugin's vaults, 20-knowledge.
+_PAIR = re.compile(r"(?!\.+/|\d+-[a-z]+/)([^/]+)/([^/]+)")
 
 
 def has_value_look(line: str) -> bool:
@@ -1477,8 +1483,11 @@ def has_value_look(line: str) -> bool:
     """
     for text in dict.fromkeys((_plain(line), _shown(line))):
         for ends, mixed in _WORD_ENDS:
-            for word in dict.fromkeys(ends.split(text)):
-                word = word.strip("\"'`,;()[]{}<>")
+            words = [word.strip("\"'`,;()[]{}<>") for word in ends.split(text)]
+            if mixed:
+                words += [side for pair in map(_PAIR.fullmatch, words) if pair for side in pair.groups()]
+                words += _LOGIN_PART.findall(text)
+            for word in dict.fromkeys(words):
                 if len(word) >= 8 and (_is_jumbled(word) or mixed and any(map(str.isalpha, word))
                                        and any(map(str.isdigit, word))) \
                         and (len(word) > 400 or not _NO_VALUE.fullmatch(word.rstrip(".:!?*"))):
