@@ -135,6 +135,8 @@ class RemovalTests(unittest.TestCase):
                 dict(doc["entries"][0], path=doc["entries"][0]["path"].replace("/", "\\"))),
             "one odd spelling": lambda doc: doc["entries"][0].update(path=doc["entries"][0]["path"].replace("/", "\\")),
             "a leading slash": lambda doc: doc["entries"][0].update(path="/" + doc["entries"][0]["path"]),
+            "a doubled slash": lambda doc: doc["entries"][0].update(path=doc["entries"][0]["path"].replace("/", "//", 1)),
+            "a dot as a folder": lambda doc: doc["entries"][0].update(path=doc["entries"][0]["path"].replace("/", "/./", 1)),
         }
         before = self.files()
         for name, change in broken.items():
@@ -222,7 +224,7 @@ class RemovalTests(unittest.TestCase):
 
 
 class ClosingLineTests(unittest.TestCase):
-    """A body that was read as front matter and whose paragraphs are links."""
+    """A body that was read as front matter and that holds only links."""
 
     def test_the_closing_line_is_asked_for_at_the_first_link_of_the_body(self) -> None:
         plain = "스테이징 차단: 20-knowledge/n.md:{} — 프런트매터 내 따옴표 없는 위키링크: {}"
@@ -236,9 +238,22 @@ class ClosingLineTests(unittest.TestCase):
                 self.assertEqual(errors[1], plain.format(first + 2, "[[n2]]"))
                 self.assertEqual(checker.commit_errors(checker.GOOD, body=body), [])  # the repair that it asks for
 
+    def test_a_list_of_links_below_a_key_that_has_its_value_gets_the_hint(self) -> None:
+        for top in ("", "\nrelated: []", '\nrelated: "[[n3]]"', '\nrelated:\n  - "[[n3]]"', "\nproject: 가  # 메모"):
+            for body in ("- [[n1]]\n- [[n2]]\n", "- [[n1]]\n\n- [[n2]]\n", "* [[n1]]\n* [[n2]]\n", "- [ ] [[n1]]\n",
+                         "# 제목\n\n- [[n1]]\n", "**[[n1]]**\n", "-\t[[n1]]\n"):
+                with self.subTest(top=top, body=body):
+                    errors = checker.commit_errors(f"{checker.GOOD}{top}\n\n{body}")
+                    self.assertEqual([NOT_CLOSED in error for error in errors], [True] + [False] * (len(errors) - 1), errors)
+                    self.assertIn("[[n1]]", errors[0])
+                    self.assertEqual(checker.commit_errors(f"{checker.GOOD}{top}", body=body), [])
+        # A heading below a blank line starts the body also below a key without a value.
+        self.assertIn(NOT_CLOSED, "".join(checker.commit_errors(f"{checker.GOOD}\nrelated:\n\n# 제목\n\n- [[n1]]")))
+
     def test_a_link_as_the_value_of_a_key_keeps_its_message(self) -> None:
         for front in ("related:\n  - [[n1]]\n  - [[n2]]", "related:\n\n  - [[n1]]", "related:\n\n- [[n1]]", "related: [[n1]]",
-                      "related:\n\n  [[n1]]", "related: [\n\n[[n1]]\n]", "[[n1]]"):
+                      "related:\n\n  [[n1]]", "related: [\n\n[[n1]]\n]", "[[n1]]", "- [[n1]]", "related: # 메모\n\n- [[n1]]",
+                      "related:\n# 메모\n- [[n1]]", "related:\n  # 메모\n\n- [[n1]]", 'related:\n- "[[n3]]"\n\n- [[n1]]'):
             with self.subTest(front=front):
                 errors = checker.commit_errors(f"{checker.GOOD}\n{front}")
                 self.assertTrue(errors)
