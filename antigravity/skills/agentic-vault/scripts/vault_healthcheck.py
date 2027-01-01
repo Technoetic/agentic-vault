@@ -1343,14 +1343,18 @@ ENTRY_STATE_UNKNOWN = "커밋 여부를 확인하지 못했다. 번호를 바꾸
 def commit_check_off(vault: Path) -> bool:
     """True when the hooks were copied into this vault and git runs no pre-commit hook here at all: core.hooksPath
     is a setting of one copy of the repository, so a clone has the files without it. A hook of another tool, or one
-    in the git settings, can call the copied one, so it is no sign that the check is off. False when git gives no answer."""
+    in the git settings (also a switched-off one), can call the copied one, so it is no sign that the check is off.
+    False when git gives no answer."""
     if not os.path.isfile(vault / GIT_HOOKS_RELPATH / "pre-commit"):
         return False
     top = _git(vault, "rev-parse", "--show-toplevel")
     if not top:
         return False
-    found = _git(vault, "config", "-z", "--path", "--get-regexp", r"^(core\.hookspath|hook\..*\.event)$", strip=False)
-    settings = [entry.partition("\n")[::2] for entry in (found or "").split("\0")]
+    # core.quotepath is always set here, so no output at all means that git failed.
+    found = _git(vault, "config", "-z", "--path", "--get-regexp", r"^(core\.(hookspath|quotepath)|hook\..*\.event)$", strip=False)
+    if not found:
+        return False
+    settings = [entry.partition("\n")[::2] for entry in found.split("\0")]
     if any(name.startswith("hook.") and value == "pre-commit" for name, value in settings):
         return False
     folders = [value for name, value in settings if name == "core.hookspath"]
@@ -3237,10 +3241,20 @@ def _secret_lines(text: str, known: bool) -> list[int]:
     return [row + 1 for row in sorted(rows)]
 
 
+def _secret_left(text: str, rows: list[int]) -> bool:
+    """Whether the shared check still finds something when the named lines are out: a secret over two lines has no number."""
+    from secret_filter import _matches_sensitive
+    lines = _LINE_BREAK_RE.split(text)
+    for row in rows:
+        lines[row - 1] = "-"
+    return _matches_sensitive("\n".join(lines))
+
+
 def _secrets_in_commit(notes: dict[str, str], config: dict) -> tuple[list[dict], int]:
     """What the secret check says about the notes of this commit, and how many of them it read. They are
     read on their own, so that notes that stand before them in a large vault do not use up its limit.
-    It names one line of a note; here each line is named, and the last of many says how many more there are."""
+    It names one line of a note; here each line is named, and the last of many says how many more there are. Line 0
+    stands for a secret that only the whole note shows."""
     try:
         from vault_egress import _warning as secret_warning, analyze_notes as secret_warnings
     except ImportError:
@@ -3265,6 +3279,8 @@ def _secrets_in_commit(notes: dict[str, str], config: dict) -> tuple[list[dict],
             more = len(rows) - len(shown)
             named[path] = [secret_warning("egress-secret", path, line, f"{more} more such lines in this note"
                                           if more and line == shown[-1] else None) for line in shown]
+            if path in known and _secret_left(notes[path], rows):
+                named[path].append(secret_warning("egress-secret", path, 0, "whole_original_match_line_unknown"))
     return [x for x in found if x["code"] != "egress-secret" or x["path"] not in named] + sum(named.values(), []), len(read)
 
 
