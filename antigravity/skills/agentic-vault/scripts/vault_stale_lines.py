@@ -537,7 +537,9 @@ def _closest_lines(facts: list[Fact], holders: Mapping[str, set[str]], added: Ma
         if rarity > 0.15 * full:                # a word of nearly every note tells nothing
             where[term], weight[term] = having & readable, rarity
 
-    parsed: dict[str, list[tuple[Line, str, str]]] = {}
+    # Of each note that a fact leads to: its terms, those of its name, and each statement with its plain text and heading.
+    parsed: dict[str, tuple[list[str], frozenset[str], list[tuple[Line, str, str]]]] = {}
+    held: dict[tuple[str, int], tuple[frozenset[str], frozenset[str]]] = {}  # the terms of a statement and of its heading
     best: dict[tuple[str, int], tuple[bool, float, str]] = {}
     for fact in facts:
         gone, subject = fact.gone & where.keys(), fact.subject & where.keys()
@@ -558,20 +560,29 @@ def _closest_lines(facts: list[Fact], holders: Mapping[str, set[str]], added: Ma
             if gone and path not in former or fact.shared == 2 > holding[path]:
                 continue
             if path not in parsed:
-                parsed[path] = [(line, _plain(line.text), _plain(line.heading)) for line in statements(notes[path])]
-            here = [term for term in gone | subject | around if path in where[term]]
-            values = [term for term in here if term in gone]
-            title = _plain(_name(path))
-            for line, text, heading in parsed[path]:
-                if line.record or line.number in added.get(path, ()) or values and not any(
-                        _in(term, text) for term in values):
+                mine, title = [term for term, having in where.items() if path in having], _plain(_name(path))
+                parsed[path] = mine, frozenset(term for term in mine if _in(term, title)), [
+                    (line, _plain(line.text), _plain(line.heading)) for line in statements(notes[path])]
+            mine, in_title, rows = parsed[path]
+            here = (gone | subject | around).intersection(mine)
+            values = gone & here
+            for row, (line, text, heading) in enumerate(rows):
+                if line.record or line.number in added.get(path, ()):
                     continue
-                has = {term for term in here if _in(term, text)}
+                if (path, row) not in held:     # looked up once, however many facts lead to this statement
+                    if values and not any(_in(term, text) for term in values):
+                        continue
+                    held[path, row] = (frozenset(term for term in mine if _in(term, text)),
+                                       frozenset(term for term in mine if _in(term, heading)))
+                in_text, in_heading = held[path, row]
+                if values and not values & in_text:
+                    continue
+                has = here & in_text
                 if fact.shared == 2 > len(has & subject):
                     continue
                 if gone and fact.new and all(_in(term, text) for term in fact.new):
                     continue                    # it already says the new value
-                near = {term for term in here if term not in has and (_in(term, title) or _in(term, heading))}
+                near = here & (in_title | in_heading) - has
                 if gone and not (has | near) - gone and (
                         fact.shared or min(len(where[term]) for term in has & gone) > RARE):
                     continue                    # another matter

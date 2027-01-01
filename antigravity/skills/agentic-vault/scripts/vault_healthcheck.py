@@ -3301,8 +3301,13 @@ def staged_extension_warnings(notes: dict[str, str], config: dict, changes: list
     with_line = {x["path"] for x in secrets if x["code"] == "egress-secret" and x["line"]}
     # A skipped target is unknown, so absence of its path is not evidence.
     # Other findings over the originals actually read remain warning-only.
-    findings = [x for x in extension_warnings(notes, config, input_complete=not incomplete,
-                                              committed=(read, len(changed_paths)))
+    found = extension_warnings(notes, config, input_complete=not incomplete, committed=(read, len(changed_paths)))
+    # The lines of a note take the place of its one finding and its severity: a code raised to fatal still blocks.
+    raised = {x["path"] for x in found if x["code"] == "egress-secret" and x["severity"] == "fatal"}
+    for x in secrets:
+        if x["code"] == "egress-secret" and x["path"] in raised:
+            x["severity"] = "fatal"
+    findings = [x for x in found
                 if x["code"] == "lint-incomplete" or x["severity"] == "info"
                 or (x["path"] in changed_paths or x["details"].get("target") in changed_paths)
                 and not (x["code"] == "egress-secret" and x["path"] in with_line)]
