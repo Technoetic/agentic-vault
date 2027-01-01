@@ -154,7 +154,8 @@ class InitInAFolderWithNotesTextTests(unittest.TestCase):
         step = _section(self.text, "## 3. ")
         for literal in ("(0에서 기존 노트를 쓰기로 한 종류는 만들지 않는다)", "`handoff_note`에 인계 노트", "`tasks_note`(없는 키라 더한다)에 할 일 노트",
                         "`frontmatter_roots`에 그 폴더를 더하고", '`--output "<볼트 밖 임시 파일>"`', "답이 없으면 도로 뺀다",
-                        "handoff를 만들었으면"):
+                        "handoff를 만들었으면",
+                        "기준 커밋 줄이 없으면 검사가 첫 `/vault-session-end`까지 그렇게 알린다"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, step)
         self.assertNotIn("tasks_note", json.loads(_read("assets", "templates", "vault-config.json")))
@@ -171,6 +172,7 @@ class InitInAFolderWithNotesTextTests(unittest.TestCase):
 
     def test_the_check_leaves_old_notes_alone_and_the_report_names_unread_folders(self) -> None:
         self.assertIn("이미 있던 노트의 위반은 고치지 말고 수만 보고한다", _section(self.text, "## 7. "))
+        self.assertIn("커밋 검사를 켰으면 그 노트를 건드린 커밋은 속성을 다 채울 때까지 막힌다", _section(self.text, "## 7. "))
         report = _folded(_section(self.text, "## 9. "))
         self.assertIn("커밋의 속성 검사가 읽지 않는 폴더(`frontmatter_roots` 밖)", report)
 

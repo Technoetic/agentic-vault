@@ -222,14 +222,13 @@ def _clean_note(text: str) -> tuple[str, int]:
 # The placeholder lines of assets/templates/hot.md, a label and the words that the user replaces. They have
 # been the same since v0.1.0. Whole lines are compared, so a sentence of the user that holds such words stays.
 _HOT_IDENTITY = "**이 볼트는**: "
-_HOT_LIST = "**핵심 노트 5선**:"
 _HOT_PLACEHOLDERS = (
     (_HOT_IDENTITY, " — (볼트의 정체성 한두 문장으로 교체: 무엇의 영구 상태 계층인가, 누가·어떤 도구로 작업하는가)"),
     ("**지금 상태 ({{DATE}})**:", " (최근 확정 사항과 진행 국면을 3~5문장으로. 과거 시점 서술이 고착되지 않도록 "
                                 "갱신 날짜를 반드시 명시하고 통째로 교체한다)"),
     ("**최우선 미결**:", " ① (가장 급한 결정·블로커) ② (그다음) ③ (그다음)"),
-    (_HOT_LIST, " (매 세션 먼저 볼 노트를 `[[노트 이름]]` 형태로 5개 이내 — "
-                "예: 인덱스·칸반·프로젝트 컨텍스트·SSOT·실수 대장)"),
+    ("**핵심 노트 5선**:", " (매 세션 먼저 볼 노트를 `[[노트 이름]]` 형태로 5개 이내 — "
+                       "예: 인덱스·칸반·프로젝트 컨텍스트·SSOT·실수 대장)"),
 )
 # The other lines of the template, in the wording of every version. They say nothing about one vault.
 _HOT_FIXED_LINES = frozenset((
@@ -245,9 +244,16 @@ _HOT_FIXED_LINES = frozenset((
     "필수 · 위키링크는 실제 파일명 기준(aliases 해석 안 됨) · deny zone(`_processed`/`_archive`/`_completed`/`90-assets`/"
     "`.obsidian`) 읽기 금지 · 새 노트는 `00-meta/index.md` 등록 + `00-meta/log.md` 태그 기록.",
 ))
+# The front matter of the template, the same in every version. Any other line there is the user's.
+_HOT_FRONT_LINE = re.compile("|".join((
+    'title: "hot — 볼트 핫 컨텍스트"', "type: reference", "domain: meta", "status: active", "ai_priority: high",
+    r"tags: \[hot, context\]", r"(?:created|updated): (?:[0-9]{4}-[0-9]{2}-[0-9]{2}|\{\{DATE\}\})", "")))
 _HOT_DATE = re.compile(r"\([0-9]{4}-[0-9]{2}-[0-9]{2}\)")
-_LIST_ITEM = re.compile(r"[-*+](?:[ \t]|$)")
-_EMPTY_ITEM = re.compile(r"[-*+][ \t]*")
+# A heading or a label of the template: what stands below it no longer belongs to the label above.
+_HOT_NEXT_PART = re.compile(
+    r"#{1,6}[ \t]+\S|\*\*(?:이 볼트는|지금 상태 \((?:[0-9]{4}-[0-9]{2}-[0-9]{2}|\{\{DATE\}\})\)"
+    r"|최우선 미결|핵심 노트 5선|하드 룰 요약)\*\*:")
+_EMPTY_LINE = re.compile(r"\s*|[-*+][ \t]*")
 HOT_TEMPLATE_NOTICE = (
     "[hot 노트는 아직 채우지 않은 템플릿이라 내용을 넣지 않았다. 세션 종료 절차가 그 세션에서 드러난 내용으로 "
     "채우므로 사용자에게 묻지 않는다.]"
@@ -268,50 +274,58 @@ def _hot_placeholder(line: str, vault_name: str) -> tuple[str, bool] | None:
     return None
 
 
+def _hot_template_line(line: str, vault_name: str) -> bool:
+    """Whether a line that is no placeholder says nothing of the user: an empty line or list item, a fixed line of the
+    template, or the line that /vault-init leaves when nobody said what the vault is for."""
+    line = line.rstrip(" \t")
+    return bool(_EMPTY_LINE.fullmatch(line)) or line in _HOT_FIXED_LINES or line == _HOT_IDENTITY + vault_name.strip()
+
+
+def _hot_label_needed(lines: Sequence[str], index: int, vault_name: str) -> bool:
+    """Whether the user wrote below a label of the template, from index up to the next heading or label."""
+    for line in (lines[position] for position in range(index, len(lines))):
+        if _HOT_NEXT_PART.match(line):
+            return False
+        if not _hot_template_line(line, vault_name):
+            return True
+    return False
+
+
 def _without_hot_placeholders(text: str, vault_name: str) -> tuple[str, bool]:
     """Leave out what nobody has replaced yet in a hot note made from the template.
 
     Returns the text and whether it holds nothing but lines of the template.
-    Only placeholder lines, the empty list items below one and blank lines
-    beside them go. The label of a placeholder line stays when the user
-    wrote right below it, and so does a name that is not the vault_name of
-    the configuration. A note without a placeholder line is returned as it is.
+    Only placeholder lines and the empty lines and list items below them
+    go. The label of a placeholder line stays when the user wrote below it,
+    and so does a name that is not the vault_name of the configuration. A
+    note without a placeholder line is returned as it is.
     """
-    body = split_frontmatter(text)[1]
+    front, body = split_frontmatter(text)
     lines = body.split("\n")
     fenced = _fenced_lines(lines)
     out: list[str] = []
-    found = filled = False
+    found = False
+    filled = not all(_HOT_FRONT_LINE.fullmatch(line.rstrip(" \t")) for line in (front or "").split("\n"))
     index = 0
     while index < len(lines):
         line = lines[index]
         placeholder = None if fenced[index] else _hot_placeholder(line, vault_name)
         index += 1
         if placeholder is None:
-            shown = line.rstrip(" \t")
-            filled = filled or bool(shown) and shown not in _HOT_FIXED_LINES and not _EMPTY_ITEM.fullmatch(shown)
+            filled = filled or not _hot_template_line(line, vault_name)
             out.append(line)
             continue
         found = True
         label, written = placeholder
-        below: list[str] = []
-        if label == _HOT_LIST:
-            first = index
-            while first < len(lines) and not lines[first].strip():
-                first += 1
-            if first < len(lines) and _LIST_ITEM.match(lines[first]):
-                below = lines[index:first]
-                index = first
-        while index < len(lines) and lines[index].strip() and not lines[index].startswith(("**", "#")):
-            if label != _HOT_LIST or fenced[index] or not _EMPTY_ITEM.fullmatch(lines[index]):
-                below.append(lines[index])
-            index += 1
-        if written or any(part.strip() for part in below):
+        if written or _hot_label_needed(lines, index, vault_name):
             filled = True
-            out += [label, *below]
-        elif not out or not out[-1].strip():
-            while index < len(lines) and not lines[index].strip():
-                index += 1
+            out.append(label)
+            continue
+        first = index
+        while index < len(lines) and _EMPTY_LINE.fullmatch(lines[index]):
+            index += 1
+        if out and out[-1].strip() and not all(part.strip() for part in lines[first:index]):
+            out.append("")
     if not found:
         return text, False
     while out and not out[-1].strip():
