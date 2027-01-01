@@ -1,7 +1,8 @@
 """Two changes of v0.95.0: the release files get signed build provenance, and /vault-init looks at a folder's notes.
 
-- The job `attest` of the release workflow signs the digests that the publishing job noted. Nothing here
-  reaches GitHub: the workflow is read as text, and its two shell steps run on Linux with made-up files.
+- The job `attest` of the release workflow signs the files that the publishing job has published. Nothing here
+  reaches GitHub: the workflow is read as text, and its one shell step runs on Linux with made-up digests.
+  That only the run which published them passes digests on is tried in .github/release/release.test.cjs.
 - `/vault-init` tells the agent to use a hand-over or task list that is already there, and to say which
   folders the property check does not read. The settings it names are tried on a made-up vault.
 """
@@ -58,18 +59,17 @@ class AttestJobTests(unittest.TestCase):
         block = job.split(f"- name: {step}\n", 1)[1].split("        run: |\n", 1)[1]
         return textwrap.dedent(re.match(r"(?: {10}.*(?:\n|$))+", block)[0])
 
-    def test_the_digests_are_noted_between_the_build_and_the_upload(self) -> None:
+    def test_the_step_that_publishes_passes_the_digests_on(self) -> None:
         names = re.findall(r"- name: (.+)", self.publish)
-        self.assertEqual(names, ["Build the release files", "Note the digests for the attestation",
-                                 "Upload to a draft, compare, tag and publish"])
-        self.assertIn("\n    outputs:\n      sums: ${{ steps.sums.outputs.sums }}\n", self.publish)
-        self.assertIn("\n        id: sums\n", self.publish)
+        self.assertEqual(names, ["Build the release files", "Upload to a draft, compare, tag and publish"])
+        self.assertIn("\n    outputs:\n      sums: ${{ steps.publish.outputs.sums }} ", self.publish)
+        self.assertIn("      - name: Upload to a draft, compare, tag and publish\n        id: publish\n", self.publish)
 
-    def test_the_job_runs_after_the_release_under_the_same_condition(self) -> None:
+    def test_the_job_runs_after_the_release_when_this_run_has_published_it(self) -> None:
         def condition(job: str) -> str:
-            return re.search(r"\n    if: >-\n((?: {6}.*\n)+)", "\n" + job)[1]
+            return re.search(r"\n    if: >-\n((?: {6}.*\n)+)", "\n" + job)[1].rstrip("\n")
 
-        self.assertEqual(condition(self.attest), condition(self.publish))
+        self.assertEqual(condition(self.attest), condition(self.publish) + " && needs.publish.outputs.sums != ''")
         # `needs` knows only the jobs named here, and the condition reads an output of `check`.
         self.assertIn("\n    needs: [check, publish]\n", self.attest)
         self.assertRegex(self.attest, r"\n    timeout-minutes: 10\n    runs-on: ubuntu-24\.04\n")
@@ -79,43 +79,19 @@ class AttestJobTests(unittest.TestCase):
         self.assertTrue(self.attest.endswith(
             "        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2\n"
             "        with:\n          subject-checksums: ${{ runner.temp }}/attest.sha256\n"))
-        for job, step in ((self.publish, "Note the digests for the attestation"),
-                          (self.attest, "Take over the digests of the built files")):
-            with self.subTest(step=step):
-                self.assertNotIn("${{", self.script(job, step))
+        self.assertNotIn("${{", self.script(self.attest, "Take over the digests of the published files"))
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "the steps run on Linux with bash and sha256sum")
-    def test_the_two_shell_steps_hand_over_every_file_and_stop_without_digests(self) -> None:
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the step runs on Linux with bash")
+    def test_the_shell_step_hands_every_line_over(self) -> None:
+        lines = [f"{hashlib.sha256(name.encode('ascii')).hexdigest()}  {name}"
+                 for name in ("SHA256SUMS", "agentic-vault-9.8.7.zip", "verification.json")]
         with tempfile.TemporaryDirectory(prefix="av-attest-") as folder:
-            base = Path(folder)
-            (base / "release").mkdir()
-            wanted = []
-            for name in ("SHA256SUMS", "agentic-vault-9.8.7.zip", "verification.json"):
-                (base / "release" / name).write_bytes(name.encode("ascii") * 3)
-                wanted.append(f"{hashlib.sha256(name.encode('ascii') * 3).hexdigest()}  {name}")
-
-            def run(text: str, **values: str) -> subprocess.CompletedProcess:
-                script = base / "step.sh"
-                script.write_text(text, encoding="utf-8", newline="\n")
-                return subprocess.run(["bash", "-e", str(script)], capture_output=True, text=True, encoding="utf-8",
-                                      stdin=subprocess.DEVNULL, timeout=120,
-                                      env={**os.environ, "RUNNER_TEMP": str(base),
-                                           "GITHUB_OUTPUT": str(base / "output"), **values})
-
-            noted = run(self.script(self.publish, "Note the digests for the attestation"))
-            self.assertEqual(noted.returncode, 0, noted.stderr)
-            lines = (base / "output").read_text(encoding="utf-8").splitlines()
-            self.assertEqual((lines[0], lines[-1]), ("sums<<END_OF_SUMS", "END_OF_SUMS"))
-            self.assertEqual(sorted(lines[1:-1]), sorted(wanted))
-
-            take_over = self.script(self.attest, "Take over the digests of the built files")
-            empty = run(take_over, SUMS="")
-            self.assertEqual(empty.returncode, 1)
-            self.assertIn("::error::The publish job passed on no digests", empty.stdout)
-            self.assertFalse((base / "attest.sha256").exists())
-            taken = run(take_over, SUMS="\n".join(lines[1:-1]))
-            self.assertEqual(taken.returncode, 0, taken.stderr)
-            self.assertEqual((base / "attest.sha256").read_text(encoding="utf-8").splitlines(), lines[1:-1])
+            script = Path(folder) / "step.sh"
+            script.write_text(self.script(self.attest, "Take over the digests of the published files"), encoding="utf-8", newline="\n")
+            done = subprocess.run(["bash", "-e", str(script)], capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL,
+                                  timeout=120, env={**os.environ, "RUNNER_TEMP": folder, "SUMS": "\n".join(lines)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual((Path(folder) / "attest.sha256").read_text(encoding="utf-8").splitlines(), lines)
 
 
 class ProvenanceDocumentTests(unittest.TestCase):
@@ -136,6 +112,7 @@ class ProvenanceDocumentTests(unittest.TestCase):
         line, = [line for line in _read("docs", "releasing.md").splitlines() if line.startswith("- **Attest the Build 실패**")]
         self.assertIn("릴리스는 이미 공개됐고", line)
         self.assertIn("**Re-run failed jobs**", line)
+        self.assertIn("**Re-run all jobs**는 누르지 마세요", line)
 
 
 class InitInAFolderWithNotesTextTests(unittest.TestCase):

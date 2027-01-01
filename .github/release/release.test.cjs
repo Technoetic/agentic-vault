@@ -7,7 +7,7 @@ const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 const os = require('node:os');
 const { describe, currentVersion, requireSameVersion, readRelease, build, github, inspect, requireChecks, publish, compareBaseline, forecast, main, run,
-  escape, BOT, ROOT } = require('./release.cjs');
+  escape, sha256, BOT, ROOT } = require('./release.cjs');
 const real = require('./recipe.cjs');
 
 const COMMIT = 'c'.repeat(40);
@@ -359,9 +359,12 @@ test('the commands publish an unpublished version from the checked out commit, o
   assert.equal(await command(hub, ['check']), 'publish=true\n');
   assert.deepEqual(hub.writes, []);
   await command(hub, ['build', out]);
-  await command(hub, ['publish', out]);
+  const sums = `sums<<END_OF_SUMS\n${sha256(fs.readFileSync(path.join(out, 'thing.zip')))}  thing.zip\nEND_OF_SUMS\n`;
+  assert.equal(await command(hub, ['publish', out]), sums);
   assert.deepEqual([hub.releases[0].draft, hub.releases[0].name, hub.releases[0].target_commitish, hub.releases[0].make_latest], [false, 'Thing 9.8.7', head, 'legacy']);
   assert.equal(await command(hub, ['check']), 'publish=false\n');
+  // What a second run builds is not what is public, so it passes no digests on.
+  assert.equal(await command(hub, ['publish', out]), '');
   for (const args of [['check'], ['build', path.join(scratch(), 'out')], ['publish', out]]) await assert.rejects(command(at(), args, OTHER), /not GITHUB_SHA/);
   for (const options of [{ conclusion: 'failure' }, { compare: 'behind' }]) await assert.rejects(command(at(options), ['check']));
 });
@@ -656,6 +659,9 @@ test('the workflow keeps publishing in one job on the default branch, and restar
   assert.match(last, /\n    environment: release\n/);
   for (const job of [check, last, attest]) assert.ok(job.includes(`github.event_name == 'push' && github.ref == 'refs/heads/${real.branch}'`));
   for (const job of [last, attest]) assert.match(job, /needs\.check\.outputs\.publish == 'true'/);
+  // Without digests the release was public before, and the files built here are not the public ones.
+  assert.match(last, /\n      sums: \$\{\{ steps\.publish\.outputs\.sums \}\}/);
+  assert.match(attest, /needs\.publish\.outputs\.sums != ''\n/);
   // `needs` holds only the jobs that a job names itself, so the condition needs `check` here as well.
   assert.match(attest, /\n    needs: \[check, publish\]\n/);
   for (const [, action] of text.matchAll(/uses: (.+)/g)) assert.match(action, /^actions\/[a-z-]+@[0-9a-f]{40} # v/);
@@ -664,6 +670,6 @@ test('the workflow keeps publishing in one job on the default branch, and restar
   for (const [, command, block] of text.matchAll(/run: (.*)\n((?: {10}.*\n|\n(?= {10}))*)/g)) (command === '|' ? blocks : commands).push(command === '|' ? block : command);
   for (const command of commands) assert.match(command, /^node (--test )?\.github\/release\/release(\.test)?\.cjs[^$|>{]*("\$RUNNER_TEMP\/release")?$/);
   assert.equal(commands.length, 5);
-  assert.equal(blocks.length, 2); // note the digests, take them over
+  assert.equal(blocks.length, 1); // take the digests over
   for (const block of blocks) assert.doesNotMatch(block, /\$\{\{/);
 });

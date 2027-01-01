@@ -273,6 +273,7 @@ async function publish(call, recipe, release, commit, assets, { log = console.lo
   const tag = await readTag(call, release.tag);
   if (live.draft || tag?.id !== sha) throw new Error(`Look at ${release.tag} by hand: the release or its tag is not what was published`);
   log(`Published ${live.html_url} (immutable: ${live.immutable ?? 'not stated'})`);
+  return true;
 }
 
 // Removes the tag this run placed. Returns true if the release is public after all: the answer may be lost
@@ -374,7 +375,10 @@ async function main([command, value], env = process.env, { fetch = globalThis.fe
     requireCheckout();
     const release = readRelease(recipe, root);
     requireGate(recipe, root, release.version);
-    await publish(call, recipe, release, commit, readAssets(recipe, value, release.version), { log: report, ...checks });
+    const assets = readAssets(recipe, value, release.version);
+    const published = await publish(call, recipe, release, commit, assets, { log: report, ...checks });
+    // For the job that signs them. A re-run that finds the release public has built other files than the public ones.
+    if (published && env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `sums<<END_OF_SUMS\n${listing(assets)}\nEND_OF_SUMS\n`);
   } else if (command === 'trial') {
     const version = currentVersion(recipe, root);
     requireSameVersion(recipe, root, version);
