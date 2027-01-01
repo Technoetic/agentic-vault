@@ -674,7 +674,7 @@ def _check_safe_vault_dir(vault: Path, rel_dir: str) -> tuple[Path | None, str]:
     """Verify every directory component from vault to rel_dir is non-symlink/non-reparse."""
     norm = rel_dir.replace("\\", "/").strip("/")
     parts = [part for part in norm.split("/") if part]
-    if not parts or any(part in (".", "..") for part in parts):
+    if not parts or "\0" in norm or any(part in (".", "..") for part in parts):
         return None, "invalid_relative_path"
     root = vault.resolve()
     cur = root
@@ -699,7 +699,7 @@ def _check_safe_vault_path(vault: Path, rel: str) -> tuple[Path | None, str]:
     """Verify every component from vault to rel is non-symlink/non-reparse and stays inside vault."""
     norm = rel.replace("\\", "/").strip("/")
     parts = [part for part in norm.split("/") if part]
-    if not parts or any(part in (".", "..") for part in parts):
+    if not parts or "\0" in norm or any(part in (".", "..") for part in parts):
         return None, "invalid_relative_path"
     root = vault.resolve()
     cur = root
