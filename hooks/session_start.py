@@ -249,9 +249,10 @@ _HOT_FRONT_LINE = re.compile("|".join((
     'title: "hot — 볼트 핫 컨텍스트"', "type: reference", "domain: meta", "status: active", "ai_priority: high",
     r"tags: \[hot, context\]", r"(?:created|updated): (?:[0-9]{4}-[0-9]{2}-[0-9]{2}|\{\{DATE\}\})", "")))
 _HOT_DATE = re.compile(r"\([0-9]{4}-[0-9]{2}-[0-9]{2}\)")
-# A heading or a label of the template: what stands below it no longer belongs to the label above.
+# A label of the template: what stands below it no longer belongs to the label above. A heading ends nothing,
+# because nobody can tell whether the user meant it as a part of the label.
 _HOT_NEXT_PART = re.compile(
-    r"#{1,6}[ \t]+\S|\*\*(?:이 볼트는|지금 상태 \((?:[0-9]{4}-[0-9]{2}-[0-9]{2}|\{\{DATE\}\})\)"
+    r"\*\*(?:이 볼트는|지금 상태 \((?:[0-9]{4}-[0-9]{2}-[0-9]{2}|\{\{DATE\}\})\)"
     r"|최우선 미결|핵심 노트 5선|하드 룰 요약)\*\*:")
 _EMPTY_LINE = re.compile(r"\s*|[-*+][ \t]*")
 HOT_TEMPLATE_NOTICE = (
@@ -282,7 +283,7 @@ def _hot_template_line(line: str, vault_name: str) -> bool:
 
 
 def _hot_label_needed(lines: Sequence[str], index: int, vault_name: str) -> bool:
-    """Whether the user wrote below a label of the template, from index up to the next heading or label."""
+    """Whether the user wrote below a label of the template, from index up to the next label."""
     for line in (lines[position] for position in range(index, len(lines))):
         if _HOT_NEXT_PART.match(line):
             return False
