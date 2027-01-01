@@ -637,6 +637,21 @@ class SessionStartMaskingTests(SessionStartCase):
                 self.assertIn(notice(6, closed=False, rest=True), shown)
                 self.assertFalse({PHRASE, "## Next steps", LAST} & set(shown))
 
+    def test_after_a_compaction_a_rest_hidden_in_the_tasks_or_the_rules_is_told(self) -> None:
+        """The block then takes single items out of these notes, and the notice stands in none of them."""
+        self.configure(tasks_note="00-meta/tasks.md", constraints_note="00-meta/rules.md")
+        self.write("handoff.md", "# Handoff\n\nok\n")
+        below = ["", "## Now", "- [ ] repair the press", "## Blocked", "- [ ] do not ship lot 7"]
+        for hidden_in, end in (("tasks.md", []), ("rules.md", []), ("", [E])):
+            with self.subTest(hidden_in=hidden_in):
+                for name in ("tasks.md", "rules.md"):
+                    self.write(name, "\n".join(["# Note", B, K1, *(end if name == hidden_in else [E]), *below]) + "\n")
+                shown = self.start("compact").splitlines()
+                told = [line for line in shown if line.startswith("Lines hidden in ")]
+                self.assertEqual(told, [f"Lines hidden in 00-meta/{hidden_in} from a key block without an end line: {2 + len(below)}; "
+                                        "inspect the source before any decision."] if hidden_in else [])
+                self.assertEqual("Blocked: - [ ] do not ship lot 7" in shown, hidden_in != "tasks.md")
+
     def test_names_below_a_header_that_is_only_mentioned_stay(self) -> None:
         for lines in BESIDE_A_MENTION:
             with self.subTest(note=lines[1]):
