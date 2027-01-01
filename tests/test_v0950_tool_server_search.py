@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 for folder in (ROOT / "skills" / "agentic-vault" / "scripts", ROOT / "scripts", ROOT):
@@ -48,6 +49,8 @@ DISGUISES = {
     "two lines": B.replace(" KEY", "\nKEY"),
     "three lines": B.replace(" ", "\n"),
     "verb over two lines": B.replace("BEGIN", "BEG\nIN"),
+    "blank lines": B.replace("BEGIN ", "BEGIN\n\n\n"),
+    "blank lines between three parts": B.replace("BEGIN ", "BEGIN\n\nRSA\n\n"),
     "comment over many lines": B.replace("KEY", "<!--\na\nb\nc\nd\n-->KEY"),
     "other words": B.replace("BEGIN", "BEGIN the old server"),
     "glued": B.replace("BEGIN ", "xBEGINx"),
@@ -147,7 +150,83 @@ class OrdinaryNoteTests(SearchCase):
         for unit in ("gin key ", "begin ", "--gin ", "<", "<\"", "<!--", "<title>", "b|e|g "):
             with self.subTest(unit=unit):
                 self.assertFalse(scan.holds_key_block(unit * 20_000))
+        for unit in ("a", "a.", "a1", "A-", "/", "a/", "1,", "x=", "&a", "](", "(", "~", "a b1 "):
+            with self.subTest(unit=unit):
+                self.assertIn(scan.has_value_look(unit * 20_000), (True, False))
         self.assertFalse(scan.holds_key_block("login key, x < y " + "\"a\" 'b' " * 200))
+
+
+# Put together here, so that the file holds no key-shaped text.
+PASSWORD, TOKEN = "Zq7Hunter" + "2024!", "Zq7x9Kw2" + "Lm4Tr8"
+PLAIN = "물탱크 청소는 봄에 한다."
+# A note that was not searched through v0.94.0, and a value in it that no label gives away.
+DOUBTFUL = {
+    "login and password": ("# Login 과 password\n\n물탱크 서버 접속 값은 {} 이다.", PASSWORD),
+    "words in the first line": ("login 페이지의 비밀번호\n\n물탱크 서버 접속 값은 {} 이다.", PASSWORD),
+    "nginx and key": ("# nginx key 설정\n\n물탱크 서버 접속 값은 {} 이다.", PASSWORD),
+    "beginning": ("# beginning\n\n물탱크 토큰은 {} 이다.", TOKEN),
+    "glued to a letter": ("# beginning\n\n물탱크 토큰은 {}이다.", TOKEN),
+    "in brackets": ("# beginning\n\n물탱크 토큰({})", TOKEN),
+    "a field": ("# login key\n\n물탱크 x={},y", TOKEN),
+    "a parameter": ("# login key\n\n물탱크 https://host.example/x?k={}&b=2", TOKEN),
+    "a part of an address": ("# login key\n\n물탱크 https://host.example/hooks/{}", TOKEN),
+    "a link text": ("# login key\n\n물탱크 [[b|{}]]", TOKEN),
+    "a title": ("# 물탱크 {}\n\nlogin key", TOKEN),
+    "frontmatter": ('---\ntitle: "물탱크 {0}"\naliases: ["{0}"]\n---\n# login key', TOKEN),
+    "a successor": ('---\nsuperseded_by: "[[{}]]"\nstatus: superseded\n---\n# 물탱크\n\n물탱크 login key', TOKEN),
+    "a heading": ("# 물탱크 login key\n\n## {}\n\n" + PLAIN * 12, TOKEN),
+    "a disguised header": ("# 물탱크\n\n- - - " + B.strip("-").replace("I", "!", 1) + " - - -\n{}", "Ab1cD2eF3gH4" + "iJ5k"),
+    "a lookalike": ("# 물탱크\n\n" + B.replace("B", "\u00df", 1) + "\n{}", "Ab1cD2eF3gH4" + "iJ5k"),
+}
+
+
+class DoubtfulNoteTests(SearchCase):
+    """A note with a piece of "begin" and a credential word is searched, and no line of it shows what looks like a value."""
+
+    OPTIONS = ({}, {"expand_links": 2, "include_blast_radius": True, "corroboration_boost": True, "skeletonize_siblings": True})
+
+    def test_no_answer_shows_a_value_without_a_label(self) -> None:
+        for number, (text, value) in enumerate(DOUBTFUL.values()):
+            note = text.format(value) + f"\n\n{PLAIN}\n"
+            self.assertTrue(scan.contains_credential_block(note))
+            self.assertFalse(scan.holds_key_block(note))
+            self.write(f"notes/{number:02}.md", note)
+        for question in ("물탱크", "물탱크 접속 값 토큰", PASSWORD, TOKEN, "Ab1cD2eF3gH4iJ5k"):
+            for options in self.OPTIONS:
+                with self.subTest(question=question[:4], options=options):
+                    answer = self.call("vault_recall", query=question, limit=20, **options)
+                    if question == "물탱크":
+                        self.assertEqual(len(answer["structuredContent"]["matches"]), len(DOUBTFUL))
+                        self.assertIn(PLAIN, answer["structuredContent"]["context"])
+                    text = json.dumps(answer, ensure_ascii=False)
+                    for value in (PASSWORD, TOKEN, "Ab1cD2eF3gH4"):
+                        self.assertNotIn(value, text)
+
+    def test_every_other_note_stays_as_it_was(self) -> None:
+        self.write("notes/a.md", "# 물탱크 login key\n\n물탱크 급수 {} 하나\n".format(TOKEN))
+        self.write("notes/b.md", "# 물탱크\n\n물탱크 급수 {} 둘\n".format(TOKEN))
+        self.write("notes/c.md", "물탱크 급수 {} 셋".format(TOKEN))      # a note of one line
+        found = {match["path"]: match["snippet"] for match in
+                 self.call("vault_recall", query="물탱크 급수")["structuredContent"]["matches"]}
+        self.assertEqual(found, {"notes/a.md": "[redacted]", "notes/b.md": f"물탱크 급수 {TOKEN} 둘", "notes/c.md": f"물탱크 급수 {TOKEN} 셋"})
+
+    def test_the_wide_question_is_asked_once_for_a_note(self) -> None:
+        for name in "abcd":
+            self.write(f"notes/{name}.md", f"# 물탱크 {name}\n\n## login key\n\n" + PLAIN * 12)
+        original, seen = scan.contains_credential_block, []
+        with mock.patch.object(scan, "contains_credential_block", lambda text: seen.append(text) or original(text)):
+            self.assertEqual(len(self.call("vault_recall", query="물탱크", **self.OPTIONS[1])["structuredContent"]["matches"]), 4)
+        self.assertEqual(len(seen), 4)
+
+    def test_what_looks_like_a_value(self) -> None:
+        for line in (PASSWORD, TOKEN, f"값은 {TOKEN}.", f"id:{TOKEN}", f"<b>{TOKEN}</b>", TOKEN[:5] + "<b>" + TOKEN[5:] + "</b>", "Hunter:2024", "P@ssword",
+                     "sha 3b39f38152fe", "\uff21" + TOKEN):
+            with self.subTest(line=line):
+                self.assertTrue(scan.has_value_look(line))
+        for line in (PLAIN, "The plugin reads its token.", "v0.95.0, 2026-12-31 12:30", "https://host.example/docs/v0.94.0/a.md", "Zq7Hu2!", "12345678",
+                     "src/auth/token2.ts", "[note](https://host.example/v0.94.0/)", "C:\\work2024\\a", "a@host.example", "sunflower password", ""):
+            with self.subTest(line=line):
+                self.assertFalse(scan.has_value_look(line))
 
 
 class KeyBlockTests(SearchCase):
@@ -201,7 +280,7 @@ class DocumentTests(unittest.TestCase):
     def test_the_documents_say_which_notes_are_left_out(self) -> None:
         for name in ("docs/recall-scope.md", "docs/integrity-interop.md"):
             text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
-            for words in (f"at most {scan._HEADER_GAP} letters", f"at most {scan._MARKED_GAP}", "`비밀번호`", "40 characters"):
+            for words in (f"at most {scan._HEADER_GAP} letters", f"at most {scan._MARKED_GAP}", "`비밀번호`", "40 characters", "looks like a value"):
                 with self.subTest(document=name, words=words):
                     self.assertIn(words, text)
 

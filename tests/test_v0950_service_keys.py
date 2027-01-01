@@ -54,9 +54,11 @@ LABELLED = (
     *(line.format(TOKEN) for line in (
         "token: {}", "Token = {}", "auth token: {}", "Bot token: {}", "봇 token: {}", "TOKEN={}", "GITHUB_TOKEN={}", "NPM_TOKEN='{}'",
         "export CI_TOKEN={}", "authToken: {}", "X-Auth-Token: {}", "**Token:** {}", "**token**: `{}`", "- `token`: {}",
-        '{{"id": 1, "token": "{}", "n": 2}}', "x: 1, " * 80 + "token: {}", "token：{}", "token: {} # remark")),
+        '{{"id": 1, "token": "{}", "n": 2}}', '{{"token":"{}","n":"a"}}', "https://host.example/x?page=2&token={}&n=1",
+        "https://host.example/x?token={}&amp;page=2", "token: 운영 {}", "x: 1, " * 80 + "token: {}", "token：{}", "token: {} # remark")),
     "pwd: hunter2", "pwd=summer", "PWD=Summer2026!", "DB_PWD=my_pass1", "**pwd:** hunter2", "dbPwd = 'abcd12'", "pwd: 4829", '"pwd": "hunter2"',
-    "Server=x;Uid=y;Pwd=hunter2;",
+    "Server=x;Uid=y;Pwd=hunter2;", "pwd: summer2026 # 운영", "id: admin / pwd: Hunter2024 / port 3306", "id=admin, pwd=summer2026, port=3306",
+    '{"pwd": "summer2026", "id": "a"}', '{"pwd":"summer2026","id":"a"}', "pwd: summer2026, 2차 인증 있음", "DB_PWD=summer2026 npm start",
     *(line.format(value) for value in AWS for line in (
         "AWS_SECRET_ACCESS_KEY={}", "export AWS_SECRET_ACCESS_KEY={} # main", "aws_secret_access_key = {}", "Secret access key: {}",
         "**Secret access key:** {}", 'AWS_SECRET_ACCESS_KEY: "{}"', '"secretAccessKey": "{}",')),
@@ -78,7 +80,20 @@ ORDINARY = (
     "pwd\n/home/me/work", "| Model | Token |\n|---|---|\n| a | 128K |\n| b | 1,234,567 |",
     "AWS_SECRET_ACCESS_KEY=$KEY", "AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}", "Secret access key: see the vault",
     "aws_secret_access_key = <key>", "Secret access key: " + "x" * 40,
+    "pwd: prints the working directory", "pwd: /srv/app2024 로 이동", "pwd: hunter2 # 운영", "pwd = encrypt_v2(salt, x)",
+    "SELECT id FROM users WHERE pwd = SHA2('x', 256);",
+    # the next field of an address or of JSON is no part of the value
+    'curl "https://api.example.com/v1/items?token=$TOKEN&page=2"', "GET /items?next_token=XYZ&limit=100",
+    "GET /v1/files?pageToken=NEXT&pageSize=100", "https://example.com/verify?token=abc&uid=12",
+    "https://example.com/verify?token=abc&amp;uid=12", '{"token":"abc","id":"1a2b"}', '{"id":1,"pwd":"string"}',
+    # a folder in code
+    "pwd = Path(__file__).parent", "pwd = Path(__file__).resolve().parent", "pwd=$PWD/build", "PWD=$HOME/work", 'pwd="$(pwd)/out"',
+    'pwd="${PWD}/out"', "pwd=$dir/out", "pwd = $this->pwd;", 'pwd = data["pwd"]',
+    # prices
+    "입력 token: US$0.25/1M", "| 입력 1M token |\n|---|\n| US$2.50/1M |", "| token | US$0.25/1M |", "token: 0.25$/1K", "token: $3/$15(1M)",
 )
+# The shared filter hides these, and what is no value behind the new labels alone changes nothing about it.
+KNOWN = ("password=$PWD/build", "password: $dir/a1b2", "비밀번호: US$0.25/1M", "access_token=abcd&uid=12", "API_KEY=make(x).y", "비밀번호:\n$X/a1b2c")
 
 
 def load_hook():
@@ -149,6 +164,15 @@ class ServiceKeyTests(unittest.TestCase):
                 self.assertEqual(hook._redact_sensitive_lines(text), text)
                 self.assertEqual(health._secret_lines(text, False), [])
 
+    def test_the_labels_of_the_shared_filter_hide_what_they_hid(self) -> None:
+        for line in KNOWN:
+            with self.subTest(line=line):
+                value = line.split("\n")[-1]
+                text = "\n".join([FIRST, "", line, "", LAST])
+                for shown in (hook._redact_sensitive_lines(text), server._clean_text(text, markdown=True)[0]):
+                    self.assertNotIn(value, shown)
+                    self.assertTrue(shown.startswith(FIRST) and shown.endswith(LAST), shown)
+
     def test_a_key_below_a_known_label_does_not_withhold_the_note(self) -> None:
         """The label row has to stay known: label and mark together read as a secret for the tool server."""
         for key in (KEYS["npm"], "token: " + TOKEN):
@@ -159,7 +183,7 @@ class ServiceKeyTests(unittest.TestCase):
 
     def test_long_lines_are_read_in_linear_time(self) -> None:
         # Not a time limit: with a pattern that tries every split, this test would not end.
-        for unit in ("npm_", "SG.", "glpat-", "hf_", "pypi-Ag", "token:", "token: ", "token" + " " * 9, "pwd=", "secret access key=", "a", "a."):
+        for unit in ("npm_", "SG.", "glpat-", "hf_", "pypi-Ag", "token:", "token: ", "token" + " " * 9, "pwd=", "secret access key=", "a", "a.", "$1/", "$(", "a(", "&a=", "'"):
             for line in (unit * 50_000, "glpat-" + unit * 50_000 + "!", "SG." + unit * 50_000 + "!", "token: " + unit * 50_000):
                 with self.subTest(unit=unit):
                     scan.values_below_labels([line, line[:4_000]])

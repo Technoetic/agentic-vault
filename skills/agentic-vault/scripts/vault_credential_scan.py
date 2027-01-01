@@ -386,8 +386,9 @@ def key_block_header(folded: str, verb: str,
 def contains_credential_block(text: str) -> bool:
     """A credential block header anywhere in text, at any nesting."""
     folded = fold(text)
-    return (key_block_header(folded, "begin")
-            or key_block_header(folded, "begin", keep_contents=True))
+    # The text as it stands first: it answers for most notes, and to take the tags out can take long.
+    return (key_block_header(folded, "begin", keep_contents=True)
+            or key_block_header(folded, "begin"))
 
 
 # --- plainness -------------------------------------------------------------
@@ -1296,6 +1297,12 @@ _NO_VALUE = re.compile(
     r"|none|null|nil|n/?a|tbd|todo|unset|empty|blank|undefined|nullable"
     r"|required|optional|string|text|number|integer|boolean|true|false"
     r"|hidden|redacted|masked|hashed|encrypted|unknown|same", re.IGNORECASE)
+# The same for _MORE_LABELS alone, which stand in code and price lists as well: a variable, a call or an item
+# with a path or an attribute behind it ($PWD/build, Path(x).parent), and prices (US$0.25/1M, $3/$15).
+_PRICE = r"(?:(?:[a-z]{2,3})?\$\d[\d.,]*[kmb]?|\d[\d.,]*\$)(?:/\d*[a-z]{1,8})?(?:\([\w ]{1,12}\))?"
+_NO_VALUE_IN_CODE = re.compile(
+    r"(?:\$(?:env:)?\w+|\$\{.*\}|\$\(.*\)|[\w.]+\(.*\))[\"']?(?:[./\\:\[]|->).*|[\w.]+\[.*\].*"
+    rf"|{_PRICE}(?:[/+~-]{_PRICE})*", re.IGNORECASE)
 
 
 class _Label(NamedTuple):
@@ -1355,7 +1362,7 @@ def _is_secret(word: str, label: _Label) -> bool:
     if label.aws and _AWS_SECRET.fullmatch(word) and _kinds(word) == 3:
         return True
     if len(word) < 4 or not word.isascii() or word.endswith(":") \
-            or _NO_VALUE.fullmatch(word):
+            or _NO_VALUE.fullmatch(word) or not label.known and _NO_VALUE_IN_CODE.fullmatch(word):
         return False
     if _is_jumbled(word):
         return label.strong or len(word) >= 8
@@ -1369,6 +1376,11 @@ def _is_secret(word: str, label: _Label) -> bool:
         and not word.isupper()
 
 
+def _words(text: str) -> list[str]:
+    """The words of the text without quotes and punctuation around them."""
+    return [word.strip("\"'`,;\u2018\u2019\u201c\u201d") for word in _bare(_shown(text)).split()]
+
+
 def _is_value(text: str, label: _Label, sibling: bool = False) -> bool:
     """Whether this text is a value for the label rather than a remark on it.
 
@@ -1378,8 +1390,7 @@ def _is_value(text: str, label: _Label, sibling: bool = False) -> bool:
     ``sibling`` marks a line on the level of the label, where "name: value" is
     the next field.
     """
-    words = [word.strip("\"'`,;\u2018\u2019\u201c\u201d")
-             for word in _bare(_shown(text)).split()]
+    words = _words(text)
     if not words or not label.sure and _NOTE_TAG.match(text):
         return False
     if len(words) == 1:
@@ -1394,7 +1405,7 @@ def _is_value(text: str, label: _Label, sibling: bool = False) -> bool:
             or len(words) == 3 and not words[1][:1].isalnum():
         alone = words[-1]
     return any(len(word) >= 8 and any(map(str.isdigit, word))
-               and _is_secret(word, label if word == alone else _ANY_LABEL._replace(aws=label.aws))
+               and _is_secret(word, label if word == alone else _ANY_LABEL._replace(known=label.known, aws=label.aws))
                for word in words[:3])
 
 
@@ -1469,6 +1480,8 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
 _WORD_SIGNS = str.maketrans("*_`~", "    ")
 _WRITTEN_APART = re.compile(r"\b(api|access|refresh|client) (?=(?:key|token|secret)\b)", re.IGNORECASE)
 _SEPARATOR = re.compile(r"[:=\uff1a\uff1d]")
+# The value as far as the next field: "token":"x","id":1 and token=x&page=2.
+_FIELD_VALUE = re.compile(r"\s*([\"'])(.*?)\1[,}]|(.*?)(?:&(?:amp;)?[\w.\[\]-]+=|\Z)", re.DOTALL)
 
 
 def _value_beside(line: str) -> bool:
@@ -1479,11 +1492,18 @@ def _value_beside(line: str) -> bool:
     if text != line:
         places += [found.end() for found in _SEPARATOR.finditer(text, 0, 400)][:8]
     for place in dict.fromkeys(places):
-        label, value = _label(text[max(0, place - 200):place]), text
+        label, value = _label(text[max(0, place - 200):place]), text[place:place + 400]
         if label and not label.known:
             # A "_" can belong to the value, and the label can stand behind other fields: Uid=x;Pwd=y.
-            label, value = label._replace(strong=label.digits), line
-        if label and _is_value(value[place:place + 400], label):
+            label = label._replace(strong=label.digits)
+            found = _FIELD_VALUE.match(line[place:place + 400])
+            value = found[2] if found[1] else found[3]
+            first = (_words(value) or [""])[0]
+            # pwd takes a word such as summer2026 also with other words behind it.
+            if label.digits and len(first) >= 8 and "(" not in first and any(map(str.isdigit, first)) \
+                    and _is_secret(first, label):
+                return True
+        if label and _is_value(value, label):
             return True
     return False
 
@@ -1600,6 +1620,34 @@ def _wide_header(variants: list[str]) -> bool:
                for squashed in (_squash(variant, wide) for variant in variants for wide in (False, True)))
 
 
+# What ends a word, and whether letters and a digit in it are enough. A word goes up to the next space or other
+# letter, and between the signs in it: "id:x", "(x)"; a ":" before a slash belongs to an address or a drive.
+# The parts of an address or a path are mostly names with a number, so there only a jumbled one counts.
+_WORD_ENDS = (
+    (re.compile(r"[^!-~]+|\]\("), True),
+    (re.compile(r"[^!-~]|[\"'`<>()\[\]{},;|=]|:(?![\\/])|&(?=[\w.-]+=)"), True),
+    (re.compile(r"[^!-~]|[\"'`<>()\[\]{},;|=:/\\?#&]"), False),
+)
+
+
+def has_value_look(line: str) -> bool:
+    """Whether the line has an ASCII word of eight characters or more that is jumbled or mixes letters and
+    digits, and is none of the forms in _NO_VALUE (one of more than 400 characters never is).
+
+    No label has to stand near it, so this is a question only for a note that contains_credential_block()
+    names and holds_key_block() does not.
+    """
+    for text in dict.fromkeys((_plain(line), _shown(line))):
+        for ends, mixed in _WORD_ENDS:
+            for word in dict.fromkeys(ends.split(text)):
+                word = word.strip("\"'`,;()[]{}<>")
+                if len(word) >= 8 and (_is_jumbled(word) or mixed and any(map(str.isalpha, word))
+                                       and any(map(str.isdigit, word))) \
+                        and (len(word) > 400 or not _NO_VALUE.fullmatch(word.rstrip(".:!?*"))):
+                    return True
+    return False
+
+
 def _holds_key_text(lines: list[str]) -> bool:
     """Whether the note has a full line of key text, a block that private_key_blocks()
     finds, or two lines in a row that look like key text and mix capitals, small
@@ -1622,13 +1670,15 @@ def holds_key_block(text: str) -> bool:
 
     True for a note with a header, however it is written: the verb as a word of
     its own, or split, with lookalikes or with tags between its letters, and a
-    credential word shortly behind it, on one line or over three. Also for a
+    credential word shortly behind it, on one line or over three that are not
+    blank. Also for a
     note with other signs of a key, as _holds_key_text() lists them, when a
     piece of the verb and a credential word stand anywhere in it. Never true
     where contains_credential_block() is false. Words such as "login" or
     "plugin" are no verb here. A disguised header above text that does not look
     like a key can be missed, so what a search shows of a note goes through the
-    masking all the same.
+    masking all the same, and where contains_credential_block() is true, through
+    has_value_look() as well.
     """
     folded = fold(text)
     variants, footer = [folded], False
@@ -1643,7 +1693,8 @@ def holds_key_block(text: str) -> bool:
             verb = _FRAMED_VERB.search(squashed)
             if verb and any(pattern.search(squashed, verb.end()) for pattern in _FRAMED_WORDS):
                 return True
-        lines, bare = variant.split("\n"), _without_words(variant).split("\n")
+        # Blank lines can stand between the parts of a header.
+        lines, bare = ([line for line in form.split("\n") if line.strip()] for form in (variant, _without_words(variant)))
         letters = [_NOT_A_LETTER.sub("", line) for line in bare]
         for index in range(len(lines)):
             if _THREE_OF_BEGIN.search("".join(letters[index:index + 3])) and _header_in(
