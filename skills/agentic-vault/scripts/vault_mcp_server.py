@@ -306,7 +306,19 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     return result, redactions
 
 
-def _masked_line(lines: list[str], number: int) -> str:
+def _hidden_in_versions(lines: list[str]) -> tuple[list[list[str]], set[int] | None]:
+    """The note as it is and without what is not rendered, and the lines that _hidden_lines names in either.
+
+    None stands for all lines.
+    """
+    visible = _visible_lines("\n".join(lines), markdown=True)[1]
+    versions = [lines] if visible == lines else [lines, visible]
+    if len(visible) != len(lines):
+        return versions, None
+    return versions, set().union(*map(_hidden_lines, versions))
+
+
+def _masked_line(lines: list[str], number: int, looked_at: tuple[list[list[str]], set[int] | None] | None = None) -> str:
     """Line ``number`` of a note with its secrets redacted, before recall cuts a piece out of it.
 
     A line that _hidden_lines names goes whole, and so does a value for which
@@ -316,11 +328,11 @@ def _masked_line(lines: list[str], number: int) -> str:
     A secret that only the normalized text shows redacts a short line whole, as
     in _clean_text. Of a long line the normalized text is used, so that the rest
     of it can still be shown. The shown piece passes _clean_text afterwards.
+    ``looked_at`` is what _hidden_in_versions() says of the note, when it is known.
     """
     place, line = number - 1, lines[number - 1]
-    visible = _visible_lines("\n".join(lines), markdown=True)[1]
-    versions = [lines] if visible == lines else [lines, visible]
-    if len(visible) != len(lines) or any(place in _hidden_lines(version) for version in versions):
+    versions, hidden = looked_at or _hidden_in_versions(lines)
+    if hidden is None or place in hidden:
         return REDACTION_MARKER
     masked = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
     if _is_sensitive(masked):
@@ -373,6 +385,19 @@ def _clean_capped(text: str, *, markdown: bool,
     capped, truncated = _cap_text(cleaned, max_chars, max_bytes)
     return capped, redactions, truncated
 
+
+def _clean_context(text: str) -> tuple[str, int, bool]:
+    """The context of a search, cleaned line by line.
+
+    Its lines come from different notes. Cleaned as one text, a line with "login" and "password" in it,
+    or a file name with one of them, would be a key header and hide the matches below it.
+    """
+    pieces = [_clean_text(line, markdown=True) for line in text.split("\n")]
+    cleaned, redactions = "\n".join(piece for piece, _count in pieces), sum(count for _piece, count in pieces)
+    if _is_sensitive(cleaned):
+        cleaned, redactions = _clean_text(text, markdown=True)
+    capped, truncated = _cap_text(cleaned, MAX_CONTEXT_CHARS, MAX_TEXT_BYTES)
+    return capped, redactions, truncated
 
 
 # --- opt-in result hygiene -------------------------------------------------
@@ -942,7 +967,7 @@ class VaultMcpServer:
                     diagnostics["search_complete"] = False
                     continue
                 text = raw.decode("utf-8")
-                if withheld_sink is not None and _scan.contains_credential_block(text):
+                if withheld_sink is not None and _scan.holds_key_block(text):
                     withheld_sink.add(rel_path)
                     diagnostics["withheld_notes"] = diagnostics.get("withheld_notes", 0) + 1
                     continue
@@ -1098,7 +1123,7 @@ class VaultMcpServer:
                     cred_cache[cache_key] = True
                     return True
                 note_text = raw_note.decode("utf-8", "ignore")
-                cred_cache[cache_key] = _scan.contains_credential_block(note_text)
+                cred_cache[cache_key] = _scan.holds_key_block(note_text)
             return cred_cache[cache_key]
 
         use_graph_opts = bool(
@@ -1118,9 +1143,12 @@ class VaultMcpServer:
                     mcp_withheld.add(rel_p)
 
         masked_lines: list[str] = []
+        last: list = [None, None]    # a note, and what is hidden in it: its title, headings and cited line follow each other
 
         def _mask(lines: list[str], number: int) -> str:
-            masked = _masked_line(lines, number)
+            if len(lines) > 1 and lines is not last[0]:
+                last[:] = lines, _hidden_in_versions(lines)
+            masked = _masked_line(lines, number, last[1] if lines is last[0] else None)
             if masked != lines[number - 1]:
                 masked_lines.append(masked)
             return masked
@@ -1238,9 +1266,7 @@ class VaultMcpServer:
                     line_ctx += f"\nBlast radius: {dep_str}"
                 parts_ctx.append(line_ctx)
             raw_context = "\n\n".join(parts_ctx)
-        context, count, context_truncated = _clean_capped(
-            raw_context, markdown=True,
-            max_chars=MAX_CONTEXT_CHARS, max_bytes=MAX_TEXT_BYTES)
+        context, count, context_truncated = _clean_context(raw_context)
         redactions += count
         diag_out: dict = {
             "status": status,

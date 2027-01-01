@@ -42,6 +42,7 @@ examples are copied. Standard library only, no model or network calls.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 import html as _html
 from itertools import combinations, islice
 import re
@@ -1342,3 +1343,148 @@ def _may_be_label(line: str, below: str) -> bool:
     text = line.rstrip(" \t\r\n*_~\"'`|>+-0123456789")
     return text.endswith((":", "=", "\uff1a", "\uff1d")) \
         or len(text) <= 80 and not _MIXERS.isdisjoint(below)
+
+
+# --- the narrower question of a search -------------------------------------
+#
+# contains_credential_block() asks the whole text at once, so "login" in one
+# paragraph and "password" in another are a header for it, and with a wide
+# answer like that most technical notes are never searched. holds_key_block()
+# asks each place of the text by itself.
+
+_LETTERS = "\uac00-\ud7a3"
+_NOT_A_LETTER = re.compile(f"[^a-z0-9{_LETTERS}]+")
+# A word of four Latin letters or more, with no lookalike beside it.
+_WHOLE_WORD = re.compile(
+    rf"(?<![^\W\d_{_LETTERS}])[a-z]{{4,}}(?![^\W\d_{_LETTERS}])")
+_ORDINARY_BEGIN = re.compile(r"begins|beginnings?|beginners?")
+# Three letters of the verb in their order, whatever stood between them.
+_THREE_OF_BEGIN = re.compile("|".join(map("".join, combinations("begin", 3))))
+_BEGIN_PIECE = re.compile(r"(?<![a-z])(?:begi|egin|beg|gin)(?![a-z])")
+_SIGN_INSIDE = re.compile(r"(?<=[a-z0-9])[$+<=>^`|~](?=[a-z0-9])")    # can be a lookalike
+_ONLY_A_RULE = re.compile(r"[\s|:>=-]*")
+_HEADER_GAP = 24      # letters between the verb and the credential word,
+_MARKED_GAP = 200     # and where dashes or a tag stand beside them
+
+
+# Tags as above, but with bounds: a "<" behind which many quotation marks and
+# no ">" follow would take _TAG_WIDE a time that doubles with each of them.
+_SHORT_TAG = re.compile(r"<[^<>]*>")
+_QUOTED_TAG = re.compile(r"<(?:[^<>\"']|\"[^\"]{0,80}\"|'[^']{0,80}'){0,200}>")
+_HIDES = re.compile(rf"<(?:!--|({'|'.join(NON_RENDERING_NAMES)})\b[^<>]*>)")
+
+
+def _without_hidden(text: str) -> str:
+    """The text without comments and without elements that are not rendered."""
+    kept, place, open_ended = [], 0, set()
+    for found in _HIDES.finditer(text):
+        closer = f"</{found[1]}" if found[1] else "-->"
+        if found.start() < place or closer in open_ended:
+            continue
+        end = text.find(closer, found.end())
+        if end < 0:
+            open_ended.add(closer)
+            continue
+        kept.append(text[place:found.start()])
+        place = end if found[1] else end + 3    # what is left of the element is a tag
+    return "".join(kept) + text[place:]
+
+
+def _without_words(text: str) -> str:
+    """The text with a zero for each letter of a word that is no piece of "begin".
+
+    The places stay. The short words stay as well: a header can be split into them.
+    """
+    return _WHOLE_WORD.sub(
+        lambda found: found[0] if found[0] in ("begi", "egin")
+        or "begin" in found[0] and not _ORDINARY_BEGIN.fullmatch(found[0])
+        else "0" * len(found[0]), text)
+
+
+def _header_in(text: str, bare: str) -> bool:
+    """Whether a verb of its own stands shortly before a credential word.
+
+    ``bare`` is the text as _without_words() returns it. Without dashes or a
+    tag beside it the verb has to be there, not only a piece of it.
+    """
+    marked = "<" in text or any(
+        _DASH_PAIR.search(line) and not _ONLY_A_RULE.fullmatch(line) for line in text.split("\n"))
+    if not marked and bare.isascii() and not _SIGN_INSIDE.search(bare) \
+            and "begin" not in _NOT_A_LETTER.sub("", bare):
+        return False
+    for wide in (False, True):
+        verbs = [found.end() for found in _VERB_PATTERNS["begin"].finditer(_squash(bare, wide))]
+        if marked and not wide:
+            start = length = 0
+            for found in _BEGIN_PIECE.finditer(bare):
+                length += len(_squash(bare[start:found.end()], False))
+                start = found.end()
+                verbs.append(length)
+        if not verbs:
+            continue
+        squashed = _squash(text, wide)
+        words = sorted(found.start() for pattern in _CREDENTIAL_PATTERNS for found in pattern.finditer(squashed))
+        for verb in verbs:
+            place = bisect_left(words, verb)
+            if place < len(words) and words[place] - verb <= (_MARKED_GAP if marked else _HEADER_GAP):
+                return True
+    return False
+
+
+def _wide_header(variants: list[str]) -> bool:
+    """Whether a piece of the verb and a credential word stand anywhere in one of these texts."""
+    return any(any(piece in squashed for piece in ("beg", "gin"))
+               and any(pattern.search(squashed) for pattern in _CREDENTIAL_PATTERNS)
+               for squashed in (_squash(variant, wide) for variant in variants for wide in (False, True)))
+
+
+def _holds_key_text(lines: list[str]) -> bool:
+    """Whether the note has a full line of key text, a block that private_key_blocks()
+    finds, or two lines in a row that look like key text and mix capitals, small
+    letters and digits."""
+    if any(map(_has_full_line, lines)) or private_key_blocks(lines):
+        return True
+    before = False
+    for line in lines:
+        if not line.strip(" \t>"):
+            continue
+        mixed = _kinds(line) == 3 and _key_text(line) is True
+        if mixed and before:
+            return True
+        before = mixed
+    return False
+
+
+def holds_key_block(text: str) -> bool:
+    """Whether a search has to leave the note out because of a key block in it.
+
+    True for a note with a header, however it is written: the verb as a word of
+    its own, or split, with lookalikes or with tags between its letters, and a
+    credential word shortly behind it, on one line or over three. Also for a
+    note with other signs of a key, as _holds_key_text() lists them, when a
+    piece of the verb and a credential word stand anywhere in it. Never true
+    where contains_credential_block() is false. Words such as "login" or
+    "plugin" are no verb here. A disguised header above text that does not look
+    like a key can be missed, so what a search shows of a note goes through the
+    masking all the same.
+    """
+    folded = fold(text)
+    variants, footer = [folded], False
+    if "<" in folded:
+        shown = _without_hidden(folded)
+        variants += dict.fromkeys((_SHORT_TAG.sub("", shown), _QUOTED_TAG.sub("", shown)))
+    for variant in variants:
+        for words in _FRAMED.findall(variant):
+            squashed = _squash(words, True, framed=True)
+            footer = footer or squashed.startswith("end") and any(
+                pattern.search(squashed, 3) for pattern in _CREDENTIAL_PATTERNS)
+            verb = _FRAMED_VERB.search(squashed)
+            if verb and any(pattern.search(squashed, verb.end()) for pattern in _FRAMED_WORDS):
+                return True
+        lines, bare = variant.split("\n"), _without_words(variant).split("\n")
+        letters = [_NOT_A_LETTER.sub("", line) for line in bare]
+        for index in range(len(lines)):
+            if _THREE_OF_BEGIN.search("".join(letters[index:index + 3])) and _header_in(
+                    "\n".join(lines[index:index + 3]), "\n".join(bare[index:index + 3])):
+                return True
+    return (footer or _holds_key_text(text.splitlines())) and _wide_header(variants)

@@ -29,8 +29,24 @@ withholds a whole note, the search still cites its other lines. It can also cite
 `vault_read_note` leaves out because it is not rendered, such as the content of `<textarea>` or an
 example in a code block. It leaves out notes that seem to hold a key block, such as a private key:
 `diagnostics.withheld_notes` gives their number, no path is named, and `search_complete` is false.
-The rule is wide. It also leaves out an ordinary note in which a word such as `begin`, `login`,
-`original`, `engine` or `plugin` stands together with `key`, `token` or `password`.
+A note is left out when one of these holds:
+
+- The word `begin` stands before one of the credential words, with at most 24 letters between them
+  or, where two dashes or a tag stand beside them, at most 200, on one line or over three. The
+  credential words are `private`, `secret`, `credential`, `token`, `password`, `passwd`,
+  `passphrase`, `mnemonic`, `bearer` and `key`, and in Korean `개인키`, `비밀키`, `인증키`, `토큰`,
+  `비밀번호`, `패스워드`, `시크릿` and `액세스키`. The verb also counts when it is split or written with
+  lookalike letters, and between dashes the words can be Chinese or Japanese.
+- The note shows other signs of a key: the end line of a key between dashes, a run of at least
+  40 characters such as in a key file with capitals, small letters and digits, or two lines in a row
+  that look like such text. This counts only when a piece of `begin` (`beg` or `gin`, so also in
+  `login` or `plugin` and across two words) and a credential word stand in the note as well, at any
+  distance and in any order.
+
+So a note about a login page and its password is searched, and an ordinary sentence such as "begin
+with the token" still leaves its note out. A cited line that holds such a piece and a credential
+word, as in "the login page asks for the password", is shown as `[redacted]`; `path` and `line` still
+say where it is. A path that holds both, such as `login token.md`, is hidden the same way.
 The command leaves out no such note and hides no secret.
 
 `auto`, `bm25` and `hybrid` read the notes that they return a second time to check that
