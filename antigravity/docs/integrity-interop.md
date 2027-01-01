@@ -114,11 +114,13 @@ execute tool:
   in `login` or `plugin`) and a credential word stand anywhere in it, in any order.
   [Recall scope](recall-scope.md) lists the words. In a cited line
   a value below its label, in a table column below a header cell, in a key
-  block or of a known pattern is hidden as in `vault_read_note`. Of a note
-  that `vault_read_note` withholds whole the search still cites the other lines.
-  In a note with such a piece and such a word but no sign of a key block, which was
-  not searched through 0.94.0, every line with a word that looks like a value
-  (eight characters or more, letters with digits or signs) is hidden also without a label.
+  block or of a known pattern is hidden as in `vault_read_note`.
+  Of a note with such a piece and such a word but no sign of a key block, which was
+  not searched through 0.94.0, nothing is shown that `vault_read_note` hides, and a line
+  with a word that looks like a value (eight characters or more, letters with digits or
+  signs) is hidden also without a label. Of another note that `vault_read_note`
+  withholds whole the search still cites the other lines.
+  File names, versions, mail addresses and paths can stay; [Recall scope](recall-scope.md) says which.
 - `vault_read_note` — one vault-relative `.md` note. Path escapes, absolute
   paths, deny zones, excluded directories, symlinks, hardlinks and
   non-regular files are refused with one uniform "note is not available"

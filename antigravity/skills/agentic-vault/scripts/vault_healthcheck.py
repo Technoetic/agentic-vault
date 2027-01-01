@@ -3063,6 +3063,27 @@ def _first_body_row(lines: list[str], reading: FrontmatterReading, required_keys
     return None
 
 
+def _links_outside_values(lines: list[str], reading: FrontmatterReading, links) -> set[int]:
+    """The rows at the margin whose link can be no part of a value. The reader finds no place for such a
+    line, or it is an item of a list that cannot be the list of the key above: that key has its value, or a
+    list of its own further in, or a heading below a blank line stands between them."""
+    links, faulty = set(links), {row for row, _message in reading.errors}
+    filled = {row: bool(reading.values.get(key)) for key, row in reading.key_lines.items()}
+    outside: set[int] = set()
+    taken = blank = False
+    for row, line in enumerate(lines):
+        if row in filled:
+            taken = filled[row]
+        elif line[:1].isspace():
+            taken = taken or not _FM_BREAK_RE.match(line)
+        elif _FM_BREAK_RE.match(line):
+            taken = taken or blank and bool(line)
+        elif row in links and (taken if line.startswith(("- ", "-\t")) else row in faulty or line.startswith("![[")):
+            outside.add(row)
+        blank = not line.strip()
+    return outside
+
+
 def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_keys,
                      enums: dict) -> dict[str, list[tuple]]:
     """The fatal problems of one front matter by kind, each starting with its line (0: none), for the
@@ -3080,11 +3101,8 @@ def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_k
     if body is not None:  # one message for the body that was read as front matter
         errors = {row: message for row, message in errors.items() if row <= body}
         errors[body] = f"{_FM_NOT_CLOSED}. {errors[body]}"
-    else:  # a body whose paragraphs start with a link, in a place where no value of a key can stand
-        misplaced = {row for row, _message in reading.errors}
-        body = _first_body_row(lines, reading, required_keys, {
-            row for row in links
-            if lines[row].startswith("[[") and row in misplaced or lines[row].startswith("![[")})
+    else:  # a body of links, in a place where no value of a key can stand
+        body = _first_body_row(lines, reading, required_keys, _links_outside_values(lines, reading, links))
         asked[body] = f" — {_FM_NOT_CLOSED}"
     if torn:
         errors[torn[0]] = _FM_MERGE

@@ -1150,8 +1150,11 @@ def _load_manifest(vault: Path) -> tuple[dict | None, str, str]:
         if not isinstance(entry, dict):
             return None, "invalid_schema", "invalid"
         rel = entry.get("path")
-        # One file, one spelling: the one that a record gets here, as the checks below read it.
-        if type(rel) is not str or not rel.strip() or rel in seen_paths or rel != rel.replace("\\", "/").strip("/"):
+        if type(rel) is not str or not rel.strip() or rel in seen_paths:
+            return None, "invalid_schema", "invalid"
+        # A record written here has no backslash and no empty or "." part. The checks below would read such a
+        # path as the file without them, which may have a line of its own.
+        if rel != "/".join(part for part in rel.replace("\\", "/").split("/") if part not in ("", ".")):
             return None, "invalid_schema", "invalid"
         seen_paths.add(rel)
     sealed = "manifest_sha256" in doc
