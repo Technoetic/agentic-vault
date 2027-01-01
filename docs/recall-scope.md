@@ -31,9 +31,17 @@ stand in it, but it seems to hold no key block. Through 0.94.0 the search left s
 cites the note and shows each line as `[redacted]` that has a word that looks like a value, with a
 label or without one: eight or more ASCII characters with letters and a digit, or with a sign between
 letters, such as a hash, a password or a name like `checker_sha256`. The same holds for its title,
-its headings and the name of its successor. Versions, dates and file names stay, and so do addresses
-and paths without a jumbled part, shorter values and values of letters or of digits alone; `path` is
-shown. In the documents of this repository that is about one line in thirteen of such notes. The
+its headings and the name of its successor. In an address the text before the `@` counts as well, as
+in `https://<token>@github.com/…` or `user:<password>@host`. Two words with one slash between them
+count as a login pair, such as `admin/<password>`, so a branch name like `feat/v2-search` goes, too.
+Dates, plain versions such as 0.95.0 and names of files whose ending has only letters stay; lines with
+`install.ps1`, `setup-video.mp4` or `v1.2.3-beta1` do not. A mail address, the rest of an address, a
+path of more than two parts and a path below a folder like `20-knowledge` can stay, also with a
+password in them, when no part is jumbled, that is, has letters between digits or a sign between
+letters. Names in capitals such as `DB_KEY_2024`, codes such as `ABCD-1234-5678`, variables such as `%NAME%`
+and words that begin like the name of a method, such as `oauth-` or `tls`, stay also with a value in
+them. So do shorter values and values of letters or of digits alone, and `path` is shown. In the
+documents of this repository about one line in twelve of such notes is hidden. The
 search can also cite text that
 `vault_read_note` leaves out because it is not rendered, such as the content of `<textarea>` or an
 example in a code block. It leaves out notes that seem to hold a key block, such as a private key:

@@ -117,8 +117,9 @@ execute tool:
   block or of a known pattern is hidden as in `vault_read_note`. Of a note
   that `vault_read_note` withholds whole the search still cites the other lines.
   In a note with such a piece and such a word but no sign of a key block, which was
-  not searched through 0.94.0, every line with a word that looks like a value
+  not searched through 0.94.0, a line with a word that looks like a value
   (eight characters or more, letters with digits or signs) is hidden also without a label.
+  File names, versions, mail addresses and paths can stay; [Recall scope](recall-scope.md) says which.
 - `vault_read_note` — one vault-relative `.md` note. Path escapes, absolute
   paths, deny zones, excluded directories, symlinks, hardlinks and
   non-regular files are refused with one uniform "note is not available"

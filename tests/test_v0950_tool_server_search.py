@@ -150,14 +150,14 @@ class OrdinaryNoteTests(SearchCase):
         for unit in ("gin key ", "begin ", "--gin ", "<", "<\"", "<!--", "<title>", "b|e|g "):
             with self.subTest(unit=unit):
                 self.assertFalse(scan.holds_key_block(unit * 20_000))
-        for unit in ("a", "a.", "a1", "A-", "/", "a/", "1,", "x=", "&a", "](", "(", "~", "a b1 "):
+        for unit in ("a", "a.", "a1", "A-", "/", "a/", "1,", "x=", "&a", "](", "(", "~", "a b1 ", "a@", ":a", ":aaaaaaaaa", "1-", "a/b "):
             with self.subTest(unit=unit):
                 self.assertIn(scan.has_value_look(unit * 20_000), (True, False))
         self.assertFalse(scan.holds_key_block("login key, x < y " + "\"a\" 'b' " * 200))
 
 
 # Put together here, so that the file holds no key-shaped text.
-PASSWORD, TOKEN = "Zq7Hunter" + "2024!", "Zq7x9Kw2" + "Lm4Tr8"
+PASSWORD, TOKEN, LOGIN = "Zq7Hunter" + "2024!", "Zq7x9Kw2" + "Lm4Tr8", "Hunter" + "2024"
 PLAIN = "물탱크 청소는 봄에 한다."
 # A note that was not searched through v0.94.0, and a value in it that no label gives away.
 DOUBTFUL = {
@@ -170,6 +170,10 @@ DOUBTFUL = {
     "a field": ("# login key\n\n물탱크 x={},y", TOKEN),
     "a parameter": ("# login key\n\n물탱크 https://host.example/x?k={}&b=2", TOKEN),
     "a part of an address": ("# login key\n\n물탱크 https://host.example/hooks/{}", TOKEN),
+    "before the host": ("# login key\n\n물탱크 저장소 https://{}@host.example/acme/tank.git 로 받는다.", TOKEN),
+    "a key of a service before the host": ("# login key\n\n물탱크 오류 수집 https://{}@o123456.host.example/4505", "9f3ab1" * 5 + "7c"),
+    "a user and a value before the host": ("# login key\n\n물탱크 ssh://u:{}@host.example", LOGIN),
+    "a login pair": ("# Login 과 password\n\n물탱크 서버 접속은 admin/{} 이다.", LOGIN),
     "a link text": ("# login key\n\n물탱크 [[b|{}]]", TOKEN),
     "a title": ("# 물탱크 {}\n\nlogin key", TOKEN),
     "frontmatter": ('---\ntitle: "물탱크 {0}"\naliases: ["{0}"]\n---\n# login key', TOKEN),
@@ -191,7 +195,7 @@ class DoubtfulNoteTests(SearchCase):
             self.assertTrue(scan.contains_credential_block(note))
             self.assertFalse(scan.holds_key_block(note))
             self.write(f"notes/{number:02}.md", note)
-        for question in ("물탱크", "물탱크 접속 값 토큰", PASSWORD, TOKEN, "Ab1cD2eF3gH4iJ5k"):
+        for question in ("물탱크", "물탱크 접속 값 토큰", PASSWORD, TOKEN, LOGIN, "Ab1cD2eF3gH4iJ5k"):
             for options in self.OPTIONS:
                 with self.subTest(question=question[:4], options=options):
                     answer = self.call("vault_recall", query=question, limit=20, **options)
@@ -199,7 +203,7 @@ class DoubtfulNoteTests(SearchCase):
                         self.assertEqual(len(answer["structuredContent"]["matches"]), len(DOUBTFUL))
                         self.assertIn(PLAIN, answer["structuredContent"]["context"])
                     text = json.dumps(answer, ensure_ascii=False)
-                    for value in (PASSWORD, TOKEN, "Ab1cD2eF3gH4"):
+                    for value in (PASSWORD, TOKEN, LOGIN, "9f3ab1", "Ab1cD2eF3gH4"):
                         self.assertNotIn(value, text)
 
     def test_every_other_note_stays_as_it_was(self) -> None:
@@ -220,11 +224,16 @@ class DoubtfulNoteTests(SearchCase):
 
     def test_what_looks_like_a_value(self) -> None:
         for line in (PASSWORD, TOKEN, f"값은 {TOKEN}.", f"id:{TOKEN}", f"<b>{TOKEN}</b>", TOKEN[:5] + "<b>" + TOKEN[5:] + "</b>", "Hunter:2024", "P@ssword",
-                     "sha 3b39f38152fe", "\uff21" + TOKEN):
+                     "sha 3b39f38152fe", "\uff21" + TOKEN,
+                     f"https://{TOKEN}@host.example/a.git", f"https://{LOGIN}@host.example/a.git", f"oauth2:{LOGIN}@host.example", f"erp/{LOGIN}@host.example",
+                     "https://ab@cd1234" + "@host.example", "https://host.example/Hu@nt24x", "P4ssw0rd" + "@2024.01", f"admin/{LOGIN}", f"`admin/{LOGIN}`를", f"id=admin/{LOGIN}.",
+                     f"{LOGIN}/admin", "admin/my.pass" + "2024"):
             with self.subTest(line=line):
                 self.assertTrue(scan.has_value_look(line))
         for line in (PLAIN, "The plugin reads its token.", "v0.95.0, 2026-12-31 12:30", "https://host.example/docs/v0.94.0/a.md", "Zq7Hu2!", "12345678",
-                     "src/auth/token2.ts", "[note](https://host.example/v0.94.0/)", "C:\\work2024\\a", "a@host.example", "sunflower password", ""):
+                     "src/auth/token2.ts", "[note](https://host.example/v0.94.0/)", "C:\\work2024\\a", "a@host.example", "sunflower password", "",
+                     "kim2024@host.example", "https://kim@host.example/a", "https://host.example/@kim2024x", "src/page2024.ts", "20-knowledge/policy2024", "`90-assets/`",
+                     "../release-2026/", "and/or", "TCP/IP", f"srv/www/{LOGIN}"):
             with self.subTest(line=line):
                 self.assertFalse(scan.has_value_look(line))
 
