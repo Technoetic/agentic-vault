@@ -227,6 +227,23 @@ class SecondLabelTests(unittest.TestCase):
             cleaned, redactions = server._clean_text("\n".join([FIRST, f"{first} Authorization: Bearer", self.BELOW, LAST]), markdown=True)
             self.assertEqual((cleaned, redactions), ("\n".join([FIRST, *[server.REDACTION_MARKER] * 2, LAST]), 2))
 
+    def test_a_line_that_only_the_normalized_text_gives_away(self) -> None:
+        """Such a line goes whole as well: a full-width colon, or a sign that is not seen, in a longer line."""
+        for label in ("비밀번호\uff1a ", "password\uff1a ", "pass\u200bword: ", "비밀번호:\u200b "):
+            for before in ("", "공용 서버 접속 정보, 지난주에 바꾼 값이며 ", f"token: {TOKEN} 그리고 지난주에 바꾼 "):
+                for gap in self.GAPS:
+                    with self.subTest(label=label, before=before[:6], gap=gap):
+                        text = f"{FIRST}\n{before}{label}{TOKEN} Authorization: Bearer{gap}{self.BELOW}\n{LAST}"
+                        cleaned, _redactions = server._clean_text(text, markdown=True)
+                        self.assertNotIn(self.BELOW, cleaned)
+                        self.assertNotIn(TOKEN, cleaned)
+                        lines = text.split("\n")
+                        self.assertNotIn(self.BELOW, server._masked_line(lines, lines.index(gap.split("\n")[-1] + self.BELOW) + 1))
+            for below in ("the next line", "login: bob", "## 점검", "- 물탱크 청소는 봄에 한다."):
+                text = f"{FIRST}\n공용 서버 접속 정보, 지난주에 바꾼 값이며 {label}{TOKEN}\n{below}\n{LAST}"
+                self.assertEqual(server._clean_text(text, markdown=True), ("\n".join([FIRST, server.REDACTION_MARKER, below, LAST]), 1))
+                self.assertEqual(server._masked_line(text.split("\n"), 3), below)
+
     def test_a_hidden_value_can_end_with_the_next_label(self) -> None:
         text = "\n".join([FIRST, f"API key: {TOKEN} Authorization: Bearer", f"{self.BELOW} Authorization: Bearer", self.BELOW[::-1], LAST])
         cleaned, _redactions = server._clean_text(text, markdown=True)
@@ -256,9 +273,10 @@ class SecondLabelTests(unittest.TestCase):
         config = health.validate_config(CommitCheckTests.CONFIG)
         head = '---\ntitle: "t"\n---\n'
         for first in (*self.NEW, *self.OLD):
-            for second, lines in ((" Authorization: Bearer", [0, 4]), ("", [4])):
+            for second, lines in ((" Authorization: Bearer\n", [0, 4]), (" Authorization: Bearer" + "\n" * 7, [0, 4]),
+                                  (" password\n\n:\n\n", [0, 4]), ("\n", [4]), ("\n" * 5, [4])):
                 with self.subTest(first=first[:12], second=second):
-                    note = f"{head}{first}{second}\n{self.BELOW}\n"
+                    note = f"{head}{first}{second}{self.BELOW}\n"
                     found = health.staged_extension_warnings({"a.md": note}, config, [health.StagedChange("M", "a.md")], incomplete=False)
                     self.assertEqual(sorted(x["line"] for x in found if x["code"] == "egress-secret"), lines)
 

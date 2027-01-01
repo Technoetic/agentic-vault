@@ -311,7 +311,7 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     more = _hidden_lines(lines) - masked
     for index in more:
         out_lines[index], counts[index] = REDACTION_MARKER, 1
-    below = _below_hidden(lines, out_lines, masked | more)
+    below = _below_hidden(lines, out_lines)
     for index in below:
         out_lines[index], counts[index] = REDACTION_MARKER, 1
     redactions += sum(counts)
@@ -322,12 +322,12 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     return result, redactions
 
 
-def _below_hidden(lines: list[str], shown: list[str], hidden: set[int]) -> set[int]:
+def _below_hidden(lines: list[str], shown: list[str]) -> set[int]:
     """The shown lines that end a secret which starts on a line that is hidden whole."""
     found: set[int] = set()
     reach = 0       # as many lines with text as _ends_a_secret() looks back
     for index, line in enumerate(shown):
-        if index in hidden:
+        if line == REDACTION_MARKER:
             reach = 3
         elif reach and secret_filter._normalized(lines[index]).strip():
             reach -= 1
@@ -387,6 +387,9 @@ def _ends_a_secret(lines: list[str], place: int, line: str) -> bool:
             return False
         place -= 1
         upper = secret_filter.SENSITIVE.sub(REDACTION_MARKER, lines[place])
+        if _is_sensitive(upper):
+            # Only the normalized text shows its secret. Behind that secret a label can stand.
+            upper = secret_filter.SENSITIVE.sub(REDACTION_MARKER, secret_filter._normalized(upper))
         above = f"{REDACTION_MARKER if _is_sensitive(upper) else upper}\n{above}"
         if _is_sensitive(above + line) and not _is_sensitive(above):
             return True
