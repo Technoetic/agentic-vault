@@ -42,8 +42,9 @@ examples are copied. Standard library only, no model or network calls.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 import html as _html
-from itertools import combinations
+from itertools import combinations, islice
 import re
 import unicodedata
 from typing import NamedTuple
@@ -734,9 +735,9 @@ def masked_line_reasons(text: str,
 # end line, and without one to the end of the note. Behind a quote, in a list, in
 # code or in a sentence most headers are only mentioned, and only what looks like
 # key text goes.
-# values_below_labels() finds a value below or beside its label. The shared
-# filter decides which header and which label count; no second list of them is
-# kept here.
+# values_below_labels() finds a value below or beside its label, and the keys of
+# some more services. The shared filter decides which header and which label
+# count; _MORE_LABELS and _SERVICE_KEYS hold only what it does not know.
 
 _DASH_PAIR = re.compile(f"[{_DASHES}\ufe58\ufe63\uff0d]{{2}}")
 _BOUNDARY = re.compile(
@@ -1040,10 +1041,54 @@ def _blocks_by_form(lines: list[str]) -> dict[int, tuple[int, bool]]:
     return blocks
 
 
+# Keys that their first letters give away, of services that the shared filter does not know. One more
+# form is one more line. What repeats stands last or before a sign that it cannot be: that keeps it linear.
+_SERVICE_KEYS = (
+    # GitLab: access, deploy, runner, job, trigger, feed, mail, agent, SCIM, OAuth, feature flag and workspace
+    # tokens. The newer ones have a dot before their length and checksum.
+    r"gl(?:pat|dt|rt|cbt|ptt|ft|imt|agent|soat|oas|ffct|wt)-[A-Za-z0-9_.-]{20,}",
+    r"npm_[A-Za-z0-9]{36,}",                                # npm: 36 letters and digits, no second "_"
+    r"pypi-Ag[A-Za-z0-9_-]{40,}",                           # PyPI: a macaroon in base64, which always starts so
+    r"hf_[A-Za-z0-9]{30,}",                                 # Hugging Face: one piece, unlike hf_hub_download
+    r"SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",          # SendGrid: the name of the key, a dot, the key
+)
+# A key starts where no letter or digit stands before it, or behind a line end or a sign in code (\n, %3D).
+_SERVICE_KEY = re.compile(
+    rf"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{{2}}))(?:{'|'.join(_SERVICE_KEYS)})")
+_KEY_PREFIX = re.compile(r"[A-Za-z]+[_.-]")
+_NAME_PART = re.compile(r"(?:[A-Z]?[a-z]*|[A-Z]+)\d*")
+# Characters that the normalized text can show in another way; letters of Korean and Chinese are none.
+_CHANGED_BY_PLAIN = re.compile("[^\x00-\x7f\u3131-\u3163\u4e00-\u9fff\uac00-\ud7a3]|&")
+
+
+def _has_service_key(line: str) -> bool:
+    """Whether a key of _SERVICE_KEYS stands anywhere in the line."""
+    texts = [line]
+    if _CHANGED_BY_PLAIN.search(line):
+        texts.append(_plain(line))
+    if "\\" in line:       # Markdown writes npm\_ as well
+        texts.append(texts[-1].replace("\\", ""))
+    return any(_is_service_key(found[0]) for text in texts for found in _SERVICE_KEY.finditer(text))
+
+
+def _is_service_key(key: str) -> bool:
+    """Whether such a text is a key, not a name made of words (glpat-your-token-goes-here) or of one character."""
+    body = key[_KEY_PREFIX.match(key).end():]
+    parts = re.split(r"[_.-]+", body)
+    return len(set("".join(parts).casefold())) > 2 and not all(map(_NAME_PART.fullmatch, parts))
+
+
 # A value that every label pattern of the shared filter accepts.
 _LABEL_PROBE = "Bearer Zq7x9Kw2Lm"
 _PASSWORD_LABEL = re.compile(
-    r"(?:password|passwd|비밀\s?번호|비번|패스워드)\Z", re.IGNORECASE)
+    r"(?:password|passwd|pwd|비밀\s?번호|비번|패스워드)\Z", re.IGNORECASE)
+# Labels that the shared filter does not know, as the last word of a label or of a name (GITHUB_TOKEN, authToken).
+_MORE_LABELS = re.compile(
+    r"(?:(?<![A-Za-z0-9])|(?<=(?-i:[a-z]))(?=(?-i:[TPS])))"
+    r"(?:(?P<token>token)|pwd|(?P<aws>secret[ _-]?access[ _-]?key))\Z", re.IGNORECASE)
+_MORE_PLACES = re.compile(r"(?:token|pwd|access[ _-]?key)[\s\"'`*_~]{0,8}[:=\uff1a\uff1d]", re.IGNORECASE)
+# An AWS secret key has 40 such characters; _bare() takes a "+" at its ends for a mark.
+_AWS_SECRET = re.compile(r"[A-Za-z0-9/+]{38,40}")
 _STATEMENT = re.compile(
     r"(?:if|elif|while|case|def|class|except|unless)\s|for\s.*\sin\s|with\s.*\sas\s")
 _RULE_CELL = re.compile(r"\s*:?-+:?\s*")
@@ -1094,14 +1139,16 @@ class _Label(NamedTuple):
     sure: bool       # a separator follows it, or it is a header cell
     strong: bool     # names a credential and nothing else
     digits: bool     # a number alone can be its value
+    known: bool = True    # to the shared filter; if not, it is one of _MORE_LABELS
+    aws: bool = False     # its value can look like a path
 
 
-_BESIDE = _Label(sure=False, strong=True, digits=True)
+_BESIDE = _Label(sure=False, strong=True, digits=True, aws=True)
 _ANY_LABEL = _Label(sure=False, strong=False, digits=False)
 
 
 def _label(text: str, *, cell: bool = False) -> _Label | None:
-    """The label that is all of this text, if the shared filter knows it."""
+    """The label that is all of this text, if the shared filter or _MORE_LABELS knows it."""
     text = _shown(text)
     if len(text) > 200:
         return None
@@ -1109,9 +1156,16 @@ def _label(text: str, *, cell: bool = False) -> _Label | None:
     sure = cell or text.endswith((":", "="))
     text = text.rstrip(":= \t").rstrip(" \t*_~\"'`")
     short = len(text.split()) <= 4 and not any(c in ".,;!?" for c in text)
-    if not text or not (sure or short) or _STATEMENT.match(text) \
-            or not secret_filter._matches_sensitive(f"{text}: {_LABEL_PROBE}"):
+    if not text or not (sure or short) or _STATEMENT.match(text):
         return None
+    if not secret_filter._matches_sensitive(f"{text}: {_LABEL_PROBE}"):
+        more = _MORE_LABELS.search(text)
+        if not more:
+            return None
+        if more["token"]:       # also counts text, like "토큰"
+            return _Label(sure, strong=False, digits=False, known=False)
+        return _Label(sure, strong=short, digits=sure or _PASSWORD_LABEL.search(text) is not None,
+                      known=False, aws=more["aws"] is not None)
     strong = secret_filter._CREDENTIAL_LABEL.search(text) is not None
     # "토큰" also counts text, and a number beside an API key is a count.
     return _Label(sure, strong and short, not text.endswith("토큰") and (
@@ -1135,6 +1189,8 @@ def _is_secret(word: str, label: _Label) -> bool:
     a separator that last label takes no more than letters and digits in one
     piece, such as summer2026.
     """
+    if label.aws and _AWS_SECRET.fullmatch(word) and _kinds(word) == 3:
+        return True
     if len(word) < 4 or not word.isascii() or word.endswith(":") \
             or _NO_VALUE.fullmatch(word):
         return False
@@ -1175,7 +1231,7 @@ def _is_value(text: str, label: _Label, sibling: bool = False) -> bool:
             or len(words) == 3 and not words[1][:1].isalnum():
         alone = words[-1]
     return any(len(word) >= 8 and any(map(str.isdigit, word))
-               and _is_secret(word, label if word == alone else _ANY_LABEL)
+               and _is_secret(word, label if word == alone else _ANY_LABEL._replace(aws=label.aws))
                for word in words[:3])
 
 
@@ -1199,7 +1255,7 @@ def _level(line: str) -> tuple[int, bool]:
 
 
 def values_below_labels(lines: list[str]) -> dict[int, int]:
-    """Value line -> label line of every secret written below or beside its label.
+    """Value line -> label line of every secret written below or beside its label; a service key -> its own line.
 
     The label stands alone: as a line, a heading, a list item or a table
     cell. Only the next line that is not blank is looked at (behind an opening
@@ -1213,8 +1269,6 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
     header = 0
     table = False
     for index, line in enumerate(lines):
-        if _value_beside(line):
-            found[index] = index
         cells = _cells(line)
         if cells and all(map(_RULE_CELL.fullmatch, cells)):
             header = max(index - 1, 0)
@@ -1235,6 +1289,8 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
                 if not _MIXERS.isdisjoint(right) and _is_value(right, _BESIDE) \
                         and (label := _label(left)) and _is_value(right, label):
                     found.setdefault(index, index)
+        if _has_service_key(line) or _value_beside(line):
+            found.setdefault(index, index)
         if len(cells) > 1 or not line.strip(" \t\r\n>"):
             continue
         below = _next_line(lines, index)
@@ -1253,14 +1309,20 @@ _SEPARATOR = re.compile(r"[:=\uff1a\uff1d]")
 
 
 def _value_beside(line: str) -> bool:
-    """Whether the line has a value behind a label that the shared filter does not know because of its
-    spelling: **Password:** x, DB_PASSWORD=x, API key: x."""
+    """Whether the line has a value behind a label that the shared filter does not know, because of its
+    spelling (**Password:** x, DB_PASSWORD=x, API key: x) or at all (token: x, PWD=x)."""
     text = _WRITTEN_APART.sub(r"\1_", line.translate(_WORD_SIGNS))
-    if text == line:
-        return False
-    places = [found.end() for found in _SEPARATOR.finditer(text, 0, 400)][:8]
-    return any((label := _label(text[max(0, place - 200):place])) and _is_value(text[place:place + 400], label)
-               for place in places)
+    places = [found.end() for found in islice(_MORE_PLACES.finditer(line), 32)]
+    if text != line:
+        places += [found.end() for found in _SEPARATOR.finditer(text, 0, 400)][:8]
+    for place in dict.fromkeys(places):
+        label, value = _label(text[max(0, place - 200):place]), text
+        if label and not label.known:
+            # A "_" can belong to the value, and the label can stand behind other fields: Uid=x;Pwd=y.
+            label, value = label._replace(strong=label.digits), line
+        if label and _is_value(value[place:place + 400], label):
+            return True
+    return False
 
 
 def _next_line(lines: list[str], index: int) -> int:
@@ -1281,3 +1343,148 @@ def _may_be_label(line: str, below: str) -> bool:
     text = line.rstrip(" \t\r\n*_~\"'`|>+-0123456789")
     return text.endswith((":", "=", "\uff1a", "\uff1d")) \
         or len(text) <= 80 and not _MIXERS.isdisjoint(below)
+
+
+# --- the narrower question of a search -------------------------------------
+#
+# contains_credential_block() asks the whole text at once, so "login" in one
+# paragraph and "password" in another are a header for it, and with a wide
+# answer like that most technical notes are never searched. holds_key_block()
+# asks each place of the text by itself.
+
+_LETTERS = "\uac00-\ud7a3"
+_NOT_A_LETTER = re.compile(f"[^a-z0-9{_LETTERS}]+")
+# A word of four Latin letters or more, with no lookalike beside it.
+_WHOLE_WORD = re.compile(
+    rf"(?<![^\W\d_{_LETTERS}])[a-z]{{4,}}(?![^\W\d_{_LETTERS}])")
+_ORDINARY_BEGIN = re.compile(r"begins|beginnings?|beginners?")
+# Three letters of the verb in their order, whatever stood between them.
+_THREE_OF_BEGIN = re.compile("|".join(map("".join, combinations("begin", 3))))
+_BEGIN_PIECE = re.compile(r"(?<![a-z])(?:begi|egin|beg|gin)(?![a-z])")
+_SIGN_INSIDE = re.compile(r"(?<=[a-z0-9])[$+<=>^`|~](?=[a-z0-9])")    # can be a lookalike
+_ONLY_A_RULE = re.compile(r"[\s|:>=-]*")
+_HEADER_GAP = 24      # letters between the verb and the credential word,
+_MARKED_GAP = 200     # and where dashes or a tag stand beside them
+
+
+# Tags as above, but with bounds: a "<" behind which many quotation marks and
+# no ">" follow would take _TAG_WIDE a time that doubles with each of them.
+_SHORT_TAG = re.compile(r"<[^<>]*>")
+_QUOTED_TAG = re.compile(r"<(?:[^<>\"']|\"[^\"]{0,80}\"|'[^']{0,80}'){0,200}>")
+_HIDES = re.compile(rf"<(?:!--|({'|'.join(NON_RENDERING_NAMES)})\b[^<>]*>)")
+
+
+def _without_hidden(text: str) -> str:
+    """The text without comments and without elements that are not rendered."""
+    kept, place, open_ended = [], 0, set()
+    for found in _HIDES.finditer(text):
+        closer = f"</{found[1]}" if found[1] else "-->"
+        if found.start() < place or closer in open_ended:
+            continue
+        end = text.find(closer, found.end())
+        if end < 0:
+            open_ended.add(closer)
+            continue
+        kept.append(text[place:found.start()])
+        place = end if found[1] else end + 3    # what is left of the element is a tag
+    return "".join(kept) + text[place:]
+
+
+def _without_words(text: str) -> str:
+    """The text with a zero for each letter of a word that is no piece of "begin".
+
+    The places stay. The short words stay as well: a header can be split into them.
+    """
+    return _WHOLE_WORD.sub(
+        lambda found: found[0] if found[0] in ("begi", "egin")
+        or "begin" in found[0] and not _ORDINARY_BEGIN.fullmatch(found[0])
+        else "0" * len(found[0]), text)
+
+
+def _header_in(text: str, bare: str) -> bool:
+    """Whether a verb of its own stands shortly before a credential word.
+
+    ``bare`` is the text as _without_words() returns it. Without dashes or a
+    tag beside it the verb has to be there, not only a piece of it.
+    """
+    marked = "<" in text or any(
+        _DASH_PAIR.search(line) and not _ONLY_A_RULE.fullmatch(line) for line in text.split("\n"))
+    if not marked and bare.isascii() and not _SIGN_INSIDE.search(bare) \
+            and "begin" not in _NOT_A_LETTER.sub("", bare):
+        return False
+    for wide in (False, True):
+        verbs = [found.end() for found in _VERB_PATTERNS["begin"].finditer(_squash(bare, wide))]
+        if marked and not wide:
+            start = length = 0
+            for found in _BEGIN_PIECE.finditer(bare):
+                length += len(_squash(bare[start:found.end()], False))
+                start = found.end()
+                verbs.append(length)
+        if not verbs:
+            continue
+        squashed = _squash(text, wide)
+        words = sorted(found.start() for pattern in _CREDENTIAL_PATTERNS for found in pattern.finditer(squashed))
+        for verb in verbs:
+            place = bisect_left(words, verb)
+            if place < len(words) and words[place] - verb <= (_MARKED_GAP if marked else _HEADER_GAP):
+                return True
+    return False
+
+
+def _wide_header(variants: list[str]) -> bool:
+    """Whether a piece of the verb and a credential word stand anywhere in one of these texts."""
+    return any(any(piece in squashed for piece in ("beg", "gin"))
+               and any(pattern.search(squashed) for pattern in _CREDENTIAL_PATTERNS)
+               for squashed in (_squash(variant, wide) for variant in variants for wide in (False, True)))
+
+
+def _holds_key_text(lines: list[str]) -> bool:
+    """Whether the note has a full line of key text, a block that private_key_blocks()
+    finds, or two lines in a row that look like key text and mix capitals, small
+    letters and digits."""
+    if any(map(_has_full_line, lines)) or private_key_blocks(lines):
+        return True
+    before = False
+    for line in lines:
+        if not line.strip(" \t>"):
+            continue
+        mixed = _kinds(line) == 3 and _key_text(line) is True
+        if mixed and before:
+            return True
+        before = mixed
+    return False
+
+
+def holds_key_block(text: str) -> bool:
+    """Whether a search has to leave the note out because of a key block in it.
+
+    True for a note with a header, however it is written: the verb as a word of
+    its own, or split, with lookalikes or with tags between its letters, and a
+    credential word shortly behind it, on one line or over three. Also for a
+    note with other signs of a key, as _holds_key_text() lists them, when a
+    piece of the verb and a credential word stand anywhere in it. Never true
+    where contains_credential_block() is false. Words such as "login" or
+    "plugin" are no verb here. A disguised header above text that does not look
+    like a key can be missed, so what a search shows of a note goes through the
+    masking all the same.
+    """
+    folded = fold(text)
+    variants, footer = [folded], False
+    if "<" in folded:
+        shown = _without_hidden(folded)
+        variants += dict.fromkeys((_SHORT_TAG.sub("", shown), _QUOTED_TAG.sub("", shown)))
+    for variant in variants:
+        for words in _FRAMED.findall(variant):
+            squashed = _squash(words, True, framed=True)
+            footer = footer or squashed.startswith("end") and any(
+                pattern.search(squashed, 3) for pattern in _CREDENTIAL_PATTERNS)
+            verb = _FRAMED_VERB.search(squashed)
+            if verb and any(pattern.search(squashed, verb.end()) for pattern in _FRAMED_WORDS):
+                return True
+        lines, bare = variant.split("\n"), _without_words(variant).split("\n")
+        letters = [_NOT_A_LETTER.sub("", line) for line in bare]
+        for index in range(len(lines)):
+            if _THREE_OF_BEGIN.search("".join(letters[index:index + 3])) and _header_in(
+                    "\n".join(lines[index:index + 3]), "\n".join(bare[index:index + 3])):
+                return True
+    return (footer or _holds_key_text(text.splitlines())) and _wide_header(variants)

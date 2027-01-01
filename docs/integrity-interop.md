@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.94.0)
+# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.95.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment

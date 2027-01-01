@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.94.0)
+# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.95.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -106,7 +106,13 @@ execute tool:
   skeletonization, and post-filtered with recomputed diagnostics so withheld
   notes cannot leak via 2-hop bridges, exemplars or the counters of these
   options. `diagnostics.withheld_notes` gives only the number of the
-  credential-block notes, and `search_complete` is then false. In a cited line
+  credential-block notes, and `search_complete` is then false. For a search
+  such a note is one with `begin` shortly before a credential word such as `key`,
+  `token`, `password`, `토큰` or `비밀번호` (at most 24 letters between them, or
+  at most 200 beside dashes or a tag), or one with the end line of a key, a run of
+  40 characters of key text or two lines of it, when a piece of `begin` (also
+  in `login` or `plugin`) and a credential word stand anywhere in it, in any order.
+  [Recall scope](recall-scope.md) lists the words. In a cited line
   a value below its label, in a table column below a header cell, in a key
   block or of a known pattern is hidden as in `vault_read_note`. Of a note
   that `vault_read_note` withholds whole the search still cites the other lines.

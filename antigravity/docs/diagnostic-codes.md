@@ -85,6 +85,7 @@ python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code
 | `section_warning` |
 | `session_hook_not_bundled` |
 | `source_byte_limit` |
+| `template_unfilled` |
 | `timeout` |
 | `token_budget_limit` |
 | `vault_path_not_found` |

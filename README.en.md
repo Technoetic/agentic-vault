@@ -33,18 +33,18 @@ more right answers, and it cost more ([numbers, in Korean](docs/rules-comparison
 Type these two lines into the input box of Claude Code. The number behind `#` pins the version.
 
 ```text
-/plugin marketplace add Technoetic/agentic-vault#v0.94.0
+/plugin marketplace add Technoetic/agentic-vault#v0.95.0
 /plugin install agentic-vault@agentic-vault
 ```
 
-In a terminal, `claude plugin marketplace add Technoetic/agentic-vault#v0.94.0` and
+In a terminal, `claude plugin marketplace add Technoetic/agentic-vault#v0.95.0` and
 `claude plugin install agentic-vault@agentic-vault` do the same. Then restart Claude Code. Version 2.1.295 or newer
 is recommended.
 
 ### Codex
 
 ```sh
-codex plugin marketplace add Technoetic/agentic-vault --ref v0.94.0
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.95.0
 codex plugin add agentic-vault@agentic-vault-local
 ```
 
@@ -53,7 +53,7 @@ The automatic hooks run only after you have reviewed and trusted them in `/hooks
 ### Antigravity (CLI, App, IDE)
 
 ```sh
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.94.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.95.0/antigravity
 ```
 
 ## Your first vault in five minutes
