@@ -802,7 +802,7 @@ class RemovalTests(VaultCase):
         record = self.vault / state.STATE_REL
         self.install()
         state.record_install_state(self.vault)
-        going = f"  설치 기록(남는 플러그인 파일이 없으므로 함께 지움)\n    - {state.STATE_REL}\n"
+        going = f"  설치 기록(설치한 그대로인 플러그인 파일이 남지 않으므로 함께 지움)\n    - {state.STATE_REL}\n"
         self.assertIn(going, run_cli(*call)[1])
         self.append(WORKFLOW_RULE)
         for apply in ((), ("--apply",)):
@@ -815,7 +815,41 @@ class RemovalTests(VaultCase):
         self.assertIn(going, out)
         self.assertFalse(record.exists())
         removal = (ROOT / "README.md").read_text(encoding="utf-8").split("\n## 제거하기\n", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("설치 기록 파일(고친 파일을 포함해 남는 플러그인 파일이 없을 때. 함께 남으면 출력이 알려 준다)", removal)
+        self.assertIn("설치 기록 파일(기록한 뒤 고친 파일이나 지우지 못한 파일이 남으면 함께 남고, 출력이 알려 준다)", removal)
+
+        self.vault = self.new_vault("edited-before")
+        call = ("uninstall", "--vault", str(self.vault), "--format", "text")
+        self.install()
+        self.append(WORKFLOW_RULE)
+        state.record_install_state(self.vault)
+        out = run_cli(*call, "--apply")[1]
+        self.assertIn(going, out)
+        self.assertIn(WORKFLOW_RULE, out.split("남는 파일", 1)[1])
+        self.assertEqual([(self.vault / rel).exists() for rel in (state.STATE_REL, WORKFLOW_RULE)], [False, True])
+
+    def test_a_temporary_file_of_a_copy_that_was_killed_is_named_as_such(self) -> None:
+        self.install()
+        left = [Path(state._stage_bytes(self.vault, rel, b"half a file")[0]).name for rel in (CHECKER, f"{HOOKS}/pre-commit")]
+        own = self.write(f"{VAULT_SCRIPTS}/own.tmp", "mine\n")
+        report = state.uninstall_managed(self.vault, apply=True)
+        found = self.found(report)
+        rels = [f"{VAULT_SCRIPTS}/{left[0]}", f"{HOOKS}/{left[1]}"]
+        self.assertEqual([found[rel] for rel in rels], ["unfinished_copy"] * 2)
+        self.assertEqual(found[f"{VAULT_SCRIPTS}/{own.name}"], "not_ours")
+        self.assertTrue(all((self.vault / rel).is_file() for rel in rels))
+        self.assertIn("  복사하다 끊겨 남은 임시 파일. 직접 지워도 됨\n", "\n".join(state.removal_text(report)) + "\n")
+
+    def test_a_record_with_a_hash_that_is_no_text_counts_as_changed(self) -> None:
+        self.install()
+        state.record_install_state(self.vault)
+        path = self.vault / state.STATE_REL
+        record = json.loads(path.read_text(encoding="utf-8"))
+        del record["manifest_sha256"]
+        for entry in record["entries"]:
+            entry["sha256"] = [entry["sha256"]]
+        path.write_text(json.dumps(record), encoding="utf-8")
+        self.assertEqual(state.diagnose_install_state(self.vault)["status"], "drift_detected")
+        self.assertEqual(run_cli("uninstall", "--vault", str(self.vault))[0], 0)
 
     def test_a_file_that_changes_between_the_plan_and_its_deletion_stays(self) -> None:
         self.install()

@@ -990,6 +990,10 @@ def _unlink_if_there(path: str) -> None:
         pass
 
 
+_TEMP_PREFIX = ".vault-install-state-"  # stays only when the computer or the program stops in the middle
+_UNFINISHED_COPY_RE = re.compile("/" + re.escape(_TEMP_PREFIX) + r"[^/]*\.tmp\Z")
+
+
 def _stage_bytes(vault: Path, rel: str, encoded: bytes, mode: int | None = None) -> tuple[str, str]:
     """Write the content into a temporary file next to its target; returns both paths for os.replace."""
     target, state = _check_safe_vault_path(vault, rel)
@@ -1001,7 +1005,7 @@ def _stage_bytes(vault: Path, rel: str, encoded: bytes, mode: int | None = None)
         _, pstate = _check_safe_vault_dir(vault, parent_rel)
         if pstate != "dir":
             raise InstallStateError(f"unsafe_parent_dir:{rel}")
-    fd, tmp_name = tempfile.mkstemp(prefix=".vault-install-state-", suffix=".tmp", dir=_fs_path(target.parent))
+    fd, tmp_name = tempfile.mkstemp(prefix=_TEMP_PREFIX, suffix=".tmp", dir=_fs_path(target.parent))
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(encoded)
@@ -1567,7 +1571,7 @@ def _as_recorded(data: bytes, recorded: object) -> bool:
     git changes them in a clone with core.autocrlf."""
     text = data if b"\0" in data else data.replace(b"\r\n", b"\n")
     crlf = data if b"\0" in data else text.replace(b"\n", b"\r\n")
-    return recorded in {_sha256_bytes(form) for form in (data, text, crlf)}
+    return any(recorded == _sha256_bytes(form) for form in (data, text, crlf))
 
 
 def _find_copy(vault: Path, rel: str, record: dict | None, checked: bool) -> tuple[str, str | None]:
@@ -2087,7 +2091,8 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
         "files": [
             *({key: item[key] for key in ("path", "found", "action")} for item in files),
             *({"path": rel, "found": "install_record", "action": "remove"} for rel in record_goes),
-            *({"path": rel, "found": "not_ours", "action": "keep"} for rel in foreign),
+            *({"path": rel, "found": "unfinished_copy" if _UNFINISHED_COPY_RE.search(rel) else "not_ours",
+               "action": "keep"} for rel in foreign),
             *({"path": rel, "found": "retired_command", "action": "keep"} for rel in retired),
         ],
         "removable": removable + record_goes,
@@ -2127,7 +2132,8 @@ _FOUND_TEXT = {
     "modified_by_user": "기록한 뒤 내용이 바뀜",
     "missing_engine_stamp": "엔진 표시(engine=)가 지워짐",
     "not_ours": "플러그인 파일이 아님",
-    "install_record": "설치 기록(남는 플러그인 파일이 없으므로 함께 지움)",
+    "unfinished_copy": "복사하다 끊겨 남은 임시 파일. 직접 지워도 됨",
+    "install_record": "설치 기록(설치한 그대로인 플러그인 파일이 남지 않으므로 함께 지움)",
     "retired_command": "이전 버전이 복사하던 명령 파일. 고쳤을 수 있어 남기며, 쓰지 않으면 직접 삭제",
     "user_owned": "사용자 파일",
     "not_managed_surface": "플러그인이 설치하는 자리가 아님",
