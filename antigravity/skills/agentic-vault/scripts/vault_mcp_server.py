@@ -226,7 +226,6 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
 
 _IGNORABLES = _scan.IGNORABLES
 _fold = _scan.fold
-_NON_RENDERING = _scan._NON_RENDERING
 _NON_RENDERING_NAMES = _scan.NON_RENDERING_NAMES
 _key_block_header = _scan.key_block_header
 
@@ -257,7 +256,7 @@ def _visible_lines(text: str, *, markdown: bool) -> tuple[str, list[str], int]:
     cleaned, removed = _strip_block_html_comments(cleaned)
     visible = cleaned
     while True:
-        stripped = _NON_RENDERING.sub(lambda match: "\n" * match.group(0).count("\n"), visible)
+        stripped = _scan.blank_elements(visible)
         if stripped == visible:
             return cleaned, visible.split("\n"), removed
         visible = stripped
@@ -1143,12 +1142,24 @@ class VaultMcpServer:
                     mcp_withheld.add(rel_p)
 
         masked_lines: list[str] = []
-        last: list = [None, None]    # a note, and what is hidden in it: its title, headings and cited line follow each other
+        # A note, what is hidden in it, and its text if it is a doubtful one (below): its title, headings and
+        # cited line follow each other, and a part of them comes as a line of its own.
+        last: list = [None, None, ""]
+        doubtful: dict[str, bool] = {}
 
         def _mask(lines: list[str], number: int) -> str:
             if len(lines) > 1 and lines is not last[0]:
-                last[:] = lines, _hidden_in_versions(lines)
-            masked = _masked_line(lines, number, last[1] if lines is last[0] else None)
+                note_text = "\n".join(lines)
+                if note_text not in doubtful:
+                    doubtful[note_text] = _scan.contains_credential_block(note_text)
+                last[:] = lines, _hidden_in_versions(lines), note_text if doubtful[note_text] else ""
+            looked_at = last[1] if lines is last[0] else _hidden_in_versions(lines)
+            masked = _masked_line(lines, number, looked_at)
+            # A begin verb and a credential word stand in such a note, but not as the header of a key
+            # block, or it would not be searched. What looks like a value goes there without a label, too.
+            if lines[number - 1] in last[2] and any(
+                    len(version) < number or _scan.has_value_look(version[number - 1]) for version in looked_at[0]):
+                masked = REDACTION_MARKER
             if masked != lines[number - 1]:
                 masked_lines.append(masked)
             return masked

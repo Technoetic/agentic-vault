@@ -1150,12 +1150,10 @@ def _load_manifest(vault: Path) -> tuple[dict | None, str, str]:
         if not isinstance(entry, dict):
             return None, "invalid_schema", "invalid"
         rel = entry.get("path")
-        if type(rel) is not str or not rel.strip():
+        # One file, one spelling: the one that a record gets here, as the checks below read it.
+        if type(rel) is not str or not rel.strip() or rel in seen_paths or rel != rel.replace("\\", "/").strip("/"):
             return None, "invalid_schema", "invalid"
-        named = rel.replace("\\", "/").strip("/")  # as the checks below read it
-        if named in seen_paths:
-            return None, "invalid_schema", "invalid"
-        seen_paths.add(named)
+        seen_paths.add(rel)
     sealed = "manifest_sha256" in doc
     try:
         # A removal writes the record again when files are gone already: what cannot be written is refused here.
@@ -2171,7 +2169,7 @@ _FOUND_TEXT = {
     "missing_engine_stamp": "엔진 표시(engine=)가 지워짐",
     "not_ours": "플러그인 파일이 아님",
     "unfinished_copy": "복사하다 끊겨 남은 임시 파일. 직접 지워도 됨",
-    "install_record": "설치 기록(이 기록에 엔진 파일로 적힌 파일이 남지 않으므로 함께 지움)",
+    "install_record": "설치 기록(이 기록으로 확인할 엔진 파일이 남지 않으므로 함께 지움)",
     "retired_command": "이전 버전이 복사하던 명령 파일. 고쳤을 수 있어 남기며, 쓰지 않으면 직접 삭제",
     "user_owned": "사용자 파일",
     "not_managed_surface": "플러그인이 설치하는 자리가 아님",

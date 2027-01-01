@@ -25,14 +25,25 @@ incomplete, too: `query_truncated` is 1 and `omissions` names `query_character_l
 
 In a cited line the MCP server hides, as `vault_read_note` does, a value below its label, in a
 table column below a header cell, in a key block or of a known pattern. When `vault_read_note`
-withholds a whole note, the search still cites its other lines. It can also cite text that
+withholds a whole note, the search still cites its other lines. One kind of note is read more
+strictly: a piece of `begin` (also in `login` or `plugin`) and a credential word such as `password`
+stand in it, but it seems to hold no key block. Through 0.94.0 the search left such a note out. Now it
+cites the note and shows each line as `[redacted]` that has a word that looks like a value, with a
+label or without one: eight or more ASCII characters with letters and a digit, or with a sign between
+letters, such as a hash, a password or a name like `checker_sha256`. The same holds for its title,
+its headings and the name of its successor. Versions, dates and file names stay, and so do addresses
+and paths without a jumbled part, shorter values and values of letters or of digits alone; `path` is
+shown. In the documents of this repository that is about one line in thirteen of such notes. The
+search can also cite text that
 `vault_read_note` leaves out because it is not rendered, such as the content of `<textarea>` or an
 example in a code block. It leaves out notes that seem to hold a key block, such as a private key:
 `diagnostics.withheld_notes` gives their number, no path is named, and `search_complete` is false.
 A note is left out when one of these holds:
 
 - The word `begin` stands before one of the credential words, with at most 24 letters between them
-  or, where two dashes or a tag stand beside them, at most 200, on one line or over three. The
+  or, where two dashes or a tag stand beside them, at most 200, on one line or over three lines,
+  not counting blank ones. Both count inside longer words as well: `Begin typing on the keyboard.`
+  and `We begin with the tokenizer.` leave their notes out, `begins` and `beginner` do not. The
   credential words are `private`, `secret`, `credential`, `token`, `password`, `passwd`,
   `passphrase`, `mnemonic`, `bearer` and `key`, and in Korean `개인키`, `비밀키`, `인증키`, `토큰`,
   `비밀번호`, `패스워드`, `시크릿` and `액세스키`. The verb also counts when it is split or written with
@@ -44,7 +55,9 @@ A note is left out when one of these holds:
   distance and in any order.
 
 So a note about a login page and its password is searched, and an ordinary sentence such as "begin
-with the token" still leaves its note out. A cited line that holds such a piece and a credential
+with the token" still leaves its note out. A disguised header, such as one with `BEG!N` between
+spaced dashes, can be missed when only short lines stand below it; then the stricter reading above
+hides the lines with letters and a digit. A cited line that holds such a piece and a credential
 word, as in "the login page asks for the password", is shown as `[redacted]`; `path` and `line` still
 say where it is. A path that holds both, such as `login token.md`, is hidden the same way.
 The command leaves out no such note and hides no secret.

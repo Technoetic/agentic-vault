@@ -5,16 +5,16 @@
 <!-- md-viz:start:repo-kpi -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="art/repo-kpi-dark.svg">
-  <img src="art/repo-kpi.svg" width="640" alt="외부 패키지 0개로 명령 12종과 엔진 스크립트 83개를 구동한다. 태그 v0.95.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용. 슬래시 명령: 12, Antigravity 스킬 13개; 템플릿 + 규칙: 15+6, .claude/rules/ 설치; 엔진 스크립트: 83, skills/.../scripts/; 시험 모듈: 243, tests/test_*.py; CI 매트릭스: 9, OS 3종 × Python 3종; 외부 패키지: 0, 표준 라이브러리만">
+  <img src="art/repo-kpi.svg" width="640" alt="외부 패키지 0개로 명령 12종과 엔진 스크립트 83개를 구동한다. 태그 v0.95.0 파일 실측 · Python 3.10+ 표준 라이브러리만 사용. 슬래시 명령: 12, Antigravity 스킬 13개; 템플릿 + 규칙: 15+6, .claude/rules/ 설치; 엔진 스크립트: 83, skills/.../scripts/; 시험 모듈: 244, tests/test_*.py; CI 매트릭스: 9, OS 3종 × Python 3종; 외부 패키지: 0, 표준 라이브러리만">
 </picture>
 <!-- md-viz:end:repo-kpi -->
 
-## 추적 파일 1,269개 영역별 구성 (v0.95.0 기준)
+## 추적 파일 1,270개 영역별 구성 (v0.95.0 기준)
 
 <!-- md-viz:start:repo-composition -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="art/repo-composition-dark.svg">
-  <img src="art/repo-composition.svg" width="640" alt="추적 파일 1,269개 중 시험과 문서가 65%를 차지한다. v0.95.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 401개 · 31.6%; 문서 · docs/: 420개 · 33.1%; 패키지 · antigravity/: 210개 · 16.5%; 스킬·엔진 · skills/: 90개 · 7.1%; 저장소 도구 · scripts/: 72개 · 5.7%; 템플릿·훅 · assets/: 35개 · 2.8%; 명령·훅·설정 (기타): 41개 · 3.2%">
+  <img src="art/repo-composition.svg" width="640" alt="추적 파일 1,270개 중 시험과 문서가 65%를 차지한다. v0.95.0 기준 git ls-tree 집계 (단위: 파일). 시험 · tests/: 402개 · 31.7%; 문서 · docs/: 420개 · 33.1%; 패키지 · antigravity/: 210개 · 16.5%; 스킬·엔진 · skills/: 90개 · 7.1%; 저장소 도구 · scripts/: 72개 · 5.7%; 템플릿·훅 · assets/: 35개 · 2.8%; 명령·훅·설정 (기타): 41개 · 3.2%">
 </picture>
 <!-- md-viz:end:repo-composition -->
 
@@ -83,7 +83,7 @@ agentic-vault-2level/
 ├── scripts/         ← 패키지 생성, 문서↔코드 대조, 오프라인 검증 도구
 ├── skills/          ← 공유 작업 규율(SKILL.md)과 Python 엔진 스크립트 83개
 │   └── agentic-vault/
-├── tests/           ← 단위·통합·계약 회귀 시험 모듈 243개
+├── tests/           ← 단위·통합·계약 회귀 시험 모듈 244개
 │   └── fixtures/
 ├── .gitattributes
 ├── .gitignore
@@ -198,7 +198,7 @@ agentic-vault/
 │   └── pre-push                       ← 네트워크 원격(https·ssh·git·UNC) push 차단, 절대 경로 로컬 원격은 허용
 │
 ├── scripts/                           ← 저장소 도구 (Antigravity 패키지 생성·문서↔코드 대조·릴리스 재빌드·3-way 오프라인 검증·AST 경계 인벤토리·프로토콜 벡터·태그 호환 게이트·병렬 시험)
-├── tests/                             ← 시험 모듈 243개 (CI: OS 3종 × Python 3종)
+├── tests/                             ← 시험 모듈 244개 (CI: OS 3종 × Python 3종)
 ├── ci/                                ← CI 의존성 감사 요구사항 목록 · 런타임 AST 경계 인벤토리 (`boundary-access.tsv`)
 ├── .github/workflows/                 ← CI(tests.yml · antigravity-verify.yml)와 릴리스 자동화(release.yml)
 ├── docs/                              ← 사용자 안내·릴리스 노트·검증 기록 (색인: docs/README.md)
