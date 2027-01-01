@@ -780,27 +780,63 @@ def _tag_end(text: str, start: int) -> int | None:
 # footer must also survive blanking of hidden constructs in both the
 # original and the sanitized text. It only ever adds masking.
 
+_LABEL_END = re.compile(r"\]\s*:")
+
+
 def _blank(match: "re.Match[str]") -> str:
     return "\n" * match.group(0).count("\n")
 
 
-def _footer_scan(scan: str) -> str:
-    for pattern in (r"<!--.*-->", r"<\?.*\?>",
-                    r"<!\[CDATA\[.*\]\]>", r"%%.*%%",
-                    r"\$\$.*\$\$", r"\$\$.*", r"\$[^$]*\$", r"<!.*?>",
-                    r"</\s+[^>]*>",
-                    r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
-                    r"%%.*", r"\$\$.*"):
+def _blanked(scan: str, start: int, end: int) -> str:
+    """The text with only the line ends left from start to end."""
+    return scan[:start] + "\n" * scan.count("\n", start, end) + scan[end:]
+
+
+def _blank_widest(scan: str, opener: str, closer: str) -> str:
+    """The text without what stands from the first opener to the last closer behind it.
+
+    The pattern ``opener.*closer`` gives the same, but follows each opener without a
+    closer to the end of the text, which takes a minute in a long note with many.
+    """
+    first = re.search(re.escape(opener), scan, re.IGNORECASE)
+    last = scan.rfind(closer, first.end()) if first else -1
+    return scan if last < 0 else _blanked(scan, first.start(), last + len(closer))
+
+
+def _blank_brackets(scan: str) -> str:
+    """The same for a label, "[" to "]:", and then for a picture, "![" to "](...)"."""
+    first = scan.find("[")
+    if first >= 0:
+        ends = [found.end() for found in _LABEL_END.finditer(scan, first + 1)]
+        scan = _blanked(scan, first, ends[-1]) if ends else scan
+    first = scan.find("![")
+    last = scan.rfind("](", first + 2, max(scan.rfind(")"), 0)) if first >= 0 else -1
+    return scan if last < 0 else _blanked(scan, first, scan.find(")", last) + 1)
+
+
+def _blank_marks(scan: str) -> str:
+    """The text without comments, processing instructions, CDATA, mathematics and other declarations."""
+    for opener, closer in (("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>"), ("%%", "%%"), ("$$", "$$")):
+        scan = _blank_widest(scan, opener, closer)
+    for pattern in (r"\$\$.*", r"\$[^$]*\$"):
+        scan = re.sub(pattern, _blank, scan, flags=re.S)
+    for pattern in (r"<!.*?>", r"</\s+[^>]*>"):
+        end = scan.rfind(">") + 1    # neither of the two has an end behind it
+        scan = re.sub(pattern, _blank, scan[:end], flags=re.S) + scan[end:]
+    for pattern in (r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*", r"%%.*", r"\$\$.*"):
         scan = re.sub(pattern, _blank, scan, flags=re.S | re.IGNORECASE)
+    return scan
+
+
+def _footer_scan(scan: str) -> str:
+    scan = _blank_marks(scan)
     if "<" in scan:
         scan = _cut(scan, _closed_hidden_elements(scan), line_ends=True)
         scan = _cut(scan, _open_hidden_element(scan), line_ends=True)
         for name in NON_RENDERING_NAMES + ("frameset",):
             scan = _blank_named(scan, name)
         scan = _cut(scan, _wide_tags(scan), line_ends=True)
-    scan = re.sub(r"\[.*\]\s*:", _blank, scan, flags=re.S)
-    scan = re.sub(r"!\[.*\]\([^)]*\)", _blank, scan, flags=re.S)
-    return scan
+    return _blank_brackets(scan)
 
 
 def masked_line_reasons(text: str,

@@ -2,7 +2,8 @@
 
 Eight patterns for tags tried 2^k ways for k quotes when the rest of a match was missing, so that an ordinary
 sentence such as `5 < 7` with some quoted words behind it kept masked_line_reasons() busy without an end.
-A ninth one took a time that grew with the square of the text.
+A ninth one took a time that grew with the square of the text, and so did those for comments, labels and
+pictures: a note of 500 KB with a link in each line took most of a minute.
 The functions that took their place have to give the same matches. The old patterns stand here as the
 reference, and both are compared on every short text and on random longer ones.
 """
@@ -62,7 +63,7 @@ def old_blank(match: "re.Match[str]") -> str:
     return "\n" * match.group(0).count("\n")
 
 
-def old_footer_scan(text: str) -> str:
+def old_marks(text: str) -> str:
     for pattern in (r"<!--.*-->", r"<\?.*\?>",
                     r"<!\[CDATA\[.*\]\]>", r"%%.*%%",
                     r"\$\$.*\$\$", r"\$\$.*", r"\$[^$]*\$", r"<!.*?>",
@@ -70,13 +71,20 @@ def old_footer_scan(text: str) -> str:
                     r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
                     r"%%.*", r"\$\$.*"):
         text = re.sub(pattern, old_blank, text, flags=re.S | re.IGNORECASE)
-    text = OLD_CLOSED_HIDDEN.sub(old_blank, text)
+    return text
+
+
+def old_brackets(text: str) -> str:
+    text = re.sub(r"\[.*\]\s*:", old_blank, text, flags=re.S)
+    return re.sub(r"!\[.*\]\([^)]*\)", old_blank, text, flags=re.S)
+
+
+def old_footer_scan(text: str) -> str:
+    text = OLD_CLOSED_HIDDEN.sub(old_blank, old_marks(text))
     text = OLD_OPEN_HIDDEN.sub(old_blank, text)
     for name in OLD_NAMED:
         text = old_named(text, name)
-    text = OLD_TAG_WIDE.sub(old_blank, text)
-    text = re.sub(r"\[.*\]\s*:", old_blank, text, flags=re.S)
-    return re.sub(r"!\[.*\]\([^)]*\)", old_blank, text, flags=re.S)
+    return old_brackets(OLD_TAG_WIDE.sub(old_blank, text))
 
 
 def old_named(text: str, name: str) -> str:
@@ -104,6 +112,10 @@ CHECKS = {
                             ("<b", "hidden", ">", '"', "'", " ", "a")),
     "named element": (lambda text: old_named(text, "title"), lambda text: scan._blank_named(text, "title"),
                       ("<title", "</title", "\n", ">", '"', "'", " ")),
+    "comment": (old_marks, scan._blank_marks, ("<!--", "-->", "<!", "--", ">", "\n", "a")),
+    "instruction": (old_marks, scan._blank_marks, ("<?", "?>", "<![cdata[", "]]>", "</ ", ">", "\n")),
+    "mathematics": (old_marks, scan._blank_marks, ("%", "$", "%%", "$$", "\n", "a")),
+    "brackets": (old_brackets, scan._blank_brackets, ("[", "]", ":", "!", "(", ")", "\n")),
 }
 # For the random texts. \u017f and \u0131 are letters that a pattern takes for s and i but a back reference
 # does not; \u0130 is the one letter whose small form is longer; \u03a3 has two small forms.
@@ -113,6 +125,7 @@ SYMBOLS = (
     "<\u03a3x", "</\u03c3x", "</\u03c2x", "<b\u0130", "</bi", "<head", "</header>", "<video", "</video>", "<popover", "<frameset", "</frameset>",
     "hidden", " hidden ", "HIDDEN", "h\u0131dden", "display : none", "display:none", "visibility:\nhidden", "visibility: hiddenx", "popover",
     "a", "x1", "=", "/", " ", "  ", "\n", "\r\n", "\uac12", "\uc228\uae40 ", "<!--", "-->", "$", "[", "]:", "-----", "begin", "private key", "end",
+    "<?", "?>", "<![CDATA[", "<![cdata[", "]]>", "%%", "%", "$$", "<!", "</ ", "![", "](", "] :", "]\n:", ")", "]", "[[", "]]",
 )
 QUOTES = ('"', "'", '"a"', "'b c'", '">"', "'>'")
 NAMES = ("title", "script", "head", "video", "popover", "frameset")
@@ -203,6 +216,13 @@ texts = {
     "many titles": '<title "a">' * 9000,
     "many names": "".join(f"<x{number} hidden " for number in range(7000)),
     "many names with end tags": "".join(f"<x{number} hidden></x{number}" for number in range(4000)),
+    "many links": "- [[\uac12]] \uac12\n" * 20000,
+    "many pictures": "![\uac12](a.png) \uac12\n" * 20000,
+    "many embedded pictures": "![[a.png]] \uac12\n" * 20000 + ")",
+    "many comments without an end": "<!-- \uac12\n\uac12\n" * 20000,
+    "many instructions without an end": "<? \uac12\n" * 20000,
+    "many declarations without an end": "<!x \uac12\n" * 20000,
+    "many end tags without an end": "</ x \uac12\n" * 20000,
 }
 answers = {}
 for name, text in texts.items():
@@ -220,7 +240,7 @@ class ManyQuotesTests(unittest.TestCase):
             capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(0, done.returncode, done.stderr)
         answers = json.loads(done.stdout)
-        self.assertEqual(12, len(answers))
+        self.assertEqual(19, len(answers))
         self.assertEqual({name: [{}, False] for name in answers}, answers)
 
 

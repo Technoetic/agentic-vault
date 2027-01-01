@@ -184,27 +184,68 @@ DOUBTFUL = {
 }
 
 
+# The two words on one line make the reading tool hide what follows. On two lines they do not.
+APART = {"# Login 과 password\n": "# Login 안내\n\npassword는 분기마다 바꾼다.\n", "login 페이지의 비밀번호\n": "login 페이지\n\n비밀번호는 분기마다 바꾼다.\n",
+         "# nginx key 설정\n": "# nginx 설정\n\nkey는 분기마다 바꾼다.\n", "# login key\n": "# login 안내\n\nkey는 분기마다 바꾼다.\n"}
+
+
 class DoubtfulNoteTests(SearchCase):
-    """A note with a piece of "begin" and a credential word is searched, and no line of it shows what looks like a value."""
+    """A note with a piece of "begin" and a credential word is searched. No line of it shows what looks like a
+    value, and none shows what the reading tool hides."""
 
     OPTIONS = ({}, {"expand_links": 2, "include_blast_radius": True, "corroboration_boost": True, "skeletonize_siblings": True})
 
-    def test_no_answer_shows_a_value_without_a_label(self) -> None:
-        for number, (text, value) in enumerate(DOUBTFUL.values()):
-            note = text.format(value) + f"\n\n{PLAIN}\n"
-            self.assertTrue(scan.contains_credential_block(note))
-            self.assertFalse(scan.holds_key_block(note))
+    def assert_no_value(self, notes: list[str], plain: bool) -> None:
+        for number, note in enumerate(notes):
+            self.assertTrue(scan.contains_credential_block(note), note)
+            self.assertFalse(scan.holds_key_block(note), note)
             self.write(f"notes/{number:02}.md", note)
         for question in ("물탱크", "물탱크 접속 값 토큰", PASSWORD, TOKEN, LOGIN, "Ab1cD2eF3gH4iJ5k"):
             for options in self.OPTIONS:
                 with self.subTest(question=question[:4], options=options):
                     answer = self.call("vault_recall", query=question, limit=20, **options)
                     if question == "물탱크":
-                        self.assertEqual(len(answer["structuredContent"]["matches"]), len(DOUBTFUL))
-                        self.assertIn(PLAIN, answer["structuredContent"]["context"])
+                        self.assertEqual(len(answer["structuredContent"]["matches"]), len(notes))
                     text = json.dumps(answer, ensure_ascii=False)
                     for value in (PASSWORD, TOKEN, LOGIN, "9f3ab1", "Ab1cD2eF3gH4"):
                         self.assertNotIn(value, text)
+        found = self.call("vault_recall", query="청소는 봄에 한다", limit=20)["structuredContent"]
+        self.assertEqual((len(found["matches"]), PLAIN in found["context"]), (len(notes), plain))
+
+    def test_no_answer_shows_a_value_without_a_label(self) -> None:
+        self.assert_no_value([text.format(value) + f"\n\n{PLAIN}\n" for text, value in DOUBTFUL.values()], False)
+
+    def test_no_answer_shows_such_a_value_where_the_reading_tool_does(self) -> None:
+        notes = []
+        for text, value in DOUBTFUL.values():
+            for head, apart in APART.items():
+                if text.startswith(head):
+                    notes.append(text.replace(head, apart, 1).format(value) + f"\n\n{PLAIN}\n")
+        self.assertEqual(len(notes), 11)
+        self.assert_no_value(notes, True)
+        for number in range(len(notes)):
+            self.assertIn(PLAIN, self.call("vault_read_note", path=f"notes/{number:02}.md")["structuredContent"]["text"])
+
+    def test_no_answer_shows_what_the_reading_tool_hides(self) -> None:
+        # None of these has the look of a value.
+        below = ("물탱크 번호는 48291375 이다.", "물탱크 암구호는 correct horse battery 이다.", "물탱크 Ab3x 이다.", "## 물탱크 4711")
+        heads = ("# Login 과 password", "login 페이지의 비밀번호", "The plugin reads its token.", "# nginx key 설정", "# login 안내\n\nkey는 분기마다 바꾼다.")
+        for number, head in enumerate(heads):
+            self.write(f"notes/{number}.md", "\n\n".join([f"# 물탱크 {number}", PLAIN, head, *below * 4]) + "\n")
+            self.write(f"notes/{number}-title.md", "\n\n".join([head, *below]) + "\n")
+        hidden = 0
+        for question in ("물탱크 번호 48291375", "correct horse battery", "물탱크 Ab3x", "4711", "물탱크 청소"):
+            for options in self.OPTIONS:
+                answer = self.call("vault_recall", query=question, limit=20, **options)["structuredContent"]
+                self.assertTrue(answer["matches"], question)
+                for match in answer["matches"]:
+                    read = self.call("vault_read_note", path=match["path"])["structuredContent"]["text"]
+                    for shown in (match["title"], *re.sub(r"\[skeleton[^\]]*\]", "", match["snippet"]).split(" | ")):
+                        with self.subTest(question=question, path=match["path"], shown=shown):
+                            hidden += shown == mcp.REDACTION_MARKER
+                            self.assertTrue(shown in read or shown in match["path"], read)
+                self.assertEqual(PLAIN in answer["context"], question == "물탱크 청소")
+        self.assertGreater(hidden, 50)
 
     def test_every_other_note_stays_as_it_was(self) -> None:
         self.write("notes/a.md", "# 물탱크 login key\n\n물탱크 급수 {} 하나\n".format(TOKEN))
