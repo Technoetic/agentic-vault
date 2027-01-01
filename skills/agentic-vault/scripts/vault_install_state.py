@@ -26,6 +26,7 @@ agentic-vault vaults:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import functools
 import hashlib
@@ -36,7 +37,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 try:
@@ -147,6 +148,14 @@ _REPARSE_ATTR = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 class InstallStateError(RuntimeError):
     """Raised when a vault path or install-state manifest fails safety checks."""
+
+
+class RemovalStopped(InstallStateError):
+    """Raised when a removal ends after its first file is gone. ``removed`` names the files that are gone."""
+
+    def __init__(self, removed: list[str], cause: BaseException) -> None:
+        super().__init__(f"stopped_after_removal:{type(cause).__name__}")
+        self.removed = removed
 
 
 def _is_reparse(st: os.stat_result) -> bool:
@@ -684,7 +693,7 @@ def _check_safe_vault_dir(vault: Path, rel_dir: str) -> tuple[Path | None, str]:
             st = os.lstat(_fs_path(cur))
         except FileNotFoundError:
             return cur, "missing"
-        except OSError:
+        except (OSError, ValueError):
             return None, "unreadable"
         if stat.S_ISLNK(st.st_mode) or _is_reparse(st) or not stat.S_ISDIR(st.st_mode):
             return None, "unsafe_path"
@@ -709,7 +718,7 @@ def _check_safe_vault_path(vault: Path, rel: str) -> tuple[Path | None, str]:
             st = os.lstat(_fs_path(cur))
         except FileNotFoundError:
             return root / norm, "missing"
-        except OSError:
+        except (OSError, ValueError):
             return None, "unreadable"
         if stat.S_ISLNK(st.st_mode) or _is_reparse(st) or not stat.S_ISDIR(st.st_mode):
             return None, "unsafe_path"
@@ -718,7 +727,7 @@ def _check_safe_vault_path(vault: Path, rel: str) -> tuple[Path | None, str]:
         st = os.lstat(_fs_path(target))
     except FileNotFoundError:
         return target, "missing"
-    except OSError:
+    except (OSError, ValueError):
         return None, "unreadable"
     if stat.S_ISLNK(st.st_mode) or _is_reparse(st) or not stat.S_ISREG(st.st_mode):
         return None, "unsafe_path"
@@ -978,9 +987,12 @@ def _discover_surfaces(vault: Path, *, check_content: bool = False) -> list[dict
     return entries
 
 
+def _record_bytes(manifest: dict) -> bytes:
+    return (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
 def _write_json_atomic(vault: Path, rel: str, payload: dict) -> None:
-    encoded = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    _write_bytes_atomic(vault, rel, encoded)
+    _write_bytes_atomic(vault, rel, _record_bytes(payload))
 
 
 def _unlink_if_there(path: str) -> None:
@@ -1138,24 +1150,27 @@ def _load_manifest(vault: Path) -> tuple[dict | None, str, str]:
         if not isinstance(entry, dict):
             return None, "invalid_schema", "invalid"
         rel = entry.get("path")
-        if type(rel) is not str or not rel.strip() or rel in seen_paths:
+        if type(rel) is not str or not rel.strip():
             return None, "invalid_schema", "invalid"
-        seen_paths.add(rel)
-    if "manifest_sha256" in doc:
-        claimed = doc["manifest_sha256"]
-        if type(claimed) is not str or not HASH_RE.fullmatch(claimed):
-            return None, "manifest_digest_mismatch", "mismatch"
-        try:
-            actual = _canonical_manifest_sha256(doc)
-        except (TypeError, ValueError):
-            return None, "manifest_digest_mismatch", "mismatch"
-        if claimed != actual:
-            return None, "manifest_digest_mismatch", "mismatch"
-        return doc, "ok", "verified"
-    return doc, "ok", "unsealed_legacy"
+        named = rel.replace("\\", "/").strip("/")  # as the checks below read it
+        if named in seen_paths:
+            return None, "invalid_schema", "invalid"
+        seen_paths.add(named)
+    sealed = "manifest_sha256" in doc
+    try:
+        # A removal writes the record again when files are gone already: what cannot be written is refused here.
+        _record_bytes(doc)
+        actual = _canonical_manifest_sha256(doc)
+    except (TypeError, ValueError, RecursionError):
+        return (None, "manifest_digest_mismatch", "mismatch") if sealed else (None, "invalid_json", "invalid")
+    if not sealed:
+        return doc, "ok", "unsealed_legacy"
+    if doc["manifest_sha256"] != actual:
+        return None, "manifest_digest_mismatch", "mismatch"
+    return doc, "ok", "verified"
 
 
-_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
+_SEMVER_RE = re.compile(r"^v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+].*)?$")
 _ENGINE_VERSION_CONST_RE = re.compile(r'^ENGINE_VERSION\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
 
 
@@ -1780,6 +1795,18 @@ def _plan_removal(vault: Path, paths: Iterable[str], manifest: dict | None, remo
     return files
 
 
+@contextlib.contextmanager
+def _naming_what_is_gone(vault: Path, planned: list[str]) -> Iterator[None]:
+    """Whatever stops a removal halfway, say which of these files are gone by then."""
+    try:
+        yield
+    except (Exception, KeyboardInterrupt) as exc:
+        gone = [rel for rel in planned if _check_safe_vault_path(vault, rel)[1] == "missing"]
+        if not gone:
+            raise
+        raise RemovalStopped(gone, exc) from exc
+
+
 def _remove_files(vault: Path, files: list[dict]) -> tuple[list[str], list[str]]:
     """Unlink the planned files that still hold the judged bytes, their byte code and the folders left empty."""
     removed: list[str] = []
@@ -1847,7 +1874,7 @@ def _update_record(vault: Path, manifest: dict, gone: set[str], *, finished: boo
         ]
         updated["manifest_sha256"] = _canonical_manifest_sha256(updated)
         _write_json_atomic(vault, STATE_REL, updated)
-    except (InstallStateError, OSError):
+    except (InstallStateError, OSError, ValueError, RecursionError):
         return "failed"
     return "updated"
 
@@ -1859,11 +1886,30 @@ def _removal_reason(applied: bool, files: list[dict], record: str, done: str) ->
     return "partly_removed" if incomplete else done
 
 
+def _refused_removal(action: str, state: str, linked: list[str]) -> dict:
+    """The answer when the install record is damaged: nothing was judged, and nothing is removed."""
+    return {
+        "schema": SCHEMA,
+        "action": action,
+        "applied": False,
+        "status": "refused",
+        "reason_code": state,
+        "removable": [],
+        "removed": [],
+        "preserved": [],
+        "pruned_dirs": [],
+        "state_removed": False,
+        "linked_folders": linked,
+    }
+
+
 def remove_unneeded(vault: Path, *, apply: bool = False, remove_changed: Sequence[str] = ()) -> dict:
     """Plan (and with apply=True execute) removal of engine copies that the commit check never uses."""
     resolved = Path(vault).resolve()
     _check_comparable(resolved)
-    manifest = _load_manifest(resolved)[0]
+    manifest, state, _integrity = _load_manifest(resolved)
+    if manifest is None and state != "not_recorded":
+        return _refused_removal("remove-unneeded", state, [])
     unneeded = _engine_copies() - {f"{SCRIPTS_REL}/{name}" for name in COMMIT_CHECK_FILES}
     present = [
         rel for rel in sorted(unneeded) if _check_safe_vault_path(resolved, rel)[1] != "missing"
@@ -1875,10 +1921,12 @@ def remove_unneeded(vault: Path, *, apply: bool = False, remove_changed: Sequenc
     pruned_dirs: list[str] = []
     record = "unchanged" if manifest is not None else "none"
     if apply:
-        removed, pruned_dirs = _remove_files(resolved, files)
-        gone = {rel for rel in unneeded & set(_records(manifest)[0]) if _check_safe_vault_path(resolved, rel)[1] == "missing"}
-        if gone:  # also what an earlier run removed without being able to change the record
-            record = _update_record(resolved, manifest, gone, finished=False)
+        with _naming_what_is_gone(resolved, removable):
+            removed, pruned_dirs = _remove_files(resolved, files)
+            gone = {rel for rel in unneeded & set(_records(manifest)[0])
+                    if _check_safe_vault_path(resolved, rel)[1] == "missing"}
+            if gone:  # also what an earlier run removed without being able to change the record
+                record = _update_record(resolved, manifest, gone, finished=False)
     return {
         "schema": SCHEMA,
         "action": "remove-unneeded",
@@ -2028,19 +2076,7 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
         _check_comparable(resolved)
     manifest, state, _integrity = _load_manifest(resolved)
     if manifest is None and state != "not_recorded":
-        return {
-            "schema": SCHEMA,
-            "action": "uninstall",
-            "applied": False,
-            "status": "refused",
-            "reason_code": state,
-            "removable": [],
-            "removed": [],
-            "preserved": [],
-            "pruned_dirs": [],
-            "state_removed": False,
-            "linked_folders": linked,
-        }
+        return _refused_removal("uninstall", state, linked)
 
     def behind_link(rel: str) -> bool:
         return any(rel.startswith(f"{folder}/") for folder in linked)
@@ -2058,22 +2094,24 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
     removed: list[str] = []
     pruned_dirs: list[str] = []
     record = "unchanged" if manifest is not None else "none"
-    if apply:
-        removed, pruned_dirs = _remove_files(resolved, files)
-    gone = {*(removed if apply else removable), *(item["path"] for item in files if item["found"] == "already_missing")}
-    record_stays = manifest is not None and any(
-        entry.get("ownership") == "managed" and entry["path"] not in gone
-        and _managed_stamp_pattern(entry["path"]) is not None
-        for entry in manifest["entries"]
-    )
-    if apply:
-        if manifest is not None:
-            record = _update_record(resolved, manifest, gone, finished=not record_stays)
-        if hooks_path["action"] == "would_unset":
-            _git_text(resolved, "config", "--local", "--unset-all", "core.hooksPath")
-            hooks_path["action"] = "failed" if _own_hooks_paths(resolved) else "unset"
+    with _naming_what_is_gone(resolved, [*removable, *([STATE_REL] if manifest is not None else [])]):
+        if apply:
+            removed, pruned_dirs = _remove_files(resolved, files)
+        gone = {*(removed if apply else removable), *(item["path"] for item in files if item["found"] == "already_missing")}
+        record_stays = manifest is not None and any(
+            entry.get("ownership") == "managed" and entry["path"] not in gone
+            and _managed_stamp_pattern(entry["path"]) is not None
+            for entry in manifest["entries"]
+        )
+        if apply:
+            if manifest is not None:
+                record = _update_record(resolved, manifest, gone, finished=not record_stays)
+            if hooks_path["action"] == "would_unset":
+                _git_text(resolved, "config", "--local", "--unset-all", "core.hooksPath")
+                hooks_path["action"] = "failed" if _own_hooks_paths(resolved) else "unset"
+        claude_md_lines = _claude_md_lines(resolved, removed if apply else removable)
 
-    # The record itself goes with the last file that it names.
+    # The record itself goes with the last file that it names as the engine's.
     record_goes = [STATE_REL] if manifest is not None and not record_stays and record != "failed" else []
     left = {item["path"] for item in files if item["action"] == "keep" and item["found"] != "already_missing"}
     hooks_run = hooks_path["action"] == "unknown" or (
@@ -2116,7 +2154,7 @@ def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Seque
             "hooks_no_longer_run": [] if hooks_run or not hooks_path["points_here"] else [
                 rel for rel in sorted(left | set(foreign)) if rel.startswith(f"{HOOKS_REL}/")
             ],
-            "claude_md_lines": _claude_md_lines(resolved, removed if apply else removable),
+            "claude_md_lines": claude_md_lines,
         },
     }
 
@@ -2133,7 +2171,7 @@ _FOUND_TEXT = {
     "missing_engine_stamp": "엔진 표시(engine=)가 지워짐",
     "not_ours": "플러그인 파일이 아님",
     "unfinished_copy": "복사하다 끊겨 남은 임시 파일. 직접 지워도 됨",
-    "install_record": "설치 기록(설치한 그대로인 플러그인 파일이 남지 않으므로 함께 지움)",
+    "install_record": "설치 기록(이 기록에 엔진 파일로 적힌 파일이 남지 않으므로 함께 지움)",
     "retired_command": "이전 버전이 복사하던 명령 파일. 고쳤을 수 있어 남기며, 쓰지 않으면 직접 삭제",
     "user_owned": "사용자 파일",
     "not_managed_surface": "플러그인이 설치하는 자리가 아님",
@@ -2219,7 +2257,7 @@ def removal_text(report: dict) -> list[str]:
         return ["00-meta가 링크여서 열지 않았고 아무것도 지우지 않았습니다.",
                 "링크를 실제 폴더로 바꾸고 같은 명령을 다시 실행하세요."]
     if report["status"] == "refused":
-        return [f"기록 파일 {STATE_REL}을 믿을 수 없어 아무것도 지우지 않았습니다({report['reason_code']}).",
+        return [f"기록 파일 {STATE_REL}이 손상되었거나 안전하게 읽을 수 없어 아무것도 지우지 않았습니다({report['reason_code']}).",
                 "이 기록 파일을 지우고 같은 명령을 다시 실행하세요. 기록이 없어도 내용을 고친 파일은 남깁니다."]
     applied = report["applied"]
     finds = {item["path"]: item["found"] for item in report["files"]}
@@ -2397,6 +2435,15 @@ def main(argv: list[str] | None = None) -> int:
             result = remove(args.vault, apply=args.apply, remove_changed=args.remove_changed)
             rc = {"refused": 2, "partly_removed": 1}.get(
                 result["status"] if result["status"] == "refused" else result["reason_code"], 0)
+    except RemovalStopped as exc:
+        if args.format == "text":
+            print("\n".join([f"지우다가 멈췄습니다({exc}). 지운 파일 {len(exc.removed)}개",
+                             *(f"    - {rel}" for rel in exc.removed),
+                             "남은 파일은 같은 명령을 --apply 없이 실행해 확인하세요."]))
+        else:
+            print(json.dumps({"schema": SCHEMA, "action": args.command, "applied": True, "status": "error",
+                              "reason_code": str(exc), "removed": exc.removed}, ensure_ascii=False, indent=2, sort_keys=True))
+        return 2
     except (InstallStateError, OSError) as exc:
         err = {"schema": SCHEMA, "status": "error", "reason_code": _error_text(exc)}
         print(json.dumps(err, ensure_ascii=False, sort_keys=True))

@@ -167,6 +167,7 @@
     "test_v0940_stale_lines",
     "test_v0940_vault_copies_and_removal",
     "test_v0940_vault_in_a_repository",
+    "test_v0950_removal_and_messages",
     "test_v0950_service_keys",
     "test_v0950_session_start",
     "test_v0950_tool_server_search",

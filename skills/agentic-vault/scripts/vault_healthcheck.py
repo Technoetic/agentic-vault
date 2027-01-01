@@ -3033,6 +3033,7 @@ def _frontmatter_line_numbers(text: str, fm: str) -> list[int]:
 
 
 _FM_BREAK_RE = re.compile(r"\s*(?:#{1,6}\s|$)")  # a blank line or a heading, which YAML reads as a comment
+_FM_NOT_CLOSED = "마지막 키 아래에 닫는 줄(`---`)이 빠졌는지 먼저 본다. 빠지지 않았으면 이 줄을 고친다"
 
 
 def _required_key_re(required_keys) -> re.Pattern:
@@ -3075,15 +3076,22 @@ def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_k
     for row in torn:  # one message for all marks of a merge that was not finished
         del errors[row]
     body = _first_body_row(lines, reading, required_keys, errors)
+    asked: dict[int | None, str] = {}
     if body is not None:  # one message for the body that was read as front matter
         errors = {row: message for row, message in errors.items() if row <= body}
-        errors[body] = ("마지막 키 아래에 닫는 줄(`---`)이 빠졌는지 먼저 본다. 빠지지 않았으면 이 줄을 고친다. "
-                        + errors[body])
+        errors[body] = f"{_FM_NOT_CLOSED}. {errors[body]}"
+    else:  # a body whose paragraphs start with a link, in a place where no value of a key can stand
+        misplaced = {row for row, _message in reading.errors}
+        body = _first_body_row(lines, reading, required_keys, {
+            row for row in links
+            if lines[row].startswith("[[") and row in misplaced or lines[row].startswith("![[")})
+        asked[body] = f" — {_FM_NOT_CLOSED}"
     if torn:
         errors[torn[0]] = _FM_MERGE
     problems: dict[str, list[tuple]] = {
         "yaml": [(numbers[row], f"{message}: `{lines[row].strip()}`") for row, message in sorted(errors.items())],
-        "keys": [], "enum": [], "link": [(numbers[row], lines[row].strip()) for row in links]}
+        "keys": [], "enum": [],
+        "link": [(numbers[row], lines[row].strip(), asked.get(row, "")) for row in links]}
     absent = [] if reading.partial else [key for key in required_keys if key not in reading.values]
     if absent:
         named = _required_key_re(absent)
@@ -3137,7 +3145,7 @@ def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
         *((line, f"프런트매터 YAML 오류: {what}") for line, what in problems["yaml"]),
         *((line, f"필수 키 누락: {what}") for line, what in problems["keys"]),
         *((line, f"Enum 위반: {field}={value} ({hint})") for line, field, value, hint in problems["enum"]),
-        *((line, f"프런트매터 내 따옴표 없는 위키링크: {what}") for line, what in problems["link"]))]
+        *((line, f"프런트매터 내 따옴표 없는 위키링크: {what}{hint}") for line, what, hint in problems["link"]))]
 
 
 def _grep_index_backlink_paths(vault: Path, config: dict) -> list[str]:
@@ -4071,7 +4079,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
             missing_keys += [f"{rel} → 누락: {what}" for _line, what in problems["keys"]]
             enum_violations += [f"{_at_line(rel, line)} → {field}: `{value}` ({hint})"
                                 for line, field, value, hint in problems["enum"]]
-            unquoted_links += [f"{_at_line(rel, line)} → `{what}`" for line, what in problems["link"]]
+            unquoted_links += [f"{_at_line(rel, line)} → `{what}`{hint}" for line, what, hint in problems["link"]]
             if stale_days > 0 and not (exclude_retired and is_retired):
                 try:
                     upd_d = datetime.strptime(keys.get("updated", ""), "%Y-%m-%d").date()
