@@ -1,0 +1,197 @@
+"""Keys of more services and the labels token, pwd and AWS secret access key are hidden (v0.95.0).
+
+A key of GitLab, npm, PyPI, Hugging Face or SendGrid that stood alone in a note, and a value behind
+`token:`, `pwd=` or `AWS_SECRET_ACCESS_KEY=`, went into the conversation at the start of a session, and
+a commit gave no warning.
+
+Every key here is made up and put together at run time, so that this file holds no key-shaped text.
+"""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "skills" / "agentic-vault" / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import secret_filter
+import vault_credential_scan as scan
+import vault_healthcheck as health
+import vault_mcp_server as server
+
+FIRST, LAST = "The first line stays.", "The last line stays."
+MIX = "a1B2c3D4"
+KEYS = {
+    **{prefix: f"{prefix}-" + MIX + "_x9-" + MIX for prefix in (
+        "glpat", "gldt", "glrt", "glcbt", "glptt", "glft", "glimt", "glagent", "glsoat", "gloas", "glffct", "glwt")},
+    "glpat with a length": "glpat" + "-" + MIX * 3 + "abc.01." + "0w1a2b3c4",
+    "npm": "npm" + "_" + "a1B2" * 9,
+    "pypi": "pypi" + "-Ag" + "EIcHlwaS5vcmc" + MIX * 5 + "-_x",
+    "hugging face": "hf" + "_" + "aBcDEfgHiJ" * 3 + "kLMn",        # such a key can be without a digit
+    "sendgrid": "SG" + "." + MIX * 2 + "-_abcd" + "." + MIX * 5 + "_xy",
+}
+PLACES = (
+    "{}", "`{}`", "**{}**", "__{}__", '"{}"', "- {}", "1. [ ] {}", "> {}", "| gate | {} | note |", "export X={}", "X: '{}'",
+    "https://host.example/api?private_token={}&page=2", "//registry.example/:_authToken={}", "the key ({}), keep it", "옛 열쇠는 {}입니다",
+    "<b>{}</b>", "a,{},b", "Anything: {} # remark", '{{"text": "one\\n{}"}}', "https://host.example/?next=%2Fa%3Ftoken%3D{}",
+)
+NAMES = (
+    "npm_config_registry", "npm_config_registry_and_more_words_of_a_long_name", "npm_lifecycle_event", "hf_hub_download",
+    "hf_transfer", "pypi-attestations", "glpat-", "`glpat-`, `npm_` and `SG.`", "glpat-your-token-goes-here-please",
+    "glft-feature-flags-client-v2", "SG.some-name-of-words.another-name-of-words", "MSG." + MIX * 2 + "." + MIX * 2,
+    "glpat-" + "x" * 20, "glpat-" + "X" * 20, "npm_" + "x" * 36, "hf_" + "0" * 34, "pypi-Ag" + "x" * 50,
+    "SG." + "x" * 22 + "." + "x" * 43, "glpat-<token>", "glpat-...",
+)
+TOKEN = MIX + "_x9Kd-Lm2Q"
+# Forty characters, one that begins like a path and one that reads like the names of folders.
+AWS = ("/" + "Ab1+" * 9 + "x/Y", "Abcdef1/" * 5)
+LABELLED = (
+    *(line.format(TOKEN) for line in (
+        "token: {}", "Token = {}", "auth token: {}", "Bot token: {}", "봇 token: {}", "TOKEN={}", "GITHUB_TOKEN={}", "NPM_TOKEN='{}'",
+        "export CI_TOKEN={}", "authToken: {}", "X-Auth-Token: {}", "**Token:** {}", "**token**: `{}`", "- `token`: {}",
+        '{{"id": 1, "token": "{}", "n": 2}}', "x: 1, " * 80 + "token: {}", "token：{}", "token: {} # remark")),
+    "pwd: hunter2", "pwd=summer", "PWD=Summer2026!", "DB_PWD=my_pass1", "**pwd:** hunter2", "dbPwd = 'abcd12'", "pwd: 4829", '"pwd": "hunter2"',
+    "Server=x;Uid=y;Pwd=hunter2;",
+    *(line.format(value) for value in AWS for line in (
+        "AWS_SECRET_ACCESS_KEY={}", "export AWS_SECRET_ACCESS_KEY={} # main", "aws_secret_access_key = {}", "Secret access key: {}",
+        "**Secret access key:** {}", 'AWS_SECRET_ACCESS_KEY: "{}"', '"secretAccessKey": "{}",')),
+)
+BELOW = (
+    *((*lines, TOKEN) for lines in (("Token:", "{}"), ("## Bot token", "", "{}"), ("token: |", "  {}"), ("Token:", "```", "{}", "```"),
+                                    ("| Token |", "|---|", "| {} |"), ("| token | {} |",))),
+    *((*lines, "hunter2x") for lines in (("pwd:", "{}"), ("| user | pwd |", "|---|---|", "| a | {} |"), ("| pwd | {} |",))),
+    *((*lines, value) for value in AWS for lines in (
+        ("Secret access key:", "{}"), ("- AWS_SECRET_ACCESS_KEY", "  {}"), ("| Secret access key |", "|---|", "| {} |"), ("| Secret access key | {} |",))),
+)
+ORDINARY = (
+    "token: 4096", "tokens: 8k", "token: 8k", "max_tokens=8192", "token: 2026-12-31", "token: string", "token: CLS", "token: [CLS]",
+    "token: hello", "token: none", "token: gpt-4o-mini", "token: ${TOKEN}", "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+    "GITHUB_TOKEN=$GITHUB_TOKEN", "token = get_token()", "token: <token>", "token: xxxxxxxxxxxx", "token=MAX_ABC_1A2B3C4D",
+    "the token: it is renewed after 30 days", "token 예산: 2500",
+    "pwd=/home/me", "PWD=C:\\work", "PWD=/home/me/my_work_2024x1a2", "pwd=$(pwd)", "pwd: string", "pwd: ********", "pwd: ${DB_PWD}",
+    "`pwd`: 지금 폴더를 보여 준다", "pwd: prints the folder", 'docker run -v "$(pwd):/app" -v $PWD:/src image', "pwd = os.getcwd()",
+    "pwd\n/home/me/work", "| Model | Token |\n|---|---|\n| a | 128K |\n| b | 1,234,567 |",
+    "AWS_SECRET_ACCESS_KEY=$KEY", "AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}", "Secret access key: see the vault",
+    "aws_secret_access_key = <key>", "Secret access key: " + "x" * 40,
+)
+
+
+def load_hook():
+    """Load hooks/session_start.py as a module and leave sys.path as it was."""
+    saved = list(sys.path)
+    try:
+        spec = importlib.util.spec_from_file_location("service_keys_session_hook", ROOT / "hooks" / "session_start.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = saved
+    return module
+
+
+hook = load_hook()
+
+
+class ServiceKeyTests(unittest.TestCase):
+    """The session start, the tool server and the commit check hide or name the same lines."""
+
+    def hides(self, lines: list[str], *values: str, row: int = 0) -> None:
+        """Only the line with the value goes, in a session start and, with its label at most, in the tool server."""
+        text = "\n".join([FIRST, "", *lines, "", LAST])
+        self.assertEqual(hook._redact_sensitive_lines(text),
+                         "\n".join([FIRST, "", *lines[:row], hook.REDACTED_LINE, *lines[row + 1:], "", LAST]))
+        cleaned, redactions = server._clean_text(text, markdown=True)
+        for value in values:
+            self.assertNotIn(value, cleaned)
+        self.assertGreater(redactions, 0)
+        self.assertTrue(cleaned.startswith(FIRST) and cleaned.endswith(LAST), cleaned)
+        self.assertEqual(health._secret_lines(text, False), [row + 3])
+
+    def test_a_key_is_hidden_wherever_it_stands(self) -> None:
+        for name, key in KEYS.items():
+            self.assertFalse(secret_filter._matches_sensitive(key), name)     # the shared filter does not know it
+            for place in PLACES:
+                with self.subTest(key=name, place=place):
+                    self.hides([place.format(key)], key)
+
+    def test_a_key_is_hidden_when_signs_stand_in_it(self) -> None:
+        for name, key in KEYS.items():
+            for text in (key.replace("_", "\\_"), key[:12] + "\u200b" + key[12:], key.replace("a", "\uff41"), key.replace("-", "&#45;")):
+                with self.subTest(key=name, text=text[:6]):
+                    self.assertTrue(scan._has_service_key(text))
+
+    def test_names_and_placeholders_stay(self) -> None:
+        for name in NAMES:
+            for place in PLACES[:7]:
+                with self.subTest(name=name, place=place):
+                    text = "\n".join([FIRST, place.format(name), LAST])
+                    self.assertEqual(hook._redact_sensitive_lines(text), text)
+
+    def test_a_value_behind_the_new_labels_is_hidden(self) -> None:
+        for line in LABELLED:
+            with self.subTest(line=line[-60:]):
+                self.hides([line], line)
+
+    def test_a_value_below_or_beside_the_new_labels_is_hidden(self) -> None:
+        for *lines, value in BELOW:
+            row = next(place for place, line in enumerate(lines) if "{}" in line)
+            with self.subTest(lines=lines, value=value[:4]):
+                self.hides([line.format(value) for line in lines], value, row=row)
+
+    def test_ordinary_lines_with_the_new_labels_stay(self) -> None:
+        for line in ORDINARY:
+            with self.subTest(line=line):
+                text = "\n".join([FIRST, "", line, "", LAST])
+                self.assertEqual(hook._redact_sensitive_lines(text), text)
+                self.assertEqual(health._secret_lines(text, False), [])
+
+    def test_a_key_below_a_known_label_does_not_withhold_the_note(self) -> None:
+        """The label row has to stay known: label and mark together read as a secret for the tool server."""
+        for key in (KEYS["npm"], "token: " + TOKEN):
+            self.assertEqual(scan.values_below_labels(["비밀번호:\n", "  " + key + "\n"]), {1: 0})
+            cleaned, _redactions = server._clean_text("\n".join([FIRST, "비밀번호:", "  " + key, LAST]), markdown=True)
+            self.assertNotIn(key, cleaned)
+            self.assertTrue(cleaned.startswith(FIRST) and cleaned.endswith(LAST), cleaned)
+
+    def test_long_lines_are_read_in_linear_time(self) -> None:
+        # Not a time limit: with a pattern that tries every split, this test would not end.
+        for unit in ("npm_", "SG.", "glpat-", "hf_", "pypi-Ag", "token:", "token: ", "token" + " " * 9, "pwd=", "secret access key=", "a", "a."):
+            for line in (unit * 50_000, "glpat-" + unit * 50_000 + "!", "SG." + unit * 50_000 + "!", "token: " + unit * 50_000):
+                with self.subTest(unit=unit):
+                    scan.values_below_labels([line, line[:4_000]])
+        with mock.patch.object(scan, "_is_value", return_value=False) as asked:      # a few labels of a line, not each
+            scan._value_beside("token:" * 50_000)
+        self.assertLessEqual(asked.call_count, 40)
+
+
+class CommitCheckTests(unittest.TestCase):
+    """A commit that holds such a value is warned about and goes through."""
+
+    CONFIG = {"vault_name": "t", "required_keys": ["title"], "enums": {}, "index_note": "", "log_note": "", "hot_note": "",
+              "handoff_note": "", "ssot_note": "", "rules_dir": "", "health_report": "00-meta/health-report.md"}
+
+    def test_the_line_is_named_and_only_the_shared_filter_blocks(self) -> None:
+        config = health.validate_config(self.CONFIG)
+        head = '---\ntitle: "t"\n---\n'
+        notes = {"key.md": f"{head}글\n{KEYS['npm']}\n", "token.md": f"{head}\n\ntoken: {TOKEN}\n",
+                 "aws.md": f"{head}AWS_SECRET_ACCESS_KEY={AWS[0]}\n", "pwd.md": f"{head}pwd:\nhunter2x\n",
+                 "shared.md": f"{head}password: hunter2secret\n{KEYS['glpat']}\n", "plain.md": f"{head}token: 4096\n"}
+        changes = [health.StagedChange("M", path) for path in notes]
+        for raised in ([], ["egress-secret"]):
+            with self.subTest(raised=raised), mock.patch.object(
+                    health, "_validated_warning_policy", return_value={"promoted_codes": raised}):
+                found = [x for x in health.staged_extension_warnings(notes, config, changes, incomplete=False)
+                         if x["code"] == "egress-secret"]
+                self.assertEqual(sorted((x["path"], x["line"]) for x in found), [
+                    ("aws.md", 4), ("key.md", 5), ("pwd.md", 5), ("shared.md", 4), ("shared.md", 5), ("token.md", 6)])
+                self.assertEqual({x["path"] for x in found if x["severity"] == "fatal"}, {"shared.md"} if raised else set())
+                for x in found:
+                    self.assertNotIn(KEYS["npm"][4:12], str(x))
+
+
+if __name__ == "__main__":
+    unittest.main()
