@@ -490,7 +490,8 @@ V0310_UPGRADE_STEPS = (
 # current README states the same order without a version and also names the Antigravity CLI installation.
 REQUIRED_V0310_UPGRADE_SENTENCES = (
     ("README.md",
-     "플러그인을 갱신하거나 되돌리기 전에 위 ‘이번 변경·검증 범위’ 노트의 하위호환·업그레이드 절을 먼저 본다. "
+     "플러그인을 갱신하거나 되돌리기 전에 위 ‘이번 변경·검증 범위’ 노트의 ‘기본 결과 변경’과 [`/vault-upgrade`의 사전 점검]"
+     "(commands/vault-upgrade.md#경고를-치명-오류로-승격한-볼트의-사전-점검)을 먼저 본다. "
      "경고 승격 인증서가 묶는 파일이 바뀐 버전을 건널 때는 승격 단계를 `warning`으로 되돌리고, 볼트를 검사하는 "
      "엔진 사본(Claude Code·Codex·Antigravity CLI 설치본과 git 볼트의 `00-meta/scripts/`)을 모두 같은 버전으로 "
      "바꾼 뒤, 바꾼 설치본에서 `vault_warning_policy.py --certificate`로 인증서를 다시 만들어 승격한다"),
