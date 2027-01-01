@@ -109,13 +109,16 @@ execute tool:
   credential-block notes, and `search_complete` is then false. For a search
   such a note is one with `begin` shortly before a credential word such as `key`,
   `token`, `password`, `토큰` or `비밀번호` (at most 24 letters between them, or
-  at most 200 beside dashes or a tag), or one with the end line of a key, a run of
+  at most 200 beside dashes or a tag, blank lines not counted), or one with the end line of a key, a run of
   40 characters of key text or two lines of it, when a piece of `begin` (also
   in `login` or `plugin`) and a credential word stand anywhere in it, in any order.
   [Recall scope](recall-scope.md) lists the words. In a cited line
   a value below its label, in a table column below a header cell, in a key
   block or of a known pattern is hidden as in `vault_read_note`. Of a note
   that `vault_read_note` withholds whole the search still cites the other lines.
+  In a note with such a piece and such a word but no sign of a key block, which was
+  not searched through 0.94.0, every line with a word that looks like a value
+  (eight characters or more, letters with digits or signs) is hidden also without a label.
 - `vault_read_note` — one vault-relative `.md` note. Path escapes, absolute
   paths, deny zones, excluded directories, symlinks, hardlinks and
   non-regular files are refused with one uniform "note is not available"
