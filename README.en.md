@@ -95,9 +95,9 @@ python -B scripts/first_handoff.py
 | `/vault-session-end` | writes the handoff, one log line and the decisions; with git it then commits on this computer |
 | `/vault-upgrade` | brings the files that the plugin copied into a vault to the installed version |
 
-In a git vault every commit is checked first. A broken note header or a link to a deleted note stops it. If
-the commit changes a fact, the check names lines in other notes that may still say the old one, and other
-notes on the same subject. These do not stop the commit. Only notes that share words with it are found.
+In a git vault every commit is checked first. A link to a deleted note stops it, and so does a broken note header
+in the folders that the setting `frontmatter_roots` lists. If a commit changes a fact, the check names lines in other
+notes that may still say the old one, and notes on the same subject, if they share words. This never stops a commit.
 
 ## What it writes
 

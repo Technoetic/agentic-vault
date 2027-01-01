@@ -26,7 +26,7 @@ SessionStart 훅으로 돌 때는 리포트를 똑같이 쓰되, 치명 이슈�
 
 무결성 강제는 세 시점에 걸린다: **세션 시작**(SessionStart 훅의 비동기 full 검사) → **온디맨드**(`/vault-lint` full 검사·치유) → **커밋 순간**(git pre-commit의 staged 검사). 커밋 게이트는 `/vault-init`이 git을 켤 때 커밋 검사에 필요한 파일 18개(약 0.6MB)만 볼트의 `00-meta/scripts/`에 복사하고 `core.hooksPath`로 활성화한다. 검사기 쪽 15개와 `assets/git-hooks/`의 훅 3개이며, 커밋할 때는 볼트에 있는 이 사본이 돈다. 예전 버전이 더 복사해 둔 파일은 `/vault-upgrade`가 목록을 보여 주고 지울지 한 번 묻는다.
 
-pre-commit은 스테이징된 노트의 프런트매터·필수 키·Enum·YAML 위키링크와 삭제·개명 백링크를 Git index 기준으로 검사하며, Python이나 설치된 검사기가 없거나 검사 중 오류가 나도 fail-closed로 차단한다. 차단할 때는 파일과 줄, 틀린 값에 쓸 수 있는 값, 다음에 할 일을 적는다. 커밋이 노트에 적힌 사실을 바꾸면 같은 일을 적은 다른 노트의 줄과 주제가 가까운 노트를 최대 8개씩 보여 준다([고칠 곳 알림](stale-lines.md)). 이 알림은 커밋을 막지 않는다. `git merge`가 만드는 커밋은 pre-merge-commit이 같은 검사로 막는다. 볼트가 더 큰 저장소의 하위 폴더면 그 볼트의 노트만 검사한다. pre-push는 네트워크 원격(https·ssh·git 프로토콜·UNC 경로) push를 차단하되 같은 머신의 bare 미러처럼 절대 경로로 지정한 로컬 원격은 허용하고 상대 경로 원격은 막는다.
+pre-commit은 스테이징된 노트의 프런트매터·필수 키·Enum·YAML 위키링크(`frontmatter_roots`에 적은 폴더의 노트만)와 삭제·개명 백링크를 Git index 기준으로 검사하며, Python이나 설치된 검사기가 없거나 검사 중 오류가 나도 fail-closed로 차단한다. 차단할 때는 파일과 줄, 틀린 값에 쓸 수 있는 값, 다음에 할 일을 적는다. 커밋이 노트에 적힌 사실을 바꾸면 같은 일을 적은 다른 노트의 줄과 주제가 가까운 노트를 최대 8개씩 보여 준다([고칠 곳 알림](stale-lines.md)). 이 알림은 커밋을 막지 않는다. `git merge`가 만드는 커밋은 pre-merge-commit이 같은 검사로 막는다. 볼트가 더 큰 저장소의 하위 폴더면 그 볼트의 노트만 검사한다. pre-push는 네트워크 원격(https·ssh·git 프로토콜·UNC 경로) push를 차단하되 같은 머신의 bare 미러처럼 절대 경로로 지정한 로컬 원격은 허용하고 상대 경로 원격은 막는다.
 
 > [!WARNING]
 > 이 훅은 협업 규율을 돕는 **로컬 게이트이지 보안 샌드박스가 아니다.** 저장소를 다루는 사용자는 `git commit --no-verify`·`git push --no-verify`를 쓰거나 `core.hooksPath`를 바꿔 지나갈 수 있다. 검사를 거치지 않는 다른 길은 [한계](../README.md#한계-정직성)에 적었다.

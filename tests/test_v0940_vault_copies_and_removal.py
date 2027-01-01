@@ -804,7 +804,7 @@ class RemovalTests(VaultCase):
         record = self.vault / state.STATE_REL
         self.install()
         state.record_install_state(self.vault)
-        going = f"  설치 기록(이 기록에 엔진 파일로 적힌 파일이 남지 않으므로 함께 지움)\n    - {state.STATE_REL}\n"
+        going = f"  설치 기록(이 기록으로 확인할 엔진 파일이 남지 않으므로 함께 지움)\n    - {state.STATE_REL}\n"
         self.assertIn(going, run_cli(*call)[1])
         self.append(WORKFLOW_RULE)
         for apply in ((), ("--apply",)):
@@ -817,7 +817,7 @@ class RemovalTests(VaultCase):
         self.assertIn(going, out)
         self.assertFalse(record.exists())
         removal = (ROOT / "README.md").read_text(encoding="utf-8").split("\n## 제거하기\n", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("설치 기록 파일(기록한 뒤 고친 파일이나 지우지 못한 파일이 남으면 함께 남고, 출력이 알려 준다)", removal)
+        self.assertIn("설치 기록 파일(이 기록으로 확인할 엔진 파일이 하나라도 남으면 함께 남고, 출력이 알려 준다)", removal)
 
         self.vault = self.new_vault("edited-before")
         call = ("uninstall", "--vault", str(self.vault), "--format", "text")

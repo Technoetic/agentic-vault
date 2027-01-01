@@ -84,7 +84,7 @@ class RemovalTests(unittest.TestCase):
         for apply in ((), ("--apply",)):
             code, out = run_cli("uninstall", "--vault", str(self.vault), "--format", "text", *apply)
             self.assertEqual(code, 0)
-            self.assertIn(f"  설치 기록(이 기록에 엔진 파일로 적힌 파일이 남지 않으므로 함께 지움)\n    - {state.STATE_REL}\n", out)
+            self.assertIn(f"  설치 기록(이 기록으로 확인할 엔진 파일이 남지 않으므로 함께 지움)\n    - {state.STATE_REL}\n", out)
             self.assertIn(f"    - {GUARD}\n", out[out.index("남는 파일 1개"):])
         self.assertEqual(self.files(), {"note.md", GUARD, ".claude/settings.json"})
 
@@ -133,6 +133,8 @@ class RemovalTests(unittest.TestCase):
             "a list": lambda doc: "[1]",
             "one file in two spellings": lambda doc: doc["entries"].append(
                 dict(doc["entries"][0], path=doc["entries"][0]["path"].replace("/", "\\"))),
+            "one odd spelling": lambda doc: doc["entries"][0].update(path=doc["entries"][0]["path"].replace("/", "\\")),
+            "a leading slash": lambda doc: doc["entries"][0].update(path="/" + doc["entries"][0]["path"]),
         }
         before = self.files()
         for name, change in broken.items():
