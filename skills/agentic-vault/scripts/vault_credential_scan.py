@@ -47,7 +47,7 @@ import html as _html
 from itertools import combinations, islice
 import re
 import unicodedata
-from typing import NamedTuple
+from typing import Iterable, Iterator, NamedTuple
 
 import secret_filter
 
@@ -100,17 +100,197 @@ NON_RENDERING_NAMES = (
     "datalist", "head", "svg", "math", "iframe", "object", "select",
     "textarea", "option", "canvas", "video", "audio", "progress",
     "meter", "noembed", "noframes", "rp", "map", "picture", "popover")
-_NON_RENDERING = re.compile(
-    r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
-    r"|math|iframe|object|select|textarea|option|canvas|video|audio"
-    r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
-    r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*?</\1[^>]*>",
-    re.S | re.IGNORECASE)
-# Both historical tag shapes are stripped: one tolerates a stray quote
-# inside a tag, the other does not. Stripping more only opens blocks
-# wider, which is the fail-closed side for opening.
-_TAG_WIDE = re.compile(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>")
-_TAG_STRICT = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+
+# --- tags and elements -----------------------------------------------------
+#
+# A tag goes from "<" to a ">". A quoted piece in it is passed over as a whole,
+# and when the rest of the tag is not found that way, its quote is one character
+# like the others: <(?:"[^"]*"|'[^']*'|[^>])*> as a pattern. Such a pattern tries
+# 2^k ways for k quotes when the rest is missing. The functions here give the
+# matches of these patterns in a time that grows with the text. They rest on
+# this: what has to follow the tag is found behind every ">" up to a last one,
+# and from each place before that one some way leads to such a ">", if only
+# character by character. So "is the rest found from here" is a comparison with
+# the place of that last ">".
+
+_TAG_SIGN = re.compile("[>\"']")
+_ELEMENT_HEAD = re.compile(rf"<({'|'.join(NON_RENDERING_NAMES)})\b", re.IGNORECASE)
+_HIDING = r"\bhidden\b|display\s*:\s*none|visibility\s*:\s*hidden|\bpopover\b"
+_HIDING_WORDS = re.compile(_HIDING, re.IGNORECASE)
+# Every place where such words start, also one inside another.
+_SIGN_OR_HIDING = re.compile(rf"[>\"']|(?=({_HIDING}))", re.IGNORECASE)
+_ANY_HEAD = re.compile(r"<(\w+)\b")
+_FOOTER_HEAD = re.compile(
+    r"<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b)(\w+)\b",
+    re.IGNORECASE)
+_CLOSER_WORD = re.compile(r"</(\w+)")
+
+
+def _lowered(text: str) -> str:
+    """The text in small letters, each in its place, as a back reference compares it."""
+    return text.replace("\u0130", "i").replace("\u03a3", "\u03c3").lower()
+
+
+def _cut(text: str, spans: Iterable[tuple[int, int]], *, line_ends: bool) -> str:
+    """The text without the spans, or with nothing but the line ends left of them."""
+    kept, place = [], 0
+    for start, end in spans:
+        kept += text[place:start], "\n" * text.count("\n", start, end) if line_ends else ""
+        place = end
+    return "".join(kept) + text[place:] if kept else text
+
+
+def _tag_close(text: str, place: int, last: int) -> int:
+    """The ">" that ends the tag read from ``place`` on; ``last``, not before it, is the last one that can."""
+    while True:
+        sign = _TAG_SIGN.search(text, place)
+        if sign[0] == ">":
+            return sign.start()
+        quote = text.find(sign[0], sign.end(), last)
+        place = sign.end() if quote < 0 else quote + 1
+
+
+def _wide_tags(text: str) -> Iterator[tuple[int, int]]:
+    """Every tag, also one with a stray quote in it."""
+    last = text.rfind(">")
+    start = text.find("<", 0, max(last, 0))
+    while start >= 0:
+        end = _tag_close(text, start + 1, last) + 1
+        yield start, end
+        start = text.find("<", end, last)
+
+
+def _strict_tags(text: str) -> Iterator[tuple[int, int]]:
+    """Every tag in which each quote has its partner."""
+    start = text.find("<")
+    if start < 0 or ">" not in text:
+        return
+    signs = list(_TAG_SIGN.finditer(text, start))
+    ends: list[int | None] = [None] * (len(signs) + 1)    # of the tag that goes on at this sign
+    following: dict[str, int] = {}
+    for index in range(len(signs) - 1, -1, -1):
+        sign = signs[index]
+        if sign[0] == ">":
+            ends[index] = sign.end()
+        else:
+            ends[index] = ends[following.get(sign[0], len(signs) - 1) + 1]
+            following[sign[0]] = index
+    index = 0
+    while start >= 0:
+        while index < len(signs) and signs[index].start() < start:
+            index += 1
+        end = ends[index]
+        if end is not None:
+            yield start, end
+        start = text.find("<", end or start + 1)
+
+
+def _elements(text: str) -> Iterator[tuple[int, int]]:
+    """Every element that is not rendered, from its tag to the nearest end tag."""
+    if "</" not in text or not _ELEMENT_HEAD.search(text):
+        return
+    lowered, last = _lowered(text), text.rfind(">")
+    last_signs: dict[str, int] = {}     # name -> the last ">" that has an end tag behind it
+    place = 0
+    for head in _ELEMENT_HEAD.finditer(text):
+        if head.start() < place:
+            continue
+        closer = "</" + lowered[head.start(1):head.end(1)]
+        if closer not in last_signs:
+            last_signs[closer] = text.rfind(">", 0, max(lowered.rfind(closer, 0, max(last, 0)), 0))
+        if head.end() > last_signs[closer]:
+            continue
+        behind = _tag_close(text, head.end(), last_signs[closer]) + 1
+        place = text.find(">", lowered.find(closer, behind)) + 1
+        yield head.start(), place
+
+
+def blank_elements(text: str) -> str:
+    """The text with nothing but the line ends left of the elements that are not rendered."""
+    return _cut(text, _elements(text), line_ends=True)
+
+
+class _Hiding:
+    """For each place of a text, where words that hide an element first end in the tag read from there on."""
+
+    def __init__(self, text: str) -> None:
+        never = len(text) + 1
+        signs = list(_SIGN_OR_HIDING.finditer(text))
+        self.places = [sign.start() for sign in signs]
+        self.ends = [never] * (len(signs) + 1)
+        following: dict[str, int] = {}
+        for index in range(len(signs) - 1, -1, -1):
+            sign = signs[index]
+            if sign[0] == ">":
+                continue
+            other = sign.end(1)
+            if sign[0]:
+                other = self.ends[following.get(sign[0], len(signs) - 1) + 1]
+                following[sign[0]] = index
+            self.ends[index] = min(other, self.ends[index + 1])
+
+    def end_from(self, place: int) -> int:
+        return self.ends[bisect_left(self.places, place)]
+
+
+def _hides(tag: str) -> bool:
+    """Whether the tag at the start of this text hides its element."""
+    head = _ANY_HEAD.match(tag)
+    return (head is not None and _HIDING_WORDS.search(tag, head.end()) is not None
+            and _Hiding(tag).end_from(head.end()) <= tag.rfind(">"))
+
+
+def _closed_hidden_elements(text: str) -> Iterator[tuple[int, int]]:
+    """Every element that its tag hides, from there to the last end tag of its name."""
+    lowered, last = _lowered(text), text.rfind(">")
+    closers = sorted((lowered[found.start(1):found.end(1)], found.start())
+                     for found in _CLOSER_WORD.finditer(text) if found.start() < last)
+    if not closers or not _HIDING_WORDS.search(text):
+        return
+    hiding = _Hiding(text)
+    signs = [place for place in hiding.places if text[place] == ">"]
+    spans: dict[str, tuple[int, int]] = {}      # name -> the last ">" before its last end tag, the end of that
+    place = 0
+    for head in _FOOTER_HEAD.finditer(text):
+        if head.start() < place:
+            continue
+        name = lowered[head.start(1):head.end(1)]
+        if name not in spans:
+            # An end tag can go on behind the name: </b> and </body> both end <b>.
+            found = closers[bisect_left(closers, (name,)):bisect_left(closers, (name + "\U0010ffff",))]
+            closer = max((start for _word, start in found), default=-1)
+            before = bisect_left(signs, closer)
+            spans[name] = (signs[before - 1], signs[before] + 1) if found and before else (-1, -1)
+        if hiding.end_from(head.end()) <= spans[name][0]:
+            place = spans[name][1]
+            yield head.start(), place
+
+
+def _open_hidden_element(text: str) -> Iterator[tuple[int, int]]:
+    """From the first tag that hides its element to the end of the text."""
+    if not _HIDING_WORDS.search(text):
+        return
+    hiding, last = _Hiding(text), text.rfind(">")
+    for head in _FOOTER_HEAD.finditer(text):
+        if hiding.end_from(head.end()) <= last:
+            yield head.start(), len(text)
+            return
+
+
+def _blank_named(text: str, name: str) -> str:
+    """The text with the line ends left from the first tag of this name to its last end tag, and of what is
+    behind the next one."""
+    head = re.search(rf"<{name}\b", text, re.IGNORECASE)
+    if head is None:
+        return text
+    last = text.rfind(">")
+    closers = [found.start() for found in re.finditer(f"</{name}", text, re.IGNORECASE) if found.start() < last]
+    if closers and head.end() <= text.rfind(">", 0, closers[-1]):
+        text = _cut(text, [(head.start(), text.find(">", closers[-1]) + 1)], line_ends=True)
+        head = re.search(rf"<{name}\b", text, re.IGNORECASE)
+    if head and head.end() <= text.rfind(">"):
+        text = _cut(text, [(head.start(), len(text))], line_ends=True)
+    return text
 
 
 _LATIN = re.compile("[A-Za-z]")
@@ -156,9 +336,13 @@ def key_block_header(folded: str, verb: str,
     if keep_contents:
         variants = (folded,)
     else:
+        shown = _cut(folded, _elements(folded), line_ends=False)
+        # Both historical tag shapes are stripped: one tolerates a stray quote
+        # inside a tag, the other does not. Stripping more only opens blocks
+        # wider, which is the fail-closed side for opening.
         variants = (
-            _TAG_WIDE.sub("", _NON_RENDERING.sub("", folded)),
-            _TAG_STRICT.sub("", _NON_RENDERING.sub("", folded)),
+            _cut(shown, _wide_tags(shown), line_ends=False),
+            _cut(shown, _strict_tags(shown), line_ends=False),
         )
     for text in variants:
         for wide in (False, True):
@@ -316,11 +500,6 @@ def _footer_tail(line: str) -> str | None:
 
 _PREFIX_HIDDEN_ELEMENTS = frozenset(NON_RENDERING_NAMES) | {
     "details", "frameset"}
-_HIDDEN_ELEMENT = re.compile(
-    r"<(\w+)\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
-    r"(?:\bhidden\b|display\s*:\s*none|visibility\s*:\s*hidden"
-    r"|\bpopover\b)(?:\"[^\"]*\"|'[^']*'|[^>])*>",
-    re.IGNORECASE)
 _OPEN_TAG = re.compile(r"<([a-zA-Z][\w-]*)\b")
 _CLOSE_TAG = re.compile(r"</\s*([a-zA-Z][\w-]*)\s*>")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -528,7 +707,7 @@ def _line_contexts(text: str, lines: list[str]) -> list[bool]:
                 poisoned = True
                 break
             tag = text[index:end]
-            hidden = _HIDDEN_ELEMENT.match(tag)
+            hidden = _hides(tag)
             opened = _OPEN_TAG.match(tag)
             name = opened.group(1).casefold() if opened else ""
             void = name in ("area", "base", "br", "col", "embed", "hr",
@@ -612,28 +791,12 @@ def _footer_scan(scan: str) -> str:
                     r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
                     r"%%.*", r"\$\$.*"):
         scan = re.sub(pattern, _blank, scan, flags=re.S | re.IGNORECASE)
-    scan = re.sub(
-        r"<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b)(\w+)\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
-        r"(?:\bhidden\b|display\s*:\s*none"
-        r"|visibility\s*:\s*hidden|\bpopover\b)"
-        r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*</\1[^>]*>",
-        _blank, scan, flags=re.S | re.IGNORECASE)
-    scan = re.sub(
-        r"<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b)\w+\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
-        r"(?:\bhidden\b|display\s*:\s*none"
-        r"|visibility\s*:\s*hidden|\bpopover\b)"
-        r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
-        _blank, scan, flags=re.S | re.IGNORECASE)
-    for name in NON_RENDERING_NAMES + ("frameset",):
-        scan = re.sub(
-            r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>"
-            r".*</" + name + r"[^>]*>",
-            _blank, scan, flags=re.S | re.IGNORECASE)
-        scan = re.sub(
-            r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
-            _blank, scan, flags=re.S | re.IGNORECASE)
-    scan = re.sub(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>", _blank, scan,
-                  flags=re.S)
+    if "<" in scan:
+        scan = _cut(scan, _closed_hidden_elements(scan), line_ends=True)
+        scan = _cut(scan, _open_hidden_element(scan), line_ends=True)
+        for name in NON_RENDERING_NAMES + ("frameset",):
+            scan = _blank_named(scan, name)
+        scan = _cut(scan, _wide_tags(scan), line_ends=True)
     scan = re.sub(r"\[.*\]\s*:", _blank, scan, flags=re.S)
     scan = re.sub(r"!\[.*\]\([^)]*\)", _blank, scan, flags=re.S)
     return scan
@@ -1367,8 +1530,7 @@ _HEADER_GAP = 24      # letters between the verb and the credential word,
 _MARKED_GAP = 200     # and where dashes or a tag stand beside them
 
 
-# Tags as above, but with bounds: a "<" behind which many quotation marks and
-# no ">" follow would take _TAG_WIDE a time that doubles with each of them.
+# Tags as above, but with bounds on what stands in quotes and how often.
 _SHORT_TAG = re.compile(r"<[^<>]*>")
 _QUOTED_TAG = re.compile(r"<(?:[^<>\"']|\"[^\"]{0,80}\"|'[^']{0,80}'){0,200}>")
 _HIDES = re.compile(rf"<(?:!--|({'|'.join(NON_RENDERING_NAMES)})\b[^<>]*>)")

@@ -54,7 +54,6 @@ _ROLE_PRIORITY = {
     "guide": 2,
     "concept": 2,
 }
-_NON_RENDERING = _cred_scan._NON_RENDERING
 _NON_RENDERING_OPEN = re.compile(
     r"<(?:" + "|".join(_cred_scan.NON_RENDERING_NAMES) + r")\b",
     re.IGNORECASE,
@@ -699,12 +698,9 @@ def _fold_relpath(rel_path: str) -> str:
 
 def _blank_non_rendering(text: str) -> str:
     """Remove non-rendering HTML elements while preserving newlines; truncate unclosed openers fail-closed."""
-    def _blank(match: re.Match) -> str:
-        return "\n" * match.group(0).count("\n")
-
     cleaned = text
     while True:
-        stripped = _NON_RENDERING.sub(_blank, cleaned)
+        stripped = _cred_scan.blank_elements(cleaned)
         if stripped == cleaned:
             break
         cleaned = stripped
