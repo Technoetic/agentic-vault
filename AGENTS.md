@@ -121,8 +121,10 @@ any of them changes what agents do in every vault after the update.
   `docs/codex.md` and `SECURITY.md` move to a new version together; `tests/test_release_metadata.py` and
   `tests/test_readme_truth.py` check them.
 - `README.md` is written in Korean and describes the current version only. A release updates its version
-  badge, tree line, current-version line, release and verification links, install refs and stamps, and adds
-  no version section or English text. What a release changes goes in its release note (`docs/releases/`,
+  badge, current-version line, release and verification links, install refs and stamps, and adds no version
+  section or English text. Its longer parts stand on five pages that follow the same rules: `docs/design.md`,
+  `docs/configuration.md`, `docs/commit-check.md`, `docs/optional-tools.md` and `docs/repository-tree.md`. The last
+  one holds the repository trees with their version line, file counts and pictures. What a release changes goes in its release note (`docs/releases/`,
   Korean) and verification record (`docs/verification/`, English); `docs/codex.md` keeps its English release
   sections. The README figures in `docs/screenshots/readme/` name the version they were counted from; redraw
   them when those counts change. Korean documents stay Korean and English documents stay English.

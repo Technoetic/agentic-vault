@@ -15,6 +15,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_MANIFEST = REPO_ROOT / ".claude-plugin" / "plugin.json"
 MARKETPLACE_MANIFEST = REPO_ROOT / ".claude-plugin" / "marketplace.json"
 README = REPO_ROOT / "README.md"
+# The pages that hold the longer parts of the README since v0.95.0.
+README_PAGES = tuple(REPO_ROOT / "docs" / name for name in (
+    "design.md", "configuration.md", "commit-check.md", "optional-tools.md", "repository-tree.md"))
+TREE_PAGE = REPO_ROOT / "docs/repository-tree.md"
 RELEASE_NOTE_V082 = REPO_ROOT / "docs" / "releases" / "v0.8.2.md"
 RELEASE_NOTE_V083 = REPO_ROOT / "docs" / "releases" / "v0.8.3.md"
 RELEASE_NOTE_V084 = REPO_ROOT / "docs" / "releases" / "v0.8.4.md"
@@ -290,8 +294,8 @@ REQUIRED_V0170_WIRING = (
     ("skills/agentic-vault/references/codex.md", "vault_adapters.py"),
     ("skills/agentic-vault/SKILL.md", "도구 어댑터(Aside) 상태"),
     ("docs/codex.md", "Claude Code 전용 자동 기동 훅 대신"),
-    ("README.md", "├── assets/adapters/aside/"),
-    ("README.md", "vault_adapters.py"),
+    ("docs/repository-tree.md", "├── assets/adapters/aside/"),
+    ("docs/repository-tree.md", "vault_adapters.py"),
     ("SECURITY.md", "**Optional Aside adapter**"),
     ("SECURITY.md", "선택형 Aside 어댑터 훅·도우미"),
 )
@@ -595,6 +599,11 @@ def _published_text(tag: str, relative: str) -> str:
 # published v0.68.0 README. Tag v0.68.0 (6ee37746) holds every section byte for byte; CI checks
 # out with fetch-depth: 0, and _published_text skips when a tag is absent.
 LAST_SECTIONED_README_TAG = "v0.68.0"
+
+
+def _manual() -> str:
+    """The current README and the pages that hold its longer parts."""
+    return "\n".join(path.read_text(encoding="utf-8") for path in (README, *README_PAGES))
 
 
 def _sectioned_readme() -> str:
@@ -984,7 +993,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertFalse((REPO_ROOT / "docs/webapp-principles.md").exists())
         self.assertTrue((REPO_ROOT / "docs/releases" / f"v{EXPECTED}.md").is_file())
         self.assertIn(EXPECTED_BADGE_LINE, readme_lines)
-        self.assertIn(EXPECTED_TREE_LINE, readme_lines)
+        self.assertIn(EXPECTED_TREE_LINE, TREE_PAGE.read_text(encoding="utf-8").splitlines())
         self.assertIn(f"현재 버전은 **v{EXPECTED}**", readme)
         self.assertIn(f"releases/tag/v{EXPECTED_PUBLIC_REF}", readme)
         self.assertIn(f"[이번 변경·검증 범위](docs/releases/v{EXPECTED}.md)", readme)
@@ -995,9 +1004,10 @@ class ReleaseMetadataTests(unittest.TestCase):
             refs = [line.strip() for line in install_doc.splitlines() if line.startswith("codex plugin marketplace add Technoetic/agentic-vault --ref ")]
             self.assertTrue(refs)
             self.assertEqual(set(refs), {f"codex plugin marketplace add Technoetic/agentic-vault --ref v{EXPECTED_PUBLIC_REF}"})
+        design = (REPO_ROOT / "docs/design.md").read_text(encoding="utf-8")
         for section in EXPECTED_HEALTHCHECK_SECTIONS:
             with self.subTest(section=section):
-                self.assertIn(section, readme)
+                self.assertIn(section, design)
 
     def test_release_note_records_v082_contract(self) -> None:
         self.assertTrue(
@@ -2458,9 +2468,9 @@ class V0470SharedSurfaceTests(unittest.TestCase):
     SOURCE_STALE = ("그 가운데 열한 항목", "대조 검토가 찾은 열한 항목", "대조 검토에서 나온 열한 항목",
                     "eleven items from a review", "eleven items of a review")
 
-    def test_readme_tree_lists_the_contributor_guide(self) -> None:
-        readme = README.read_text(encoding="utf-8")
-        tree = readme[readme.index("agentic-vault/\n├── .claude-plugin/"):]
+    def test_repository_tree_lists_the_contributor_guide(self) -> None:
+        page = TREE_PAGE.read_text(encoding="utf-8")
+        tree = page[page.index("agentic-vault/\n├── .claude-plugin/"):]
         tree = tree[:tree.index("```")]
         # Root AGENTS.md and .claude/CLAUDE.md, each on its own top-level line; no root CLAUDE.md.
         entries = [line.split("←")[0].strip() for line in tree.splitlines() if line.startswith("├── ")]
@@ -2601,7 +2611,7 @@ class V0470SharedSurfaceTests(unittest.TestCase):
                       _section(release, "## 하위호환·업그레이드").splitlines())
         record = _folded(V0470ReleaseMetadataTests.VERIFICATION.read_text(encoding="utf-8"))
         self.assertIn("root `AGENTS.md` and `.claude/CLAUDE.md`", record)
-        readme = README.read_text(encoding="utf-8")
+        readme = _manual()
         sectioned = _sectioned_readme()
         korean = _section(sectioned, "## v0.47.0 — 안내서 대조 검토 반영과 aside-repl 절차 명령")
         english = _section(sectioned, "## v0.47.0 — guide-comparison fixes and the aside-repl procedure command")
@@ -2699,7 +2709,7 @@ class V0470SharedSurfaceTests(unittest.TestCase):
                         "only the first 120 characters"):
             with self.subTest(literal=literal):
                 self.assertIn(literal, section)
-        row = next(line for line in README.read_text(encoding="utf-8").splitlines()
+        row = next(line for line in (REPO_ROOT / "docs/configuration.md").read_text(encoding="utf-8").splitlines()
                    if line.startswith("| `constraints_note` |"))
         self.assertIn("적용 범위와 이유", row)
         self.assertIn("이유가 사라진 항목은 지운다", row)
@@ -3187,9 +3197,9 @@ class V0480SharedSurfaceTests(unittest.TestCase):
         )
         self.assertIn("](docs/antigravity.md)", current)
 
-    def test_readme_tree_lists_the_antigravity_package(self) -> None:
-        readme = README.read_text(encoding="utf-8")
-        tree = readme[readme.index("agentic-vault/\n├── .claude-plugin/"):]
+    def test_repository_tree_lists_the_antigravity_package(self) -> None:
+        page = TREE_PAGE.read_text(encoding="utf-8")
+        tree = page[page.index("agentic-vault/\n├── .claude-plugin/"):]
         tree = tree[:tree.index("```")]
         lines = {line.split("←")[0].strip(): line for line in tree.splitlines()}
         column = len(EXPECTED_TREE_LINE.split("←")[0])
@@ -3588,9 +3598,9 @@ class V0500ReleaseMetadataTests(unittest.TestCase):
     def test_readme_and_codex_description_name_only_local_branches_and_tags(self) -> None:
         # The v0.68.0 README summaries (read from that tag) and the published v0.50.0 Codex description carry
         # the same local-only boundary (final-candidate check, minor): section 14c consults refs/heads and
-        # refs/tags only. The current README names the same boundary in its integrity-gate table.
-        readme = _folded((REPO_ROOT / "README.md").read_text(encoding="utf-8"))
-        self.assertIn("로컬 분기·태그 밖 HEAD", readme)
+        # refs/tags only. The page on the commit check names the same boundary in its table.
+        readme = _folded(_manual())
+        self.assertIn("로컬 분기·태그 밖 HEAD", _folded((REPO_ROOT / "docs/commit-check.md").read_text(encoding="utf-8")))
         self.assertNotIn("detached HEAD no branch or tag contains", readme)
         self.assertNotIn("어느 분기·태그에도", readme)
         # The tag is read last: without it the rest of the test is skipped, not the current-README checks.
@@ -3626,8 +3636,8 @@ class V0510ReleaseMetadataTests(unittest.TestCase):
         self.assertLess(readme.index("## 🌐 English overview"), readme.index("📜 이전 버전 변경 이력"))
 
     def test_active_install_and_stamp_lines_have_no_stale_versions(self) -> None:
-        # The README describes only the current version, so all of it is active.
-        active_readme = README.read_text(encoding="utf-8")
+        # The README and its pages describe only the current version, so all of them are active.
+        active_readme = _manual()
         self.assertIn(f"git 볼트의 healthcheck 스탬프는 `engine={EXPECTED}`이다.", active_readme)
         self.assertNotIn("engine=0.48.0", active_readme)
         self.assertNotIn("releases/tag/v0.48.0", active_readme)
@@ -3863,7 +3873,7 @@ class V0520ReleaseMetadataTests(unittest.TestCase):
         self.assertIn("v0.46.0부터 v0.52.0까지", korean)
         self.assertIn("unchanged from v0.46.0 through v0.52.0", english)
         # No text offers the candidate as a release, an install ref or a package address.
-        current = README.read_text(encoding="utf-8")
+        current = _manual()
         for stale in ("releases/tag/v0.52.0", "--ref v0.52.0", "tree/v0.52.0/", "engine=0.52.0"):
             with self.subTest(stale=stale):
                 self.assertNotIn(stale, readme)
@@ -4147,7 +4157,7 @@ class V0521ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(_module_constant(HEALTHCHECK_SCRIPT, "ENGINE_VERSION"), EXPECTED)
 
     def test_readme_sections_link_the_v0521_documents_and_name_the_candidate(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+        readme = _manual()
         sectioned = _sectioned_readme()
         overview = sectioned.index("## 🌐 English overview")
         history = sectioned.index("📜 이전 버전 변경 이력")
@@ -7611,7 +7621,7 @@ class V0890ReleaseMetadataTests(unittest.TestCase):
                 self.assertIn(literal, section)
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("현재 버전은 **v"+EXPECTED+"**이며", readme)
-        self.assertIn("bad_parameter", readme)
+        self.assertIn("bad_parameter", (REPO_ROOT / "docs/optional-tools.md").read_text(encoding="utf-8"))
 
 
 class V0900ReleaseMetadataTests(unittest.TestCase):

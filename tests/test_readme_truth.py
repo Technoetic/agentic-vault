@@ -17,6 +17,10 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
+# The pages that hold the longer parts of the manual. What they state is checked like the README.
+PAGES = tuple(ROOT / "docs" / name for name in (
+    "design.md", "configuration.md", "commit-check.md", "optional-tools.md", "repository-tree.md"))
+TREE_PAGE = ROOT / "docs" / "repository-tree.md"
 HEALTHCHECK = ROOT / "skills" / "agentic-vault" / "scripts" / "vault_healthcheck.py"
 TEMPLATES = ROOT / "assets" / "templates"
 WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
@@ -28,7 +32,7 @@ NUMBER_WORDS = {
     "seven": 7, "eight": 8, "nine": 9, "ten": 10,
 }
 
-# (quantity, pattern). Each pattern captures one count claim in README prose.
+# (quantity, pattern). Each pattern captures one count claim in the prose of the README or its pages.
 PROSE_CLAIMS = (
     ("commands", r"슬래시 명령 (\d+)종"),
     ("commands", r"(\d+)개 슬래시 커맨드"),
@@ -109,8 +113,9 @@ class ReadmeCountTests(unittest.TestCase):
 
     def test_prose_counts_match_files(self) -> None:
         checked = {name: 0 for name in self.counts}
+        manual = "\n".join([self.readme, *(page.read_text(encoding="utf-8") for page in PAGES)])
         for quantity, pattern in PROSE_CLAIMS:
-            for match in re.finditer(pattern, self.readme):
+            for match in re.finditer(pattern, manual):
                 token = match.group(1)
                 if not token.isdigit() and token.lower() not in NUMBER_WORDS:
                     continue
@@ -121,8 +126,9 @@ class ReadmeCountTests(unittest.TestCase):
             with self.subTest(quantity=quantity):
                 self.assertGreater(seen, 0, f"no README prose claim found for {quantity}")
 
-    def test_readme_tree_lists_every_template_file(self) -> None:
-        tree = self.readme[self.readme.index("├── assets/templates/"):]
+    def test_repository_tree_lists_every_template_file(self) -> None:
+        page = TREE_PAGE.read_text(encoding="utf-8")
+        tree = page[page.index("├── assets/templates/"):]
         tree = tree[:tree.index("```")]
         for path in TEMPLATES.iterdir():
             if path.is_file():
@@ -169,6 +175,9 @@ class PublicDocsTests(unittest.TestCase):
     def test_readme_describes_only_the_current_version_in_korean(self) -> None:
         # Per-release text lives in docs/releases/ (Korean) and docs/verification/ (English).
         readme = README.read_text(encoding="utf-8")
+        for page in PAGES:
+            with self.subTest(page=page.name):
+                self.assertIsNone(re.search(r"(?m)^## v\d", page.read_text(encoding="utf-8")))
         for stale in ("## 🌐 English overview", "](#-english-overview)", "📜 이전 버전 변경 이력",
                       "## 🧬 영감 / 출처"):
             with self.subTest(stale=stale):
@@ -186,7 +195,7 @@ class PublicDocsTests(unittest.TestCase):
                 self.assertIn(target, index)
 
     def test_relative_links_resolve(self) -> None:
-        for document in (README, ROOT / "SECURITY.md", ROOT / "docs" / "README.md",
+        for document in (README, *PAGES, ROOT / "SECURITY.md", ROOT / "docs" / "README.md",
                          ROOT / "docs" / "codex.md", ROOT / "docs" / "antigravity.md",
                          ROOT / "docs" / "releases" / f"v{manifest_version()}.md",
                          ROOT / "docs" / "verification" / f"v{manifest_version()}.md"):

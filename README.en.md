@@ -5,9 +5,10 @@ and Antigravity** share. When you finish a piece of work, the assistant writes t
 notes. A new conversation starts with that handoff.
 
 **Korean only:** the command texts, the note templates, the rules, the messages of the checks and the full manual,
-[README.md](README.md), are written in Korean; this page is a summary. You can still work in English. Say so when
-you make the vault: "I read and write English. Write all notes in English." In one trial the notes and `CLAUDE.md`
-then came out in English, except for a few labels that the plugin reads. Leave those as they are.
+[README.md](README.md), are written in Korean; this page is a summary. You can work in English. Say so when you make
+the vault: "I read and write English. Write all notes in English." In one trial the notes and `CLAUDE.md` came out in
+English, except for a few labels that the plugin reads (leave those). Unless you ask, expect Korean notes. The setting
+`language` in `00-meta/vault-config.json` (`ko` or `en`) changes only the section titles of `/vault-day`.
 
 ## Is it for you?
 
@@ -146,8 +147,7 @@ and the closing command shows you the sentences first and sends only those that 
 A Claude Code plugin that you registered with `#v…` stays at that version. Remove the registration with
 `claude plugin marketplace remove agentic-vault` and run the two install lines with the new number. Without a
 number, use `/plugin marketplace update agentic-vault` and then the update in the `/plugin` window, or
-`claude plugin update agentic-vault@agentic-vault` in a terminal. It does not update by itself unless you switch
-that on.
+`claude plugin update agentic-vault@agentic-vault` in a terminal. It updates by itself only if you switch that on.
 
 For Codex, run `codex plugin marketplace remove agentic-vault-local` and then the two install lines with the new
 number. For Antigravity, run the install line with the new number. An update does not change your vaults: run

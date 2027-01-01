@@ -15,6 +15,11 @@ point-in-time plans, designs and verification logs and may not match current beh
 
 | 문서 | 내용 |
 |---|---|
+| [design.md](design.md) | 엔진과 볼트의 분리, 계층형 메모리, 세션 시작 때 넣는 글의 토큰 예산과 글자 상한, 규칙 파일의 소유와 교훈 루프, 세션 사이클과 체크포인트, 6개 핵심 철학 |
+| [configuration.md](configuration.md) | `00-meta/vault-config.json`의 기본 키와 선택 키, 적용되지 않는 키의 처리, 백업 범위를 미리 보는 명령 |
+| [commit-check.md](commit-check.md) | 커밋 검사와 전체 검사: 치명·관리성 등급, 종료 코드, 읽는 범위와 한도, 로컬 훅의 한계, 검사가 알리지 않는 것 |
+| [optional-tools.md](optional-tools.md) | 선택형 도구와 어댑터, 기억·운영 도구 안내 표, 관련 노트 연결, 장기 기억 MCP 연동과 무엇이 밖으로 나가는지 |
+| [repository-tree.md](repository-tree.md) | 저장소 트리, `/vault-init`이 만드는 볼트 트리, Antigravity 생성 패키지 구성 |
 | [evaluation-integrity.md](evaluation-integrity.md) | 쌍 어블레이션 기여도·`illusion_of_memory_use` 감사(`scripts/eval_activation.py` · `evaluate_lesson_cue_effects.py --ablation-audit`), 복제 앵커 격리 기반 순차 전이 `BWT/FWT`(`evaluate_memory_lifecycle.py --transfer-audit`), 다회 시드 집계 무결성·합성 규모 외삽 스위프(`scripts/eval_integrity.py`, v0.66.0) |
 | [append-io.md](append-io.md) | 크래시로 잘린 append-only 로그 마지막 불완전 행 절단·`fsync`·`ftruncate` 롤백 및 내용 비노출 검사/복구(`vault_append_io.py`, v0.62.0) |
 | [diagnostic-codes.md](diagnostic-codes.md) | 핵심 엔진·검증기(`vault_lint_extensions.py`·`vault_doctor.py`·`vault_derived_audit.py`·`eval_integrity.py`)의 닫힌 경고·진단·실패·오류 코드 AST 자동 생성 카탈로그(`scripts/verify_doc_code_parity.py --write-code-catalog` · `--check-code-catalog`, v0.85.0) |
@@ -95,8 +100,8 @@ point-in-time plans, designs and verification logs and may not match current beh
 | [validation.md](validation.md) | `0.9.0-local.1` 시점의 로컬 개선판 검증 기록 (역사 기록) |
 | [plans/](plans/) | 구현 계획 |
 | [superpowers/](superpowers/) | 에이전트 작업용 구현 계획([plans/](superpowers/plans/))과 설계 명세([specs/](superpowers/specs/)) |
-| [screenshots/](screenshots/) | README 이미지 자산 |
-| [art/](art/) | README 시각화 SVG 자산 (`md-viz` 라이트·다크 쌍) |
+| [screenshots/](screenshots/) | README와 [design.md](design.md)의 이미지 자산 |
+| [art/](art/) | README와 [design.md](design.md)·[repository-tree.md](repository-tree.md)의 시각화 SVG 자산 (`md-viz` 라이트·다크 쌍) |
 
 내부 작업 기록을 별도 폴더로 옮기는 작업은 링크와 테스트 참조가 넓어 아직 하지 않았다.
 Moving internal records into a separate folder is deferred because many links and tests
