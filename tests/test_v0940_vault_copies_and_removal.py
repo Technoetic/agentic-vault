@@ -585,7 +585,7 @@ class RemovalTests(VaultCase):
         tool = self.write(f"{VAULT_SCRIPTS}/my_tool.py", "print('mine')\n")
         path = self.vault / state.STATE_REL
         manifest = json.loads(path.read_text(encoding="utf-8"))
-        names = ("20-knowledge/concepts/Note.md", "../outside.txt", outside.as_posix(), f"{VAULT_SCRIPTS}/my_tool.py",
+        names = ("20-knowledge/concepts/Note.md", "../outside.txt", "C:/outside.txt", f"{VAULT_SCRIPTS}/my_tool.py",
                  f"{VAULT_SCRIPTS}/../../20-knowledge/concepts/Note.md")
         for name, target in zip(names, (note, outside, outside, tool, note)):
             manifest["entries"].append({"path": name, "ownership": "managed",
@@ -598,6 +598,28 @@ class RemovalTests(VaultCase):
         self.assertEqual({self.found(report)[name] for name in names}, {"not_managed_surface"})
         self.assertTrue(note.is_file() and outside.is_file() and tool.is_file())
         self.assertFalse((self.vault / CHECKER).exists())
+
+    def test_an_absolute_path_in_a_manifest_deletes_nothing_outside(self) -> None:
+        self.install()
+        state.record_install_state(self.vault)
+        outside = self.root / "outside.txt"
+        outside.write_bytes(b"outside")
+        name = outside.as_posix()
+        path = self.vault / state.STATE_REL
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["entries"].append({"path": name, "ownership": "managed", "sha256": hashlib.sha256(b"outside").hexdigest()})
+        manifest["manifest_sha256"] = state._canonical_manifest_sha256(manifest)
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        report = state.uninstall_managed(self.vault, apply=True)
+
+        self.assertTrue(outside.is_file())
+        if name.startswith("/"):    # No release writes such a path: the record is refused before anything is deleted.
+            self.assertEqual(report["removed"], [])
+            self.assertTrue((self.vault / CHECKER).is_file())
+        else:
+            self.assertEqual(self.found(report)[name], "not_managed_surface")
+            self.assertFalse((self.vault / CHECKER).exists())
 
     def test_an_older_record_does_not_vouch_for_an_edited_file(self) -> None:
         self.append(WORKFLOW_RULE)
