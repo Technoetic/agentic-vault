@@ -590,6 +590,28 @@ class SecretInCommitTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {'vault_egress': None}):
             self.assertEqual(health._secrets_in_commit({'n.md': note(body=self.SECRET)}, self.CONFIG), ([], 0))
 
+    def test_a_secret_raised_to_fatal_blocks_the_commit_as_it_blocks_the_full_check(self):
+        """The named lines take over the level of the one finding in whose place they stand."""
+        notes = {name: note(body=body) for name, body in (
+            ('each line.md', 'password: hunter2secret\n\n**비밀번호:** hunter2xyz9\n'), ('below.md', '비밀번호:\n\nhunter2xyz9\n'),
+            ('two lines.md', '토큰:\nabcdefghijkl\n\nDB_PASSWORD=abcd1234y\n'), ('no number.md', '토큰:\nabcdefghijkl\n'),
+            ('a label only.md', '**비밀번호:** hunter2xyz9\n'), ('harmless.md', '열쇠는 서랍에 있다.\n'), ('a link.md', '[[harmless#없는 절]]\n'))}
+        changes = [health.StagedChange('M', path) for path in notes]
+        found_by_the_filter = {'each line.md', 'below.md', 'two lines.md', 'no number.md'}
+        for raised, fatal in (((), set()), (('egress-secret',), found_by_the_filter), (('missing-anchor',), {'a link.md'}),
+                              (('egress-secret', 'missing-anchor'), {*found_by_the_filter, 'a link.md'})):
+            with self.subTest(raised=raised), mock.patch.object(
+                    health, '_validated_warning_policy', return_value={'promoted_codes': list(raised)}):
+                staged = health.staged_extension_warnings(notes, self.CONFIG, changes, incomplete=False)
+                full = health.extension_warnings(notes, self.CONFIG)
+                for found in (staged, full):
+                    self.assertEqual({x['path'] for x in found if x['severity'] == 'fatal'}, fatal)
+                self.assertEqual([(x['line'], x['severity']) for x in staged if x['path'] == 'each line.md'],
+                                 [(line, 'fatal' if 'egress-secret' in raised else 'warning') for line in (6, 8)])
+                # A scan that could not read every note raises nothing, as before.
+                staged = health.staged_extension_warnings(notes, self.CONFIG, changes, incomplete=True)
+                self.assertNotIn('fatal', {x['severity'] for x in staged})
+
     def test_the_last_named_line_of_many_says_how_many_there_are_more(self):
         for count, lines, more in ((20, 20, 0), (21, 20, 1), (500, 20, 480)):
             found, read = health._secrets_in_commit({'n.md': note(body=self.SECRET * count)}, self.CONFIG)
@@ -677,6 +699,21 @@ class GitTests(unittest.TestCase):
                 write(folder, {path: data})
         self.git('add', '-A', cwd=folder)
         return self.git('commit', '-q', '-m', 'change', expected=expected, cwd=cwd or folder)
+
+    def test_the_command_refuses_a_secret_in_a_vault_that_raises_it(self):
+        from vault_warning_policy import build_promotion_certificate
+        policy = {'levels': {'egress-secret': 'fatal'}, 'certificate': build_promotion_certificate()}
+        self.build()
+        write(self.top, {'00-meta/vault-config.json': settings(warning_policy=policy), '00-meta/index.md': index('n'),
+                         '20-knowledge/n.md': note(body='password: hunter2secret\n')})
+        self.git('add', '-A')
+        for args, line in ((('--staged',), 'fatal: 20-knowledge/n.md:6 [egress-secret]'), ((), '이슈 1건(치명 1건)')):
+            code, out, err = run_main(self.top, *args)
+            with self.subTest(args=args):
+                self.assertEqual((code, line in out + err), (1, True), out + err)
+        write(self.top, {'20-knowledge/n.md': note(body='비밀번호는 금고에 있다.\n')})
+        self.git('add', '-A')
+        self.assertEqual([run_main(self.top, *args)[0] for args in (('--staged',), ())], [0, 0])
 
     def assert_blocked(self, output, *lines):
         """These findings and no other, then the next step."""
