@@ -534,8 +534,8 @@ class StartNoticeTests(_StartCase):
         def small_budget_after_a_compaction() -> None:
             self.make_vault(handoff_max_tokens=60, hot_max_tokens=60)
 
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        announced, _, rest = readme.partition("다음 셋은 대화에 알린다.")[2].partition("그 밖의 이유로 빠진 것은 알리지 않는다.")
+        page = (ROOT / "docs" / "design.md").read_text(encoding="utf-8")
+        announced, _, rest = page.partition("다음 셋은 대화에 알린다.")[2].partition("그 밖의 이유로 빠진 것은 알리지 않는다.")
         silent = rest.split("\n\n", 1)[0]
         self.assertEqual(announced.count("\n- "), 3)
         for part in ("설정 파일이나 철회 목록", "읽을 수 없을 때", "handoff 노트 파일이 없을 때"):

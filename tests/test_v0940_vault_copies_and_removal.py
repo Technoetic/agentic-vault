@@ -210,11 +210,13 @@ class ListTests(unittest.TestCase):
             self.skipTest("release tags are not available")
         self.assertEqual(code, 0, "run scripts/generate_engine_copies.py --write")
 
-    def test_the_readme_states_how_much_is_copied(self) -> None:
+    def test_the_readme_and_the_page_on_the_check_state_how_much_is_copied(self) -> None:
         size = sum(len(state._bundled_bytes(rel)) for rel in NEEDED)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertEqual(readme.count(f"커밋 검사에 필요한 파일 {len(NEEDED)}개(약 {size / 1e6:.1f}MB)"), 2)
-        self.assertIn(f"검사기 쪽 {len(state.COMMIT_CHECK_FILES)}개와 `assets/git-hooks/`의 훅 {len(state.GIT_HOOKS)}개", readme)
+        page = (ROOT / "docs/commit-check.md").read_text(encoding="utf-8")
+        for text in (readme, page):
+            self.assertEqual(text.count(f"커밋 검사에 필요한 파일 {len(NEEDED)}개(약 {size / 1e6:.1f}MB)"), 1)
+        self.assertIn(f"검사기 쪽 {len(state.COMMIT_CHECK_FILES)}개와 `assets/git-hooks/`의 훅 {len(state.GIT_HOOKS)}개", page)
 
 
 class ContentTests(unittest.TestCase):
