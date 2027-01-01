@@ -29,6 +29,8 @@ withholds a whole note, the search still cites its other lines. It can also cite
 `vault_read_note` leaves out because it is not rendered, such as the content of `<textarea>` or an
 example in a code block. It leaves out notes that seem to hold a key block, such as a private key:
 `diagnostics.withheld_notes` gives their number, no path is named, and `search_complete` is false.
+The rule is wide. It also leaves out an ordinary note in which a word such as `begin`, `login`,
+`original`, `engine` or `plugin` stands together with `key`, `token` or `password`.
 The command leaves out no such note and hides no secret.
 
 `auto`, `bm25` and `hybrid` read the notes that they return a second time to check that
