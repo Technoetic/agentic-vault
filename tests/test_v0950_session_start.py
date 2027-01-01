@@ -26,6 +26,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import vault_doctor
+import vault_healthcheck
 
 MODES = ("startup", "resume", "clear", "compact", "antigravity")
 HOT_HEADER = "=== HOT CONTEXT ==="
@@ -58,6 +59,10 @@ hook = load_hook()
 def made(template: str = TEMPLATE, name: str = NAME, date: str = "2026-01-02") -> str:
     """The note that /vault-init writes from the template."""
     return template.replace("{{VAULT_NAME}}", name).replace("{{DATE}}", date)
+
+
+def front_lines(text: str) -> list[str]:
+    return text.split("---\n", 2)[1].splitlines()
 
 
 def body_lines(text: str) -> list[str]:
@@ -173,6 +178,11 @@ class HotTemplateTests(SessionStartCase):
         unknown = [line for line in body_lines(TEMPLATE) if line not in hook._HOT_FIXED_LINES
                    and hook._hot_placeholder(line, NAME) is None and not re.fullmatch("-[ ]*", line)]
         self.assertEqual(unknown, [])
+        for line in [*front_lines(TEMPLATE), *front_lines(made())]:
+            self.assertIsNotNone(hook._HOT_FRONT_LINE.fullmatch(line), line)
+        # Every label and heading of the template ends what stands below the label above it.
+        parts = [line for line in body_lines(TEMPLATE) + body_lines(made()) if line.startswith(("**", "#"))]
+        self.assertEqual([line for line in parts if not hook._HOT_NEXT_PART.match(line)], [])
         # A line that asks for something stands in parentheses behind a label; the two fixed kinds are named here.
         asks = [line for line in body_lines(TEMPLATE) if re.match(r"\*\*[^*]+\*\*:", line) and "(" in line
                 and not line.startswith("**하드 룰 요약**")]
@@ -201,16 +211,66 @@ class HotTemplateTests(SessionStartCase):
 
     def test_what_the_user_wrote_below_a_placeholder_keeps_its_label(self) -> None:
         for body, expected in (
-            (f"{NOTES}\n- [[One]]\n-\n-\n\nend", "**핵심 노트 5선**:\n- [[One]]\n\nend"),
-            (f"{NOTES}\n\n- [[One]]\n  more\n- ", "**핵심 노트 5선**:\n\n- [[One]]\n  more"),
+            (f"{NOTES}\n- [[One]]\n-\n-\n\nend", "**핵심 노트 5선**:\n- [[One]]\n-\n-\n\nend"),
+            (f"{NOTES}\n\n- [[One]]\n  more\n- ", "**핵심 노트 5선**:\n\n- [[One]]\n  more\n-"),
             (f"{STATE}\nIt began.\n\n{OPEN}", "**지금 상태 (2026-01-02)**:\nIt began."),
             (f"{OPEN}\n- [ ] choose\n-", "**최우선 미결**:\n- [ ] choose\n-"),
             (f"{NOTES}\n-\n\n## Mine\n-\n- a", "## Mine\n-\n- a"),
-            (f"{NOTES}\n\nA paragraph.\n\n-", "A paragraph.\n\n-"),
+            (f"{NOTES}\n\nA paragraph.\n\n-", "**핵심 노트 5선**:\n\nA paragraph.\n\n-"),
+            (f"{NOTES}\n-\n-\n\n1. [[One]]", "**핵심 노트 5선**:\n-\n-\n\n1. [[One]]"),
+            (f"**지금 상태 (2026-01-03)**: It began.\n\n{OPEN}\n\n- no supplier yet",
+             "**지금 상태 (2026-01-03)**: It began.\n\n**최우선 미결**:\n\n- no supplier yet"),
+            (f"{OPEN}\n**Supplier**: none yet", "**최우선 미결**:\n**Supplier**: none yet"),
+            (f"{STATE}\n\nIt began.", "**지금 상태 (2026-01-02)**:\n\nIt began."),
+            (f"{IDENTITY}\n\nNotes on pots.", f"**이 볼트는**: {NAME}\n\nNotes on pots."),
+            (f"{OPEN}\n#urgent pots", "**최우선 미결**:\n#urgent pots"),
+            (f"{OPEN}\n\n---\nmine", "**최우선 미결**:\n\n---\nmine"),
+            (f"{OPEN}\n{GUIDE}\nmine", f"**최우선 미결**:\n{GUIDE}\nmine"),
+            (f"mine\n{OPEN}\n\n{NOTES}\n-\n\n**하드 룰 요약**: own", "mine\n\n**하드 룰 요약**: own"),
+            (f"{STATE}\n\n{OPEN}\n\n{NOTES}\n-\n- a", "**핵심 노트 5선**:\n-\n- a"),
             (IDENTITY.replace(NAME, "만든 물건의 기록"), "**이 볼트는**: 만든 물건의 기록"),
         ):
             with self.subTest(body=body):
                 self.assert_hot(body, expected)
+
+    def test_a_line_of_the_user_in_the_front_matter_is_shown(self) -> None:
+        fixed = [line for line in body_lines(made()) if line in hook._HOT_FIXED_LINES]
+        rest = "\n\n".join(["\n".join(fixed[:1]), "\n".join(fixed[1:3]), fixed[3]])
+        front, body = made().split("---\n", 2)[1:]
+        for own in (
+            front + 'summary: "pots and orders, read [[Stock]] first"\n',
+            "note: read [[Stock]] first\n" + front,
+            front.replace("hot — 볼트 핫 컨텍스트", "Pots"),
+            front.replace("[hot, context]", "[hot, context, pots]"),
+            front.replace("status: active", "status: draft"),
+            front.replace("created: 2026-01-02", "created: 2026-01-02 by hand"),
+            "Order no pots before March.\n",
+        ):
+            with self.subTest(own=own):
+                self.assert_hot(f"---\n{own}---\n{body}", f"---\n{own}---\n\n{rest}")
+                self.assertEqual(vault_doctor.diagnose(self.vault)[0]["sections"]["hot"]["reason_code"], "section_ready")
+        for own in (front.replace("updated: 2026-01-02", "updated: 2026-11-30"), "".join(reversed(front.splitlines(True)))):
+            self.assert_unfilled(f"---\n{own}---\n{body}")
+
+    def test_the_note_as_vault_init_leaves_it(self) -> None:
+        command = (ROOT / "commands" / "vault-init.md").read_text(encoding="utf-8")
+        self.assertRegex(command, '"이 볼트는" 줄에서 ` — ` 뒤의 괄호 안내는, .*한 문장으로 바꾸고 말하지 않았으면 ` — `와 함께 지워라')
+        dash = IDENTITY.index(" — ")
+        bare = made().replace(IDENTITY, IDENTITY[:dash])
+        self.assert_unfilled(bare)
+        self.assertEqual(vault_doctor.diagnose(self.vault)[0]["sections"]["hot"]["reason_code"], "template_unfilled")
+        purpose = IDENTITY[:dash] + " — pots and orders."
+        self.write("hot.md", made().replace(IDENTITY, purpose))
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                shown = self.hot(mode).splitlines()
+                self.assertIn(purpose, shown)
+                self.assertEqual([line for line in shown if line.startswith(("**지금", "**최우선", "**핵심"))], [])
+        # The name of another vault is a word of the user, and without a placeholder line the note stays as it is.
+        other = bare.replace(NAME, "Other Vault")
+        self.write("hot.md", other)
+        self.assertIn("**이 볼트는**: Other Vault", self.hot("startup"))
+        self.assert_hot(IDENTITY[:dash], IDENTITY[:dash])
 
     def test_sentences_with_such_words_stay(self) -> None:
         for body in (
@@ -264,6 +324,14 @@ class HotTemplateTests(SessionStartCase):
         section = command.split("## 2. hot", 1)[1].split("\n## ", 1)[0]
         for words in ("자리표시가 나왔으면", "사용자에게 묻지 마라", "지워라"):
             self.assertIn(words, section)
+
+    def test_the_session_close_adds_a_missing_anchor_line_that_the_check_reads(self) -> None:
+        command = (ROOT / "commands" / "vault-session-end.md").read_text(encoding="utf-8")
+        section = command.split("## 1. handoff", 1)[1].split("\n## ", 1)[0]
+        form = re.search(r"이 줄\(``([^\n]+?) ``\)이나 위 섹션이 없으면 더하고", section)[1]
+        self.assertIn("나머지는 그대로 두라", section)
+        for value in ("0123abc", "(없음)"):
+            self.assertRegex(form.replace("<값>", value), vault_healthcheck.ANCHOR_RE)
 
 
 if __name__ == "__main__":

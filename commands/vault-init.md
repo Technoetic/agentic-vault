@@ -54,7 +54,7 @@ python -c "import pathlib; [pathlib.Path(d).mkdir(parents=True, exist_ok=True) f
 `00-meta/hot.md`의 "이 볼트는" 줄에서 ` — ` 뒤의 괄호 안내는, 사용자가 볼트의 쓰임을 말했으면 그 내용의 한 문장으로 바꾸고 말하지 않았으면 ` — `와 함께 지워라(묻지 마라).
 
 0에서 기존 노트를 그대로 쓰기로 했으면(프로젝트명이 없어도):
-- `00-meta/vault-config.json`의 `handoff_note`에 인계 노트, `tasks_note`(없는 키라 더한다)에 할 일 노트의 볼트 기준 경로를 적는다. 결정 노트는 설정이 없고 index로 찾으므로, 셋 모두 `00-meta/index.md`의 "## 프로젝트"에 등록한다.
+- `00-meta/vault-config.json`의 `handoff_note`에 인계 노트, `tasks_note`(없는 키라 더한다)에 할 일 노트의 볼트 기준 경로를 적는다. 인계 노트에 기준 커밋 줄이 없으면 검사가 첫 `/vault-session-end`까지 그렇게 알린다고 말해 두라. 결정 노트는 설정이 없고 index로 찾으므로, 셋 모두 `00-meta/index.md`의 "## 프로젝트"에 등록한다.
 - 새로 만든 노트에서 만들지 않은 노트를 가리키는 링크(`[[<프로젝트명> handoff]]` 등)는 기존 노트 이름으로 바꾼다.
 
 0에서 노트가 있는 폴더도 검사하기로 했으면 `frontmatter_roots`에 그 폴더를 더하고(예: `"notes"`, 볼트 루트의 노트는 파일 이름), 7의 healthcheck를 `--output "<볼트 밖 임시 파일>"`을 붙여 실행해 리포트 1~4절에 나온 그 폴더의 노트를 세라. 있으면 "지금 노트 <N>개가 검사에 걸립니다. 고칠 때까지 전체 검사가 실패로 끝나고, 커밋 검사를 켜면 그 노트를 건드린 커밋이 막힙니다"라고 알려 그대로 둘지 확인하고, 답이 없으면 도로 뺀다.
@@ -164,7 +164,7 @@ __pycache__/
 - 먼저 설치한 파일을 기록한다(git을 켜지 않았어도 한다): `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_install_state.py" record --vault . --format text`. 복사한 rules·AGENTS.md·검사기·훅의 해시가 `00-meta/.vault-install-state.json`에 남아, 나중에 업그레이드하거나 지울 때 사용자가 고친 파일을 알아본다.
 - `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py" --vault .`를 실행하라.
 - 스크립트가 그 경로에 없으면 `${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/`에서 이름에 healthcheck가 들어간 .py를 찾아 같은 인자로 실행하라. 그래도 없으면 검증을 건너뛰되 그 사실을 보고하고 `/vault-lint`로 추후 검증을 안내하라.
-- exit code가 0이 아니면 `00-meta/health-report.md`를 읽고 이 명령이 만든 파일의 치명 위반(대개 플레이스홀더 치환 누락·프런트매터 오류)을 즉시 수정한 뒤 재실행해 0을 확인하라. 이미 있던 노트의 위반은 고치지 말고 수만 보고한다.
+- exit code가 0이 아니면 `00-meta/health-report.md`를 읽고 이 명령이 만든 파일의 치명 위반(대개 플레이스홀더 치환 누락·프런트매터 오류)을 즉시 수정한 뒤 재실행해 0을 확인하라. 이미 있던 노트의 위반은 고치지 말고 수만 보고한다. 커밋 검사를 켰으면 그 노트를 건드린 커밋은 속성을 다 채울 때까지 막힌다고 함께 알려라.
 
 ## 7-1. 백업 위치 (선택 — 답을 받은 뒤에만)
 
