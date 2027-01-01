@@ -2170,7 +2170,7 @@ _FOUND_TEXT = {
     "differs": "플러그인이 배포한 내용과 다름",
     "modified_by_user": "기록한 뒤 내용이 바뀜",
     "missing_engine_stamp": "엔진 표시(engine=)가 지워짐",
-    "not_ours": "플러그인 파일이 아님",
+    "not_ours": "플러그인이 볼트에 넣는 파일이 아님",
     "unfinished_copy": "복사하다 끊겨 남은 임시 파일. 직접 지워도 됨",
     "install_record": "설치 기록(이 기록으로 확인할 엔진 파일이 남지 않으므로 함께 지움)",
     "retired_command": "이전 버전이 복사하던 명령 파일. 고쳤을 수 있어 남기며, 쓰지 않으면 직접 삭제",

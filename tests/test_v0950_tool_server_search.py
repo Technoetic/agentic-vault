@@ -187,6 +187,20 @@ DOUBTFUL = {
 # The two words on one line make the reading tool hide what follows. On two lines they do not.
 APART = {"# Login 과 password\n": "# Login 안내\n\npassword는 분기마다 바꾼다.\n", "login 페이지의 비밀번호\n": "login 페이지\n\n비밀번호는 분기마다 바꾼다.\n",
          "# nginx key 설정\n": "# nginx 설정\n\nkey는 분기마다 바꾼다.\n", "# login key\n": "# login 안내\n\nkey는 분기마다 바꾼다.\n"}
+# The two words where the lines that are searched do not hold them, or where a line ends for the search only.
+UNSEEN = {
+    "a comment": "<!-- login 페이지의 password 안내 -->",
+    "a comment over lines": "<!--\nlogin 페이지\n\npassword 안내\n-->",
+    "an Obsidian comment": "%% login 비밀번호는 분기마다 바꾼다 %%",
+    "two comments": "<!-- login 페이지 -->\n\n%% password 안내 %%",
+    "one word in a comment": "login 페이지 <!-- password 안내 -->",
+    "a line separator": "login 페이지\u2028password 안내",
+    "a paragraph separator": "login 페이지\u2029password 안내",
+    "a next line": "login 페이지\u0085password 안내",
+    "a carriage return": "login 페이지\rpassword 안내",
+    "a form feed": "login 페이지\x0cpassword 안내",
+    "an invisible sign in both": "log\u200bin 페이지의 pass\u200bword 안내",
+}
 
 
 class DoubtfulNoteTests(SearchCase):
@@ -246,6 +260,73 @@ class DoubtfulNoteTests(SearchCase):
                             self.assertTrue(shown in read or shown in match["path"], read)
                 self.assertEqual(PLAIN in answer["context"], question == "물탱크 청소")
         self.assertGreater(hidden, 50)
+
+    def assert_shown_by_the_reading_tool(self, notes: dict[str, str], questions: tuple[str, ...], hidden: int) -> None:
+        """Every cited line, title, heading and successor stands in what vault_read_note gives of the note."""
+        for name, note in notes.items():
+            self.assertTrue(scan.contains_credential_block(note), note)
+            self.assertFalse(scan.holds_key_block(note), note)
+            self.write(f"notes/{name}.md", note)
+        for question in questions:
+            for options in self.OPTIONS:
+                with self.subTest(question=question, options=options):
+                    answer = self.call("vault_recall", query=question, limit=20, **options)
+                    matches = answer["structuredContent"]["matches"]
+                    self.assertEqual(len(matches), len(notes))
+                    self.assertNotIn(TOKEN, json.dumps(answer, ensure_ascii=False))
+                    for match in matches:
+                        read = self.call("vault_read_note", path=match["path"])["structuredContent"]["text"]
+                        for shown in (match["title"], *re.split(r" \| |; ", re.sub(r"\[skeleton[^\]]*\]", "", match["snippet"]))):
+                            if shown == mcp.REDACTION_MARKER:
+                                hidden -= 1
+                            else:
+                                self.assertTrue(shown.strip(".") in read or shown in match["path"], (match["path"], shown, read))
+        self.assertLessEqual(hidden, 0)
+
+    def test_the_words_count_where_the_search_does_not_see_them(self) -> None:
+        # The lines that are searched have no comments, and they end at more signs than a line feed.
+        for name, words in UNSEEN.items():
+            with self.subTest(words=name):
+                self.assert_shown_by_the_reading_tool({
+                    "line": f"# 물탱크 서버\n\n{words}\n\n물탱크 접속 값은 {TOKEN} 이다.\n\n물탱크 번호는 48291375 이다.\n",
+                    "title": f"{words}\n\n# 물탱크 {TOKEN}\n\n{PLAIN}\n",
+                    "title-number": f"{words}\n\n# 물탱크 48291375\n\n{PLAIN}\n",
+                    "headings": f"# 물탱크\n\n{words}\n\n## {TOKEN}\n\n## 번호 48291375\n\n" + PLAIN * 12,
+                    "successor": f'---\nsuperseded_by: "[[{TOKEN}]]"\nstatus: superseded\n---\n# 물탱크\n\n{words}\n',
+                }, ("물탱크", "물탱크 접속 값", "물탱크 번호 48291375"), 12)
+
+    def test_the_words_count_in_the_frontmatter_and_behind_a_byte_order_mark(self) -> None:
+        for name, head in {"comment": '---\n# login password 안내\ntitle: "물탱크 {}"\n---\n', "field": '---\nlogin: kim\ntitle: "물탱크 {}"\npassword_note: 금고\n---\n'}.items():
+            for mark in ("", "\ufeff"):
+                for end in ("\n", "\r\n", "\r"):
+                    with self.subTest(head=name, mark=mark, end=end):
+                        self.assert_shown_by_the_reading_tool({
+                            "value": (mark + head.format(TOKEN) + f"\n물탱크 접속 값은 {TOKEN} 이다.\n\n물탱크 번호는 48291375 이다.\n").replace("\n", end),
+                            "number": (mark + head.format("48291375") + f"\n{PLAIN}\n").replace("\n", end),
+                        }, ("물탱크", "물탱크 접속 값", "물탱크 번호 48291375"), 3)
+
+    def test_a_note_of_one_long_line_is_a_note(self) -> None:
+        talk = "오늘 점검한 내용을 그대로 적어 둔다 " * 12
+        values = f"물탱크 접속 값은 {TOKEN} 이고 물탱크 번호는 48291375 이다 "
+        self.assert_shown_by_the_reading_tool({
+            "apart": "login 화면을 열고 " + talk + values + talk + "끝나면 password 를 바꾼다",
+            "before": values + talk + "plugin 을 켜고 " + talk + "API key 는 환경 변수로 읽는다",
+            "behind": "login password " + talk * 2 + values,
+            "with a line feed": "login 화면을 열고 " + talk + values + talk + "끝나면 password 를 바꾼다\n",
+        }, ("물탱크", "물탱크 접속 값", "물탱크 번호 48291375"), 12)
+
+    def test_a_heading_goes_without_what_is_not_rendered_in_it(self) -> None:
+        for name in "abcd":
+            self.write(f"notes/{name}.md", "# 물탱크\n\n## 봄 <textarea>한 줄</textarea> 청소\n\n" + PLAIN * 12)
+        matches = self.call("vault_recall", query="물탱크 청소", skeletonize_siblings=True)["structuredContent"]["matches"]
+        self.assertEqual([match["snippet"] for match in matches if match["skeleton"]],
+                         ["[skeleton | type=untyped] 물탱크; 봄  청소"] * 3)
+
+    def test_a_name_is_judged_by_itself(self) -> None:
+        # A note without a title goes by its file name, which vault_read_note does not hide.
+        self.write(f"notes/물탱크 {LOGIN}.md", f"login 안내\n\nkey는 분기마다 바꾼다.\n\n{PLAIN}\n")
+        match, = self.call("vault_recall", query="물탱크 청소")["structuredContent"]["matches"]
+        self.assertEqual((match["title"], match["snippet"]), (f"물탱크 {LOGIN}", PLAIN))
 
     def test_every_other_note_stays_as_it_was(self) -> None:
         self.write("notes/a.md", "# 물탱크 login key\n\n물탱크 급수 {} 하나\n".format(TOKEN))

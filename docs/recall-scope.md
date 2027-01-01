@@ -28,7 +28,8 @@ table column below a header cell, in a key block or of a known pattern. When `va
 withholds a whole note, the search still cites its other lines.
 
 One kind of note is read more strictly. A piece of `begin` (also in `login` or `plugin`) and a
-credential word such as `password` stand in it, but it seems to hold no key block. Through 0.94.0
+credential word such as `password` stand in it, also when one of them stands in a comment or in the
+front matter, but it seems to hold no key block. Through 0.94.0
 the search left such a note out. Now it cites the note, and a cited line, a title, a heading or the
 name of a successor comes as `[redacted]` in two cases:
 
@@ -48,7 +49,7 @@ password in them, when no part is jumbled, that is, has letters between digits o
 letters. Names in capitals such as `DB_KEY_2024`, codes such as `ABCD-1234-5678`, variables such as `%NAME%`
 and words that begin like the name of a method, such as `oauth-` or `tls`, stay also with a value in
 them. So do shorter values and values of letters or of digits alone, and `path` is shown. In the
-documents of this repository one line in five of such notes is hidden, and in one note out of four
+documents of this repository 18 of 100 lines of such notes are hidden, and in one note out of four
 all from some line on.
 
 Of other notes the search can also cite text that `vault_read_note` leaves out because it is not

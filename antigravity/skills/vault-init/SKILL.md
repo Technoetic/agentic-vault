@@ -145,6 +145,7 @@ __pycache__/
 - `python "<PLUGIN_ROOT>/skills/agentic-vault/scripts/vault_healthcheck.py" --vault .`를 실행하라.
 - 스크립트가 그 경로에 없으면 `<PLUGIN_ROOT>/skills/agentic-vault/scripts/`에서 이름에 healthcheck가 들어간 .py를 찾아 같은 인자로 실행하라. 그래도 없으면 검증을 건너뛰되 그 사실을 보고하고 `/vault-lint`로 추후 검증을 안내하라.
 - exit code가 0이 아니면 `00-meta/health-report.md`를 읽고 이 명령이 만든 파일의 치명 위반(대개 플레이스홀더 치환 누락·프런트매터 오류)을 즉시 수정한 뒤 재실행해 0을 확인하라. 이미 있던 노트의 위반은 고치지 말고 수만 보고한다. 커밋 검사를 켰으면 그 노트를 건드린 커밋은 속성을 다 채울 때까지 막힌다고 함께 알려라.
+- 출력에 `읽기 실패`가 있으면 `00-meta/health-report.md` 14절에서 `UTF-8이 아님` 노트를 세어 알려라. 어느 폴더에 있든 UTF-8로 다시 저장할 때까지 그 노트를 건드린 커밋은 막힌다. 그대로 쓸 인계 노트가 그러면 세션에 글자가 깨져 나오니 다시 저장할지 물어라.
 
 ## 7-1. 백업 위치 (선택 — 답을 받은 뒤에만)
 

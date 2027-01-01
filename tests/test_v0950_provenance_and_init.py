@@ -150,6 +150,10 @@ class InitInAFolderWithNotesTextTests(unittest.TestCase):
     def test_the_check_leaves_old_notes_alone_and_the_report_names_unread_folders(self) -> None:
         self.assertIn("이미 있던 노트의 위반은 고치지 말고 수만 보고한다", _section(self.text, "## 7. "))
         self.assertIn("커밋 검사를 켰으면 그 노트를 건드린 커밋은 속성을 다 채울 때까지 막힌다", _section(self.text, "## 7. "))
+        line, = [line for line in _section(self.text, "## 7. ").splitlines() if "`UTF-8이 아님`" in line]
+        for literal in ("`읽기 실패`", "14절", "어느 폴더에 있든", "커밋은 막힌다", "인계 노트가 그러면"):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, line)
         report = _folded(_section(self.text, "## 9. "))
         self.assertIn("커밋의 속성 검사가 읽지 않는 폴더(`frontmatter_roots` 밖)", report)
 
@@ -214,22 +218,36 @@ class InitInAFolderWithNotesSettingsTests(unittest.TestCase):
         for name, text in self.old.items():
             self.assertEqual((self.vault / name).read_text(encoding="utf-8"), text)
 
-    def test_a_commit_that_touches_a_failing_note_is_refused_only_in_a_listed_folder(self) -> None:
-        def git(*arguments: str) -> None:
-            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *arguments],
-                           cwd=self.vault, check=True, capture_output=True, timeout=120, env=git_environment())
+    def git(self, *arguments: str) -> None:
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *arguments],
+                       cwd=self.vault, check=True, capture_output=True, timeout=120, env=git_environment())
 
-        git("init", "-q")
-        git("config", "maintenance.auto", "false")
-        git("config", "gc.auto", "0")
-        git("add", ".")
-        git("commit", "-q", "-m", "start")
+    def first_commit(self) -> None:
+        for arguments in (("init", "-q"), ("config", "maintenance.auto", "false"), ("config", "gc.auto", "0"),
+                          ("add", "."), ("commit", "-q", "-m", "start")):
+            self.git(*arguments)
+
+    def test_a_note_that_is_not_utf_8_is_named_and_its_commit_refused_in_any_folder(self) -> None:
+        self.first_commit()
+        (self.vault / "notes" / "old.md").write_bytes("# 오래된 노트\n".encode("cp949"))
+        report = self.base / "report.md"
+        result = self.python(HEALTHCHECK, "--vault", self.vault, "--output", report, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("읽기 실패 1건(§14)", result.stdout)
+        self.assertRegex(report.read_text(encoding="utf-8"), r"(?m)^- notes/old\.md — UTF-8이 아님")
+        self.git("add", "notes/old.md")
+        result = self.python(HEALTHCHECK, "--vault", self.vault, "--staged", env=git_environment(), stdin=subprocess.DEVNULL)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("UTF-8이 아닌 노트: notes/old.md", result.stderr)
+
+    def test_a_commit_that_touches_a_failing_note_is_refused_only_in_a_listed_folder(self) -> None:
+        self.first_commit()
         (self.vault / "notes" / "plain.md").write_text(self.old["notes/plain.md"] + "\nOne more line.\n",
                                                         encoding="utf-8", newline="\n")
         for folders, code in (((), 0), (("notes",), 1)):
             with self.subTest(folders=folders):
                 self.settings(folders=folders)
-                git("add", ".")
+                self.git("add", ".")
                 result = self.python(HEALTHCHECK, "--vault", self.vault, "--staged", env=git_environment(),
                                      stdin=subprocess.DEVNULL)
                 self.assertEqual(result.returncode, code, result.stderr)

@@ -796,7 +796,7 @@ def _blank_widest(scan: str, opener: str, closer: str) -> str:
     """The text without what stands from the first opener to the last closer behind it.
 
     The pattern ``opener.*closer`` gives the same, but follows each opener without a
-    closer to the end of the text, which takes a minute in a long note with many.
+    closer to the end of the text, which can take a minute in a note of 500 KB.
     """
     first = re.search(re.escape(opener), scan, re.IGNORECASE)
     last = scan.rfind(closer, first.end()) if first else -1

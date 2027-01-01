@@ -3,7 +3,7 @@
 Eight patterns for tags tried 2^k ways for k quotes when the rest of a match was missing, so that an ordinary
 sentence such as `5 < 7` with some quoted words behind it kept masked_line_reasons() busy without an end.
 A ninth one took a time that grew with the square of the text, and so did those for comments, labels and
-pictures: a note of 500 KB with a link in each line took most of a minute.
+pictures: a note of 500 KB with a link in each line took half a minute.
 The functions that took their place have to give the same matches. The old patterns stand here as the
 reference, and both are compared on every short text and on random longer ones.
 """

@@ -1142,24 +1142,25 @@ class VaultMcpServer:
                     mcp_withheld.add(rel_p)
 
         masked_lines: list[str] = []
-        # A note, what is hidden in it, and of a doubtful one (below) its text and what vault_read_note gives
-        # of it. Its title, headings and cited line follow each other, and a part of them comes as a line of its own.
-        last: list = [None, None, "", ""]
-        doubtful: dict[str, tuple[str, str]] = {}
+        # The lines that were asked for last, and what is hidden in them. The title, the headings and the
+        # cited line of a note follow each other, and a part of them comes as a line of its own.
+        last: list = [None, None]
+        # What vault_read_note gives of a note, when it is a doubtful one (below).
+        read: dict[str, str | None] = {"": None}
 
-        def _mask(lines: list[str], number: int) -> str:
-            if len(lines) > 1 and lines is not last[0]:
-                note_text = "\n".join(lines)
-                if note_text not in doubtful:
-                    doubtful[note_text] = (note_text, _clean_text(note_text, markdown=True)[0]) \
-                        if _scan.contains_credential_block(note_text) else ("", "")
-                last[:] = lines, _hidden_in_versions(lines), *doubtful[note_text]
+        def _mask(lines: list[str], number: int, note: str) -> str:
+            """A line with its secrets redacted. ``note`` is the note that it comes from, as it was read, and
+            "" for a name: the lines have no comments any more, and the words that count can stand in one."""
+            if note not in read:
+                read[note] = _clean_text(note, markdown=True)[0] if _scan.contains_credential_block(note) else None
             looked_at = last[1] if lines is last[0] else _hidden_in_versions(lines)
+            if len(lines) > 1:
+                last[:] = lines, looked_at
             masked = _masked_line(lines, number, looked_at)
             # A begin verb and a credential word stand in such a note, but not as the header of a key block, or
             # it would not be searched. So nothing is shown of it that vault_read_note hides, and what looks
             # like a value goes without a label, too.
-            if lines[number - 1] in last[2] and (masked not in last[3] or any(
+            if read[note] is not None and (masked not in read[note] or any(
                     len(version) < number or _scan.has_value_look(version[number - 1]) for version in looked_at[0])):
                 masked = REDACTION_MARKER
             if masked != lines[number - 1]:
