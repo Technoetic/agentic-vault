@@ -180,8 +180,8 @@ class HotTemplateTests(SessionStartCase):
         self.assertEqual(unknown, [])
         for line in [*front_lines(TEMPLATE), *front_lines(made())]:
             self.assertIsNotNone(hook._HOT_FRONT_LINE.fullmatch(line), line)
-        # Every label and heading of the template ends what stands below the label above it.
-        parts = [line for line in body_lines(TEMPLATE) + body_lines(made()) if line.startswith(("**", "#"))]
+        # Every label of the template ends what stands below the label above it.
+        parts = [line for line in body_lines(TEMPLATE) + body_lines(made()) if line.startswith("**")]
         self.assertEqual([line for line in parts if not hook._HOT_NEXT_PART.match(line)], [])
         # A line that asks for something stands in parentheses behind a label; the two fixed kinds are named here.
         asks = [line for line in body_lines(TEMPLATE) if re.match(r"\*\*[^*]+\*\*:", line) and "(" in line
@@ -215,7 +215,7 @@ class HotTemplateTests(SessionStartCase):
             (f"{NOTES}\n\n- [[One]]\n  more\n- ", "**핵심 노트 5선**:\n\n- [[One]]\n  more\n-"),
             (f"{STATE}\nIt began.\n\n{OPEN}", "**지금 상태 (2026-01-02)**:\nIt began."),
             (f"{OPEN}\n- [ ] choose\n-", "**최우선 미결**:\n- [ ] choose\n-"),
-            (f"{NOTES}\n-\n\n## Mine\n-\n- a", "## Mine\n-\n- a"),
+            (f"{NOTES}\n-\n\n## Mine\n-\n- a", "**핵심 노트 5선**:\n-\n\n## Mine\n-\n- a"),
             (f"{NOTES}\n\nA paragraph.\n\n-", "**핵심 노트 5선**:\n\nA paragraph.\n\n-"),
             (f"{NOTES}\n-\n-\n\n1. [[One]]", "**핵심 노트 5선**:\n-\n-\n\n1. [[One]]"),
             (f"**지금 상태 (2026-01-03)**: It began.\n\n{OPEN}\n\n- no supplier yet",
@@ -223,6 +223,10 @@ class HotTemplateTests(SessionStartCase):
             (f"{OPEN}\n**Supplier**: none yet", "**최우선 미결**:\n**Supplier**: none yet"),
             (f"{STATE}\n\nIt began.", "**지금 상태 (2026-01-02)**:\n\nIt began."),
             (f"{IDENTITY}\n\nNotes on pots.", f"**이 볼트는**: {NAME}\n\nNotes on pots."),
+            *((f"**지금 상태 (2026-01-03)**: It began.\n\n{OPEN}{gap}{head} Supplier\nthe one in town",
+               f"**지금 상태 (2026-01-03)**: It began.\n\n**최우선 미결**:{gap}{head} Supplier\nthe one in town")
+              for head in ("#", "##", "###", "######") for gap in ("\n", "\n\n")),
+            (f"{OPEN}\n\n**하드 룰 요약**: own\n\n## Mine\n- a", "**하드 룰 요약**: own\n\n## Mine\n- a"),
             (f"{OPEN}\n#urgent pots", "**최우선 미결**:\n#urgent pots"),
             (f"{OPEN}\n\n---\nmine", "**최우선 미결**:\n\n---\nmine"),
             (f"{OPEN}\n{GUIDE}\nmine", f"**최우선 미결**:\n{GUIDE}\nmine"),
