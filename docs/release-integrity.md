@@ -152,6 +152,28 @@ gh release verify-asset TAG agentic-vault-VERSION.zip -R Technoetic/agentic-vaul
   (공식 문서). 릴리스에 올린 `agentic-vault-VERSION.zip`을 확인한다.
 - 이 확인은 건너뛰어도 된다. 하는 경우 1의 `SHA256SUMS` 대조와 함께 쓴다.
 
+### 3. 빌드 출처 증명 확인(v0.95.0부터)
+
+v0.95.0부터 릴리스를 공개한 뒤 `release.yml`의 별도 작업이 세 파일의 SLSA 빌드 출처 증명(provenance)을 남긴다.
+
+```text
+gh attestation verify agentic-vault-VERSION.zip --repo Technoetic/agentic-vault
+```
+
+어느 워크플로가 서명했는지까지 정해서 확인하려면 다음처럼 쓴다.
+
+```text
+gh attestation verify agentic-vault-VERSION.zip --repo Technoetic/agentic-vault --signer-workflow Technoetic/agentic-vault/.github/workflows/release.yml
+```
+
+- 통과하면 그 파일과 SHA-256이 같은 파일을 이 저장소의 워크플로 실행이 만들었다고 서명했다는 뜻이다. 증명에는 저장소,
+  워크플로 파일, 커밋, 실행 번호가 들어 있다. `SHA256SUMS`와 `verification.json`도 같은 명령으로 확인한다.
+- 서명은 파일을 만든 작업이 아니라 같은 실행의 다음 작업이 한다. 만든 작업이 올리기 전에 잰 해시를 넘겨받는다.
+- v0.94.0까지의 릴리스에는 이 증명이 없어 명령이 실패한다. 2의 릴리스 증명과는 다른 증명이다.
+- 공개는 이 작업을 기다리지 않는다. 공개 직후이거나 이 작업이 실패했다면 릴리스는 있는데 증명이 없을 수 있다.
+- 이 저장소에서 명령을 실행해 본 결과는 아직 적지 않았다. 설명은 [`actions/attest`](https://github.com/actions/attest)와
+  GitHub CLI 문서를 따른다.
+
 ## ZIP 재현과 재빌드 명세
 
 ZIP 항목의 시각 필드에는 시간대가 없다. git은 `git archive`로 ZIP을 만들 때 커밋 시각을 실행 환경의 지역
@@ -293,6 +315,7 @@ python scripts/release_rebuild.py check --tag v0.25.0 --zip agentic-vault-0.25.0
 | `SHA256SUMS` 대조 | 내려받은 파일이 같은 릴리스의 `SHA256SUMS` 목록과 같다. 전송 중 손상을 찾는다 | 목록의 진위. 불변이 아닌 릴리스에서는 자산과 목록을 함께 바꿀 수 있다 |
 | 재빌드 확인(`release_rebuild.py check`) | L1 일치: 이 git으로 태그에서 다시 만든 ZIP과 바이트가 같다. L2 일치: 파일 목록과 각 파일 바이트가 태그 트리의 blob과 같고 위험한 항목 이름이 없으며 ZIP 구조가 한 가지로만 읽힌다 | 게시된 자산과 같은지, 누가 만들었는지, 다른 git 빌드에서도 같은 바이트가 나오는지, 항목 시각·권한·압축 방식(L2) |
 | 릴리스 증명(`verify`·`verify-asset`) | 파일이 GitHub가 그 태그로 게시한 자산과 같고, 태그가 증명에 적힌 커밋을 가리킨다 | 누가 어떤 환경에서 ZIP을 만들었는지(빌드 출처), ZIP이 태그 소스에서 재현되는지, 게시를 승인한 사람의 신원, 내용의 안전성 |
+| 빌드 출처 증명(`gh attestation verify`, v0.95.0부터) | 이 저장소의 워크플로 실행이 그 해시의 파일을 만들었다고 서명했다. `--signer-workflow`를 쓰면 그 워크플로가 `release.yml`이다 | 그 파일이 릴리스에 올라 있는 것(2의 `verify-asset`이 확인), 소스의 안전성, 검토 여부, 공개를 승인한 사람. 위 명령은 브랜치를 정하지 않는다 |
 | `v*` 태그 규칙 집합(2026-11-16부터) | 규칙 집합이 켜져 있는 동안 `v*` 태그를 다른 커밋으로 옮기거나 지울 수 없다(생성은 허용) | 누가 태그를 만들었는지, 규칙 집합이 꺼져 있던 기간에 일어난 일. 저장소 관리자는 규칙 집합을 끄거나 고칠 수 있다 |
 
 - **SLSA Source 트랙:** [SLSA v1.2 Source 요구사항](https://slsa.dev/spec/v1.2/source-requirements)은 소스 관리 시스템이
@@ -302,9 +325,9 @@ python scripts/release_rebuild.py check --tag v0.25.0 --zip agentic-vault-0.25.0
 - **서명 주체:** 다른 저장소의 불변 릴리스 1건(zizmorcore/zizmor-action v0.7.1)을 `--format json`으로 보면 인증서
   발급자는 `CN=Fulcio Intermediate l1,O=GitHub\, Inc.`, 주체 대체 이름은 `https://dotcom.releases.github.com`이다
   (측정). 서명하는 쪽은 GitHub 릴리스 서비스이며 유지관리자나 CI 실행의 신원은 증명에 없다.
-- **빌드 출처:** v0.84.1부터 CI가 ZIP을 만들고 `verification.json`의 `built_by`에 실행 번호를 적지만, 이 값은 서명된 증명이 아니다. [`actions/attest`](https://github.com/actions/attest)로 빌드 출처
-  증명(SLSA provenance)을 남기면 `gh attestation verify`로 그 ZIP을 만든 워크플로를 확인할 수 있다. 이 방식에는
-  `id-token: write`와 `attestations: write` 등 쓰기 권한이 필요하며(actions/attest README) 아직 도입하지 않았다.
+- **빌드 출처:** v0.84.1부터 CI가 ZIP을 만들고 `verification.json`의 `built_by`에 실행 번호를 적지만, 이 값은 서명된 증명이 아니다. v0.95.0부터는 [`actions/attest`](https://github.com/actions/attest)로 빌드 출처
+  증명(SLSA provenance)을 따로 남긴다([확인 방법](#3-빌드-출처-증명-확인v0950부터)). 이 작업의 쓰기 권한은 `id-token: write`와
+  `attestations: write`뿐이라 저장소의 코드, 태그, 릴리스를 바꿀 수 없다. SLSA Build 수준은 주장하지 않는다.
 - **승인자 신원:** 릴리스 증명도 `verification.json`의 `verified_by`도 게시를 승인한 사람의 신원을 증명하지 않는다.
 - **설치본:** README의 Claude Code 설치 명령은 태그를 지정하지 않으므로 릴리스 증명이 설치된 커밋을 알려 주지 않는다.
   Codex 설치는 `--ref` 태그를 쓴다. 불변 릴리스부터 그 태그는 게시 후 다른 커밋으로 옮겨지지 않지만, 설치된
