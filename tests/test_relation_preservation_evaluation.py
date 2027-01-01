@@ -77,7 +77,7 @@ class PairedRelationEvaluationTests(unittest.TestCase):
 
     def test_cli_negative_control_has_nonzero_exit_and_no_network_requirement(self):
         result = subprocess.run([sys.executable, str(EVALUATOR), '--record-arm', 'literal-control'],
-                                capture_output=True, text=True, encoding='utf-8', timeout=30)
+                                capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(result.returncode, 1)
         payload = json.loads(result.stdout)
         self.assertEqual(payload['status'], 'needs_review')

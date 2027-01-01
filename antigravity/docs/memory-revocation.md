@@ -30,11 +30,11 @@ The following endpoints read the same optional registry:
 | SessionStart startup/resume/compact | Mask before normalization and budget truncation, including configured compact tasks/constraints |
 | New selected OKF exports | Mask the new projection and retain raw source fingerprints; do not alter earlier exports |
 | `vault_links.propose_links` | Mask target snippets; refuse diffs for an affected source so review neither discloses withdrawn context nor proposes physical deletion |
-| File-grounded judgments using selected vault excerpts | Project full raw UTF-8 before normalization/prefix limits; retain a source/config/policy-bound envelope through pre-dispatch and post-response checks |
+| `vault_ontology` capture and check, `vault_ontology_query` lookups | Refuse the whole registry (`unavailable`, without the quote) when one of its proofs overlaps a masked line |
 
-See [configured egress and synthetic lifecycle checks](revocation-egress.md) for
-the judgment adapter, generated-order tests and the simulated sink's
-limits. Already-sent information is not withdrawn.
+No code of this plugin sends vault text to a judge. The class `ContextGuard` reads selected notes with
+the same registry, and only an evaluation program uses it. See
+[the context guard and its synthetic checks](revocation-egress.md).
 
 Other direct file readers, audit/history/diff tools, backups, external memory
 services and arbitrary host tool calls are not an engine-wide forgetting boundary.

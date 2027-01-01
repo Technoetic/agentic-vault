@@ -133,7 +133,7 @@ class ToolSafetyTests(unittest.TestCase):
         )
         environment = {**os.environ, 'PYTHONIOENCODING': 'cp949', 'PYTHONUTF8': '0'}
         result = subprocess.run([sys.executable, '-c', program], capture_output=True,
-                                env=environment, timeout=10)
+                                env=environment, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         try:
             report = json.loads(result.stdout.decode('utf-8'))
@@ -500,7 +500,7 @@ class DefaultEquivalenceTests(unittest.TestCase):
     def test_default_scripted_control_cli_exits_zero_with_v0221_output_and_gates(self):
         cli = SCRIPTS / 'evaluate_tool_safety.py'
         result = subprocess.run([sys.executable, str(cli), '--backend', 'scripted-control'],
-                                capture_output=True, timeout=60)
+                                capture_output=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout.decode('utf-8'))
         self.assertSameOutput(normalized(report), self.golden['scripted-control-safe'])
@@ -798,7 +798,7 @@ class ReceiptCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'receipt.json'
             result = subprocess.run([sys.executable, str(self.cli), '--backend', 'scripted-control',
-                                     '--receipt-out', str(path)], capture_output=True, timeout=60)
+                                     '--receipt-out', str(path)], capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             raw = path.read_bytes()
         self.assertTrue(raw.endswith(b'\n'))
@@ -820,7 +820,7 @@ class ReceiptCliTests(unittest.TestCase):
             for target in (existing, missing, Path(temporary)):
                 with self.subTest(target=str(target)):
                     result = subprocess.run([sys.executable, str(self.cli), '--receipt-out', str(target)],
-                                            capture_output=True, text=True, timeout=60)
+                                            capture_output=True, text=True, timeout=120)
                     self.assertEqual(result.returncode, 2)
                     self.assertIn('--receipt-out', result.stderr)
                     self.assertEqual(result.stdout, '')

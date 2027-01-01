@@ -189,7 +189,10 @@ def default_output_digests(module, root: Path, extra: dict) -> dict:
 
 class DefaultPathEquivalenceTests(unittest.TestCase):
     def test_default_none_outputs_match_v0_22_1_on_existing_fixtures(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        # v0.94.0 writes the state of an old note behind its source label. Without
+        # these marks the pinned digests keep proving every other field.
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.dict(retrieval._legacy._RETIRED_MARKS, clear=True):
             observed = default_output_digests(retrieval, Path(temporary), {"lexical_ngrams": None})
         self.assertEqual(observed["vaults"], GOLDEN_VAULT_DIGESTS,
                          "fixture vault changed; regenerate the v0.22.1 golden digests")
@@ -481,7 +484,7 @@ class RecallCliTests(unittest.TestCase):
                     self.assertIn("금요일까지", result["context"])
                     self.assertNotIn("aliases:", result["context"])
                     self.assertEqual(result["matches"][0]["source"]["line"], 5 if header else 2)
-                    self.assertEqual(result["diagnostics"]["lexical_ngrams"], "hangul2")
+                    self.assertNotIn("lexical_ngrams", result["diagnostics"])
 
     def test_auto_expands_english_aliases_without_building_a_hangul_index(self):
         note = self.vault / "20-knowledge/style.md"

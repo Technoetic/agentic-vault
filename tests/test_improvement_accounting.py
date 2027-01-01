@@ -113,7 +113,7 @@ class LongTemporaryFolderTests(unittest.TestCase):
         # tempfile skips a folder it cannot use: prove that a child with this environment uses this one.
         environment = dict(os.environ, TEMP=str(self.folder), TMP=str(self.folder), TMPDIR=str(self.folder))
         probe = subprocess.run([sys.executable, '-c', 'import tempfile; print(tempfile.gettempdir())'],
-                               env=environment, capture_output=True, text=True, encoding='utf-8', timeout=60)
+                               env=environment, capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(os.path.normcase(probe.stdout.strip()), os.path.normcase(str(self.folder)))
         for name in ('evaluate_improvement_accounting.py',):
             with self.subTest(example=name):

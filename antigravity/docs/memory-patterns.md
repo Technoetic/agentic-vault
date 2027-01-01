@@ -48,7 +48,8 @@ BM25는 어휘 검색이며, `hybrid`는 어휘 점수/BM25/명시적 외부 후
 확인한다. 시간·파일 해시는 의미적 진실이나 안전한 지시를 인증하지 않는다.
 큰 볼트의 전체 읽기 상한(`recall.max_total_read_bytes`), 먼저 읽을 경로(`recall.priority_paths`),
 읽지 못한 범위 진단(`omitted_paths_sample`·`scope_state`·`answer_state`)은
-[검색 읽기 범위](recall-scope.md)를 본다. 설정이 없으면 읽기·순위는 그대로다.
+[검색 읽기 범위](recall-scope.md)를 본다. 설정이 없으면 `auto`는 노트 20,000개·256 MiB까지,
+나머지 방식은 2,000개·16 MiB까지 읽는다.
 
 ## 발췌문에서 빠진 검색어 확인
 
@@ -64,17 +65,21 @@ BM25는 어휘 검색이며, `hybrid`는 어휘 점수/BM25/명시적 외부 후
 `python skills/agentic-vault/scripts/vault_recall.py --vault PATH --query "교정기록을" --backend auto --format json`으로 재현한다.
 스크립트와 파이썬 함수에서 백엔드를 생략하면 기존 `lexical` 동작을 유지한다.
 
-자동 검색은 볼트에서 유일하게 확인한 별칭을 사용한다. 한글이 있으면 `hybrid`와
-`hangul2`를 결합하고, 그 외에는 어휘 순위를 사용한다. 선택한 방식은
-`diagnostics.backend`에서 확인한다. 인용할 줄을 고를 때는 ‘교정기록을’에 대해
-‘교정기록’이 들어간 본문도 찾는다. 영문 대문자 약어에 소문자 s가 붙은 경우
+자동 검색은 볼트에서 유일하게 확인한 별칭을 사용한다. 순위는 BM25 하나로 정한다. 한글은
+겹치는 두 음절씩, 한 음절 낱말과 그 밖의 낱말은 통째로 세고(글자만 네 자 이상이면 그 낱말로
+시작하는 더 긴 낱말도 센다) 파일 이름과 제목도 본문과 함께 센다. 그래서 ‘교정기록을’로 물어도
+‘교정기록’이나 ‘교정 기록’이 들어간 본문을 찾는다. 한 음절 낱말은 흔한 조사가 붙은 것(‘핀은’)도
+통째로 든 것으로 센다. 통째로 든 곳이 없는 노트에서는 더 긴 낱말 속에 든 것을 5분의 1 무게로
+센다. `SLX200`으로 물으면 `SLX200B`가 든 노트도 나오고, 대개 그 낱말이 통째로 든 노트보다 뒤에
+온다. 영문 대문자 약어에 소문자 s가 붙은 경우
 (`QRGs`) 그 이름의 별칭이나 지정한 매핑이 없으면 단수 별칭(`QRG`)도 확인한다.
 외부 후보와 매핑 파일은 자동으로 읽지 않는다.
 
 인용할 줄을 고를 때는 그 줄이 속한 절의 제목도 함께 본다(`--expand-query`도 같다). ‘시험 환경
 재시도 간격’을 검색하면 같은 문장이 ‘운영 환경’ 절에 먼저 나와도 ‘시험 환경’ 절의 줄을 인용한다.
 제목은 검색어가 하나 이상 들어간 본문 줄을 고르는 데만 쓰고 인용문에는 넣지 않으므로, 값이 어느
-절에 속하는지는 반환된 행 번호로 확인한다. 노트의 점수와 순위는 바뀌지 않는다.
+절에 속하는지는 반환된 행 번호로 확인한다. 노트의 점수와 순위는 바뀌지 않는다. 인용할 줄이
+500자를 넘으면 `auto`는 질문의 낱말이 무게로 따져 가장 많이 든 부분을 500자까지 보여 준다.
 
 `diagnostics.literal_query_coverage`는 원래 검색어의 중복을 뺀 단어 수(`terms`)와
 그중 인용문 안에 문자열로 나타난 수(`in_context`)를 제공한다. 경로와 예산 밖의 문장은
@@ -85,7 +90,7 @@ BM25는 어휘 검색이며, `hybrid`는 어휘 점수/BM25/명시적 외부 후
 
 `--lexical-ngrams hangul2`(Python `lexical_ngrams="hangul2"`)는 조사가 붙은 질의(`핸드오프를`),
 두 음절 질의(`대장`), 영문·한글 혼합 질의(`handoff를`)를 위한 선택형 어휘 채널이다.
-`auto` 외에는 기본적으로 꺼져 있다.
+기본적으로 꺼져 있다. `auto`는 이 채널 대신 위의 순위 하나를 쓴다.
 
 - 같은 허용 노트로 호출마다 메모리에서 BM25 보기를 하나 더 만든다. 단어 토큰 안에서 완성형 한글
   음절(U+AC00–U+D7A3)이 2개 이상 이어진 구간은 겹치는 음절 bigram으로 나눈다(`핸드오프를` →
@@ -97,8 +102,9 @@ BM25는 어휘 검색이며, `hybrid`는 어휘 점수/BM25/명시적 외부 후
 - `lexical` 백엔드에는 BM25 순위가 없어 채널을 무시한다. 검색 결과(반환 경로·context)는 옵션이
   없을 때와 같다. 다만 옵션을 지정하면 다른 고급 옵션이 없어도 출력이 고급 모드로 바뀌어
   diagnostics와 match 필드가 달라지고, diagnostics의 `lexical_ngram_channel.status`가
-  `ignored_lexical_backend`가 된다. `vault_recall.py` 텍스트 출력과 `evaluate_recall.py`는 stderr에
-  안내를 출력한다(종료 코드는 바뀌지 않는다).
+  `ignored_lexical_backend`가 된다. `auto`도 채널을 무시하며 이때 값은 `ignored_auto_backend`다.
+  `vault_recall.py` 텍스트 출력과 `evaluate_recall.py`는 stderr에 안내를 출력한다(종료 코드는 바뀌지
+  않는다).
 - bigram 점수는 있지만 활성 백엔드의 근거 줄이 없는 노트(`bm25`에서 정확한 단어 토큰 BM25 점수가
   없거나 `hybrid`에서 어휘 일치가 없는 노트)는 기존 BM25 근거 규칙을 bigram 토큰으로 적용한 줄을
   인용한다. 이런 노트에도 외부 후보 순위가 함께 있을 수 있어 bigram 순위로만 찾은 노트와 같지 않다.
@@ -118,7 +124,7 @@ python scripts/evaluate_recall.py --fixture tests/fixtures/recall_hard --compare
 **측정(2026-10-17, Windows 11·Python 3.12.10에서 직접 실행, 소스 `46ed685`).** `recall_hard`
 fixture 64질의(한국어 32·영어 32, 정답 있음 56·정답 없음 8)에서 같은 옵션의 개선 조건을 채널
 없이/있이 비교했다. p값은 정답 있는 56질의를 짝지은 `paired_randomization`(시드 1707, 10,000회,
-양측)이다. 상세는 [검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.93.0/docs/verification/hangul2-bigram-20261017.md)에 있다.
+양측)이다. 상세는 [검증 기록](https://github.com/Technoetic/agentic-vault/blob/v0.94.0/docs/verification/hangul2-bigram-20261017.md)에 있다.
 
 - CI와 같은 옵션(`--expand-query`·질의 매핑, top 3·5, 백엔드 미지정=lexical): 64/64질의에서 채널이
   무시됐고 지표가 같았다(recall@k 1.0000, nDCG@5 0.9803, p=1.0).

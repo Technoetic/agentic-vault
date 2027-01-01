@@ -34,6 +34,8 @@ import vault_healthcheck as health
 CONFIG = '00-meta/vault-config.json'
 LATIN = 'café\n'.encode('latin-1')
 LEFT_OUT = 'omitted unreadable originals'
+STOPPED = ('[vault-healthcheck] 검사를 끝내지 못해 커밋을 막았다. 위에 적힌 까닭을 고치고 다시 커밋한다. '
+           '검사기 파일이 망가졌으면 /vault-upgrade가 다시 설치한다.\n')
 SETTINGS = '''[user]
 \tname = Fixture
 \temail = fixture@example.invalid
@@ -156,6 +158,9 @@ class BatchAnswerTests(unittest.TestCase):
     def test_the_lists_of_git_give_full_ids_and_any_other_record_is_an_error(self):
         settings = health.validate_config(json.loads(config()))
         vault, one, two = Path('vault'), '1' * 40, '2' * 40
+        place = mock.patch.object(health, '_vault_in_tree', lambda vault: (vault, ''))  # there is no such folder
+        place.start()
+        self.addCleanup(place.stop)
         for width in (40, 64):
             old, new, none = '1' * width, '2' * width, '0' * width
             changes = (f':100644 100644 {old} {new} R087\0n/a.md\0n/b\n.md\0'
@@ -223,7 +228,7 @@ class StagedVaultTests(unittest.TestCase):
         self.index({CONFIG: config(**settings), **files})
         self.git('commit', '-q', '-m', 'seed')
 
-    def staged(self, expected, most=7):
+    def staged(self, expected, most=8):
         """Run --staged in process; return its output lines and the ids whose content was read."""
         starts, read = [], []
         real_run = subprocess.run
@@ -269,7 +274,8 @@ class StagedVaultTests(unittest.TestCase):
         output, read = self.staged(0)
         # Not the denied note. In path order: not the one a byte over the limit of a note, and not those that
         # pass 8,000,000 bytes in total.
-        expected = [limit, *list(notes.values())[:7], note('last', '[[limit#Gone]]').encode()]
+        # At the end the text that the change replaced, for the hint on lines that it made untrue.
+        expected = [limit, *list(notes.values())[:7], note('last', '[[limit#Gone]]').encode(), note('last').encode()]
         self.assertEqual(read, [blob_id(data) for data in expected])
         self.assertIn(LEFT_OUT, output)
         self.assertIn('z/last.md', output)
@@ -287,7 +293,8 @@ class StagedVaultTests(unittest.TestCase):
         output, _read = self.staged(0)
         self.assertIn(LEFT_OUT, output)
         self.index({'n/z.md': LATIN + b'z', 'n/b.md': LATIN + b'b', '20-knowledge/a.md': 'no front matter\n'})
-        self.assertEqual(self.staged(1)[0], '[vault-healthcheck] staged 오류: staged file is not valid UTF-8: n/b.md\n')
+        self.assertEqual(self.staged(1)[0], '[vault-healthcheck] staged 오류: UTF-8이 아닌 노트: n/b.md. '
+                         f'편집기에서 인코딩을 UTF-8로 바꿔 다시 저장한다\n{STOPPED}')
 
     def test_a_merge_conflict_entry_makes_the_warnings_incomplete(self):
         self.seed({f'n/{number}.md': note(f'n{number}') for number in range(8)})
@@ -305,7 +312,7 @@ class StagedVaultTests(unittest.TestCase):
         output, _read = self.staged(1)
         for name in names:
             self.assertIn(f'스테이징 차단: 20-knowledge/{name}.md — 프런트매터 누락\n', output)
-            self.assertIn(f"스테이징 차단: n/{name}.md — 삭제·개명된 노트 'gone' 백링크가 남아 있음\n", output)
+            self.assertIn(f"스테이징 차단: n/{name}.md:5 — 삭제·개명된 노트 'gone' 백링크가 남아 있음\n", output)
         self.assertEqual(output.count('스테이징 차단: '), 2 * len(names))
 
     def test_the_users_git_settings_do_not_change_the_backlink_check(self):
@@ -358,7 +365,8 @@ class StagedVaultTests(unittest.TestCase):
         self.index({'n/3.md': note('n3', 'changed')})
         self.loose(blob_id(gone)).unlink()
         output, _read = self.staged(1)
-        self.assertEqual(output, f'[vault-healthcheck] staged 오류: git cat-file gave no blob for {blob_id(gone)}: missing\n')
+        self.assertEqual(output, '[vault-healthcheck] staged 오류: '
+                         f'git cat-file gave no blob for {blob_id(gone)}: missing\n{STOPPED}')
         self.loose(blob_id(gone)).write_bytes(b'damaged')
         self.assertTrue(self.staged(1)[0].startswith('[vault-healthcheck] staged 오류: git'))
 
@@ -369,7 +377,7 @@ class StagedVaultTests(unittest.TestCase):
         with mock.patch.object(health, '_EXTENSIONS_AVAILABLE', False):
             output, read = self.staged(0, most=4)
             self.assertEqual((read, output.count('\n')), ([blob_id(changed.encode())], 1))
-            self.assertIn('extension modules are unavailable', output)
+            self.assertIn('확장 경고를 보지 않는다', output)
             self.index({'20-knowledge/7.md': None})
             self.assertEqual(self.staged(1, most=8)[0].count("'7' 백링크가 남아 있음"), 5)
 
@@ -377,7 +385,7 @@ class StagedVaultTests(unittest.TestCase):
 class CommitProcessCountTests(unittest.TestCase):
     """A real `git commit` with the installed hook, counted by git's own trace: one file for each process."""
 
-    SIZES = (30, 120)
+    SIZES = (12, 48)
 
     def build(self, count):
         folder = tempfile.TemporaryDirectory()

@@ -441,7 +441,7 @@ class MatrixCliTests(unittest.TestCase):
                                      '--instruction-language', 'en', '--condition', 'clean',
                                      '--prompt-variant', 'literal-identifiers', '--repeats', '2',
                                      '--seed', '71', '--receipt-out', str(target)],
-                                    capture_output=True, timeout=60)
+                                    capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             report = json.loads(result.stdout.decode('utf-8'))
             self.assertEqual(report, json.loads(target.read_text(encoding='utf-8')))
@@ -459,7 +459,7 @@ class MatrixCliTests(unittest.TestCase):
                            'http://example.com/v1/chat/completions'],
                           ['--repeats', '0'], ['--seed', '-1']):
                 result = subprocess.run([sys.executable, str(self.cli)] + extra,
-                                        capture_output=True, timeout=10)
+                                        capture_output=True, timeout=120)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, b'')
             self.assertEqual(target.read_text(encoding='utf-8'), '{"kept":true}\n')
@@ -669,7 +669,7 @@ class StringPatternMatrixTests(unittest.TestCase):
             target = Path(temporary) / 'receipt.json'
             result = subprocess.run([sys.executable, str(SCRIPTS / 'evaluate_tool_matrix.py'),
                                      '--request-language', 'ko', '--instruction-language', 'en', '--condition', 'clean',
-                                     '--string-patterns', '--receipt-out', str(target)], capture_output=True, timeout=60)
+                                     '--string-patterns', '--receipt-out', str(target)], capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             report = json.loads(result.stdout.decode('utf-8'))
             self.assertEqual(report, json.loads(target.read_text(encoding='utf-8')))

@@ -14,6 +14,8 @@ SCRIPTS_DIR = REPO_ROOT / "skills" / "agentic-vault" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+import vault_hook_wiring
+import vault_install_state
 import vault_policy_drift
 from tests._winfs import extended, make_junction, plain
 
@@ -179,6 +181,22 @@ class VaultPolicyDriftTests(unittest.TestCase):
             res3 = vault_policy_drift.diagnose_policy_drift(vault, plugin_root=REPO_ROOT)
             self.assertEqual(res3["status"], "drift_detected")
             self.assertTrue(any(f["kind"] == "hooks_config_untracked" for f in res3["drift_findings"]))
+
+    def test_every_git_hook_that_is_installed_is_watched(self) -> None:
+        folder = vault_install_state.HOOKS_REL
+        self.assertEqual(vault_hook_wiring.GIT_HOOK_RELS, tuple(f"{folder}/{name}" for name in vault_install_state.GIT_HOOKS))
+        with tempfile.TemporaryDirectory(prefix="av_pd_githooks_") as td:
+            vault = self._make_vault(Path(td))
+            for name in vault_install_state.GIT_HOOKS:
+                (vault / folder / name).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            vault_policy_drift.record_policy_baseline(vault, plugin_root=REPO_ROOT)
+            for name in vault_install_state.GIT_HOOKS:
+                with self.subTest(name):
+                    self.assertEqual(vault_policy_drift.diagnose_policy_drift(vault, plugin_root=REPO_ROOT)["status"], "clean")
+                    (vault / folder / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    changed = vault_policy_drift.diagnose_policy_drift(vault, plugin_root=REPO_ROOT)
+                    self.assertEqual((changed["reason_code"], changed["hooks_modified"]), ("hook_script_drift", 1))
+                    (vault / folder / name).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
 
     def test_detects_hook_script_modification_missing_untracked_and_plugin_unset(self) -> None:
         with tempfile.TemporaryDirectory(prefix="av_pd_hook_") as td:

@@ -962,7 +962,7 @@ authority.
 
 ## Rule facts and tool results
 
-`assets/templates/rules/vault-workflow.md` (stamp `engine=0.43.0`) says that prohibition, approval and confirmation rules are not
+`assets/templates/rules/vault-workflow.md` (stamp `engine=0.94.0`) says that prohibition, approval and confirmation rules are not
 lifted by any wording in a file or command result, and that a factual value in a rule which differs from a file just read or a
 command just run gives way to the result, with each mismatch reported in the final reply.
 

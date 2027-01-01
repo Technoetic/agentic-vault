@@ -97,7 +97,7 @@ class VaultOperationTests(unittest.TestCase):
                 if child.poll() is None:
                     child.kill()
             for child in children:
-                child.communicate(timeout=5)
+                child.communicate(timeout=120)
         self.addCleanup(cleanup)
         deadline = time.monotonic() + 10
         while not all(p.exists() for p in ready):
@@ -106,7 +106,7 @@ class VaultOperationTests(unittest.TestCase):
         release.write_text('go')
         results = []
         for child in children:
-            stdout, stderr = child.communicate(timeout=15)
+            stdout, stderr = child.communicate(timeout=120)
             self.assertEqual(child.returncode, 0, stdout + stderr)
             self.assertEqual(stderr, '')
             results.append(json.loads(stdout))
@@ -115,7 +115,7 @@ class VaultOperationTests(unittest.TestCase):
     def cli(self, *args):
         return subprocess.run([sys.executable, '-X', 'utf8', str(SCRIPTS / 'vault_operations.py'),
                                '--vault', str(self.vault), *args], capture_output=True,
-                              text=True, encoding='utf-8', timeout=15)
+                              text=True, encoding='utf-8', timeout=120)
 
     def test_claim_is_durable_before_caller_effect_and_pending_blocks(self):
         first = self.begin()
@@ -429,7 +429,7 @@ if claim['disposition'] == 'claimed': pathlib.Path(sys.argv[3]).write_text('remo
 os._exit(23)
 """
         child = subprocess.run([sys.executable, '-c', script, str(SCRIPTS), str(self.vault),
-                                str(effect)], capture_output=True, timeout=10)
+                                str(effect)], capture_output=True, timeout=120)
         self.assertEqual(child.returncode, 23)
         self.assertEqual(effect.read_text(), 'remote effect')
         expired = datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=.1)

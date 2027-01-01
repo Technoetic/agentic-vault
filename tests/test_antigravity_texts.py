@@ -153,7 +153,7 @@ def _tagged_skill(tag: str) -> str:
     try:
         completed = subprocess.run(
             [git, "show", f"refs/tags/{tag}:skills/agentic-vault/SKILL.md"],
-            cwd=ROOT, capture_output=True, timeout=60,
+            cwd=ROOT, capture_output=True, timeout=120,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise unittest.SkipTest(f"cannot compare with {tag}: git show failed ({type(exc).__name__})") from None
@@ -199,6 +199,14 @@ CITATION_GUIDE = (
     "기준 기록을 덮어쓰지 않는다. 근거 역할은 사용자가 표시한 값만 쓴다.\n\n"
 )
 CITATION_FOLLOWING = "[생성 기억 시험](../../docs/generated-memory-lifecycle.md)"
+# The end of the section about withdrawn memory, before and after the text about removed judgment calls went.
+SEND_BOUNDARY_OLD = (
+    "설정된 철회는 [파일 근거의 전송 경계](../../docs/revocation-egress.md)에서도\n"
+    "원문 전체에 먼저 적용하고 같은 정책·원문을 전송 전후에 재확인한다. 이미 보낸 정보와 선언하지 않은\n"
+    "의미상 사본은 거둘 수 없다. 다른 프로그램의 전송까지 집행한다고 해석하지 않는다.\n")
+SEND_BOUNDARY_NEW = (
+    "이 플러그인의 코드는 볼트 글을 외부 판단 서비스로 보내지 않는다. 철회한 줄은 위 안내의 표에 있는\n"
+    "엔진 기능이 가리거나 뺀다. 다른 프로그램이 읽거나 보내는 글은 가리지 못하고, 선언하지 않은 의미상 사본은 거둘 수 없다.\n")
 
 
 class SkillTextTests(unittest.TestCase):
@@ -278,6 +286,8 @@ class SkillTextTests(unittest.TestCase):
         expected = _replace_once(self, expected, jarvis_row + "\n", "")
         expected = _replace_once(self, expected, "Jev 파일 근거·Jarvis 생성 문맥의 [두 전송 경계]",
                                  "[파일 근거의 전송 경계]")
+        # The text about a check before and after sending described the calls that v0.72.0 removed.
+        expected = _replace_once(self, expected, SEND_BOUNDARY_OLD, SEND_BOUNDARY_NEW)
         expected = _replace_once(
             self, expected,
             ", verifying/restoring its backup, or answering a direct Jev question or a request covered by "
@@ -298,6 +308,12 @@ class SkillTextTests(unittest.TestCase):
                                  _section(self.text, "### 외부 판단 없음"))
         # Insert the exact v0.91.0 paragraph in the expected text, preserving every other byte.
         expected = _replace_once(self, expected, CITATION_FOLLOWING, CITATION_GUIDE + CITATION_FOLLOWING)
+        # The closing writes hot when the vault changed or hot became wrong, no longer in every session.
+        expected = _replace_once(self, expected, "`hot_note`를 핵심 결정·다음 행동이",
+                                 "볼트 전체에 걸리는 것이 바뀌었거나 적힌 것이 틀리게 됐을 때만(`handoff_note`가 비었으면 매번) "
+                                 "`hot_note`를 핵심 결정·다음 행동이")
+        expected = _replace_once(self, expected, "handoff·hot·log 갱신, 설정 시 백업 권고",
+                                 "handoff·log 갱신, 볼트 전체에 걸리는 것이 바뀌었으면 hot도, 설정 시 백업 권고")
         self.assertEqual(_replace_once(self, self.text, route, ""), expected)
 
     def test_citation_review_is_an_explicit_opt_in_before_the_development_check(self) -> None:

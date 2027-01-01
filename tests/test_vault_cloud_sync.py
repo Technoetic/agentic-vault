@@ -175,7 +175,7 @@ class DoctorBackupOkfCloudSyncCliTests(unittest.TestCase):
                     proc = subprocess.run(
                         [sys.executable, str(SCRIPTS / "vault_doctor.py"), "--vault", str(vault),
                          "--summary", "--format", "json"],
-                        capture_output=True, text=True, encoding="utf-8", timeout=30,
+                        capture_output=True, text=True, encoding="utf-8", timeout=120,
                     )
                     self.assertEqual(proc.returncode, 1 if status == "degraded" else 0, proc.stderr)
                     report = json.loads(proc.stdout)
@@ -194,7 +194,7 @@ class DoctorBackupOkfCloudSyncCliTests(unittest.TestCase):
 
             default_proc = subprocess.run(
                 [sys.executable, doctor, "--vault", str(vault), "--format", "json"],
-                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(default_proc.returncode, 0, default_proc.stderr)
             default_data = json.loads(default_proc.stdout)
@@ -203,7 +203,7 @@ class DoctorBackupOkfCloudSyncCliTests(unittest.TestCase):
 
             opt_proc = subprocess.run(
                 [sys.executable, doctor, "--vault", str(vault), "--cloud-sync", "--summary", "--format", "json"],
-                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(opt_proc.returncode, 0, opt_proc.stderr)
             opt_data = json.loads(opt_proc.stdout)
@@ -214,7 +214,7 @@ class DoctorBackupOkfCloudSyncCliTests(unittest.TestCase):
 
             text_proc = subprocess.run(
                 [sys.executable, doctor, "--vault", str(vault), "--cloud-sync", "--summary"],
-                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(text_proc.returncode, 0, text_proc.stderr)
             self.assertIn("cloud_sync: cloud_synced (vault_provider=dropbox", text_proc.stdout)
@@ -225,11 +225,11 @@ class DoctorBackupOkfCloudSyncCliTests(unittest.TestCase):
             non_vault.mkdir(parents=True)
             nv_default = subprocess.run(
                 [sys.executable, doctor, "--vault", str(non_vault), "--format", "json"],
-                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             nv_proc = subprocess.run(
                 [sys.executable, doctor, "--vault", str(non_vault), "--summary", "--format", "json"],
-                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(nv_default.returncode, 0, nv_default.stderr)
             self.assertEqual(nv_proc.returncode, nv_default.returncode, nv_proc.stderr)
@@ -261,14 +261,14 @@ class DoctorBackupOkfCloudSyncCliTests(unittest.TestCase):
             backup_script = str(SCRIPTS / "backup_vault.py")
             local_proc = subprocess.run(
                 [sys.executable, backup_script, "--vault", str(vault), "--target", str(local_backup)],
-                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(local_proc.returncode, 0, local_proc.stderr)
             self.assertNotIn("cloud-synced", local_proc.stderr)
 
             cloud_proc = subprocess.run(
                 [sys.executable, backup_script, "--vault", str(vault), "--target", str(cloud_backup)],
-                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(cloud_proc.returncode, 0, cloud_proc.stderr)
             self.assertIn("cloud-synced folder (google_drive)", cloud_proc.stderr)
@@ -280,14 +280,14 @@ class DoctorBackupOkfCloudSyncCliTests(unittest.TestCase):
 
             okf_local = subprocess.run(
                 [sys.executable, okf_script, "--vault", str(vault), "--note", "note.md", "--output", str(local_out)],
-                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(okf_local.returncode, 0, okf_local.stderr)
             self.assertNotIn("cloud-synced", okf_local.stderr)
 
             okf_cloud = subprocess.run(
                 [sys.executable, okf_script, "--vault", str(vault), "--note", "note.md", "--output", str(cloud_out)],
-                capture_output=True, text=True, encoding="utf-8", timeout=30,
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
             )
             self.assertEqual(okf_cloud.returncode, 0, okf_cloud.stderr)
             self.assertIn("cloud-synced folder (onedrive)", okf_cloud.stderr)

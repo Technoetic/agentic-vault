@@ -285,7 +285,8 @@ class OverlayCoverage(SyntheticVault):
             result = self.tool("vault_recall", {"query":"needle","limit":1,"corroboration_boost":graph})
             data = result["structuredContent"]
             self.assertEqual([m["path"] for m in data["matches"]], ["public.md"])
-            self.assertEqual(data["diagnostics"]["answer_state"],"matches")
+            # The note that was left out is counted, not named.
+            self.assertEqual((data["diagnostics"]["answer_state"], data["diagnostics"]["withheld_notes"]), ("partial_matches", 1))
             self.assertNotIn("hidden.md", json.dumps(result))
 
     def test_partial_positives_keep_their_own_counts(self):

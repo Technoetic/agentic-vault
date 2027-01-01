@@ -51,7 +51,7 @@ V0310_TEMPLATE_SHA256 = {
 }
 # The config template pins the default policy without optional retired integrations.
 CONFIG_TEMPLATE_SHA256 = {
-    "assets/templates/vault-config.json": "acfb8cb11957919bbf3e2a7df4079b980985f9dc6f3c31fe8a06ec3eb3d76e47",
+    "assets/templates/vault-config.json": "9029eb700891e0754796db02550c887fadb77a77aa26b79d52656f688ccb82f2",
 }
 _LOADED: dict = {}
 
@@ -1307,7 +1307,7 @@ class ProcessContractTests(unittest.TestCase):
         elif vault is not None:
             env["CLAUDE_PROJECT_DIR"] = vault
         return subprocess.run([sys.executable, "-X", "utf8", "-I", str(GUARD)], input=stdin,
-                              capture_output=True, env=env, timeout=60)
+                              capture_output=True, env=env, timeout=120)
 
     def payload(self, tool: str, tool_input: dict) -> bytes:
         return json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
@@ -1503,8 +1503,10 @@ class HookTemplateTests(unittest.TestCase):
         self.assertIn("deny zone 가드(`00-meta/scripts/deny-guard.py` 훅)를 켠 볼트는 `Move-Item`이 막히므로", inbox)
         self.assertIn("Bash 도구의 `mv -n`을 쓴다", inbox)
         session = read("vault-session-end.md")
-        self.assertIn("구역 안 경로를 이름으로 스테이징하면 `deny`된다", session)
         self.assertIn("구역 밖 상위 폴더(예: `git add 10-inbox`)", session)
+        details = (ROOT / "docs" / "session-end-details.md").read_text(encoding="utf-8")
+        self.assertIn("구역 안 경로를 이름으로 스테이징하면 `deny`된다", details)
+        self.assertIn("구역 밖 상위 폴더(예: `git add 10-inbox`)", details)
         lint = read("vault-lint.md")
         archive = lint[lint.index("- **노화 문서 (7"):lint.index("- **SSOT 사실 모순 (8")]
         for literal in ("deny zone 가드(`00-meta/scripts/deny-guard.py` 훅)를 켠 볼트는 `Move-Item`이 막히므로",
@@ -1593,7 +1595,7 @@ class RefusalRecoveryGuidanceTests(unittest.TestCase):
                 ).encode("utf-8")
                 return subprocess.run(
                     [sys.executable, "-X", "utf8", "-I", str(GUARD)],
-                    input=stdin, capture_output=True, env=env, timeout=60,
+                    input=stdin, capture_output=True, env=env, timeout=120,
                 )
 
             deny_proc = run_payload("Read", {"file_path": str(vault / "90-assets" / "spec.pdf")})

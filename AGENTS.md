@@ -87,20 +87,24 @@ above do not read `antigravity/`.
 Everything in this repository is engine: commands, skills, hooks, templates, adapters and scripts. A change to
 any of them changes what agents do in every vault after the update.
 
-- `/vault-init` and `/vault-upgrade` copy `vault_healthcheck.py` and its helper bundle (`vault_*.py`,
-  `secret_filter.py`, `resources/lint-benign-v1.json`) to the vault's `00-meta/scripts/`, the git
-  hooks to `00-meta/scripts/git-hooks/` and the rule templates to `.claude/rules/vault-*.md`. After the user
+- `/vault-init` and `/vault-upgrade` copy what the commit check imports (`vault_healthcheck.py`, its helpers and
+  `resources/lint-benign-v1.json`; the list is `COMMIT_CHECK_FILES` in `vault_install_state.py`) to the vault's
+  `00-meta/scripts/`, the git hooks to `00-meta/scripts/git-hooks/` and the rule templates to
+  `.claude/rules/vault-*.md`. A new import in one of these files needs an entry in that list. After the user
   approves, they also copy the adapters (`aside-up.ps1`, `deny-guard.py` with `ps-parse.ps1`, `lesson-cues.py`).
-- Every copied file except the helper bundle carries a stamp with `engine=X.Y.Z` on its first line or, for the
+- Every copied file except the helpers carries a stamp with `engine=X.Y.Z` on its first line or, for the
   health check and git hooks, on the line after the shebang. `/vault-upgrade` and doctor compare it with
-  the bundled file to offer an update. `/vault-upgrade` replaces an unstamped helper from the bundle only
-  when its hash matches the previous install.
+  the bundled file to offer an update, and offer none when only the version text of the stamp differs.
+  `vault_install_state.py copy-check` replaces a file of the commit check only when its content is that of an
+  earlier release or the install record holds its hash.
 - Notes, `00-meta/vault-config.json`, the handoff and the ledgers in a vault are the user's data. The plugin
   ships no vault data. Tests build synthetic vaults in temporary folders; `tests/fixtures/` holds synthetic
   data only.
 
 ## Release rules
 
+- Collect changes that are not urgent and release them together, at most once a week. Only a fix for a
+  security fault, for lost notes or records, or for a check that gives a wrong verdict goes out by itself.
 - Every change that alters a result for an existing vault or user without a new option is listed in the
   release note's `기본 결과 변경` section, with what changes and for whom.
 - A changed rule template or adapter gets `engine=<release version>` on its stamp line; an unchanged one
@@ -122,6 +126,8 @@ any of them changes what agents do in every vault after the update.
   Korean) and verification record (`docs/verification/`, English); `docs/codex.md` keeps its English release
   sections. The README figures in `docs/screenshots/readme/` name the version they were counted from; redraw
   them when those counts change. Korean documents stay Korean and English documents stay English.
+- `README.en.md` is a short English guide: a release moves the version in its install commands, too, and the
+  page says nothing that `README.md` does not say.
 - Release notes (`docs/releases/`) and verification records (`docs/verification/`) of a published version keep
   their published text. A correction is a dated errata section appended at the end of the file.
 - Merging a new version into `master` publishes it: `.github/workflows/release.yml` builds the ZIP,
@@ -155,9 +161,10 @@ dependencies: `python -m pip install -r requirements-dev.txt`, then
 The evaluation smoke commands are the other steps of the `unittest` job in the workflow file.
 
 Tests do not assert on elapsed time, write nothing inside the repository, and build vaults and git
-repositories in temporary folders. Use `tests/_git_env.py` to keep a developer's git settings out of test
-repositories, and switch off git's automatic maintenance (`maintenance.auto=false`, `gc.auto=0`) in a test
-repository that another test copies.
+repositories in temporary folders. A time limit for a started program only ends a hang: give it 120 seconds,
+because on a busy computer the start of Python or git alone can take more than ten. Use `tests/_git_env.py`
+to keep a developer's git settings out of test repositories, and switch off git's automatic maintenance
+(`maintenance.auto=false`, `gc.auto=0`) in a test repository that another test copies.
 
 ### How much to test and review
 

@@ -183,6 +183,7 @@ _EXPLAIN_OPTIONAL_BOOL_KEYS = frozenset({
     "checkpoint_drift_check",
     "checked_at_annual_rollover",
     "exclude_retired_from_active_checks",
+    "skip_stale_lines",
 })
 _EXPLAIN_OPTIONAL_INT_MIN = {
     "staged_growth_max_tokens": 0,

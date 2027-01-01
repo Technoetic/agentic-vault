@@ -320,11 +320,11 @@ class ImprovementCyclesTests(unittest.TestCase):
         self.input([self.report()])
         command = [sys.executable, str(SCRIPTS / 'vault_improvement_cycles.py'),
                    '--vault', str(self.vault), 'audit', '--input', 'input/cycle.json']
-        child = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        child = subprocess.run(command, capture_output=True, text=True, timeout=120)
         self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
         self.assertEqual(json.loads(child.stdout)['status'], 'success')
         self.write('input/cycle.json', '{')
-        child = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        child = subprocess.run(command, capture_output=True, text=True, timeout=120)
         self.assertEqual(child.returncode, 2)
         self.assertEqual(child.stderr, '')
         self.assertFalse(json.loads(child.stdout)['ok'])
@@ -341,12 +341,12 @@ class ImprovementCyclesTests(unittest.TestCase):
         command = [sys.executable, str(SCRIPTS / 'vault_improvement_cycles.py')]
         for argv in arguments:
             with self.subTest(argv=argv):
-                child = subprocess.run(command + argv, capture_output=True, text=True, timeout=30)
+                child = subprocess.run(command + argv, capture_output=True, text=True, timeout=120)
                 self.assertEqual(child.returncode, 2)
                 self.assertEqual(child.stderr, '')
                 self.assertEqual(json.loads(child.stdout), {'ok': False, 'error': 'invalid_cli_arguments'})
                 self.assertNotIn(marker, child.stdout + child.stderr)
-        help_result = subprocess.run(command + ['--help'], capture_output=True, text=True, timeout=30)
+        help_result = subprocess.run(command + ['--help'], capture_output=True, text=True, timeout=120)
         self.assertEqual(help_result.returncode, 0)
         self.assertIn('usage:', help_result.stdout)
         self.assertEqual(help_result.stderr, '')

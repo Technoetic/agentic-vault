@@ -40,6 +40,8 @@ _LEDGER_LIMITATIONS = (
     "checksum_is_not_signature",
 )
 _LINE_BREAKS = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+# vault_recall writes the state of a replaced, withdrawn or archived note behind its source label.
+_RETIRED_MARK = re.compile(r" \((?:대체됨|철회됨|보관)(?: → .{1,120})?\)\Z")
 
 
 class SupportValidationError(ValueError):
@@ -196,9 +198,10 @@ def _emitted(recalled):
     truncated = 0
     for block in context.split("\n\n") if context else ():
         parts = block.split("\n")
-        if len(parts) != 2 or parts[0] not in lookup:
+        label = _RETIRED_MARK.sub("", parts[0])
+        if len(parts) != 2 or label not in lookup:
             _reject()
-        match = lookup[parts[0]]
+        match = lookup[label]
         index = order[match["path"]]
         if index <= last_index or not _single_line(parts[1], 506):
             _reject()

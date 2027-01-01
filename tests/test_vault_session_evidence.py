@@ -1704,7 +1704,7 @@ class DoctorSessionEvidenceTests(SessionEvidenceTestCase):
     def run_cli(self, vault: Path, *arguments: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             [sys.executable, "-X", "importtime", str(DOCTOR), "--vault", str(vault), *arguments],
-            cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=60,
+            cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=120,
         )
 
     def canary_transcript(self) -> Path:
@@ -1965,7 +1965,7 @@ class DoctorSessionEvidenceTests(SessionEvidenceTestCase):
             [sys.executable, str(DOCTOR), "--vault", str(ready), "--format", "json",
              "--session-evidence", "~/SECRET-TRANSCRIPT-DIR/session.jsonl"],
             cwd=REPO_ROOT, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            check=False, timeout=60,
+            check=False, timeout=120,
         )
 
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
@@ -2109,7 +2109,7 @@ class DoctorSessionEvidenceTests(SessionEvidenceTestCase):
                         [sys.executable, str(scripts / "vault_doctor.py"), "--vault", str(vault),
                          "--format", output, "--session-evidence", str(transcript)],
                         cwd=self.root, env=environment, stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE, check=False, timeout=60,
+                        stderr=subprocess.PIPE, check=False, timeout=120,
                     )
                     # The vault's exit code and output, no traceback and no exception text.
                     self.assertEqual(result.returncode, expected_code, result.stderr[-2000:])

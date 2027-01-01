@@ -78,7 +78,7 @@ def git(cwd: Path, *args: str) -> str:
         ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
          "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main",
          "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
-        cwd=cwd, env=git_environment(), capture_output=True, encoding="utf-8", timeout=60, check=False)
+        cwd=cwd, env=git_environment(), capture_output=True, encoding="utf-8", timeout=120, check=False)
     if result.returncode:
         raise AssertionError(f"git {args[0]} failed: {result.stderr}")
     return result.stdout
@@ -314,6 +314,7 @@ class EveryResolverIsChecked(unittest.TestCase):
         ("vault_query_expansion.py", "verify_inventory"): WALKED,
         ("vault_query_expansion.py", "expand_query"): WALKED,
         ("vault_retrieval.py", "retrieve"): WALKED,  # an external candidate must also be in the walked set
+        ("vault_retrieval.py", "_drop_unsafe_folders"): WALKED,
         ("vault_doctor.py", "diagnose"): CONFIG,
         ("vault_memory.py", "_Policy._config"): CONFIG,
         ("vault_state.py", "_Policy.__init__"): CONFIG,

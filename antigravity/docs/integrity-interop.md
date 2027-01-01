@@ -1,4 +1,4 @@
-# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.93.0)
+# Transparency log, MCP server, claim ledger, citation review, memory guard, consolidation, bi-temporal queries and reading-aid audit (v0.94.0)
 
 Three opt-in surfaces for integrity and interoperation. None of them changes a
 default result, makes a model or network call, or embeds an external judgment
@@ -94,7 +94,8 @@ server version.
 Tools are read-only (`readOnlyHint` true); there is no write, delete or
 execute tool:
 
-- `vault_recall` — bounded lexical recall through the existing engine
+- `vault_recall` — bounded lexical recall with the ranking, the cited lines and the
+  marks of old notes (`mark`) of `--backend auto`
   (query at most 1,000 characters, limit 1 to 20), with opt-in read-only
   graph/compression arguments `expand_links` (integer 0 to 2),
   `include_blast_radius`, `corroboration_boost` and `skeletonize_siblings`
@@ -103,7 +104,12 @@ execute tool:
   (with fail-closed bounded regular-file reads) are withheld before link
   expansion, blast-radius traversal, corroboration centrality and sibling
   skeletonization, and post-filtered with recomputed diagnostics so withheld
-  notes cannot leak via 2-hop bridges, exemplars or counters.
+  notes cannot leak via 2-hop bridges, exemplars or the counters of these
+  options. `diagnostics.withheld_notes` gives only the number of the
+  credential-block notes, and `search_complete` is then false. In a cited line
+  a value below its label, in a table column below a header cell, in a key
+  block or of a known pattern is hidden as in `vault_read_note`. Of a note
+  that `vault_read_note` withholds whole the search still cites the other lines.
 - `vault_read_note` — one vault-relative `.md` note. Path escapes, absolute
   paths, deny zones, excluded directories, symlinks, hardlinks and
   non-regular files are refused with one uniform "note is not available"
@@ -126,8 +132,13 @@ continues, and stdin EOF ends the server normally.
 Credential blocks are masked by the shared fail-closed scanner
 (`vault_credential_scan.py`, also used by the transparency log's field
 validation). Opening is wide: a begin verb followed anywhere later by a
-credential word, however disguised, starts masking, including a header
-split across two lines. Closing is structural, not pattern-enumerating: a
+credential word starts masking, including a header split across two lines.
+Between dashes, as in the header line of a key file, a lookalike or a sign
+can stand for every letter; Chinese characters and kana count as themselves
+there unless they touch a Latin letter, and behind the verb they make a header
+(`BEGIN 私钥`), while words in Russian or Greek can still be taken for one. Elsewhere three letters of the verb and two of
+the word (one of a Korean word) have to be real, so that a table or a
+sentence in another script is not taken for a header. Closing is structural, not pattern-enumerating: a
 footer closes a block only when the footer line is plain (boundary runs
 and the end header words, no markup-significant character), every line
 from the header to the footer is plain in the same sense, the text before

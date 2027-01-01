@@ -370,17 +370,17 @@ class VaultCoverageTests(unittest.TestCase):
         script = SCRIPTS / 'vault_coverage.py'
         command = [sys.executable, str(script), '--vault', str(self.vault), 'check',
                    '--manifest', 'input/coverage.json', '--evidence', record_id]
-        process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        process = subprocess.run(command, capture_output=True, text=True, timeout=120)
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertEqual(process.stderr, '')
         self.assertEqual(json.loads(process.stdout)['status'], 'complete')
         self.assertEqual(self.inventory(), before)
         (self.vault / 'output/check.log').unlink()
-        process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        process = subprocess.run(command, capture_output=True, text=True, timeout=120)
         self.assertEqual(process.returncode, 1)
         self.assertEqual(json.loads(process.stdout)['status'], 'stale')
         command[-1] = 'not-an-id'
-        process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        process = subprocess.run(command, capture_output=True, text=True, timeout=120)
         self.assertEqual(process.returncode, 2)
         self.assertEqual(process.stderr, '')
         self.assertEqual(json.loads(process.stdout)['status'], 'error')

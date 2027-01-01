@@ -1,15 +1,13 @@
 """Contract texts: the always-loaded architecture rule, the inbox completion condition and the hot wording.
 
-The architecture rule is pinned byte for byte (CRLF folded to LF) to its v0.46.0 blob: the engine-copy ownership
-line was tried with the wording test and not shipped, so the rule file and its stamp stay as they were, and the
-other rule stamps stay where they were. `/vault-process-inbox` has a completion condition for the whole queue
-(section 3-1): a file ends either processed or held with one of four reasons, a permission denial, a hook block or
-a deny zone is not worked around, and the inbox is listed again before the report. The hot and handoff templates
-and SKILL.md treat 500 words as an editing advice, not as a hard limit.
+The engine-copy ownership line was tried with the wording test and not shipped, so the architecture rule does not
+carry it; the rule stamps are pinned to the version that last changed each file. `/vault-process-inbox` has a
+completion condition for the whole queue (section 3-1): a file ends either processed or held with one of four
+reasons, a permission denial, a hook block or a deny zone is not worked around, and the inbox is listed again before
+the report. The hot and handoff templates and SKILL.md treat 500 words as an editing advice, not as a hard limit.
 """
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 import unittest
 
@@ -19,9 +17,6 @@ RULES = ROOT / "assets" / "templates" / "rules"
 TEMPLATES = ROOT / "assets" / "templates"
 PROCESS_INBOX = ROOT / "commands" / "vault-process-inbox.md"
 SKILL = ROOT / "skills" / "agentic-vault" / "SKILL.md"
-
-# SHA-256 of `git show v0.46.0:assets/templates/rules/vault-architecture.md` with CRLF folded to LF.
-V0460_ARCHITECTURE_SHA256 = "2194e02db12468586913bf7d2a535ec2eee93530955c9860148b9e9c90e59f46"
 
 COMPLETION_HEADING = "## 3-1. 완료 조건"
 RECORD_HEADING = "## 3. 기록"
@@ -43,22 +38,23 @@ class _TextCase(unittest.TestCase):
 
 
 class ArchitectureRuleTests(unittest.TestCase):
-    """Pins: the always-loaded contract is not edited in this release (the ownership line was not shipped)."""
+    """The always-loaded contract names the hot context and carries no ownership line (it was not shipped)."""
 
-    def test_architecture_rule_is_unchanged_from_v0460(self) -> None:
+    def test_architecture_rule_carries_no_ownership_line(self) -> None:
         text = _read(RULES / "vault-architecture.md")
-        self.assertEqual(hashlib.sha256(text.encode("utf-8")).hexdigest(), V0460_ARCHITECTURE_SHA256)
         lines = text.split("\n")
-        self.assertIn("agentic-vault:rule engine=0.6.0", lines[0])
-        self.assertIn("500단어 핫 컨텍스트는", lines[5])
+        self.assertIn("agentic-vault:rule engine=0.94.0", lines[0])
+        meta = [line for line in lines if line.startswith("- `00-meta/` ")]
+        self.assertEqual(len(meta), 1)
+        self.assertIn("500단어 핫 컨텍스트는", meta[0])
         for literal in ("엔진 사본", "엔진이 설치한 사본"):
             with self.subTest(literal=literal):
                 self.assertFalse(any(literal in line for line in lines))
 
-    def test_other_rule_stamps_did_not_move(self) -> None:
-        for name, stamp in (("vault-linking.md", "engine=0.6.0"), ("vault-frontmatter.md", "engine=0.6.0"),
-                            ("vault-workflow.md", "engine=0.43.0"), ("vault-collab.md", "engine=0.16.0"),
-                            ("vault-browser.md", "engine=0.17.0")):
+    def test_other_rule_stamps_name_the_version_of_their_last_change(self) -> None:
+        for name, stamp in (("vault-linking.md", "engine=0.94.0"), ("vault-frontmatter.md", "engine=0.94.0"),
+                            ("vault-workflow.md", "engine=0.94.0"), ("vault-collab.md", "engine=0.94.0"),
+                            ("vault-browser.md", "engine=0.94.0")):
             with self.subTest(rule=name):
                 first = _read(RULES / name).split("\n", 1)[0]
                 self.assertIn("agentic-vault:rule " + stamp + " ", first)

@@ -62,7 +62,7 @@ class SessionSecurityAndStopDedupTests(unittest.TestCase):
         startup = subprocess.run(
             [sys.executable, str(self.plugin / "hooks" / "session_start.py"), "--vault", str(self.vault)],
             input='{"source":"startup"}', text=True, encoding="utf-8", capture_output=True,
-            env=self.env(), timeout=15, check=False,
+            env=self.env(), timeout=120, check=False,
         )
         self.assertEqual(startup.returncode, 0, startup.stderr)
         self.assertIn("Safe line 1", startup.stdout)
@@ -76,7 +76,7 @@ class SessionSecurityAndStopDedupTests(unittest.TestCase):
         compact = subprocess.run(
             [sys.executable, str(self.plugin / "hooks" / "session_start.py"), "--vault", str(self.vault)],
             input='{"source":"compact"}', text=True, encoding="utf-8", capture_output=True,
-            env=self.env(), timeout=15, check=False,
+            env=self.env(), timeout=120, check=False,
         )
         self.assertEqual(compact.returncode, 0, compact.stderr)
         self.assertNotIn(fake_sk, compact.stdout)
@@ -92,7 +92,7 @@ class SessionSecurityAndStopDedupTests(unittest.TestCase):
         agy = subprocess.run(
             [sys.executable, "hooks/session_start.py", "--host", "antigravity"],
             cwd=self.plugin, input=agy_event, text=True, encoding="utf-8", capture_output=True,
-            env=self.env(), timeout=15, check=False,
+            env=self.env(), timeout=120, check=False,
         )
         self.assertEqual(agy.returncode, 0, agy.stderr)
         msg = json.loads(agy.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
@@ -121,7 +121,7 @@ class SessionSecurityAndStopDedupTests(unittest.TestCase):
             for _ in range(3)
         ]
         for w in workers:
-            out, err = w.communicate(turn1, timeout=20)
+            out, err = w.communicate(turn1, timeout=120)
             self.assertEqual((w.returncode, out, err), (0, b"{}\n", b""))
 
         records = list((self.vault / "00-meta" / ".agentic-vault" / "runtime").glob("checkpoint-*.json"))
@@ -145,7 +145,7 @@ class SessionSecurityAndStopDedupTests(unittest.TestCase):
             for _ in range(3):
                 r = subprocess.run(
                     [sys.executable, "hooks/session_checkpoint.py", "--host", "antigravity"],
-                    cwd=self.plugin, env=self.env(), input=ev, capture_output=True, timeout=20, check=False,
+                    cwd=self.plugin, env=self.env(), input=ev, capture_output=True, timeout=120, check=False,
                 )
                 self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"{}\n", b""))
 

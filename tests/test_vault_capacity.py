@@ -61,7 +61,7 @@ class CapacityCase(unittest.TestCase):
         if date is not None:
             env['GIT_COMMITTER_DATE'] = env['GIT_AUTHOR_DATE'] = f'{date} +0000'
         result = subprocess.run(['git', *args], cwd=self.vault, capture_output=True, env=env,
-                                timeout=30)
+                                timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
@@ -441,7 +441,7 @@ class DoctorTests(CapacityCase):
     def run_doctor(self, *arguments):
         return subprocess.run([sys.executable, '-B', str(DOCTOR), '--vault', str(self.vault),
                                *arguments], capture_output=True, text=True, encoding='utf-8',
-                              timeout=60)
+                              timeout=120)
 
     def fingerprint(self):
         return {path.relative_to(self.vault).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()

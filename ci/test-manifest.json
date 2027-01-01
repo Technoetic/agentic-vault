@@ -156,6 +156,17 @@
     "test_v0920_review_diagnostics",
     "test_v0930_commit_process_count",
     "test_v0930_session_hooks",
+    "test_v0940_checker",
+    "test_v0940_documents",
+    "test_v0940_guards",
+    "test_v0940_lighter_sessions",
+    "test_v0940_masking_backup_push",
+    "test_v0940_readme",
+    "test_v0940_search",
+    "test_v0940_session_folder",
+    "test_v0940_stale_lines",
+    "test_v0940_vault_copies_and_removal",
+    "test_v0940_vault_in_a_repository",
     "test_vault_adapters",
     "test_vault_assembly",
     "test_vault_bundle",
@@ -392,6 +403,26 @@
     },
     "test_v0930_session_hooks": {
       "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0940_masking_backup_push": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0940_session_folder": {
+      "reason": "Platform-specific (Windows/POSIX/filesystem) conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0940_stale_lines": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0940_vault_copies_and_removal": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
+      "allow_all_skipped": false
+    },
+    "test_v0940_vault_in_a_repository": {
+      "reason": "Local git binary or release-tag availability conditional test cases",
       "allow_all_skipped": false
     },
     "test_vault_adapters": {

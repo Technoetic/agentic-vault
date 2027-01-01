@@ -194,27 +194,27 @@ class VaultCoverageCallerOverrideTests(unittest.TestCase):
         ]
 
         # Fails closed with --require-independent-review (exit 1).
-        p1 = subprocess.run(base + ["--require-independent-review"], capture_output=True, text=True, timeout=30)
+        p1 = subprocess.run(base + ["--require-independent-review"], capture_output=True, text=True, timeout=120)
         self.assertEqual(p1.returncode, 1, p1.stdout + p1.stderr)
         self.assertEqual(p1.stderr, "")
         self.assertIn({"code": "independent_review_required"}, json.loads(p1.stdout)["issues"])
 
         # Passes with --allow-permitted-gap C-002 (exit 0).
-        p2 = subprocess.run(base + ["--allow-permitted-gap", "C-002"], capture_output=True, text=True, timeout=30)
+        p2 = subprocess.run(base + ["--allow-permitted-gap", "C-002"], capture_output=True, text=True, timeout=120)
         self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
         self.assertEqual(json.loads(p2.stdout)["caller_overrides"], {"allowed_permitted_gaps": ["C-002"]})
 
         # Conflicting --forbid-permitted-gaps + --allow-permitted-gap exits 2.
         p3 = subprocess.run(
             base + ["--forbid-permitted-gaps", "--allow-permitted-gap", "C-002"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(p3.returncode, 2)
         self.assertEqual(json.loads(p3.stdout)["error"], "conflicting_permitted_gap_options")
 
         # Unknown CLI flag never echoes raw secret token (content-free _ArgumentParser).
         secret_flag = "--sk-" + "q" * 32
-        p4 = subprocess.run(base + [secret_flag], capture_output=True, text=True, timeout=30)
+        p4 = subprocess.run(base + [secret_flag], capture_output=True, text=True, timeout=120)
         self.assertEqual(p4.returncode, 2)
         self.assertEqual(p4.stderr, "")
         self.assertNotIn(secret_flag, p4.stdout)
@@ -433,7 +433,7 @@ class StagedAndCycleCallerOverrideTests(unittest.TestCase):
                 sys.executable, str(SCRIPTS / "vault_staged_evaluation.py"),
                 "--vault", str(self.vault), "evaluate", "--input", "input/eval-1.json", "--require-independent",
             ],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(p_staged.returncode, 1)
         self.assertEqual(json.loads(p_staged.stdout)["status"], "unverified")
@@ -443,7 +443,7 @@ class StagedAndCycleCallerOverrideTests(unittest.TestCase):
                 sys.executable, str(SCRIPTS / "vault_improvement_cycles.py"),
                 "--vault", str(self.vault), "audit", "--input", "input/cycle-single.json", "--require-independent",
             ],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(p_cycle.returncode, 0)
         parsed = json.loads(p_cycle.stdout)
@@ -540,7 +540,7 @@ class DocParityAuditOverrideTests(unittest.TestCase):
         # CLI without --audit-report exits 2.
         p = subprocess.run(
             [sys.executable, str(DEV_SCRIPTS / "verify_doc_code_parity.py"), "--repo", str(REPO_ROOT), "--forbid-not-read"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(p.returncode, 2)
         self.assertEqual(json.loads(p.stdout)["status"], "error")

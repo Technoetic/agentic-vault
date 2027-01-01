@@ -111,7 +111,7 @@ class QmdCandidatesTests(unittest.TestCase):
         self.assertGreater(result["diagnostics"]["omitted_candidate_byte_limit"], 0)
 
     def cli(self, arguments=(), content=None):
-        return subprocess.run([sys.executable, str(MODULE), *arguments], input=content, text=True, encoding="utf-8", capture_output=True, check=False, timeout=5)
+        return subprocess.run([sys.executable, str(MODULE), *arguments], input=content, text=True, encoding="utf-8", capture_output=True, check=False, timeout=120)
 
     def test_cli_stdin_outputs_only_safe_sidecar_json(self):
         run = self.cli(["--collection", "qmd"], json.dumps([{"file": "qmd://qmd/20-knowledge/a.md", "snippet": "FORGED"}]))

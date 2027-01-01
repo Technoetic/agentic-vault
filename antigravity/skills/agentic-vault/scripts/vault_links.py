@@ -19,7 +19,7 @@ import unicodedata
 from typing import Sequence
 
 from vault_evidence import EvidenceError, regular, stable_read, stamp
-from vault_healthcheck import HealthcheckError, estimate_tokens, validate_config, wikilink_targets
+from vault_healthcheck import HealthcheckError, estimate_tokens, link_text, validate_config, wikilink_targets
 from vault_paths import resolve_note_path
 from vault_worktrees import checked_note_path
 import vault_recall as recall_module
@@ -140,7 +140,7 @@ def _existing_links(text: str) -> set[str]:
     # Frontmatter aliases themselves deliberately do not resolve links.
     found = set()
     for target in wikilink_targets(text):
-        name = target.strip().replace("\\", "/").rsplit("/", 1)[-1]
+        name = link_text(target).replace("\\", "/").rsplit("/", 1)[-1]
         if name.casefold().endswith(".md"):
             name = name[:-3]
         found.add(name.casefold())

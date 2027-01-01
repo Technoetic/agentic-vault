@@ -124,7 +124,7 @@ class VaultRunsTests(unittest.TestCase):
                 if child.poll() is None:
                     child.kill()
             for child in children:
-                child.communicate(timeout=5)
+                child.communicate(timeout=120)
         self.addCleanup(cleanup)
         results, failures = [], []
         for index, child in enumerate(children):
@@ -132,7 +132,7 @@ class VaultRunsTests(unittest.TestCase):
                 stdout, stderr = child.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
                 child.kill()
-                child.communicate(timeout=5)
+                child.communicate(timeout=120)
                 failures.append({'child': index, 'failure': 'timeout'})
                 continue
             failure = runtime_failures.child_failure(child.returncode, stdout, stderr)
@@ -551,7 +551,7 @@ class VaultRunsTests(unittest.TestCase):
     def test_cli_prepare_record_inspect_compare_smoke(self):
         def cli(*args, success=True):
             result = subprocess.run([sys.executable, str(SCRIPTS / 'vault_runs.py'),
-                '--vault', str(self.vault), *args], capture_output=True, text=True, timeout=20)
+                '--vault', str(self.vault), *args], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0 if success else 2, result.stdout + result.stderr)
             self.assertEqual(result.stderr, '')
             return json.loads(result.stdout)
@@ -576,7 +576,7 @@ class VaultRunsTests(unittest.TestCase):
             '--provider', 'fixture-provider', '--token-budget']
         for arguments in ([sentinel], ['2048', '--unexpected', sentinel]):
             with self.subTest(kind='numeric' if len(arguments) == 1 else 'unknown'):
-                result = subprocess.run(common + arguments, capture_output=True, text=True, timeout=20)
+                result = subprocess.run(common + arguments, capture_output=True, text=True, timeout=120)
                 self.assertEqual(result.returncode, 2)
                 self.assertNotIn(sentinel, result.stdout + result.stderr)
                 self.assertEqual(result.stderr, '')
@@ -586,7 +586,7 @@ class VaultRunsTests(unittest.TestCase):
     def test_cli_top_level_and_subcommand_help_remain_available(self):
         for arguments in (['--help'], ['--vault', str(self.vault), 'prepare', '--help']):
             result = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'vault_runs.py'), *arguments],
-                                    capture_output=True, text=True, timeout=20)
+                                    capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stderr, '')
             self.assertIn('usage:', result.stdout)

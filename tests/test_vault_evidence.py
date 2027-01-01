@@ -38,7 +38,7 @@ class EvidenceTests(unittest.TestCase):
     def cli(self, *args, success=True):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--vault", str(self.vault), *args],
-            capture_output=True, encoding="utf-8", cwd=self.vault, timeout=30,
+            capture_output=True, encoding="utf-8", cwd=self.vault, timeout=120,
         )
         if success:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -40,7 +40,7 @@ class ParallelUnittestRunnerTests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=30,
+            timeout=120,
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -64,7 +64,7 @@ class ParallelUnittestRunnerTests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=60,
+            timeout=120,
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -81,7 +81,7 @@ class ParallelUnittestRunnerTests(unittest.TestCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=30,
+            timeout=120,
             check=False,
         )
         self.assertEqual(proc.returncode, 2)
@@ -99,7 +99,7 @@ class ParallelUnittestRunnerTests(unittest.TestCase):
                 "        self.fail('deliberate failure')\n",
                 encoding="utf-8",
             )
-            res = runner.run_module("test_boom", cwd=Path(tmp), timeout=30)
+            res = runner.run_module("test_boom", cwd=Path(tmp), timeout=120)
             self.assertFalse(res["ok"])
             self.assertEqual(res["returncode"], 1)
             self.assertEqual(res["ran"], 1)

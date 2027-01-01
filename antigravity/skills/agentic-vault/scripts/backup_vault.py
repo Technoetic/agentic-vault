@@ -47,6 +47,8 @@ DEFAULT_EXCLUDE_DIRS = [
 EXCLUDE_FILES = ["Thumbs.db", "desktop.ini"]
 CHUNK_SIZE = 1024 * 1024
 MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+# Obsidian's own folder is copied, but a plugin under development is often linked into it.
+LINKS_LEFT_OUT = ".obsidian/"
 REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 SYNC_FOLDERS = os.name != "nt"
 
@@ -74,6 +76,14 @@ def _sync_dir(path: Path) -> None:
 
 class BackupError(ValueError):
     """Unsafe input, changed files, invalid snapshot, or failed Git operation."""
+
+
+class UnsafeEntry(BackupError):
+    """A link or special file among the files to copy; relative is its path in the vault."""
+
+    def __init__(self, message, relative):
+        super().__init__(message)
+        self.relative = relative
 
 
 def _is_link(info):
@@ -176,12 +186,14 @@ def _fingerprint(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns)
 
 
-def _inventory(root: Path, excluded=(), exclude_files=(), *, skipped=None, counts=None):
-    """Scan even excluded directories for unsafe links; never follow a link.
+def _inventory(root: Path, excluded=(), exclude_files=(), *, skipped=None, counts=None, links=None):
+    """List the files and directories to copy; never follow a link and refuse one among them.
 
     With skipped (a list), a linked working tree that git has on record for the
     vault's repository is left out like an excluded directory and its relative
     path is added there. A folder with only a .git file stays in the snapshot.
+    With links (a list), a link inside a directory that is left out, or below
+    LINKS_LEFT_OUT, is passed over and its relative path is added there.
     """
     files, directories = {}, []
     root = _safe_path(root)
@@ -196,10 +208,12 @@ def _inventory(root: Path, excluded=(), exclude_files=(), *, skipped=None, count
             for entry in sorted(entries, key=lambda item: item.name):
                 path = directory / entry.name
                 info = entry.stat(follow_symlinks=False)
-                if _is_link(info):
-                    raise BackupError(f"symlink or reparse point is not supported: {path}")
                 rel = rel_posix(path, root)
-                if stat.S_ISDIR(info.st_mode):
+                if _is_link(info):
+                    if links is None or not (omitted or rel.casefold().startswith(LINKS_LEFT_OUT)):
+                        raise UnsafeEntry(f"symlink or reparse point is not supported: {path}", rel)
+                    links.append(rel)
+                elif stat.S_ISDIR(info.st_mode):
                     skip = omitted or entry.name in excluded
                     if not skip and worktrees is not None and worktrees.registered(path):
                         skip = True
@@ -208,13 +222,13 @@ def _inventory(root: Path, excluded=(), exclude_files=(), *, skipped=None, count
                     pending.append((path, skip))
                     if not skip:
                         directories.append(_relative_name(rel))
-                elif stat.S_ISREG(info.st_mode):
+                elif omitted or stat.S_ISREG(info.st_mode):
                     if not omitted and entry.name not in exclude_files:
                         files[_relative_name(rel)] = _fingerprint(info)
                     elif counts is not None:
                         counts["excluded_files"] += 1
                 else:
-                    raise BackupError(f"unsupported non-regular file: {path}")
+                    raise UnsafeEntry(f"unsupported non-regular file: {path}", rel)
     return files, sorted(directories)
 
 
@@ -231,10 +245,10 @@ def preview_backup(vault: Path, config: dict) -> dict:
         raise BackupError("deny_zones must be a list")
     for zone in zones:
         relative_parts(zone, "deny_zones")
-    skipped = []
+    skipped, links = [], []
     counts = {"excluded_files": 0}
     files, _ = _inventory(vault, _backup_exclusions(config), EXCLUDE_FILES,
-                          skipped=skipped, counts=counts)
+                          skipped=skipped, counts=counts, links=links)
     git_dir = vault / ".git"
     if git_dir.exists() and not git_dir.is_dir():
         raise BackupError("Git worktree/submodule .git files are unsupported for history backup")
@@ -248,6 +262,7 @@ def preview_backup(vault: Path, config: dict) -> dict:
         "included_files": len(files),
         "included_deny_zone_files": denied,
         "excluded_files": counts["excluded_files"],
+        "links_skipped": len(links),
         "linked_worktrees_skipped": len(skipped),
         "git_history": "bundle_all_refs" if git_dir.is_dir() else "none",
     }
@@ -380,13 +395,15 @@ def verify_snapshot(snapshot: Path) -> dict:
     return manifest
 
 
-def create_backup(vault: Path, target: Path, *, skipped=None) -> Path:
+def create_backup(vault: Path, target: Path, *, skipped=None, links=None) -> Path:
     """Publish one verified snapshot with an exclusive per-target writer lock.
 
     Linked working trees of the vault's repository are copies of the notes and
-    stay out of the snapshot; their relative paths go to skipped, when given.
+    stay out of the snapshot; their relative paths go to skipped, when given,
+    and those of the links that were passed over to links.
     """
     left_out = [] if skipped is None else skipped
+    passed_over = [] if links is None else links
     vault = _safe_path(vault)
     target = _safe_path(target if Path(target).is_absolute() else vault / target)
     _nonoverlap(vault, target)
@@ -400,7 +417,7 @@ def create_backup(vault: Path, target: Path, *, skipped=None) -> Path:
         stage = target / (".staging-" + identifier)
         fs_path(stage).mkdir(mode=0o700)
         fs_path(stage / "files").mkdir()
-        before, directories = _inventory(vault, excluded, EXCLUDE_FILES, skipped=left_out)
+        before, directories = _inventory(vault, excluded, EXCLUDE_FILES, skipped=left_out, links=passed_over)
         manifest = {"version": 1, "created_utc": datetime.now(timezone.utc).isoformat(),
                     "files": {}, "directories": directories, "git_bundle": None}
         for name in directories:
@@ -411,7 +428,7 @@ def create_backup(vault: Path, target: Path, *, skipped=None) -> Path:
             if _digest(source) != manifest["files"][name]:
                 raise BackupError("source changed during backup")
         manifest["git_bundle"] = _make_bundle(vault, stage)
-        if _inventory(vault, excluded, EXCLUDE_FILES, skipped=left_out) != (before, directories):
+        if _inventory(vault, excluded, EXCLUDE_FILES, skipped=left_out, links=[]) != (before, directories):
             raise BackupError("vault changed during backup; retry with a quiescent vault")
         with fs_path(stage / "manifest.json").open("x", encoding="utf-8") as stream:
             json.dump(manifest, stream, ensure_ascii=False, indent=2)
@@ -494,7 +511,7 @@ def main() -> int:
             if not target:
                 print("[agentic-vault] No backup_target configured; backup skipped.")
                 return 0
-            left_out = []
+            left_out, links = [], []
             target_path = Path(target)
             resolved_target = target_path if target_path.is_absolute() else vault / target_path
             try:
@@ -509,15 +526,24 @@ def main() -> int:
                     )
             except Exception:
                 pass
-            snapshot = create_backup(vault, target_path, skipped=left_out)
+            snapshot = create_backup(vault, target_path, skipped=left_out, links=links)
             for name in left_out:
                 print(f"[agentic-vault] Left out linked worktree copy: {name}")
+            missing = [name for name in links if name.casefold().startswith(LINKS_LEFT_OUT)]
+            for name in missing:
+                print(f"[agentic-vault] Left out link, not its contents either: {name}")
+            if len(links) > len(missing):
+                print(f"[agentic-vault] Passed over {len(links) - len(missing)} link(s) in folders "
+                      "that are not copied.")
             print(f"Snapshot: {snapshot}")
         return 0
     except (OSError, ValueError, RuntimeError) as exc:
         if args.preview:
-            print("[agentic-vault] Preview failed; check vault configuration, paths and Git layout.",
-                  file=sys.stderr)
+            reason = "check vault configuration, paths and Git layout."
+            if isinstance(exc, UnsafeEntry):
+                reason = ("a backup refuses this link or special file: "
+                          + json.dumps(exc.relative, ensure_ascii=False))
+            print(f"[agentic-vault] Preview failed; {reason}", file=sys.stderr)
             return 1
         if isinstance(exc, RuntimeError):
             raise

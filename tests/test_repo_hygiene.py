@@ -18,7 +18,7 @@ TEXT_EXTENSIONS = frozenset({
     ".py", ".md", ".json", ".yml", ".yaml", ".sh", ".ps1", ".txt", ".toml", ".in",
 })
 EXTENSIONLESS_TEXT_FILES = frozenset({
-    "pre-commit", "pre-push", ".gitattributes", ".gitignore", "LICENSE",
+    "pre-commit", "pre-merge-commit", "pre-push", ".gitattributes", ".gitignore", "LICENSE",
 })
 PLACEHOLDER_USERS = frozenset({
     "example", "me", "user", "username", "you", "yourname", "yourusername",
@@ -38,7 +38,7 @@ SHIPPED_PREFIXES = (
     ".claude-plugin/",
     ".codex-plugin/",
 )
-SHIPPED_ROOT_FILES = frozenset({"README.md", "SECURITY.md", "AGENTS.md"})
+SHIPPED_ROOT_FILES = frozenset({"README.md", "README.en.md", "SECURITY.md", "AGENTS.md"})
 CLAUDE_ONLY_TOKEN_RE = re.compile(
     r"\$\{CLAUDE_(?:PLUGIN_ROOT|PROJECT_DIR|SESSION_ID|SKILL_DIR)\}|\$ARGUMENTS"
 )

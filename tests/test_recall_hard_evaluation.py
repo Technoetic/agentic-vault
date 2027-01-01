@@ -108,7 +108,7 @@ class HardEvaluationTests(unittest.TestCase):
                 self.assertEqual(summary['no_answer_query_count'], 4)
                 self.assertLessEqual(summary['no_answer']['false_positive_query_count'], 1)
         self.assertTrue(all(row['retrieval_options']['backend'] == 'auto' for row in report['per_query']))
-        self.assertEqual({row['diagnostics']['backend'] for row in report['per_query']}, {'lexical', 'hybrid'})
+        self.assertEqual({row['diagnostics']['backend'] for row in report['per_query']}, {'bm25'})
 
     def test_auto_comparison_preserves_legacy_and_reports_backend_when_redacted(self):
         args = ['--fixture', str(self.fixture), '--backend', 'auto', '--compare', '--redact', '--layout-invariance']

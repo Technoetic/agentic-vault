@@ -23,6 +23,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from vault_install_state import content_digest
 from vault_paths import _is_link_or_reparse
 
 
@@ -152,7 +153,8 @@ def helper_status(vault: Path, rel: str = HELPER_REL, bundled_path: Path = BUNDL
 
     The defaults describe the Aside helper; the deny-zone guard passes its two
     scripts. The state comes from the first-line `engine=` stamps and, for equal
-    stamps, from the text with line ends and a byte order mark folded.
+    stamps, from the text with line ends and a byte order mark folded. A lower
+    stamp over the same text is `current`: there is nothing to replace.
     """
     bundled_text = _read(bundled_path) or ""
     bundled = _stamp(bundled_text, pattern)
@@ -171,7 +173,8 @@ def helper_status(vault: Path, rel: str = HELPER_REL, bundled_path: Path = BUNDL
         return {**report, "state": "unstamped"}
     order = _compare(installed, bundled)
     if order < 0:
-        state = "outdated"
+        same = content_digest(_normalized(text).encode()) == content_digest(_normalized(bundled_text).encode())
+        state = "current" if same else "outdated"
     elif order > 0:
         state = "newer"
     else:

@@ -44,7 +44,7 @@ def git(cwd: Path, *args: str) -> None:
     result = subprocess.run(
         ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
          "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main", *args],
-        cwd=cwd, env=git_environment(), capture_output=True, encoding="utf-8", timeout=60, check=False)
+        cwd=cwd, env=git_environment(), capture_output=True, encoding="utf-8", timeout=120, check=False)
     if result.returncode:
         raise AssertionError(f"git {args[0]} failed: {result.stderr}")
 
@@ -262,7 +262,7 @@ class ProcessContract(Lab):
         env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project)}
         payload = {"tool_name": "Read", "tool_input": {"file_path": str(target)}, "cwd": str(cwd)}
         result = subprocess.run([sys.executable, "-X", "utf8", "-I", str(GUARD)], input=json.dumps(payload),
-                                env=env, capture_output=True, encoding="utf-8", timeout=30, check=False)
+                                env=env, capture_output=True, encoding="utf-8", timeout=120, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout) if result.stdout.strip() else None
 

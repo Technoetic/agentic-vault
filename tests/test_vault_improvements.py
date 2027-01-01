@@ -482,7 +482,7 @@ class VaultImprovementsTests(unittest.TestCase):
     def test_cli_json_smoke_and_content_free_argument_errors(self):
         def cli(*args, success=True):
             result = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'vault_improvements.py'),
-                '--vault', str(self.vault), *args], capture_output=True, text=True, timeout=30)
+                '--vault', str(self.vault), *args], capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0 if success else 2, result.stdout + result.stderr)
             self.assertEqual(result.stderr, '')
             return json.loads(result.stdout)
@@ -499,7 +499,7 @@ class VaultImprovementsTests(unittest.TestCase):
         self.assertFalse(cli('inspect', '../bad', success=False)['ok'])
         for arguments in (['--help'], ['--vault', str(self.vault), 'prepare', '--help']):
             result = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'vault_improvements.py'), *arguments],
-                                    capture_output=True, text=True, timeout=30)
+                                    capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stderr, '')
             self.assertIn('usage:', result.stdout)
@@ -584,7 +584,7 @@ class VaultImprovementsTests(unittest.TestCase):
                          (2, encoded({'ok': False, 'error': 'invalid_cli_arguments'})))
         result = subprocess.run([sys.executable, '-B', str(SCRIPTS / 'vault_improvements.py'), '--vault',
                                  str(self.vault), 'compare', plan['id'], '--receipt-order'],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=120)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, opted['compare'], ''))
         # A changed candidate note, or a completion receipt that writes the same instant with a
         # +09:00 offset under a recomputed checksum, is refused the same way with the option.

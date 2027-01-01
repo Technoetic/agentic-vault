@@ -11,7 +11,7 @@ agentic-vault v0.48.0부터 저장소의 `antigravity/` 폴더에 Google Antigra
 터미널에서 릴리스 태그와 패키지 폴더를 고정한 주소로 설치한다.
 
 ```text
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.93.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.94.0/antigravity
 ```
 
 Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity` 폴더를 지정해도 된다. 경로는 실제 위치로 바꾼다.
@@ -20,7 +20,7 @@ Release ZIP을 풀었거나 저장소를 clone했다면 그 안의 `antigravity`
 agy plugin install "C:/path/to/agentic-vault/antigravity"
 ```
 
-설치한 뒤 `agy plugin list --json`에서 `agentic-vault` 항목의 `source`가 `"antigravity"`, `version`이 `0.93.0`이고
+설치한 뒤 `agy plugin list --json`에서 `agentic-vault` 항목의 `source`가 `"antigravity"`, `version`이 `0.94.0`이고
 훅 묶음 `agentic-vault`와 스킬 13개가 보이는지 확인한다. `~/.gemini/config/plugins/agentic-vault`에 설치된
 플러그인은 공식 문서 기준으로 Antigravity CLI(`agy`)뿐 아니라 같은 설정 경로를 읽는 Antigravity App·IDE와도
 자동 동기화된다(**Customizations > Installed**). 일반 사용자(VS Code Antigravity 확장·IDE·App·`agy` CLI)는
@@ -210,10 +210,10 @@ Unix 설치본의 git 훅 실행 권한(`+x`) 보존을 실행한다. Windows An
 - agy가 훅 오류를 `/hooks` UI나 `--log-file`로 지정한 별도 경로에 실제로 남는지는 확인하지 않았다. 다만 기본 로그 경로(`~/.gemini/antigravity/cli.log`)에는 Windows 실사용에서 훅 오류가 기록됨을 확인했다.
 
 macOS·Linux·Windows의 무로그인 패키지 검사·격리 설치는 3-OS CI에서 확인하며, `agy 1.5.25`에서는 macOS·Linux 설치본의
-`assets/git-hooks/pre-commit`·`pre-push` 실행 권한 보존도 CI에서 확인한다(그 밖의 판이나 압축 해제 환경에서 실행 권한을 보존하는지는
+`assets/git-hooks/pre-commit`·`pre-merge-commit`·`pre-push` 실행 권한 보존도 CI에서 확인한다(그 밖의 판이나 압축 해제 환경에서 실행 권한을 보존하는지는
 보장하지 않는다). macOS·Linux에서 이 패키지의 `vault-init`·`vault-upgrade`
-스킬로 볼트에 넣은 git 훅(`00-meta/scripts/git-hooks/pre-commit`·`pre-push`)이 커밋과 push 때 돌지 않으면, git은
-실행 권한이 없는 훅을 건너뛰므로 두 파일에 `chmod +x`로 실행 권한을 준다.
+스킬로 볼트에 넣은 git 훅(`00-meta/scripts/git-hooks/pre-commit`·`pre-merge-commit`·`pre-push`)이 커밋·병합·push 때 돌지 않으면, git은
+실행 권한이 없는 훅을 건너뛰므로 세 파일에 `chmod +x`로 실행 권한을 준다.
 
 ## agy 판
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic install-state manifest, drift status, and ownership-guarded uninstall.
+"""Copies of the engine in a vault: install, compare, record, drift status and removal.
 
 Inspired by ECC's install-state and ownership-guard lifecycle contract
 (affaan-m/ECC, MIT), written in Python standard library only for
@@ -7,28 +7,36 @@ agentic-vault vaults:
 
 - Distinguishes plugin-managed stamped artifacts (``managed``) from
   user-owned or customized files (``user_owned`` / ``modified_by_user``).
+- ``copy-check`` compares the files that the git commit check needs with this
+  plugin and, with ``--apply``, installs them. It writes no file that was edited.
 - ``record`` writes ``00-meta/.vault-install-state.json`` atomically with
   per-file SHA-256 digests and ownership classification.
 - ``status`` performs a read-only drift comparison against the vault on disk.
+- ``remove-unneeded`` lists, and with ``--apply`` removes, engine files that
+  releases before v0.94.0 copied although the commit check never uses them.
 - ``uninstall`` is dry-run by default and, even with ``--apply``, removes ONLY
   files that satisfy ALL of: (1) canonical managed surface allowlist (never
   user-owned paths or arbitrary notes even if the manifest is tampered with),
-  (2) matching engine stamp on the file's current bytes, (3) exact recorded
-  SHA-256 digest match, and (4) regular non-symlink, non-hardlink file inside
-  the vault. User notes, ``CLAUDE.md``, ``00-meta/vault-config.json``,
-  ``00-meta/lessons.md``, and any user-edited managed file are always preserved.
+  (2) content of this plugin, of an earlier release, or unchanged since the
+  record was written, and (3) regular non-symlink, non-hardlink file inside
+  the vault. It works with and without a record. User notes, ``CLAUDE.md``,
+  ``00-meta/vault-config.json`` and ``00-meta/lessons.md`` are always preserved,
+  and an edited engine file is, unless ``--remove-changed`` names it.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import functools
 import hashlib
 import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 try:
@@ -53,13 +61,37 @@ GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _SAFE_GIT_REF_RE = re.compile(r"^refs/[A-Za-z0-9._/@+-]+$")
 _WIN_DEVICE_PREFIXES = ("\\\\.\\", "//./", "\\\\?\\unc\\", "//?/unc/")
 
+SCRIPTS_REL = "00-meta/scripts"
+HOOKS_REL = "00-meta/scripts/git-hooks"
+# What the commit check can import or read, relative to 00-meta/scripts: the import closure of
+# vault_healthcheck.py. tests/test_v0940_vault_copies_and_removal.py computes it from the source.
+COMMIT_CHECK_FILES: tuple[str, ...] = (
+    "vault_healthcheck.py",
+    "vault_lint_extensions.py",
+    "vault_warning_policy.py",
+    "vault_provenance.py",
+    "vault_egress.py",
+    "vault_ssot.py",
+    "secret_filter.py",
+    "vault_paths.py",
+    "vault_state.py",
+    "vault_evidence.py",
+    "vault_worktrees.py",
+    "vault_period.py",
+    "vault_stale_lines.py",
+    "vault_credential_scan.py",
+    "resources/lint-benign-v1.json",
+)
+# The files of assets/git-hooks, copied after the files above.
+GIT_HOOKS: tuple[str, ...] = ("pre-commit", "pre-merge-commit", "pre-push")
+
 # Canonical engine-managed surfaces and their stamp markers (aligned with
 # commands/vault-upgrade.md). Files at these paths without a matching stamp
-# are classified as user_owned and never deleted by uninstall.
+# are classified as user_owned and never deleted by uninstall. The other files of
+# the commit check carry no stamp and are known by their exact names (_engine_copies).
 MANAGED_SURFACES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("00-meta/scripts/vault_healthcheck.py", re.compile(r"agentic-vault:healthcheck engine=([^\s]+)")),
-    ("00-meta/scripts/git-hooks/pre-commit", re.compile(r"agentic-vault:hook engine=([^\s]+)")),
-    ("00-meta/scripts/git-hooks/pre-push", re.compile(r"agentic-vault:hook engine=([^\s]+)")),
+    *((f"{HOOKS_REL}/{name}", re.compile(r"agentic-vault:hook engine=([^\s]+)")) for name in GIT_HOOKS),
     ("00-meta/scripts/aside-up.ps1", re.compile(r"agentic-vault:adapter aside-up engine=([^\s]+)")),
     ("00-meta/scripts/deny-guard.py", re.compile(r"agentic-vault:adapter deny-guard engine=([^\s]+)")),
     ("00-meta/scripts/ps-parse.ps1", re.compile(r"agentic-vault:adapter ps-parse engine=([^\s]+)")),
@@ -81,10 +113,35 @@ USER_OWNED_SURFACES: tuple[str, ...] = (
 )
 _USER_OWNED_SET: frozenset[str] = frozenset(USER_OWNED_SURFACES)
 PRUNABLE_EMPTY_DIRS: tuple[str, ...] = (
+    "00-meta/scripts/__pycache__",
+    "00-meta/scripts/resources",
     "00-meta/scripts/git-hooks",
     "00-meta/scripts",
     ".claude/rules",
+    ".claude",
 )
+# Where the plugin keeps the source of a vault file: next to this script for the engine, else assets/.
+PLUGIN_DIR = Path(__file__).resolve().parent.parent.parent.parent
+HEALTHCHECK_REL = f"{SCRIPTS_REL}/vault_healthcheck.py"
+_ADAPTER_SOURCES = {
+    "00-meta/scripts/aside-up.ps1": "assets/adapters/aside/aside-up.ps1",
+    "00-meta/scripts/deny-guard.py": "assets/adapters/deny-guard/deny-guard.py",
+    "00-meta/scripts/ps-parse.ps1": "assets/adapters/deny-guard/ps-parse.ps1",
+    "00-meta/scripts/lesson-cues.py": "assets/adapters/lesson-cues/lesson-cues.py",
+}
+# Digests of the engine files of earlier releases (scripts/generate_engine_copies.py).
+ENGINE_COPIES_RESOURCE = "resources/engine-copies-v1.json"
+_UNSTAMPED = re.compile("")  # matches every file: a helper is known by its name and content alone
+# Only a number counts as version text: words that a user put there make the file an edited one.
+_STAMP_VERSION_RE = re.compile(rb"(agentic-vault:[a-z -]+ engine=)\d+\.\d+\.\d+")
+_ENGINE_VERSION_TEXT_RE = re.compile(rb"(?m)^(ENGINE_VERSION\s*=\s*)[\"']\d+\.\d+\.\d+[\"']")
+_RULE_HEADER_RE = re.compile(rb"\A\s*<!--.*?-->", re.DOTALL)
+_RULE_ORDER = ("architecture", "linking", "frontmatter", "workflow", "collab", "browser")
+_BYTECODE_RE = re.compile(r"^(\w+)\.[\w-]+(?:\.opt-\d)?\.pyc$")
+_SETTINGS_RELS = (".claude/settings.json", ".claude/settings.local.json")
+_MAX_FOREIGN_FILES = 200
+# Content that may be removed. Anything else at an engine path goes only when the user names it.
+REMOVABLE_FINDS = ("identical", "older_version", "recorded")
 _REPARSE_ATTR = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -610,14 +667,14 @@ def _managed_stamp_pattern(rel: str) -> re.Pattern[str] | None:
         tail = norm[len(RULE_GLOB_DIR) + 1:]
         if "/" not in tail and RULE_NAME_RE.match(tail):
             return RULE_STAMP_RE
-    return None
+    return _UNSTAMPED if norm in _engine_copies() else None
 
 
 def _check_safe_vault_dir(vault: Path, rel_dir: str) -> tuple[Path | None, str]:
     """Verify every directory component from vault to rel_dir is non-symlink/non-reparse."""
     norm = rel_dir.replace("\\", "/").strip("/")
     parts = [part for part in norm.split("/") if part]
-    if not parts or any(part in (".", "..") for part in parts):
+    if not parts or "\0" in norm or any(part in (".", "..") for part in parts):
         return None, "invalid_relative_path"
     root = vault.resolve()
     cur = root
@@ -642,7 +699,7 @@ def _check_safe_vault_path(vault: Path, rel: str) -> tuple[Path | None, str]:
     """Verify every component from vault to rel is non-symlink/non-reparse and stays inside vault."""
     norm = rel.replace("\\", "/").strip("/")
     parts = [part for part in norm.split("/") if part]
-    if not parts or any(part in (".", "..") for part in parts):
+    if not parts or "\0" in norm or any(part in (".", "..") for part in parts):
         return None, "invalid_relative_path"
     root = vault.resolve()
     cur = root
@@ -742,12 +799,120 @@ def _detect_stamp(data: bytes, pattern: re.Pattern[str]) -> tuple[bool, str | No
     return True, (match.group(1) if match.lastindex else "generated")
 
 
-def _discover_surfaces(vault: Path) -> list[dict]:
-    """Scan canonical managed and user-owned vault surfaces without modifying anything."""
+def content_digest(data: bytes) -> str:
+    """SHA-256 of an engine file without its line-end style and its version text.
+
+    A release that changes only the version in a stamp does not make the copies in vaults outdated.
+    """
+    text = data.replace(b"\r\n", b"\n")
+    text = _STAMP_VERSION_RE.sub(rb"\1", text[:4096], count=1) + text[4096:]
+    return _sha256_bytes(_ENGINE_VERSION_TEXT_RE.sub(rb"\1", text, count=1))
+
+
+def _plugin_bytes(rel: str) -> bytes | None:
+    """A file of this plugin with LF line ends; None when this script runs from a copy in a vault."""
+    try:
+        return Path(_fs_path(PLUGIN_DIR / rel)).read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return None
+
+
+@functools.lru_cache(maxsize=1)
+def _published_digests() -> dict[str, frozenset[str]]:
+    """Digests of every engine file that a release before v0.94.0 put into vaults, by vault path."""
+    data = _plugin_bytes(f"skills/agentic-vault/scripts/{ENGINE_COPIES_RESOURCE}")
+    try:
+        table = json.loads(data or b"")["sha256"]
+        return {rel: frozenset(digests) for rel, digests in table.items()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _engine_copies() -> set[str]:
+    """Vault paths of the engine files without a stamp that this or an earlier release copied."""
+    known = {f"{SCRIPTS_REL}/{name}" for name in COMMIT_CHECK_FILES}
+    known.update(rel for rel in _published_digests() if rel.startswith(f"{SCRIPTS_REL}/"))
+    return known - set(_MANAGED_SURFACE_MAP)
+
+
+def _bundled_bytes(rel: str) -> bytes | None:
+    """This plugin's version of an engine file in a vault."""
+    folder, _, name = rel.rpartition("/")
+    if rel in _ADAPTER_SOURCES:
+        return _plugin_bytes(_ADAPTER_SOURCES[rel])
+    if folder == HOOKS_REL:
+        return _plugin_bytes(f"assets/git-hooks/{name}")
+    if folder == RULE_GLOB_DIR:
+        return _plugin_bytes(f"assets/templates/rules/{name}")
+    if rel.startswith(f"{SCRIPTS_REL}/"):
+        return _plugin_bytes(f"skills/agentic-vault/scripts/{rel[len(SCRIPTS_REL) + 1:]}")
+    return None
+
+
+def _vault_titles(vault: Path, stub_line: str) -> set[str]:
+    """What the stub line with {{VAULT_NAME}} can say here: the name in vault-config.json, or the line in CLAUDE.md."""
+    try:
+        name = json.loads(_read_regular_bytes(vault, "00-meta/vault-config.json")[0] or b"").get("vault_name")
+    except (ValueError, AttributeError, RecursionError):
+        name = None
+    claude_md = (_read_regular_bytes(vault, "CLAUDE.md")[0] or b"").decode("utf-8-sig", errors="replace")
+    any_name = re.compile(".+".join(map(re.escape, stub_line.split("{{VAULT_NAME}}"))))
+    titles = {line.strip() for line in claude_md.splitlines() if any_name.fullmatch(line.strip())}
+    return titles | ({stub_line.replace("{{VAULT_NAME}}", name)} if isinstance(name, str) else set())
+
+
+def _is_generated_agents(vault: Path, rules: Mapping[str, bytes | None], data: bytes) -> bool:
+    """True when AGENTS.md is the stub and these six rule bodies as /vault-init joins them, with nothing added."""
+    parts = [_plugin_bytes("assets/templates/AGENTS-vault-stub.md")]
+    parts += [None if body is None else _RULE_HEADER_RE.sub(b"", body, count=1) for body in rules.values()]
+    if None in parts:
+        return False
+    want, have = (
+        [line.strip() for line in text.decode("utf-8-sig", errors="replace").splitlines() if line.strip()]
+        for text in (b"\n".join(parts), data)
+    )
+    return len(want) == len(have) and all(
+        line == actual or "{{VAULT_NAME}}" in line and actual in _vault_titles(vault, line)
+        for line, actual in zip(want, have)
+    )
+
+
+def _known_content(vault: Path, rel: str, data: bytes) -> str | None:
+    """``identical`` to this plugin's file, unchanged from an ``older_version``, or None: edited or unknown."""
+    if rel == "AGENTS.md":
+        paths = [f"{RULE_GLOB_DIR}/vault-{name}.md" for name in _RULE_ORDER]
+        bundled_rules = {path: _bundled_bytes(path) for path in paths}
+        own_rules = {path: _read_regular_bytes(vault, path)[0] or bundled_rules[path] for path in paths}
+        generated = any(_is_generated_agents(vault, rules, data) for rules in (own_rules, bundled_rules))
+        return "identical" if generated else None
+    digest = content_digest(data)
+    bundled = _bundled_bytes(rel)
+    if bundled is not None and content_digest(bundled) == digest:
+        return "identical"
+    return "older_version" if digest in _published_digests().get(rel, ()) else None
+
+
+def _check_comparable(vault: Path) -> None:
+    """Stop when the folder is no vault, or when this script has no plugin files to compare with."""
+    if _check_safe_vault_dir(vault, "00-meta")[1] != "dir":
+        raise InstallStateError("not_a_vault")
+    if _bundled_bytes(HEALTHCHECK_REL) is None or not _published_digests():
+        raise InstallStateError("plugin_files_not_found")
+
+
+def _discover_surfaces(vault: Path, *, check_content: bool = False) -> list[dict]:
+    """Scan canonical managed and user-owned vault surfaces without modifying anything.
+
+    With check_content=True the engine files without a stamp are listed too, and a file counts as
+    managed only when a release published its content: an edited engine file belongs to the user.
+    """
     entries: list[dict] = []
     seen: set[str] = set()
+    surfaces = list(MANAGED_SURFACES)
+    if check_content and _check_safe_vault_dir(vault, SCRIPTS_REL)[1] == "dir":
+        surfaces += [(rel, _UNSTAMPED) for rel in sorted(_engine_copies())]
 
-    for rel, stamp_re in MANAGED_SURFACES:
+    for rel, stamp_re in surfaces:
         seen.add(rel)
         data, state = _read_regular_bytes(vault, rel)
         if state == "missing":
@@ -756,10 +921,12 @@ def _discover_surfaces(vault: Path) -> list[dict]:
             entries.append({"path": rel, "ownership": "unknown", "state": state})
             continue
         stamped, stamp_ver = _detect_stamp(data, stamp_re)
+        if check_content:
+            stamped = _known_content(vault, rel, data) is not None
         entries.append({
             "path": rel,
             "ownership": "managed" if stamped else "user_owned",
-            "stamp": stamp_ver,
+            "stamp": stamp_ver if stamp_re is not _UNSTAMPED else None,
             "sha256": _sha256_bytes(data),
             "bytes": len(data),
         })
@@ -779,6 +946,8 @@ def _discover_surfaces(vault: Path) -> list[dict]:
                 entries.append({"path": rel, "ownership": "unknown", "state": state})
                 continue
             stamped, stamp_ver = _detect_stamp(data, RULE_STAMP_RE)
+            if check_content:
+                stamped = _known_content(vault, rel, data) is not None
             entries.append({
                 "path": rel,
                 "ownership": "managed" if stamped else "user_owned",
@@ -810,6 +979,23 @@ def _discover_surfaces(vault: Path) -> list[dict]:
 
 
 def _write_json_atomic(vault: Path, rel: str, payload: dict) -> None:
+    encoded = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    _write_bytes_atomic(vault, rel, encoded)
+
+
+def _unlink_if_there(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+_TEMP_PREFIX = ".vault-install-state-"  # stays only when the computer or the program stops in the middle
+_UNFINISHED_COPY_RE = re.compile("/" + re.escape(_TEMP_PREFIX) + r"[^/]*\.tmp\Z")
+
+
+def _stage_bytes(vault: Path, rel: str, encoded: bytes, mode: int | None = None) -> tuple[str, str]:
+    """Write the content into a temporary file next to its target; returns both paths for os.replace."""
     target, state = _check_safe_vault_path(vault, rel)
     if target is None or state in ("unsafe_path", "invalid_relative_path", "unreadable"):
         raise InstallStateError(f"unsafe_state_path:{rel}")
@@ -819,20 +1005,80 @@ def _write_json_atomic(vault: Path, rel: str, payload: dict) -> None:
         _, pstate = _check_safe_vault_dir(vault, parent_rel)
         if pstate != "dir":
             raise InstallStateError(f"unsafe_parent_dir:{rel}")
-    encoded = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=".vault-install-state-", suffix=".tmp", dir=_fs_path(target.parent))
+    fd, tmp_name = tempfile.mkstemp(prefix=_TEMP_PREFIX, suffix=".tmp", dir=_fs_path(target.parent))
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, _fs_path(target))
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
+        if mode is not None:
+            os.chmod(tmp_name, mode)
+    except BaseException:
+        _unlink_if_there(tmp_name)
         raise
+    return tmp_name, _fs_path(target)
+
+
+def _write_bytes_atomic(vault: Path, rel: str, encoded: bytes, mode: int | None = None) -> None:
+    tmp_name, target = _stage_bytes(vault, rel, encoded, mode)
+    try:
+        os.replace(tmp_name, target)
+    except BaseException:
+        _unlink_if_there(tmp_name)
+        raise
+
+
+def _error_text(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, InstallStateError) else f"os_error:{getattr(exc, 'strerror', None) or type(exc).__name__}"
+
+
+def _write_together(vault: Path, contents: Mapping[str, tuple[bytes, int]]) -> dict | None:
+    """Put all these files in place or none: after a failure the earlier content is back.
+
+    Returns None, or the file that could not be written, the error and the files that could not be put back.
+    """
+    staged: dict[str, tuple[str, str]] = {}
+    before: dict[str, tuple[bytes | None, int]] = {}
+
+    def undo() -> list[str]:
+        not_restored = []
+        for name, (old, old_mode) in before.items():
+            if _read_regular_bytes(vault, name)[0] == old:  # the one that failed was never replaced
+                continue
+            try:
+                if old is None:
+                    os.unlink(staged[name][1])
+                else:
+                    _write_bytes_atomic(vault, name, old, old_mode)
+            except (InstallStateError, OSError):
+                not_restored.append(name)
+        for tmp_name, _ in staged.values():
+            _unlink_if_there(tmp_name)
+        return not_restored
+
+    rel = ""
+    try:
+        for rel, (content, mode) in contents.items():
+            staged[rel] = _stage_bytes(vault, rel, content, mode)
+        for rel, (content, _) in contents.items():
+            tmp_name, target = staged[rel]
+            old, state = _read_regular_bytes(vault, rel)
+            if state not in ("ok", "missing"):
+                raise InstallStateError(state)
+            before[rel] = old, 0 if old is None else stat.S_IMODE(os.stat(target).st_mode)
+            os.replace(tmp_name, target)
+            if _read_regular_bytes(vault, rel)[0] != content:
+                raise InstallStateError("copy_differs_after_writing")
+    except (InstallStateError, OSError) as exc:
+        failed = {"path": rel, "error": _error_text(exc), "not_restored": undo()}
+        length = len(str((vault / rel).parent)) + 34  # with the name of the temporary file
+        if os.name == "nt" and isinstance(exc, FileNotFoundError) and length > 259:
+            failed["path_length"] = length
+        return failed
+    except BaseException:
+        undo()
+        raise
+    return None
 
 
 def record_install_state(
@@ -843,15 +1089,15 @@ def record_install_state(
 ) -> dict:
     """Record current managed and user-owned surfaces into 00-meta/.vault-install-state.json."""
     resolved = Path(vault).resolve()
-    _, meta_state = _check_safe_vault_dir(resolved, "00-meta")
-    if meta_state != "dir":
-        raise InstallStateError("not_a_vault")
-    entries = _discover_surfaces(resolved)
+    _check_comparable(resolved)
+    entries = _discover_surfaces(resolved, check_content=True)
     manifest = {
         "schema": SCHEMA,
         "recorded_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "host": host,
         "engine_version": engine_version,
+        # Managed entries held published content when they were recorded (older records say nothing about that).
+        "content_checked": True,
         "entries": entries,
     }
     manifest["manifest_sha256"] = _canonical_manifest_sha256(manifest)
@@ -951,6 +1197,7 @@ def check_surface_consistency(
 
     surfaces: dict[str, dict[str, str | None]] = {}
     mismatches: list[dict[str, str | None]] = []
+    same_content_ver: str | None = None  # this plugin's version when the copies differ in the version text alone
 
     for rel, pattern in MANAGED_SURFACES:
         if pattern.groups == 0:
@@ -963,6 +1210,8 @@ def check_surface_consistency(
             continue
         ver = _extract_stamp_version(data, pattern)
         surfaces[rel] = {"engine_version": ver}
+        if rel == HEALTHCHECK_REL and ver is not None and _known_content(resolved_vault, rel, data) == "identical":
+            same_content_ver = _extract_stamp_version(_bundled_bytes(rel) or b"", pattern)
 
     r_dir, r_state = _check_safe_vault_dir(resolved_vault, RULE_GLOB_DIR)
     if r_state == "dir" and r_dir is not None:
@@ -985,7 +1234,7 @@ def check_surface_consistency(
     elif r_state != "missing":
         mismatches.append({"surface": RULE_GLOB_DIR, "code": f"surface_{r_state}", "expected": None, "actual": None})
 
-    hc_rel = "00-meta/scripts/vault_healthcheck.py"
+    hc_rel = HEALTHCHECK_REL
     vault_hc_ver = surfaces.get(hc_rel, {}).get("engine_version")
     if hc_rel in surfaces and vault_hc_ver is None:
         mismatches.append({
@@ -995,7 +1244,10 @@ def check_surface_consistency(
             "actual": None,
         })
 
-    if recorded_engine_version is not None and vault_hc_ver is not None and vault_hc_ver != recorded_engine_version:
+    if (
+        recorded_engine_version is not None and vault_hc_ver is not None
+        and recorded_engine_version not in (vault_hc_ver, same_content_ver)
+    ):
         mismatches.append({
             "surface": hc_rel,
             "code": "healthcheck_state_version_mismatch",
@@ -1089,7 +1341,10 @@ def check_surface_consistency(
         else:
             plugin_version = distinct_plugin_vers[0]
 
-        if plugin_version is not None and vault_hc_ver is not None and vault_hc_ver != plugin_version:
+        if (
+            plugin_version is not None and vault_hc_ver is not None
+            and plugin_version not in (vault_hc_ver, same_content_ver)
+        ):
             mismatches.append({
                 "surface": hc_rel,
                 "code": "vault_plugin_version_mismatch",
@@ -1107,7 +1362,7 @@ def check_surface_consistency(
     # Validate semver syntax on extracted versions and enforce monotonicity ceiling:
     # optional surfaces may retain older unchanged stamps (e.g. 0.67.0, 0.43.0)
     # but must never be non-semver or newer than the vault engine.
-    ceiling_str = vault_hc_ver or recorded_engine_version or plugin_version
+    ceiling_str = same_content_ver or vault_hc_ver or recorded_engine_version or plugin_version
     ceiling_tuple = _parse_semver_tuple(ceiling_str)
     if ceiling_str is not None and ceiling_tuple is None:
         mismatches.append({
@@ -1165,7 +1420,8 @@ def diagnose_install_state(
     """Read-only comparison between recorded install-state and current vault files."""
     resolved = Path(vault).resolve()
     manifest, state, integrity = _load_manifest(resolved)
-    discovered = _discover_surfaces(resolved)
+    checked = manifest is not None and manifest.get("content_checked") is True
+    discovered = _discover_surfaces(resolved, check_content=checked)
     discovered_by_path = {item["path"]: item for item in discovered}
     pin_audit = verify_plugin_sha_pins(plugins_manifest) if plugins_manifest is not None else None
     recorded_ver = manifest.get("engine_version") if isinstance(manifest, dict) else None
@@ -1258,7 +1514,7 @@ def diagnose_install_state(
             near_misses.append({"path": rel, "mismatch": read_state})
         else:
             stamped, _ = _detect_stamp(data, stamp_re)
-            if stamped and recorded_sha and _sha256_bytes(data) == recorded_sha:
+            if stamped and _as_recorded(data, recorded_sha):
                 managed_intact += 1
                 items.append({"path": rel, "ownership": "managed", "status": "intact"})
             else:
@@ -1310,11 +1566,468 @@ def diagnose_install_state(
     return out
 
 
-def uninstall_managed(vault: Path, *, apply: bool = False) -> dict:
-    """Plan (and with apply=True execute) removal of ONLY verified canonical managed files."""
+def _as_recorded(data: bytes, recorded: object) -> bool:
+    """True when the file has the recorded SHA-256 as it is or, in a text, with LF or CRLF line ends throughout:
+    git changes them in a clone with core.autocrlf."""
+    text = data if b"\0" in data else data.replace(b"\r\n", b"\n")
+    crlf = data if b"\0" in data else text.replace(b"\n", b"\r\n")
+    return any(recorded == _sha256_bytes(form) for form in (data, text, crlf))
+
+
+def _find_copy(vault: Path, rel: str, record: dict | None, checked: bool) -> tuple[str, str | None]:
+    """Say what an engine path holds, with the SHA-256 of the file when it can be read."""
+    pattern = _managed_stamp_pattern(rel)
+    managed = record is not None and record.get("ownership") == "managed"
+    if pattern is None:  # a manifest can name any path: only engine paths are ever opened or removed
+        return ("not_managed_surface" if managed else "user_owned"), None
+    data, state = _read_regular_bytes(vault, rel)
+    if data is None:
+        return ("already_missing" if state == "missing" else state), None
+    digest = _sha256_bytes(data)
+    found = _known_content(vault, rel, data)
+    if found is None:
+        if not _detect_stamp(data, pattern)[0]:
+            found = "missing_engine_stamp" if managed else "not_ours" if record is None else "user_owned"
+        elif managed and not _as_recorded(data, record.get("sha256")):
+            found = "modified_by_user"
+        else:  # a record made before v0.94.0 also lists edited files as managed
+            found = "recorded" if managed and checked else "differs"
+    return found, digest
+
+
+def _records(manifest: dict | None) -> tuple[dict[str, dict], bool]:
+    entries = manifest["entries"] if manifest is not None else []
+    return (
+        {entry["path"]: entry for entry in entries if entry["path"] != RETIRED_COMMAND_REL},
+        manifest is not None and manifest.get("content_checked") is True,
+    )
+
+
+def _named_paths(paths: Sequence[str], allowed: set[str]) -> set[str]:
+    named = {path.replace("\\", "/").strip("/") for path in paths}
+    unknown = sorted(named - allowed)
+    if unknown:
+        raise InstallStateError("not_a_changed_engine_file:" + ", ".join(unknown))
+    return named
+
+
+def _stamp_is_newer(rel: str, data: bytes | None) -> bool:
+    pattern = _managed_stamp_pattern(rel)
+    if data is None or pattern is None:
+        return False
+    theirs, ours = (
+        _parse_semver_tuple(_extract_stamp_version(version, pattern)) for version in (data, _bundled_bytes(rel) or b"")
+    )
+    return theirs is not None and ours is not None and theirs > ours
+
+
+def copy_commit_check(vault: Path, *, apply: bool = False, replace_changed: Sequence[str] = ()) -> dict:
+    """Compare what the commit check needs with this plugin and, with apply=True, copy it.
+
+    An edited engine file that stays would run next to files of another version, so then nothing is
+    written. What is written goes in as a whole or not at all. core.hooksPath is never changed.
+    """
     resolved = Path(vault).resolve()
+    _check_comparable(resolved)
+    manifest = _load_manifest(resolved)[0]
+    records, checked = _records(manifest)
+    engine = [f"{SCRIPTS_REL}/{name}" for name in COMMIT_CHECK_FILES]
+    needed = engine + [f"{HOOKS_REL}/{name}" for name in GIT_HOOKS]
+    sources = {rel: _bundled_bytes(rel) for rel in needed}
+    missing = [rel for rel, source in sources.items() if source is None]
+    if missing:
+        raise InstallStateError("plugin_file_missing:" + ", ".join(missing))
+
+    ours = _parse_semver_tuple(_extract_stamp_version(sources[HEALTHCHECK_REL], _MANAGED_SURFACE_MAP[HEALTHCHECK_REL]))
+    recorded = _parse_semver_tuple(manifest.get("engine_version")) if manifest is not None else None
+    newer = (ours is not None and recorded is not None and recorded > ours) or _stamp_is_newer(
+        HEALTHCHECK_REL, _read_regular_bytes(resolved, HEALTHCHECK_REL)[0])
+    finds = {rel: _find_copy(resolved, rel, records.get(rel), checked) for rel in needed}
+    named = _named_paths(replace_changed, {rel for rel, (_, digest) in finds.items() if digest is not None})
+    files: list[dict[str, str]] = []
+    for rel, (found, digest) in finds.items():
+        if found == "already_missing":
+            found, action = "missing", "add"
+        elif found == "identical":
+            data, _ = _read_regular_bytes(resolved, rel)
+            runs = rel in engine or os.name == "nt" or os.access(_fs_path(resolved / rel), os.X_OK)
+            action = "none" if runs and b"\r" not in (data or b"") else "update"
+        elif digest is not None and (newer or _stamp_is_newer(rel, _read_regular_bytes(resolved, rel)[0])):
+            found, action = "newer", "keep"
+        else:
+            action = "update" if found in REMOVABLE_FINDS or rel in named else "keep"
+        files.append({"path": rel, "found": found, "action": action})
+
+    kept = [item for item in files if item["action"] == "keep"]
+    engine_kept = [item for item in kept if item["path"] in engine]
+    planned = [] if engine_kept else [item["path"] for item in files if item["action"] in ("add", "update")]
+    contents = {rel: (sources[rel], 0o644 if rel in engine else 0o755) for rel in planned}
+    failed = _write_together(resolved, contents) if apply else None
+
+    if failed is not None:
+        status, reason = "not_copied", "cannot_write"
+    elif kept:
+        status = "review_needed"
+        reason = "vault_newer_than_plugin" if newer else "engine_file_kept" if engine_kept else "hook_kept"
+    elif planned:
+        status, reason = ("applied", "files_copied") if apply else ("changes_planned", "dry_run_only")
+    else:
+        status, reason = "up_to_date", "same_content"
+    others = []
+    for item in _discover_surfaces(resolved):
+        rel = item["path"]
+        if rel in finds or rel in _USER_OWNED_SET:
+            continue
+        found, _ = _find_copy(resolved, rel, records.get(rel), checked)
+        if found != "identical" and _stamp_is_newer(rel, _read_regular_bytes(resolved, rel)[0]):
+            found = "newer"
+        others.append({"path": rel, "found": found})
+    return {
+        "schema": SCHEMA,
+        "action": "copy-check",
+        "applied": bool(apply),
+        "status": status,
+        "reason_code": reason,
+        "needed_files": len(needed),
+        "needed_bytes": sum(len(source) for source in sources.values()),
+        "files": files,
+        "written": planned if apply and failed is None else [],
+        "failed": failed,
+        "other_engine_files": others,
+        "unneeded": [
+            rel for rel in sorted(_engine_copies() - set(engine)) if _check_safe_vault_path(resolved, rel)[1] == "regular"
+        ],
+    }
+
+
+def _named_script(paths: Iterable[str]) -> re.Pattern[str]:
+    """Finds the names of these scripts, unless they stand behind the plugin's own folder."""
+    names = "|".join(re.escape(rel.rpartition("/")[2].removesuffix(".py")) for rel in sorted(paths))
+    return re.compile(rf"(?<!skills/agentic-vault/scripts/)(?<![\w-])(?:{names})(?![\w-])", re.IGNORECASE)
+
+
+def _named_in_mcp_json(vault: Path, files: list[dict]) -> list[str]:
+    """Engine scripts that a server in .mcp.json starts, when scripts are to be removed. They are only reported."""
+    if not any(item["action"] == "remove" and item["path"].endswith(".py") for item in files):
+        return []
+    try:
+        servers = json.loads(_read_regular_bytes(vault, ".mcp.json")[0] or b"{}")["mcpServers"].values()
+        text = json.dumps([[server.get("command"), server.get("args")] for server in servers], ensure_ascii=False)
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return []  # no file, or none that a host could start a server from
+    text = re.sub(r"\\+", "/", text)
+    return [item["path"] for item in files if item["path"].endswith(".py") and _named_script([item["path"]]).search(text)]
+
+
+def _files_used_by_hooks(vault: Path) -> dict[str, str]:
+    """Engine scripts that a Claude Code hook of the vault still names, with the files they need.
+
+    Without its script a hook only fails (the deny guard then blocks every tool call), so they stay
+    until the hook is gone. A hook can change into the folder first, so the file name counts, unless
+    it stands behind the plugin's own folder. Permission rules name scripts too and do not count.
+    """
+    used: dict[str, str] = {}
+    engine = {HEALTHCHECK_REL, *_engine_copies()}
+    named = _named_script(engine)
+    for settings in _SETTINGS_RELS:
+        data, state = _read_regular_bytes(vault, settings)
+        if state == "missing":
+            continue
+        if data is None:
+            used.update((rel, "settings_unreadable") for rel in _ADAPTER_SOURCES if rel not in used)
+            continue
+        try:
+            text = json.dumps(json.loads(data).get("hooks"), ensure_ascii=False)
+        except (ValueError, AttributeError, RecursionError):
+            text = data.decode("utf-8", errors="replace")
+        text = re.sub(r"\\+", "/", re.sub(r"\\[nrt]", " ", text))
+        used.update((rel, "called_by_settings") for rel in _ADAPTER_SOURCES if rel.rpartition("/")[2] in text)
+        if named.search(text):
+            used.update(dict.fromkeys(engine, "called_by_settings"))
+    if f"{SCRIPTS_REL}/deny-guard.py" in used:
+        used[f"{SCRIPTS_REL}/ps-parse.ps1"] = used[f"{SCRIPTS_REL}/deny-guard.py"]
+    return used
+
+
+def _is_engine_path(rel: str) -> bool:
+    """True for a path where this or an earlier release puts a file, whatever stands there now."""
+    return rel == "AGENTS.md" or _bundled_bytes(rel) is not None or rel in _published_digests()
+
+
+def _changed_since_record(vault: Path, rel: str, record: Mapping[str, object]) -> bool:
+    """True when the file is neither what was recorded nor this plugin's file, whatever its line ends are now."""
+    data = _read_regular_bytes(vault, rel)[0] or b""
+    return not _as_recorded(data, record.get("sha256")) and data.replace(b"\r\n", b"\n") != _bundled_bytes(rel)
+
+
+def _plan_removal(vault: Path, paths: Iterable[str], manifest: dict | None, remove_changed: Sequence[str]) -> list[dict]:
+    """Judge each path: known content goes, any other file at an engine path only when it is named."""
+    records, checked = _records(manifest)
+    finds = {rel: _find_copy(vault, rel, records.get(rel), checked) for rel in paths}
+    can_be_named = {rel for rel, (_, digest) in finds.items() if digest is not None and _is_engine_path(rel)}
+    named = _named_paths(remove_changed, can_be_named)
+    used = _files_used_by_hooks(vault)
+    files = []
+    for rel, (found, digest) in finds.items():
+        record = records.get(rel, {})
+        if found == "identical" and checked and record.get("ownership") == "managed" and _changed_since_record(vault, rel, record):
+            found = "modified_by_user"
+        remove = found in REMOVABLE_FINDS or rel in named
+        if remove and rel in used:
+            found, remove = used[rel], False
+        files.append({"path": rel, "found": found, "action": "remove" if remove else "keep", "sha256": digest,
+                      "can_be_named": rel in can_be_named and rel not in used and not remove})
+    return files
+
+
+def _remove_files(vault: Path, files: list[dict]) -> tuple[list[str], list[str]]:
+    """Unlink the planned files that still hold the judged bytes, their byte code and the folders left empty."""
+    removed: list[str] = []
+    for item in files:
+        if item["action"] != "remove":
+            continue
+        rel = item["path"]
+        data, _ = _read_regular_bytes(vault, rel)
+        target, state = _check_safe_vault_path(vault, rel)
+        if data is None or _sha256_bytes(data) != item["sha256"] or state != "regular" or target is None:
+            item.update(found="changed_before_unlink", action="keep")
+            continue
+        try:
+            os.unlink(_fs_path(target))
+        except OSError:
+            item.update(found="cannot_remove", action="keep")
+            continue
+        removed.append(rel)
+
+    cache, cache_state = _check_safe_vault_dir(vault, f"{SCRIPTS_REL}/__pycache__")
+    try:
+        cached = sorted(cache.iterdir()) if cache_state == "dir" and cache is not None else []
+    except OSError:
+        cached = []
+    for child in cached:
+        match = _BYTECODE_RE.match(child.name)
+        module = f"{SCRIPTS_REL}/{match.group(1)}.py" if match else ""
+        if _managed_stamp_pattern(module) is None or _check_safe_vault_path(vault, module)[1] != "missing":
+            continue
+        target, state = _check_safe_vault_path(vault, f"{SCRIPTS_REL}/__pycache__/{child.name}")
+        if state == "regular" and target is not None:
+            _unlink_if_there(_fs_path(target))
+
+    pruned_dirs: list[str] = []
+    for rel_dir in PRUNABLE_EMPTY_DIRS:
+        if not any(rel.startswith(rel_dir.removesuffix("/__pycache__") + "/") for rel in removed):
+            continue  # it was not emptied here
+        dir_path, dir_state = _check_safe_vault_dir(vault, rel_dir)
+        if dir_state != "dir" or dir_path is None:
+            continue
+        try:
+            if not any(dir_path.iterdir()):
+                os.rmdir(_fs_path(dir_path))
+                pruned_dirs.append(rel_dir)
+        except OSError:
+            pass
+    return removed, pruned_dirs
+
+
+def _update_record(vault: Path, manifest: dict, gone: set[str], *, finished: bool) -> str:
+    """Take the removed files out of the record, or remove it when the uninstall is finished.
+
+    Returns ``updated``, ``removed`` or ``failed``: the files are gone by now, so the caller still has to report.
+    """
+    try:
+        if finished:
+            target, state = _check_safe_vault_path(vault, STATE_REL)
+            if state != "regular" or target is None:
+                return "failed"
+            os.unlink(_fs_path(target))
+            return "removed"
+        updated = dict(manifest)
+        updated["entries"] = [
+            entry for entry in manifest["entries"] if entry["path"] not in gone | {RETIRED_COMMAND_REL}
+        ]
+        updated["manifest_sha256"] = _canonical_manifest_sha256(updated)
+        _write_json_atomic(vault, STATE_REL, updated)
+    except (InstallStateError, OSError):
+        return "failed"
+    return "updated"
+
+
+def _removal_reason(applied: bool, files: list[dict], record: str, done: str) -> str:
+    if not applied:
+        return "dry_run_only"
+    incomplete = record == "failed" or any(item["found"] in ("cannot_remove", "changed_before_unlink") for item in files)
+    return "partly_removed" if incomplete else done
+
+
+def remove_unneeded(vault: Path, *, apply: bool = False, remove_changed: Sequence[str] = ()) -> dict:
+    """Plan (and with apply=True execute) removal of engine copies that the commit check never uses."""
+    resolved = Path(vault).resolve()
+    _check_comparable(resolved)
+    manifest = _load_manifest(resolved)[0]
+    unneeded = _engine_copies() - {f"{SCRIPTS_REL}/{name}" for name in COMMIT_CHECK_FILES}
+    present = [
+        rel for rel in sorted(unneeded) if _check_safe_vault_path(resolved, rel)[1] != "missing"
+    ] if _check_safe_vault_dir(resolved, SCRIPTS_REL)[1] == "dir" else []
+    files = _plan_removal(resolved, present, manifest, remove_changed)
+    removable = [item["path"] for item in files if item["action"] == "remove"]
+    in_mcp = _named_in_mcp_json(resolved, files)
+    removed: list[str] = []
+    pruned_dirs: list[str] = []
+    record = "unchanged" if manifest is not None else "none"
+    if apply:
+        removed, pruned_dirs = _remove_files(resolved, files)
+        gone = {rel for rel in unneeded & set(_records(manifest)[0]) if _check_safe_vault_path(resolved, rel)[1] == "missing"}
+        if gone:  # also what an earlier run removed without being able to change the record
+            record = _update_record(resolved, manifest, gone, finished=False)
+    return {
+        "schema": SCHEMA,
+        "action": "remove-unneeded",
+        "applied": bool(apply),
+        "status": "applied" if apply else "dry_run",
+        "reason_code": _removal_reason(apply, files, record, "unneeded_removed"),
+        "files": [{key: item[key] for key in ("path", "found", "action")} for item in files],
+        "removable": removable,
+        "removable_if_named": [item["path"] for item in files if item["can_be_named"]],
+        "named_in_mcp_json": in_mcp,
+        "removed": removed,
+        "preserved": [{"path": item["path"], "reason": item["found"]} for item in files if item["action"] == "keep"],
+        "pruned_dirs": pruned_dirs,
+        "record": record,
+    }
+
+
+def _git_text(vault: Path, *args: str) -> str | None:
+    """Output of git in the vault; None when git does not start, finds no repository or has no value."""
+    from vault_commit import _run_git  # clears the GIT_* variables that would name another repository
+    try:
+        done = _run_git(vault, args)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.decode("utf-8", errors="replace") if done.returncode == 0 else None
+
+
+def _own_hooks_paths(vault: Path) -> list[str]:
+    """The values in the repository's own configuration file, without the files that it includes."""
+    return (_git_text(vault, "config", "--local", "--null", "--get-all", "core.hooksPath") or "").split("\0")[:-1]
+
+
+def _effective_hooks_path(vault: Path) -> tuple[str, str, str] | None:
+    """The core.hooksPath that counts here as (scope, file, value). git before 2.26 names no scope."""
+    ask = ("--show-origin", "--get", "core.hooksPath")
+    text = _git_text(vault, "config", "--null", "--show-scope", *ask)
+    if text is None:
+        text = _git_text(vault, "config", "--null", *ask)
+        text = None if text is None else "\0" + text
+    if text is None:
+        return None
+    scope, origin, value = text.split("\0")[:3]
+    return scope, origin.removeprefix("file:"), value
+
+
+def _same_folder(one: Path, other: Path) -> bool:
+    try:
+        return one.resolve() == other.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _plan_hooks_path(vault: Path) -> dict:
+    """What core.hooksPath says about this vault, and what an uninstall does about it. Nothing is changed.
+
+    ``action`` is ``would_unset`` only for the exact value that /vault-init puts into the repository's own
+    configuration (the hook folder as seen from the top of the repository), and only while no other working
+    folder of the repository runs hooks with it. Any other
+    setting is ``kept`` with a ``reason``, and with the ``command`` that unsets it when it points here or is the value
+    of earlier versions for a folder that does not exist; ``unknown`` says that git gave no answer.
+    """
+    plan: dict = {"value": None, "points_here": False, "action": "none", "reason": None, "command": None, "other_folders": []}
+    top = _git_text(vault, "rev-parse", "--show-toplevel")
+    if top is None:
+        if any(os.path.lexists(folder / ".git") for folder in (vault, *vault.parents)):
+            plan.update(action="unknown", command="git config --local --unset-all core.hooksPath")
+        return plan
+    setting = _effective_hooks_path(vault)
+    if setting is None:
+        return plan
+    scope, origin, value = setting
+    folder = Path(top.rstrip("\r\n"))
+    plan.update(value=value, points_here=_same_folder(folder / value, vault / HOOKS_REL), action="kept", reason="points_elsewhere")
+    if not plan["points_here"] and (value != HOOKS_REL or os.path.lexists(folder / value)):
+        return plan  # the value of another tool or of another vault
+    listed = (_git_text(vault, "worktree", "list", "--porcelain") or "").splitlines()
+    others = [Path(line.removeprefix("worktree ")) for line in listed if line.startswith("worktree ")]
+    plan["other_folders"] = [
+        other.as_posix() for other in others
+        if os.path.isdir(other) and not _same_folder(other, folder) and os.path.isdir(other / value)
+    ]
+    if not plan["points_here"] and plan["other_folders"]:
+        return plan
+    own = _own_hooks_paths(vault)
+    place = "--local"
+    if scope in ("global", "system", "worktree"):
+        reason, place = scope, f"--{scope}"
+    elif value not in own:
+        reason, place = "other_file", f'--file "{origin}"'
+    elif not plan["points_here"]:
+        reason = None
+    elif own != [(_git_text(vault, "rev-parse", "--show-prefix") or "").rstrip("\r\n") + HOOKS_REL]:
+        reason = "other_value"
+    elif plan["other_folders"]:
+        reason = "other_folders"
+    else:
+        reason = None
+        plan["action"] = "would_unset"
+    plan.update(reason=reason if plan["points_here"] else "folder_missing", command=f"git config {place} --unset-all core.hooksPath")
+    return plan
+
+
+def _claude_md_lines(vault: Path, removed: list[str]) -> list[dict]:
+    """The lines of CLAUDE.md that name a removed file. The file belongs to the user and is not edited."""
+    names = {rel.rpartition("/")[2] for rel in removed}
+    if any(rel.startswith(f"{RULE_GLOB_DIR}/") for rel in removed):
+        names.add(f"{RULE_GLOB_DIR}/vault-*.md")
+    text = (_read_regular_bytes(vault, "CLAUDE.md")[0] or b"").decode("utf-8-sig", errors="replace")
+    return [
+        {"line": number, "names": mentioned}
+        for number, line in enumerate(text.splitlines(), 1)
+        if (mentioned := sorted(name for name in names if name in line))
+    ]
+
+
+def _foreign_files(vault: Path, known: set[str]) -> list[str]:
+    """Other files in the folders of the engine copies. They are named, never opened or removed."""
+    foreign: list[str] = []
+    for folder in (SCRIPTS_REL, f"{SCRIPTS_REL}/resources", HOOKS_REL, RULE_GLOB_DIR):
+        path, state = _check_safe_vault_dir(vault, folder)
+        if state == "dir" and path is not None:
+            foreign += [f"{folder}/{child.name}" for child in sorted(path.iterdir()) if not child.is_dir()]
+    return [rel for rel in foreign if rel not in known][:_MAX_FOREIGN_FILES]
+
+
+def _linked_folders(vault: Path) -> list[str]:
+    """The links and junctions on the way to the copied files. They are named, never opened."""
+    linked: list[str] = []
+    for folder in (f"{SCRIPTS_REL}/resources", HOOKS_REL, RULE_GLOB_DIR, RETIRED_COMMAND_REL.rpartition("/")[0]):
+        parts = folder.split("/")
+        for rel in ("/".join(parts[:depth]) for depth in range(1, len(parts) + 1)):
+            try:
+                st = os.lstat(_fs_path(vault / rel))
+            except OSError:
+                break
+            if stat.S_ISLNK(st.st_mode) or _is_reparse(st):
+                linked.append(rel)
+                break
+    return list(dict.fromkeys(linked))
+
+
+def uninstall_managed(vault: Path, *, apply: bool = False, remove_changed: Sequence[str] = ()) -> dict:
+    """Plan (and with apply=True execute) removal of ONLY verified engine files, recorded or not."""
+    resolved = Path(vault).resolve()
+    linked = _linked_folders(resolved)
+    if "00-meta" not in linked:
+        _check_comparable(resolved)
     manifest, state, _integrity = _load_manifest(resolved)
-    if manifest is None:
+    if manifest is None and state != "not_recorded":
         return {
             "schema": SCHEMA,
             "action": "uninstall",
@@ -1326,108 +2039,262 @@ def uninstall_managed(vault: Path, *, apply: bool = False) -> dict:
             "preserved": [],
             "pruned_dirs": [],
             "state_removed": False,
+            "linked_folders": linked,
         }
 
-    removable: list[tuple[str, str, re.Pattern[str], dict]] = []
-    preserved: list[dict[str, str]] = []
-    remaining_entries: list[dict] = []
+    def behind_link(rel: str) -> bool:
+        return any(rel.startswith(f"{folder}/") for folder in linked)
 
-    for rec in manifest["entries"]:
-        rel = rec["path"]
-        if rel == RETIRED_COMMAND_REL:
-            continue
-        ownership = rec.get("ownership", "user_owned")
-        recorded_sha = rec.get("sha256")
-
-        if ownership != "managed":
-            preserved.append({"path": rel, "reason": "user_owned"})
-            remaining_entries.append(rec)
-            continue
-
-        # Never trust a tampered manifest to delete user-owned or arbitrary paths.
-        stamp_re = _managed_stamp_pattern(rel)
-        if stamp_re is None:
-            preserved.append({"path": rel, "reason": "not_managed_surface"})
-            remaining_entries.append(rec)
-            continue
-
-        data, read_state = _read_regular_bytes(resolved, rel)
-        if read_state == "missing":
-            preserved.append({"path": rel, "reason": "already_missing"})
-            continue
-        if data is None:
-            preserved.append({"path": rel, "reason": read_state})
-            remaining_entries.append(rec)
-            continue
-        stamped, _ = _detect_stamp(data, stamp_re)
-        if not stamped:
-            preserved.append({"path": rel, "reason": "missing_engine_stamp"})
-            remaining_entries.append(rec)
-            continue
-        if not isinstance(recorded_sha, str) or _sha256_bytes(data) != recorded_sha:
-            preserved.append({"path": rel, "reason": "modified_by_user"})
-            remaining_entries.append(rec)
-            continue
-        removable.append((rel, recorded_sha, stamp_re, rec))
-
+    found_here = [item["path"] for item in _discover_surfaces(resolved, check_content=True)]
+    paths = [rel for rel in dict.fromkeys([*_records(manifest)[0], *found_here]) if not behind_link(rel)]
+    files = _plan_removal(resolved, paths, manifest, remove_changed)
+    removable = [item["path"] for item in files if item["action"] == "remove"]
+    # Everything that can fail is read before the first file goes.
+    foreign = _foreign_files(resolved, {item["path"] for item in files})
+    retired = [RETIRED_COMMAND_REL] if (
+        not behind_link(RETIRED_COMMAND_REL) and os.path.isfile(_fs_path(resolved / RETIRED_COMMAND_REL))) else []
+    in_mcp = _named_in_mcp_json(resolved, files)
+    hooks_path = _plan_hooks_path(resolved)
     removed: list[str] = []
     pruned_dirs: list[str] = []
-    state_removed = False
-
+    record = "unchanged" if manifest is not None else "none"
     if apply:
-        for rel, recorded_sha, stamp_re, rec in removable:
-            # Re-verify regular file, stamp, and SHA-256 right before unlink.
-            fresh_data, fresh_state = _read_regular_bytes(resolved, rel)
-            if fresh_data is None or _sha256_bytes(fresh_data) != recorded_sha or not _detect_stamp(fresh_data, stamp_re)[0]:
-                preserved.append({"path": rel, "reason": "changed_before_unlink"})
-                remaining_entries.append(rec)
-                continue
-            target, check_state = _check_safe_vault_path(resolved, rel)
-            if check_state != "regular" or target is None:
-                preserved.append({"path": rel, "reason": "changed_before_unlink"})
-                remaining_entries.append(rec)
-                continue
-            os.unlink(_fs_path(target))
-            removed.append(rel)
+        removed, pruned_dirs = _remove_files(resolved, files)
+    gone = {*(removed if apply else removable), *(item["path"] for item in files if item["found"] == "already_missing")}
+    record_stays = manifest is not None and any(
+        entry.get("ownership") == "managed" and entry["path"] not in gone
+        and _managed_stamp_pattern(entry["path"]) is not None
+        for entry in manifest["entries"]
+    )
+    if apply:
+        if manifest is not None:
+            record = _update_record(resolved, manifest, gone, finished=not record_stays)
+        if hooks_path["action"] == "would_unset":
+            _git_text(resolved, "config", "--local", "--unset-all", "core.hooksPath")
+            hooks_path["action"] = "failed" if _own_hooks_paths(resolved) else "unset"
 
-        for rel_dir in PRUNABLE_EMPTY_DIRS:
-            dir_path, dir_state = _check_safe_vault_dir(resolved, rel_dir)
-            if dir_state != "dir" or dir_path is None:
-                continue
-            try:
-                if not any(dir_path.iterdir()):
-                    os.rmdir(_fs_path(dir_path))
-                    pruned_dirs.append(rel_dir)
-            except OSError:
-                pass
-
-        has_preserved_managed = any(
-            item.get("ownership") == "managed" and _managed_stamp_pattern(str(item.get("path", ""))) is not None
-            for item in remaining_entries
-        )
-        if not has_preserved_managed:
-            st_target, st_state = _check_safe_vault_path(resolved, STATE_REL)
-            if st_state == "regular" and st_target is not None:
-                os.unlink(_fs_path(st_target))
-                state_removed = True
-        else:
-            updated = dict(manifest)
-            updated["entries"] = remaining_entries
-            updated["manifest_sha256"] = _canonical_manifest_sha256(updated)
-            _write_json_atomic(resolved, STATE_REL, updated)
-
+    # The record itself goes with the last file that it names.
+    record_goes = [STATE_REL] if manifest is not None and not record_stays and record != "failed" else []
+    left = {item["path"] for item in files if item["action"] == "keep" and item["found"] != "already_missing"}
+    hooks_run = hooks_path["action"] == "unknown" or (
+        hooks_path["points_here"] and hooks_path["action"] not in ("unset", "would_unset"))
+    running = {name for name in GIT_HOOKS if hooks_run and (f"{HOOKS_REL}/{name}" in left or behind_link(f"{HOOKS_REL}/{name}"))}
+    commits_checked = "pre-commit" in running and all(
+        rel in left or behind_link(rel) for rel in (f"{SCRIPTS_REL}/{name}" for name in COMMIT_CHECK_FILES))
     return {
         "schema": SCHEMA,
         "action": "uninstall",
         "applied": bool(apply),
         "status": "applied" if apply else "dry_run",
-        "reason_code": "managed_removed" if apply else "dry_run_only",
-        "removable": [rel for rel, _, _, _ in removable],
-        "removed": removed,
-        "preserved": preserved,
+        "reason_code": "partly_removed" if apply and hooks_path["action"] in ("failed", "unknown") else (
+            _removal_reason(apply, files, record, "managed_removed")),
+        "files": [
+            *({key: item[key] for key in ("path", "found", "action")} for item in files),
+            *({"path": rel, "found": "install_record", "action": "remove"} for rel in record_goes),
+            *({"path": rel, "found": "unfinished_copy" if _UNFINISHED_COPY_RE.search(rel) else "not_ours",
+               "action": "keep"} for rel in foreign),
+            *({"path": rel, "found": "retired_command", "action": "keep"} for rel in retired),
+        ],
+        "removable": removable + record_goes,
+        "removable_if_named": [item["path"] for item in files if item["can_be_named"]],
+        "named_in_mcp_json": in_mcp,
+        "removed": removed + record_goes if apply else [],
+        "preserved": [
+            {"path": item["path"], "reason": item["found"]} for item in files if item["action"] == "keep"
+        ],
+        "linked_folders": linked,
         "pruned_dirs": pruned_dirs,
-        "state_removed": state_removed,
+        "record": record,
+        "record_stays": record_stays,
+        "state_removed": record == "removed",
+        "after_removal": {
+            "commits_checked": commits_checked,
+            "commits_may_fail": "pre-commit" in running and not commits_checked,
+            "merges_may_fail": "pre-merge-commit" in running and not commits_checked,
+            "pushes_blocked": "pre-push" in running,
+            "hooks_path": hooks_path,
+            "hooks_no_longer_run": [] if hooks_run or not hooks_path["points_here"] else [
+                rel for rel in sorted(left | set(foreign)) if rel.startswith(f"{HOOKS_REL}/")
+            ],
+            "claude_md_lines": _claude_md_lines(resolved, removed if apply else removable),
+        },
     }
+
+
+_FOUND_TEXT = {
+    "missing": "볼트에 없던 파일",
+    "same_text": "줄 끝이나 실행 권한만 다름",
+    "identical": "이 플러그인의 파일과 같음",
+    "older_version": "고치지 않은 이전 버전",
+    "recorded": "설치한 뒤 바뀌지 않음",
+    "newer": "이 플러그인보다 새 버전",
+    "differs": "플러그인이 배포한 내용과 다름",
+    "modified_by_user": "기록한 뒤 내용이 바뀜",
+    "missing_engine_stamp": "엔진 표시(engine=)가 지워짐",
+    "not_ours": "플러그인 파일이 아님",
+    "unfinished_copy": "복사하다 끊겨 남은 임시 파일. 직접 지워도 됨",
+    "install_record": "설치 기록(설치한 그대로인 플러그인 파일이 남지 않으므로 함께 지움)",
+    "retired_command": "이전 버전이 복사하던 명령 파일. 고쳤을 수 있어 남기며, 쓰지 않으면 직접 삭제",
+    "user_owned": "사용자 파일",
+    "not_managed_surface": "플러그인이 설치하는 자리가 아님",
+    "called_by_settings": ".claude/settings*.json의 훅에 이름이 나오는 스크립트와 함께 쓰는 파일. 그 훅을 먼저 지우고 다시 실행",
+    "settings_unreadable": ".claude/settings*.json을 읽지 못해 훅이 쓰는지 알 수 없음",
+    "unsafe_path": "링크·하드 링크이거나 일반 파일이 아님",
+    "unreadable": "읽지 못함",
+    "too_large": "너무 커서 읽지 않음",
+    "changed_before_unlink": "지우기 직전에 내용이 바뀜",
+    "cannot_remove": "지우지 못함(읽기 전용이거나 다른 프로그램이 쓰는 중인지 확인)",
+}
+# Why core.hooksPath is not unset.
+_KEPT_SETTING_TEXT = {
+    "points_elsewhere": "이 볼트의 훅 폴더를 가리키지 않아",
+    "folder_missing": "저장소 맨 위에 없는 폴더를 가리키지만 이 플러그인의 이전 버전이 적었는지 알 수 없어",
+    "global": "이 저장소가 아니라 전역(global) 설정에 있어",
+    "system": "이 저장소가 아니라 시스템(system) 설정에 있어",
+    "worktree": "작업 폴더별(worktree) 설정에 있어",
+    "other_file": "이 저장소의 설정 파일이 아닌 곳에 있어",
+    "other_value": "/vault-init이 적는 값과 달라",
+    "other_folders": "다른 작업 폴더의 훅도 이 설정으로 실행되므로",
+}
+
+
+def _file_lines(title: str, items: list[tuple[str, str]]) -> list[str]:
+    """One heading, then the paths grouped by what was found."""
+    lines = [f"{title} {len(items)}개"] if items else []
+    for group in dict.fromkeys(found for _, found in items):
+        lines.append(f"  {_FOUND_TEXT.get(group, group)}")
+        lines += [f"    - {rel}" for rel, found in items if found == group]
+    return lines
+
+
+def copy_check_text(report: dict) -> list[str]:
+    planned = [
+        (item["path"], "same_text" if item["found"] == "identical" else item["found"])
+        for item in report["files"] if item["action"] in ("add", "update")
+    ]
+    kept = [(item["path"], item["found"]) for item in report["files"] if item["action"] == "keep"]
+    lines = [f"커밋 검사에 필요한 파일 {report['needed_files']}개({report['needed_bytes'] / 1e6:.2f} MB)"]
+    if report["written"]:
+        lines += _file_lines("복사한 파일", planned)
+    elif planned:
+        lines += _file_lines("복사할 파일", planned)
+    lines += _file_lines("그대로 두는 파일", kept)
+    failed = report["failed"] or {}
+    left = failed.get("not_restored", [])
+    too_long = "path_length" in failed
+    cause = (f"쓸 파일의 경로가 {failed.get('path_length')}자여서 Windows의 기본 제한 259자를 넘습니다" if too_long else
+             failed.get("error", "").removeprefix("os_error:"))
+    lines += {
+        "not_copied": [
+            f"{failed.get('path')}에 쓰지 못했습니다({cause}). "
+            + ("먼저 바꾼 아래 파일은 되돌리지 못해 버전이 섞여 있습니다." if left else "볼트의 파일은 복사하기 전과 같습니다."),
+            *(f"    - {rel}" for rel in left),
+            "볼트를 전체 경로가 200자보다 짧은 폴더로 옮기거나 Windows의 긴 경로 지원(LongPathsEnabled)을 켜고 같은 명령을 "
+            "다시 실행하세요." if too_long else
+            "읽기 전용이거나 다른 프로그램이 쓰는 중인지 확인하고 같은 명령을 다시 실행하세요.",
+        ],
+        "up_to_date": ["모두 이 플러그인의 내용과 같습니다. 할 일이 없습니다."],
+        "changes_planned": ["아직 복사하지 않았습니다. 복사하려면 --apply를 붙입니다."],
+        "applied": ["복사한 내용을 다시 읽어 확인했습니다."],
+        "review_needed": {
+            "vault_newer_than_plugin": ["이 볼트는 더 새 버전이 설치했습니다. 플러그인을 먼저 갱신하세요."],
+            "hook_kept": [
+                "고친 훅은 덮어쓰지 않습니다. 차이를 보고 바꾸기로 했으면 --replace-changed <경로>를 붙입니다.",
+                *(["아직 복사하지 않았습니다. 나머지를 복사하려면 --apply를 붙입니다."] if planned and not report["applied"] else []),
+            ],
+        }.get(report["reason_code"], [
+            "그대로 두는 엔진 파일이 있어 아무것도 복사하지 않았습니다. 버전이 섞이면 검사 결과를 믿을 수 없습니다.",
+            "차이를 보고 바꾸기로 했으면 --replace-changed <경로>를 붙입니다.",
+        ]),
+    }[report["status"]]
+    lines += _file_lines("내용이 원본과 다른 규칙·AGENTS.md·어댑터", [
+        (item["path"], item["found"]) for item in report["other_engine_files"] if item["found"] != "identical"])
+    if report["unneeded"]:
+        lines.append(f"더는 쓰지 않는 엔진 파일 {len(report['unneeded'])}개가 있습니다. remove-unneeded가 목록을 보여 줍니다.")
+    return lines
+
+
+def removal_text(report: dict) -> list[str]:
+    if "00-meta" in report.get("linked_folders", ()):
+        return ["00-meta가 링크여서 열지 않았고 아무것도 지우지 않았습니다.",
+                "링크를 실제 폴더로 바꾸고 같은 명령을 다시 실행하세요."]
+    if report["status"] == "refused":
+        return [f"기록 파일 {STATE_REL}을 믿을 수 없어 아무것도 지우지 않았습니다({report['reason_code']}).",
+                "이 기록 파일을 지우고 같은 명령을 다시 실행하세요. 기록이 없어도 내용을 고친 파일은 남깁니다."]
+    applied = report["applied"]
+    finds = {item["path"]: item["found"] for item in report["files"]}
+    kept = [
+        (item["path"], item["found"]) for item in report["files"]
+        if item["action"] == "keep" and item["found"] != "already_missing" and item["path"] not in _USER_OWNED_SET
+    ]
+    lines = _file_lines("지운 파일", [(rel, finds[rel]) for rel in report["removed"]]) if applied else (
+        _file_lines("지울 파일", [(rel, finds[rel]) for rel in report["removable"]]))
+    lines = lines or ["지운 파일이 없습니다." if applied else "지울 파일이 없습니다."]
+    if report["pruned_dirs"]:
+        lines.append("비어서 지운 폴더: " + ", ".join(report["pruned_dirs"]))
+    if report["named_in_mcp_json"]:
+        lines.insert(0, f"볼트의 .mcp.json에 이름이 나오는 엔진 파일: {', '.join(report['named_in_mcp_json'])}. "
+                     + ("엔진 파일을 지웠으므로" if report["removed"] else "지우면") + " 이 파일을 실행하는 MCP 서버가 시작되지 "
+                     "않을 수 있습니다. 계속 쓰려면 .mcp.json의 경로를 플러그인 폴더의 같은 파일로 바꾸세요.")
+    lines += _file_lines("남는 파일", kept)
+    if report["removable_if_named"]:
+        lines.append("  내용이 다른 파일도 지우려면 파일마다 --remove-changed <경로>를 붙입니다: "
+                     + ", ".join(report["removable_if_named"]))
+    if report.get("linked_folders"):
+        lines.append(f"링크여서 열지 않은 폴더: {', '.join(report['linked_folders'])}. 복사한 파일이 남아 있을 수 있으니 직접 확인하세요.")
+    if report.get("record_stays") and report["record"] != "failed":
+        lines.append(f"설치 기록 {STATE_REL}도 남습니다. 남는 플러그인 파일까지 모두 지워지면 이 명령이 기록도 지웁니다."
+                     + (" 링크인 폴더는 링크를 없앤 뒤 다시 실행하세요." if report["linked_folders"] else ""))
+    if report["record"] == "failed":
+        lines.append(f"설치 기록 {STATE_REL}을 바꾸지 못해 지운 파일이 아직 적혀 있습니다. 읽기 전용이거나 다른 프로그램이 "
+                     "쓰는 중인지 확인하고 같은 명령을 다시 실행하면 정리합니다.")
+    if "after_removal" in report:
+        lines += _after_removal_text(report["after_removal"], applied)
+        lines.append("노트, 00-meta/vault-config.json, 00-meta/lessons.md, CLAUDE.md, 00-meta/.agentic-vault/의 기록과 "
+                     "git 기록은 건드리지 않습니다.")
+    if not applied and report["removable"]:
+        lines.append("아직 지우지 않았습니다. 지우려면 --apply를 붙입니다.")
+    return lines
+
+
+def _after_removal_text(after: dict, applied: bool) -> list[str]:
+    lines = []
+    if after["commits_may_fail"]:
+        lines.append(f"남는 훅 {HOOKS_REL}/pre-commit은 계속 실행되는데 검사기가 없어 모든 커밋이 막힐 수 있습니다. "
+                     "아래 git 설정을 지우거나 이 훅도 지우세요.")
+    elif not after["commits_checked"]:
+        lines.append("커밋할 때 노트를 검사하지 않습니다." if applied else "지우면 커밋할 때 노트를 검사하지 않습니다.")
+        if after["merges_may_fail"]:
+            lines.append(f"남는 훅 {HOOKS_REL}/pre-merge-commit은 계속 실행되는데 pre-commit이 없어 git merge가 만드는 커밋이 "
+                         "막힙니다. 아래 git 설정을 지우거나 이 훅도 지우세요.")
+    if not after["pushes_blocked"]:
+        lines.append("원격 push를 막지 않습니다." if applied else "지우면 원격 push를 막지 않습니다.")
+    hooks_path = after["hooks_path"]
+    value, command = hooks_path["value"], hooks_path["command"]
+    warning = ""
+    if hooks_path["reason"] == "folder_missing":
+        warning = " 이 설정이 있으면 .git/hooks의 훅이 실행되지 않습니다."
+        if not command.startswith(("git config --local ", "git config --worktree ")):
+            warning += " 다른 저장소에도 적용될 수 있으니 다른 볼트가 쓰지 않을 때만 지우세요."
+    lines += {
+        "unset": [f"이 저장소의 git 설정 core.hooksPath({value})를 지웠습니다."],
+        "would_unset": [f"이 저장소의 git 설정 core.hooksPath({value})도 지웁니다."],
+        "failed": [f"git 설정 core.hooksPath를 지우지 못했습니다. 직접 지우세요: {command}"],
+        "unknown": [f"git을 실행하지 못했거나 저장소를 읽지 못해 git 설정 core.hooksPath를 확인하지 못했습니다. 값이 {HOOKS_REL}이면 "
+                    f"직접 지우세요: {command}"],
+        "kept": [f"git 설정 core.hooksPath({value})는 {_KEPT_SETTING_TEXT.get(hooks_path['reason'])} 그대로 둡니다."
+                 + warning + (f" 직접 지우려면: {command}" if command else "")],
+    }.get(hooks_path["action"], [])
+    if hooks_path["other_folders"]:
+        shared = "이 볼트의 훅 파일을 함께 쓰던 다른 작업 폴더도 커밋을 검사하지 않습니다"
+        lines.append(("이 설정으로 훅을 실행하는 다른 작업 폴더" if not os.path.isabs(value) else shared if applied else
+                      f"지우면 {shared}") + ": " + ", ".join(hooks_path["other_folders"]))
+    if after["hooks_no_longer_run"]:
+        lines.append("남지만 더는 실행되지 않는 훅: " + ", ".join(after["hooks_no_longer_run"]))
+    if after["claude_md_lines"]:
+        lines.append("CLAUDE.md에서 지운 파일을 가리키는 줄(직접 고치세요): " + ", ".join(
+            f"{item['line']}번째 줄({', '.join(item['names'])})" for item in after["claude_md_lines"]))
+    return lines
 
 
 def text_lines(report: dict) -> list[str]:
@@ -1462,7 +2329,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rec = sub.add_parser("record", help="Record current managed and user-owned vault surfaces.")
     p_rec.add_argument("--vault", required=True, type=Path)
     p_rec.add_argument("--host", choices=("claude", "codex", "antigravity", "all"), default="all")
-    p_rec.add_argument("--engine-version", default="0.93.0")
+    p_rec.add_argument("--engine-version", default="0.94.0")
     p_rec.add_argument("--format", choices=("text", "json"), default="json")
 
     p_stat = sub.add_parser("status", help="Inspect drift between recorded install-state and disk.")
@@ -1482,10 +2349,25 @@ def main(argv: list[str] | None = None) -> int:
     p_pins.add_argument("--plugins-manifest", required=True, type=Path)
     p_pins.add_argument("--format", choices=("text", "json"), default="json")
 
+    p_copy = sub.add_parser("copy-check", help="Compare or install the files that the git commit check needs.")
+    p_copy.add_argument("--vault", required=True, type=Path)
+    p_copy.add_argument("--apply", action="store_true", help="Actually copy the files.")
+    p_copy.add_argument(
+        "--replace-changed", action="append", default=[], metavar="PATH",
+        help="Also replace this file although its content was changed (repeatable).",
+    )
+    p_copy.add_argument("--format", choices=("text", "json"), default="json")
+
+    p_old = sub.add_parser("remove-unneeded", help="Dry-run or apply removal of engine copies that the commit check never uses.")
     p_un = sub.add_parser("uninstall", help="Dry-run or apply ownership-guarded uninstall of managed files.")
-    p_un.add_argument("--vault", required=True, type=Path)
-    p_un.add_argument("--apply", action="store_true", help="Actually unlink unmodified managed files.")
-    p_un.add_argument("--format", choices=("text", "json"), default="json")
+    for p_rm in (p_old, p_un):
+        p_rm.add_argument("--vault", required=True, type=Path)
+        p_rm.add_argument("--apply", action="store_true", help="Actually unlink unmodified managed files.")
+        p_rm.add_argument(
+            "--remove-changed", action="append", default=[], metavar="PATH",
+            help="Also remove this engine file although its content was changed (repeatable).",
+        )
+        p_rm.add_argument("--format", choices=("text", "json"), default="json")
 
     args = parser.parse_args(argv)
     try:
@@ -1507,11 +2389,16 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify-pins":
             result = verify_plugin_sha_pins(args.plugins_manifest)
             rc = 0 if result["status"] == "verified" else (1 if result["status"] in ("mismatch", "unverifiable") else 2)
+        elif args.command == "copy-check":
+            result = copy_commit_check(args.vault, apply=args.apply, replace_changed=args.replace_changed)
+            rc = {"review_needed": 1, "not_copied": 2}.get(result["status"], 0)
         else:
-            result = uninstall_managed(args.vault, apply=args.apply)
-            rc = 0 if result["status"] in ("dry_run", "applied") else 2
-    except InstallStateError as exc:
-        err = {"schema": SCHEMA, "status": "error", "reason_code": str(exc)}
+            remove = remove_unneeded if args.command == "remove-unneeded" else uninstall_managed
+            result = remove(args.vault, apply=args.apply, remove_changed=args.remove_changed)
+            rc = {"refused": 2, "partly_removed": 1}.get(
+                result["status"] if result["status"] == "refused" else result["reason_code"], 0)
+    except (InstallStateError, OSError) as exc:
+        err = {"schema": SCHEMA, "status": "error", "reason_code": _error_text(exc)}
         print(json.dumps(err, ensure_ascii=False, sort_keys=True))
         return 2
 
@@ -1528,8 +2415,10 @@ def main(argv: list[str] | None = None) -> int:
             f"plugin_sha_pins_unverifiable: {result.get('unverifiable_count', 0)}",
             f"plugin_sha_pins_non_git: {result.get('non_git_count', 0)}",
         ]))
+    elif args.command == "record":
+        print(f"엔진 파일 {result['managed_count']}개와 사용자 파일 {result['user_owned_count']}개를 {STATE_REL}에 적었습니다.")
     else:
-        print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+        print("\n".join(copy_check_text(result) if args.command == "copy-check" else removal_text(result)))
     return rc
 
 

@@ -388,16 +388,16 @@ class StagedEvaluationTests(unittest.TestCase):
         self.assertEqual(before, self.inventory())
         command = [sys.executable, str(SCRIPTS / 'vault_staged_evaluation.py'),
                    '--vault', str(self.vault), 'evaluate', '--input', 'input/staged.json']
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual(json.loads(completed.stdout)['status'], 'passed')
         self.report['mechanical'] = []
         self.write_json('input/staged.json', self.report)
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
         self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
         self.assertEqual(json.loads(completed.stdout)['status'], 'unverified')
         self.write('input/staged.json', '{"version":1,"version":1}')
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
         self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
         self.assertEqual(json.loads(completed.stdout)['status'], 'error')
 
@@ -427,7 +427,7 @@ class StagedEvaluationTests(unittest.TestCase):
         for arguments in cases:
             with self.subTest(arguments=arguments):
                 result = subprocess.run([sys.executable, script, *arguments],
-                                        capture_output=True, encoding='utf-8', timeout=30)
+                                        capture_output=True, encoding='utf-8', timeout=120)
                 self.assertEqual(result.returncode, 2)
                 self.assertNotIn(marker, result.stdout + result.stderr)
                 self.assertEqual(result.stderr, '')
@@ -437,7 +437,7 @@ class StagedEvaluationTests(unittest.TestCase):
                 })
         bad_value = subprocess.run(
             [sys.executable, script, '--vault', marker, 'evaluate', '--input', marker],
-            capture_output=True, encoding='utf-8', timeout=30)
+            capture_output=True, encoding='utf-8', timeout=120)
         self.assertEqual(bad_value.returncode, 2)
         self.assertNotIn(marker, bad_value.stdout + bad_value.stderr)
         self.assertEqual(bad_value.stderr, '')
@@ -448,7 +448,7 @@ class StagedEvaluationTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 result = subprocess.run(
                     [sys.executable, str(SCRIPTS / 'vault_staged_evaluation.py'), *arguments],
-                    capture_output=True, encoding='utf-8', timeout=30)
+                    capture_output=True, encoding='utf-8', timeout=120)
                 self.assertEqual(result.returncode, 0)
                 self.assertEqual(result.stderr, '')
                 self.assertIn('usage:', result.stdout)

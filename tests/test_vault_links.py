@@ -66,8 +66,9 @@ class RelatedLinkTests(unittest.TestCase):
         self.assertEqual(result, self.propose())
 
     def test_existing_wikilinks_headings_aliases_and_source_are_excluded(self):
-        self.source.write_text("# Source memory storage\n[[one#Heading|label]] [[two|other]]\n[[20-knowledge/three.md#Part]]\n", encoding="utf-8")
-        for stem in ("one", "two", "three", "four"):
+        self.source.write_text("# Source memory storage\n[[one#Heading|label]] [[two|other]]\n[[20-knowledge/three.md#Part]]\n"
+                               "| [[five\\|in a table]] |\n", encoding="utf-8")
+        for stem in ("one", "two", "three", "four", "five"):
             self.write(f"20-knowledge/{stem}.md", "# Memory storage\nmemory storage\n")
         result = self.propose(limit=1)
         self.assertEqual([p["link"] for p in result["proposals"]], ["[[four]]"])

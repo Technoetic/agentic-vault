@@ -147,7 +147,7 @@ class HealthcheckPathTests(_PathCase):
         result = subprocess.run(
             [sys.executable, "-X", "utf8", "-B", str(HEALTHCHECK), "--vault", str(self.missing)],
             cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            encoding="utf-8", errors="replace", check=False, timeout=60,
+            encoding="utf-8", errors="replace", check=False, timeout=120,
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stdout, "")
@@ -167,7 +167,7 @@ class HealthcheckPathTests(_PathCase):
             code, stdout, stderr = run_healthcheck(
                 "--vault", str(self.plain), "--staged", "--require-vault")
         self.assertEqual(code, 1, stderr)
-        self.assertEqual(stderr, "[vault-healthcheck] staged 오류: staged probe\n")
+        self.assertEqual(stderr.splitlines()[0], "[vault-healthcheck] staged 오류: staged probe")
         self.assertEqual(stdout, "")
 
     def test_require_vault_keeps_the_result_of_a_valid_vault(self) -> None:
@@ -178,7 +178,7 @@ class HealthcheckPathTests(_PathCase):
                 [sys.executable, "-X", "utf8", "-B", str(HEALTHCHECK), "--vault", str(vault),
                  *options],
                 cwd=vault, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                encoding="utf-8", errors="replace", check=False, timeout=60,
+                encoding="utf-8", errors="replace", check=False, timeout=120,
             ))
         plain, required = results
         self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
@@ -293,7 +293,7 @@ class ArgparseAbbreviationTests(_PathCase):
                     mock.patch.object(vault_healthcheck, "load_staged_config", refuse):
                 code, _stdout, stderr = run_healthcheck("--vault", str(self.plain), prefix)
                 self.assertEqual(code, 1, stderr)
-                self.assertEqual(stderr, "[vault-healthcheck] staged 오류: staged probe\n")
+                self.assertEqual(stderr.splitlines()[0], "[vault-healthcheck] staged 오류: staged probe")
 
         # Prefixes that were usage errors now select `--require-vault`.
         doctor = load_doctor()

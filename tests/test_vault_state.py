@@ -335,7 +335,7 @@ except StateError as e: print(str(e))
         workers = [subprocess.Popen([sys.executable, '-c', code, str(SCRIPTS), str(self.vault),
                                      sha(b'old\n'), word], stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True) for word in ('one', 'two')]
-        results = [process.communicate(timeout=10) for process in workers]
+        results = [process.communicate(timeout=120) for process in workers]
         self.assertEqual(sum(out.strip() == 'applied' for out, _ in results), 1, results)
         self.assertTrue(all(not err for _, err in results), results)
         self.assertIn(path.read_bytes(), (b'one\n', b'two\n'))

@@ -10,7 +10,8 @@ finding: it adds one to the 관리성 total and, with `--json-summary`, to
 `duplicate_entry_ids`, a key that is there only when a finding is.
 
 Each line says what git has at HEAD. A heading line the note repeats more often than HEAD
-does leaves git unable to tell which copy is committed. Otherwise a group with no more
+does leaves git unable to tell which copy is committed (a heading that is only the number
+counts together with the first text line below it). Otherwise a group with no more
 headings than HEAD holds with its number has no new entry: headings HEAD has are kept, and
 a heading HEAD does not have is a committed entry whose title was edited, which keeps its
 number. A group with k more headings names the k headings HEAD does not have when exactly
@@ -539,6 +540,43 @@ class DuplicateEntryCommitStateTests(_EntryCase):
         _code, report, _stdout = self.check()
         self.assertEqual(section(report), [
             HEADER.format(count=1), entry(MISTAKES, "M-3", line_numbers(text, same), KEEP_BOTH),
+        ])
+
+    def test_headings_that_are_only_the_number_are_told_apart_by_the_title_below(self) -> None:
+        # The decisions template writes the heading `## ADR-7` alone and the title in the line below.
+        def decision(title: str, mark: str = "") -> str:
+            return f"## ADR-7\n{mark}\n- **제목:** {title}\n- **상태:** 채택\n"
+
+        def lines(text: str) -> list[int]:
+            return line_numbers(text, "## ADR-7")
+
+        old, new = decision("반올림 규칙 (2026-01-02)"), decision("견적 기간 (2026-01-03)", "<!-- 표지 -->\n")
+        self.decisions(old)
+        self.commit("one seven")
+        text = self.decisions(new + "\n" + old)  # the newer entry goes on top
+        _code, report, _stdout = self.check()
+        self.assertEqual(section(report), [
+            HEADER.format(count=1),
+            entry(DECISIONS, "ADR-7", lines(text), CHANGE.format(lines=lines(text)[0])),
+        ])
+
+        self.commit("two sevens")
+        text = self.decisions(new + "\n" + decision("반올림 규칙 (고침)"))
+        _code, report, _stdout = self.check()
+        self.assertEqual(section(report), [
+            HEADER.format(count=1),
+            entry(DECISIONS, "ADR-7", lines(text), EDITED.format(lines=lines(text)[1])),
+        ])
+
+    def test_a_number_without_a_title_below_does_not_take_the_next_heading_for_one(self) -> None:
+        # Another entry put between two empty ones changes what follows, not the entry itself.
+        self.decisions("## ADR-7\n\n## ADR-6 | 먼저 한 결정\n")
+        self.commit("an empty seven")
+        text = self.decisions("## ADR-7\n\n- **제목:** 새 결정\n\n## ADR-7\n\n## ADR-8 | 뒤에 끼운 결정\n")
+        _code, report, _stdout = self.check()
+        numbers = line_numbers(text, "## ADR-7")
+        self.assertEqual(section(report), [
+            HEADER.format(count=1), entry(DECISIONS, "ADR-7", numbers, CHANGE.format(lines=numbers[0])),
         ])
 
     def test_a_note_with_a_byte_order_mark_reads_alike_at_head(self) -> None:

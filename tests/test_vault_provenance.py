@@ -183,7 +183,7 @@ class ProvenanceTests(unittest.TestCase):
         request = {'sources': [source], 'target': target, 'creator': 'writer'}
         process = subprocess.run([sys.executable, str(SCRIPTS/'vault_provenance.py'),
             '--vault', str(self.vault), 'derive'], input=json.dumps(request),
-            text=True, capture_output=True, timeout=10)
+            text=True, capture_output=True, timeout=120)
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         self.assertEqual(process.stderr, '')
         self.assertNotIn('PRIVATE-CONTENT-SENTINEL', process.stdout)

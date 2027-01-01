@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import errno
 import json
 import math
 import os
@@ -14,9 +15,11 @@ import unicodedata
 from pathlib import Path
 from typing import Callable, Sequence
 
-from vault_healthcheck import HealthcheckError, estimate_tokens, validate_config
+from vault_healthcheck import DEFAULT_CONFIG, HealthcheckError, estimate_tokens, validate_config
 from vault_hidden_text import sanitize_hidden_text, sanitize_markdown_body
-from vault_paths import relative_parts, resolve_note_path, zone_matches
+from vault_paths import (
+    fold_path_part, relative_parts, resolve_note_path, unsafe_path_segment, zone_matches,
+)
 from vault_revocation import RevocationError, RevocationPolicy
 from vault_worktrees import WorktreeScope
 
@@ -34,6 +37,15 @@ MAX_DIRECTORY_ENTRIES = 20_000
 MAX_FILES = 2_000
 MAX_FILE_BYTES = 512 * 1024
 MAX_TOTAL_READ_BYTES = 16 * 1024 * 1024
+# backend="auto" looks at every note of a large vault before it ranks them.
+MAX_AUTO_FILES = 20_000
+MAX_AUTO_READ_BYTES = 256 * 1024 * 1024
+# Never searched, also when exclude_dirs is empty: Git internals, forms, and the
+# instructions that programs load by themselves. These count in this spelling only,
+# since a note about a product can be called "Claude.md" or "Gemini.md". A copy of the
+# vault in .claude/worktrees holds notes: vault_worktrees decides about it.
+NOT_SEARCHED = (".git", "00-meta/schemas", "00-meta/templates")
+INSTRUCTIONS = re.compile(r"(?:^|/)(?:\.claude(?!/worktrees/)(?:/|$)|(?:AGENTS|CLAUDE|GEMINI)\.md$)")
 MAX_QUERY_CHARS = 1_000
 MAX_QUERY_TERMS = 32
 MAX_RESULTS = 50
@@ -49,6 +61,11 @@ MAX_PRIORITY_PATH_CHARS = 1024
 MAX_OMITTED_SAMPLE = 10
 MAX_NEAR_KEYS = 5
 _MIN_NEAR_KEY_SIMILARITY = 0.35
+_WINDOWS_PATH_CHARS = 260  # a path of this length opens only where long paths are turned on
+_REPARSE_FLAG = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+# What an old note says about itself in its frontmatter, as shown beside its source.
+_RETIRED_MARKS = {"superseded": "대체됨", "withdrawn": "철회됨", "archive": "보관"}
+MAX_SUCCESSOR_CHARS = 120
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 # Only the bounded line prefixes stay regexes; _title_value and _heading_label
@@ -251,7 +268,9 @@ def _checked_recall_settings(config: dict) -> dict:
     """Validate the optional recall block; the caller reports one fixed code.
 
     A priority path only reorders notes that already passed every rule, so an
-    entry inside a deny or exclusion rule can never work and is a mistake.
+    entry inside a deny or exclusion rule can never work and is a mistake. One to
+    a file that no search reads (NOT_SEARCHED, INSTRUCTIONS) was right before
+    v0.94.0 and reorders nothing now.
     """
     if "recall" not in config:
         return {}
@@ -300,6 +319,24 @@ def _read_order(paths: list, rules: Sequence[tuple[str, ...]]) -> list:
     return sorted(paths, key=lambda item: _priority_rank(item[0], rules)) if rules else paths
 
 
+def _searched_notes(paths: list, config: dict) -> list:
+    """Leave out instructions and the report of the health check, which repeats notes and is evidence for nothing."""
+    report = str(config.get("health_report") or DEFAULT_CONFIG["health_report"]).replace("\\", "/")
+    folded = [fold_path_part(part) for part in report.split("/") if part not in ("", ".")]
+    return [item for item in paths if not INSTRUCTIONS.search(item[0])
+            and [fold_path_part(part) for part in item[0].split("/")] != folded]
+
+
+def _path_too_long(path: Path, error: Exception) -> bool:
+    if not isinstance(error, OSError):
+        return False
+    if error.errno == errno.ENAMETOOLONG:
+        return True
+    # Windows reports a path past its limit as missing.
+    return (os.name == "nt" and isinstance(error, FileNotFoundError)
+            and len(os.path.abspath(path)) >= _WINDOWS_PATH_CHARS)
+
+
 def _read_config(vault: Path, diagnostics: dict) -> dict | None:
     try:
         config_path = resolve_note_path(vault, CONFIG_RELPATH)
@@ -332,15 +369,18 @@ def _read_config(vault: Path, diagnostics: dict) -> dict | None:
     except _RecallSettingsError:
         diagnostics["status"] = "invalid_config"
         _omit(diagnostics, "recall_config_invalid")
-    except FileNotFoundError:
-        diagnostics["status"] = "not_vault"
-        _omit(diagnostics, "config_unavailable")
     except (
         HealthcheckError, json.JSONDecodeError, UnicodeError, OSError,
         ValueError, RecursionError, OverflowError,
-    ):
-        diagnostics["status"] = "invalid_config"
-        _omit(diagnostics, "config_invalid")
+    ) as exc:
+        if _path_too_long(vault / CONFIG_RELPATH, exc):
+            status, reason = "vault_path_too_long", "config_path_too_long"
+        elif isinstance(exc, FileNotFoundError):
+            status, reason = "not_vault", "config_unavailable"
+        else:
+            status, reason = "invalid_config", "config_invalid"
+        diagnostics["status"] = status
+        _omit(diagnostics, reason)
     return None
 
 
@@ -365,6 +405,13 @@ def _read_regular_bytes(path: Path, byte_limit: int) -> tuple[bytes, bool]:
         os.close(descriptor)
 
 
+def _plain_entry(entry: os.DirEntry) -> bool:
+    """Check the last component of a listed path: a portable name that is no link or reparse point."""
+    if unsafe_path_segment(entry.name) or entry.is_symlink():
+        return False
+    return not getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & _REPARSE_FLAG
+
+
 def _markdown_paths(
     vault: Path,
     deny_zones: Sequence[str],
@@ -375,6 +422,12 @@ def _markdown_paths(
     # listing_sink(rel, names) receives the entry names of each directory whose
     # single listing completed within the entry cap; it reuses this walk's
     # listing so callers can fingerprint membership without a second scan.
+    #
+    # resolve_note_path checks every component of a path, so asking it for each
+    # entry checks the same folders again and again. Here it answers once per
+    # folder, after the listing, and each entry adds its own last component. A
+    # reader still has to check the note itself (_stamp, _read_regular_bytes) and
+    # to call resolve_note_path again for a note it returns.
     found: list[tuple[str, Path]] = []
     worktrees = WorktreeScope(vault)
     # The flag marks a folder below a linked tree that is not left out: its zones stay closed.
@@ -402,6 +455,12 @@ def _markdown_paths(
             diagnostics["skipped_unreadable"] += 1
             _omit(diagnostics, "unreadable_path")
             continue
+        try:
+            resolve_note_path(vault, "/".join(rel_parts) or CONFIG_RELPATH, deny_zones if rel_parts else ())
+        except (OSError, ValueError):
+            diagnostics["skipped_unsafe"] += 1
+            _omit(diagnostics, "unsafe_path")
+            continue
 
         child_dirs: list[tuple[tuple[str, ...], Path, bool]] = []
         for entry in sorted(entries, key=lambda item: (item.name.casefold(), item.name)):
@@ -418,8 +477,10 @@ def _markdown_paths(
                 continue
 
             rel_path = "/".join(child_parts)
+            safe_path = directory / entry.name
             try:
-                safe_path = resolve_note_path(vault, rel_path, deny_zones)
+                if not _plain_entry(entry):
+                    raise ValueError("unsafe entry")
                 is_directory = entry.is_dir(follow_symlinks=False)
             except (OSError, ValueError):
                 diagnostics["skipped_unsafe"] += 1
@@ -628,13 +689,31 @@ def _fit_block(label: str, snippet: str, prefix: str, max_tokens: int) -> tuple[
     return label + "\n" + best, True
 
 
+def _retired_mark(match: dict) -> str:
+    """What a replaced, withdrawn or archived note says about itself; empty for any other note."""
+    said = match.get("temporal") or match
+    status = said.get("lifecycle_status") or ("superseded" if said.get("superseded_by") else None)
+    mark = _RETIRED_MARKS.get(status, "")
+    successor = _advanced_retrieval._successor_name(str(said.get("superseded_by") or "")) if mark else None
+    if successor:
+        mark += f" → {successor.removesuffix('.md')[:MAX_SUCCESSOR_CHARS]}"
+    return mark
+
+
+def _source_label(match: dict) -> str:
+    """The source line of one passage, with the mark of an old note behind the bracket."""
+    label = f"[Source: {match['path']}:{match['line']}]"
+    mark = _retired_mark(match)
+    return f"{label} ({mark})" if mark else label
+
+
 def _render_context(matches: list[dict], max_tokens: int, diagnostics: dict) -> str:
     if max_tokens == 0:
         diagnostics["context_omitted"] = len(matches)
         return ""
     blocks: list[str] = []
     for match in matches:
-        label = f"[Source: {match['path']}:{match['line']}]"
+        label = _source_label(match)
         prefix = "\n\n".join(blocks)
         if prefix:
             prefix += "\n\n"
@@ -788,15 +867,18 @@ def _legacy_recall(
     step_order = _korean_step_order(bounded_query.strip().removesuffix("?"))
 
     try:
-        if not vault.is_dir():
-            raise OSError
+        if not stat.S_ISDIR(vault.stat().st_mode):
+            raise NotADirectoryError
         # Validate the caller-supplied root itself before normalizing it; otherwise
         # resolving first would conceal a symlink or Windows junction vault root.
         resolve_note_path(vault, CONFIG_RELPATH)
         safe_vault = vault.resolve(strict=True)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
         diagnostics["status"] = "invalid_vault"
         diagnostics["search_complete"] = False
+        if _path_too_long(vault, exc):
+            diagnostics["status"] = "vault_path_too_long"
+            _omit(diagnostics, "config_path_too_long")
         return _empty_result(diagnostics)
 
     config = _read_config(safe_vault, diagnostics)
@@ -809,10 +891,10 @@ def _legacy_recall(
         diagnostics["search_complete"] = False
         return _empty_result(diagnostics)
     deny_zones = tuple(config.get("deny_zones") or ())
-    # Git internals are reserved metadata even when users clear optional exclusions.
-    exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), ".git")
+    exclude_dirs = (*tuple(config.get("exclude_dirs") or ()), *NOT_SEARCHED)
     priority = _priority_rules(config)
-    candidates = _read_order(_markdown_paths(safe_vault, deny_zones, exclude_dirs, diagnostics), priority)
+    candidates = _markdown_paths(safe_vault, deny_zones, exclude_dirs, diagnostics)
+    candidates = _read_order(_searched_notes(candidates, config), priority)
     if include_path is not None:
         # A withheld path must not consume a ranking slot or the read budget.
         candidates = [(rel, path) for rel, path in candidates if include_path(rel)]
@@ -880,10 +962,10 @@ def _legacy_recall(
                 match["line"], line = proof
                 match["snippet"] = _snippet(line, phrase, query_terms)
                 supporting_paths.add(rel_path)
-            lc_status = lc_meta.get("lifecycle_status")
-            if lc_status in ("withdrawn", "superseded"):
+            superseded_by = lc_meta["fields"].get("superseded_by") if lc_meta["replaced"] else None
+            lc_status = lc_meta["lifecycle_status"] or ("superseded" if lc_meta["replaced"] else None)
+            if lc_status is not None:
                 match["lifecycle_status"] = lc_status
-                superseded_by = (lc_meta.get("fields") or {}).get("superseded_by")
                 if isinstance(superseded_by, str) and superseded_by:
                     clean_sb = (
                         superseded_by
@@ -951,7 +1033,7 @@ def _annotate_snippet_coverage(matches: list[dict], query: str) -> None:
 def _print_context_coverage(result: dict, query: str) -> None:
     # Text output can omit a match or shorten its snippet. Do not count source
     # labels, appended dependency descriptions or the retained JSON-only suffix.
-    labels = {f"[Source: {m['path']}:{m['line']}]": m["snippet"]
+    labels = {_source_label(m): m["snippet"]
               for m in result["matches"] if not m.get("skeleton")}
     for idx, block in enumerate(result["context"].split("\n\n"), 1):
         label, _, content = block.partition("\n")
@@ -984,6 +1066,7 @@ def recall(
     lineage_tags: bool = False, lineage_gate: bool = False, lineage_approve=(),
     include_blast_radius: bool = False, corroboration_boost: bool = False,
     skeletonize_siblings: bool = False, snippet_coverage: bool = False,
+    full_diagnostics: bool = False,
 ) -> dict:
     """Preserve legacy output by default; advanced options add source review data."""
     if type(snippet_coverage) is not bool:
@@ -1001,7 +1084,7 @@ def recall(
         and abstain_margin is None and abstain_floor is None
         and lineage_tags is False and lineage_gate is False and lineage_approve in ((), [])
         and include_blast_radius is False and corroboration_boost is False
-        and skeletonize_siblings is False
+        and skeletonize_siblings is False and type(full_diagnostics) is bool
     ):
         result = _legacy_recall(
             vault, query, limit, max_tokens,
@@ -1027,6 +1110,7 @@ def recall(
             include_blast_radius=include_blast_radius,
             corroboration_boost=corroboration_boost,
             skeletonize_siblings=skeletonize_siblings,
+            full_diagnostics=full_diagnostics,
         )
     if snippet_coverage and result["diagnostics"]["status"] == "ok":
         _annotate_snippet_coverage(result["matches"], query)
@@ -1048,13 +1132,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--as-of", help="ISO date or ISO datetime with explicit timezone")
     parser.add_argument("--expand-links", type=int, choices=(0, 1, 2), default=0)
     parser.add_argument("--backend", choices=("lexical", "bm25", "hybrid", "auto"), default="lexical",
-                        help="auto expands aliases and uses hybrid Hangul bigrams for Korean queries")
+                        help="auto reads every note, expands aliases and ranks by words and Hangul syllable pairs")
     parser.add_argument("--external-candidates", help="vault-relative JSON sidecar (paths/ranks only)")
     parser.add_argument("--exclude-source", action="append", default=[], help="additional excluded path/zone")
     parser.add_argument("--expand-query", action="store_true", help="opt-in bounded aliases/plain query mapping")
     parser.add_argument("--query-mapping", help="vault-relative plain trigger => replacement mapping; requires --expand-query")
     parser.add_argument("--lexical-ngrams", choices=("hangul2",),
-                        help="Hangul syllable-bigram BM25 rank for bm25/hybrid or auto (ignored by lexical)")
+                        help="Hangul syllable-bigram BM25 rank for bm25/hybrid (ignored by lexical and auto)")
     parser.add_argument("--exclude-withdrawn", action="store_true",
                         help="opt-in exclusion of notes with frontmatter status: withdrawn")
     parser.add_argument("--exclude-superseded", action="store_true",
@@ -1094,8 +1178,30 @@ def _parser() -> argparse.ArgumentParser:
                         help="opt-in entry/central-guarded multi-term corroboration ranking tier for queries with >=2 distinct terms")
     parser.add_argument("--skeletonize-siblings", action="store_true",
                         help="opt-in adaptive signature skeletonization for off-spine sibling notes in folders with >=3 same-type matches")
+    parser.add_argument("--diagnostics", choices=("returned", "full"), default="returned",
+                        help="full adds every note read and the scores of each match to the JSON of --backend auto")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     return parser
+
+
+def _limit_help(diagnostics: dict) -> list[str]:
+    """Say how many notes a limit left out and which setting changes that."""
+    limits, omissions = diagnostics["limits"], diagnostics["omissions"]
+    automatic = diagnostics.get("requested_backend") == "auto"
+    lines = []
+    if "directory_entry_limit" in omissions:
+        lines.append(f"the walk stopped after {limits['directory_entries']:,} folder entries, so the number of notes "
+                     "not looked at is unknown; name folders without notes in exclude_dirs")
+    if "file_count_limit" in omissions:
+        lines.append(f"{diagnostics['omitted_file_limit']:,} notes were not read (limit {limits['files']:,} notes); "
+                     "recall.priority_paths decides which are read first"
+                     + ("" if automatic else f", --backend auto reads up to {MAX_AUTO_FILES:,}"))
+    if "total_byte_limit" in omissions:
+        lines.append(f"{diagnostics['omitted_total_byte_limit']:,} notes were not read "
+                     f"(limit {limits['total_read_bytes'] / 1024 ** 2:,.4g} MiB); raise recall.max_total_read_bytes "
+                     "or name the important folders in recall.priority_paths"
+                     + ("" if automatic else f", --backend auto reads up to {MAX_AUTO_READ_BYTES // 1024 ** 2:,} MiB"))
+    return lines
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1124,6 +1230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         include_blast_radius=args.include_blast_radius,
         corroboration_boost=args.corroboration_boost,
         skeletonize_siblings=args.skeletonize_siblings,
+        full_diagnostics=args.diagnostics == "full",
     )
     if args.format == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -1133,18 +1240,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.snippet_coverage:
                 _print_context_coverage(result, args.query)
         diagnostics = result["diagnostics"]
-        if diagnostics.get("lexical_ngram_channel", {}).get("status") == "ignored_lexical_backend":
-            print("recall note: --lexical-ngrams is ignored by the lexical backend; use --backend bm25 or hybrid",
-                  file=sys.stderr)
+        channel = diagnostics.get("lexical_ngram_channel", {}).get("status", "")
+        if channel.startswith("ignored_"):
+            print(f"recall note: --lexical-ngrams is ignored by the {channel.split('_')[1]} backend; "
+                  "use --backend bm25 or hybrid", file=sys.stderr)
         if diagnostics.get("abstention") == "gate_abstained":
             gate = diagnostics.get("abstention_gate", {})
             print(f"recall abstained: {gate.get('reason', 'gate')} "
                   f"(withheld {gate.get('withheld_count', 0)} source(s))", file=sys.stderr)
         if diagnostics["status"] != "ok":
             print(f"recall unavailable: {diagnostics['status']}", file=sys.stderr)
+            if diagnostics["status"] == "vault_path_too_long":
+                print(f"recall note: the path of {CONFIG_RELPATH} is longer than this system opens; "
+                      "move the vault to a shorter path or turn on long paths", file=sys.stderr)
         elif not diagnostics["search_complete"]:
             reasons = ", ".join(diagnostics["omissions"])
             print(f"recall incomplete: omitted {reasons}", file=sys.stderr)
+            for line in _limit_help(diagnostics):
+                print(f"recall left out: {line}", file=sys.stderr)
             limit_kib = MAX_FILE_BYTES // 1024
             for skipped in diagnostics["oversized_files"]:
                 # Round up (as ls -h does) so a file just over the limit never

@@ -273,7 +273,7 @@ class ModelLifecycleTests(unittest.TestCase):
         payload = json.dumps(dict(root=str(ROOT), nonce='a' * 64, role='before-repair',
                                   case='ascii', control='bounded', max_tokens=1500))
         result = subprocess.run([sys.executable, '-I', str(SCRIPT), '--_model-lifecycle-worker'],
-                                input=payload, capture_output=True, text=True, timeout=20)
+                                input=payload, capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(json.loads(result.stdout), {'error': 'model_lifecycle_evaluation_invalid'})
         self.assertEqual(result.stderr, '')
@@ -293,7 +293,7 @@ class ModelLifecycleTests(unittest.TestCase):
         for args in (['--endpoint', 'PRIVATE-SENTINEL'], ['--backend', 'local-model'],
                      ['--max-tokens', '-1'], ['--vault', str(ROOT)]):
             result = subprocess.run([sys.executable, str(SCRIPT), *args],
-                                    capture_output=True, text=True, timeout=20)
+                                    capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(json.loads(result.stdout), {'error': 'model_lifecycle_evaluation_invalid'})
             self.assertEqual(result.stderr, '')

@@ -745,9 +745,13 @@ class AdapterReportTests(VaultCase):
         self.assertEqual((entry['state'], entry['script']['state']), ('incomplete', 'modified'))
         self.assertIn('review_lesson_cues', entry['actions'])
         stamp = vault_adapters._stamp(self.bundled(), vault_adapters.CUES_STAMP_RE)
-        self.write(vault_adapters.CUES_REL, self.bundled().replace('engine=' + stamp, 'engine=0.1.0', 1))
+        older_stamp = self.bundled().replace('engine=' + stamp, 'engine=0.1.0', 1)
         self.merge()
+        self.write(vault_adapters.CUES_REL, older_stamp + '\n# older line\n')
         self.assertIn('offer_cues_update', self.report()['adapters']['lesson_cues']['actions'])
+        self.write(vault_adapters.CUES_REL, older_stamp)
+        entry = self.report()['adapters']['lesson_cues']
+        self.assertEqual((entry['script']['state'], entry['actions']), ('current', ['build_lesson_cues']))
 
     def test_a_hook_that_blocks_or_names_the_vault_bare_needs_review(self):
         self.write(vault_adapters.CUES_REL, self.bundled())

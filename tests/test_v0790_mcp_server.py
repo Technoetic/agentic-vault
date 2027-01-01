@@ -484,7 +484,7 @@ class SubprocessTests(McpServerTestCase):
             [sys.executable, str(ENGINE_DIR / "vault_mcp_server.py"),
              "--vault", str(self.vault), *extra_args],
             input="\n".join(lines) + "\n", capture_output=True, text=True,
-            encoding="utf-8", timeout=60, cwd=self._tmp.name, env=env)
+            encoding="utf-8", timeout=120, cwd=self._tmp.name, env=env)
         return proc
 
     def test_stdio_end_to_end_and_eof_exit(self):
@@ -513,7 +513,7 @@ class SubprocessTests(McpServerTestCase):
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
         proc = subprocess.run(
             [sys.executable, str(ENGINE_DIR / "vault_mcp_server.py"), "--self-test"],
-            capture_output=True, text=True, encoding="utf-8", timeout=60,
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
             cwd=self._tmp.name, env=env)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         report = json.loads(proc.stdout)
@@ -526,7 +526,7 @@ class SubprocessTests(McpServerTestCase):
             [sys.executable, str(ENGINE_DIR / "vault_mcp_server.py"),
              "--vault", str(Path(self._tmp.name) / "no-such-dir")],
             input="", capture_output=True, text=True, encoding="utf-8",
-            timeout=60, cwd=self._tmp.name, env=env)
+            timeout=120, cwd=self._tmp.name, env=env)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, "")
 

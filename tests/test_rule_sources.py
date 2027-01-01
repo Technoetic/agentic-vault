@@ -7,6 +7,7 @@ redaction and validation check only; no external judgment API remains.
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import inspect
 import json
@@ -449,6 +450,22 @@ class AtxHeadingSourceTests(unittest.TestCase):
                      "####### 차단", "    # a", "#  ", "## ##"):
             with self.subTest(line=line):
                 self.assertEqual(vault_state._atx_heading(line), vault_ssot._atx_heading(line))
+
+
+class NameSourceTests(unittest.TestCase):
+    def test_no_module_gives_two_rules_one_name(self) -> None:
+        """The later one would take the place of the earlier one in every function of the module."""
+        for directory in (SCRIPTS, ROOT / "hooks", ROOT / "scripts"):
+            for path in sorted(directory.glob("*.py")):
+                names: list[str] = []
+                for node in ast.parse(path.read_text(encoding="utf-8")).body:
+                    if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                        names.append(node.name)
+                    elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                        names += [item.id for target in targets for item in ast.walk(target) if isinstance(item, ast.Name)]
+                with self.subTest(module=path.name):
+                    self.assertEqual(sorted({name for name in names if names.count(name) > 1}), [])
 
 
 class LinkedComponentSourceTests(unittest.TestCase):

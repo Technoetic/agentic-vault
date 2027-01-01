@@ -517,6 +517,14 @@ class HealthcheckCopyTests(PluginScopeTestCase):
 
         self.assertEqual(self.report()["healthcheck_copy"]["state"], "outdated")
 
+    def test_a_lower_stamp_over_the_same_content_is_not_a_warning(self) -> None:
+        self.copy(self.bundled().replace(self.bundled_stamp(), "0.1.0"))
+        report = self.report()
+
+        self.assertEqual(report["healthcheck_copy"]["state"], "current")
+        self.assertEqual(report["healthcheck_copy"]["installed_engine"], "0.1.0")
+        self.assertEqual(report["findings"], [])
+
     def test_the_same_copy_and_a_newer_copy_are_not_warnings(self) -> None:
         self.copy(self.bundled())
         self.assertEqual(self.report()["healthcheck_copy"]["state"], "current")

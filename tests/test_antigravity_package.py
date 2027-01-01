@@ -897,7 +897,7 @@ class GeneratorRefusalTests(unittest.TestCase):
         # more on Windows. The longest path it adds is the TEMP folder plus 104 characters (this class folder,
         # the variant, antigravity/ and the longest package path), so the step fits a TEMP of up to 155.
         git("add", "-A")
-        hooks = ("assets/git-hooks/pre-commit", "assets/git-hooks/pre-push")
+        hooks = tuple(f"assets/git-hooks/{name}" for name in ("pre-commit", "pre-merge-commit", "pre-push"))
         copies = tuple(f"antigravity/{path}" for path in hooks)
         git("update-index", "--chmod=+x", *hooks)
         git("update-index", "--chmod=-x", *copies)
@@ -910,7 +910,7 @@ class GeneratorRefusalTests(unittest.TestCase):
                 self.assertIn("100644", found[0])
                 self.assertIn("100755", found[0])
                 self.assertIn(f"git update-index --chmod=+x {copy}", found[0])
-        self.assertEqual(len([line for line in lines if line.startswith("mode differs:")]), 2, lines)
+        self.assertEqual(len([line for line in lines if line.startswith("mode differs:")]), len(hooks), lines)
         self.assertFalse([line for line in lines if line.startswith(("differs:", "only in", "missing from"))])
         self.assertTrue(lines[-1].startswith("git modes: compared "), lines)
         self.assertTrue(lines[-1].endswith("; run the git update-index commands above there"), lines)

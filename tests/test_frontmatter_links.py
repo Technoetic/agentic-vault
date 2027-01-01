@@ -6,7 +6,8 @@ after a quoted item, on the next line) and it reported links that YAML places in
 block scalar or a quoted scalar. The scanner reads the front matter line by line as YAML
 does. A line v0.45.1 reported stops being reported only where YAML itself places it inside
 a block scalar's content, a quoted scalar or a plain continuation of a key's or list item's
-value; everywhere else, broken YAML included, the v0.45.1 report stays.
+value, or where a single bracket closes the first of several inner lists; everywhere else,
+broken YAML included, the v0.45.1 report stays.
 
 Every non-ASCII string is built from code points, so the source shows which form it means.
 """
@@ -72,7 +73,7 @@ CASES = [
     ('C27', 'note: |\n  text\nrelated: [[B]]', [2]),  # after a block scalar ends
     ('C28', 'title: "a\n  b"\nrelated: [[B]]', [2]),  # after a multi-line quoted scalar ends
     ('C29', 'list:\n  - |\n    [[B]]\n  - [[C]]', [3]),  # list item after a block scalar item
-    ('C30', 'matrix: [[1, 2], [3, 4]]', [0]),  # a real nested list; flagged by design
+    ('C30', 'matrix: [[1, 2], [3, 4]]', []),  # a list of two lists, which no link looks like
     ('C31', 'cover: ![[img.png]]', [0]),  # Obsidian embed (design choice)
     ('C32', 'related: "[[B]]"', []),  # double quoted
     ('C33', "related: '[[B]]'", []),  # single quoted
@@ -173,7 +174,12 @@ PLAIN_INDICATOR_CASES = [
     ('P3', 'title: :x\n  - [[B]]', []),
 ]
 NOTE_PATH = "20-knowledge/note.md"
-LINK_MESSAGE = "스테이징 차단: " + NOTE_PATH + " — 프런트매터 내 따옴표 없는 위키링크: "
+
+
+def link_message(text: str, line: int) -> str:
+    """The message for one line of a case, which starts in line 3 of its note."""
+    return (f"스테이징 차단: {NOTE_PATH}:{line + 3} — 프런트매터 내 따옴표 없는 위키링크: "
+            f"{text.splitlines()[line].strip()}")
 
 
 class CaseTableTests(unittest.TestCase):
@@ -238,8 +244,7 @@ class GateTests(unittest.TestCase):
             text, lines = CASE[case_id]
             with self.subTest(case=case_id):
                 self.assertEqual(len(lines), 1)
-                stripped = text.splitlines()[lines[0]].strip()
-                self.assertEqual(self.link_messages(case_id), [LINK_MESSAGE + stripped])
+                self.assertEqual(self.link_messages(case_id), [link_message(text, lines[0])])
 
     def assert_not_reported(self, case_ids: tuple[str, ...]) -> None:
         for case_id in case_ids:
@@ -266,7 +271,7 @@ class GateTests(unittest.TestCase):
             with self.subTest(case=case_id):
                 note = '---\ntitle: "T"\n' + text + "\n---\nbody\n"
                 errors = vault_healthcheck._staged_schema_errors(NOTE_PATH, note, self.config)
-                expected = [LINK_MESSAGE + text.splitlines()[line].strip() for line in lines]
+                expected = [link_message(text, line) for line in lines]
                 self.assertEqual([error for error in errors if "따옴표 없는 위키링크" in error], expected)
 
     def test_properties_before_quoted_flow_items_are_not_reported(self) -> None:
@@ -308,7 +313,7 @@ class FullModeTests(unittest.TestCase):
         self.assertIn("치명 3건", result.stdout)
         for number, case_id in enumerate(("C02", "C03", "C04"), start=1):
             with self.subTest(case=case_id):
-                self.assertIn(f"20-knowledge/form {number}.md → `{CASE[case_id][0]}`", report)
+                self.assertIn(f"20-knowledge/form {number}.md:3 → `{CASE[case_id][0]}`", report)
 
 
 class TemplateTests(unittest.TestCase):

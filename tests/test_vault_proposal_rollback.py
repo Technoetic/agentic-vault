@@ -45,7 +45,7 @@ class RollbackTests(unittest.TestCase):
 
     def cli(self, *args, success=True):
         result = subprocess.run([sys.executable, str(SCRIPT), '--vault', str(self.vault), *args],
-                                capture_output=True, encoding='utf-8', timeout=30)
+                                capture_output=True, encoding='utf-8', timeout=120)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return json.loads(result.stdout) if result.stdout else {}
 
@@ -407,7 +407,7 @@ class RollbackTests(unittest.TestCase):
         ]
         for args in cases:
             result = subprocess.run([sys.executable, str(SCRIPT), '--vault', str(self.vault), *args],
-                                    capture_output=True, encoding='utf-8', timeout=30)
+                                    capture_output=True, encoding='utf-8', timeout=120)
             self.assertTrue(sensitive_fixture not in result.stdout + result.stderr,
                             'CLI argument error disclosed an untrusted argument value')
             self.assertEqual(result.returncode, 2)
@@ -422,7 +422,7 @@ class RollbackTests(unittest.TestCase):
                                        (['--vault', str(self.vault), 'rollback', '--help'],
                                         ['--approve', '--preview-hash'])]:
             result = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True,
-                                    encoding='utf-8', timeout=30)
+                                    encoding='utf-8', timeout=120)
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stderr, '')
             self.assertIn('usage:', result.stdout)

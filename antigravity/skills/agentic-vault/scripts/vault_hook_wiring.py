@@ -33,8 +33,9 @@ SCHEMA_VERSION = 1
 TRUST_BOUNDARY = "static_path_existence_only_hooks_not_executed"
 SETTINGS_RELS = (".claude/settings.json", ".claude/settings.local.json")
 GIT_PRE_COMMIT_REL = "00-meta/scripts/git-hooks/pre-commit"
-GIT_PRE_PUSH_REL = "00-meta/scripts/git-hooks/pre-push"
-GIT_HOOK_RELS = (GIT_PRE_COMMIT_REL, GIT_PRE_PUSH_REL)
+GIT_HOOK_RELS = (
+    GIT_PRE_COMMIT_REL, "00-meta/scripts/git-hooks/pre-merge-commit", "00-meta/scripts/git-hooks/pre-push",
+)
 HEALTHCHECK_REL = "00-meta/scripts/vault_healthcheck.py"
 MAX_SETTINGS_BYTES = 4 * 1024 * 1024
 MAX_MISSING_REPORTED = 50
@@ -278,10 +279,9 @@ def diagnose_hook_wiring(vault: Path, *, plugin_root: Path | None = None) -> dic
                                     "missing_path": _sanitize_reported_path(raw_target, resolved_vault),
                                 })
 
-    # Only pre-commit requires 00-meta/scripts/vault_healthcheck.py; pre-push alone does not.
+    # Only pre-commit requires 00-meta/scripts/vault_healthcheck.py; the other hooks do not name it.
     pre_commit_present = _is_file_safe(resolved_vault / GIT_PRE_COMMIT_REL)
-    pre_push_present = _is_file_safe(resolved_vault / GIT_PRE_PUSH_REL)
-    git_hooks_present = int(pre_commit_present) + int(pre_push_present)
+    git_hooks_present = sum(_is_file_safe(resolved_vault / rel) for rel in GIT_HOOK_RELS)
     if pre_commit_present:
         if _is_file_safe(resolved_vault / HEALTHCHECK_REL):
             targets_ok += 1

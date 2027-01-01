@@ -354,7 +354,7 @@ def released_period():
         return None, 'git is not installed'
     try:
         completed = subprocess.run([git, 'show', f'{RELEASED}:skills/agentic-vault/scripts/vault_period.py'],
-                                   cwd=ROOT, capture_output=True, timeout=60)
+                                   cwd=ROOT, capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f'git show failed ({type(exc).__name__})'
     if completed.returncode:
