@@ -1,4 +1,5 @@
-"""README.md against the program (numbers, exit codes, log lines, limits, files) and README.en.md against both."""
+"""README.md and its pages in docs/ against the program (numbers, exit codes, log lines, limits, files),
+and README.en.md against the README."""
 from __future__ import annotations
 
 import ast
@@ -42,6 +43,10 @@ def read(*parts: str) -> str:
 
 README = read("README.md")
 ENGLISH = read("README.en.md")
+CHECK_PAGE = read("docs", "commit-check.md")
+# The README and the pages that hold its longer parts: what one of them states is stated once.
+MANUAL = "\n".join([README, CHECK_PAGE, *(read("docs", name) for name in (
+    "design.md", "configuration.md", "optional-tools.md", "repository-tree.md"))])
 PAGES = {"README.md": README, "README.en.md": ENGLISH}
 VERSION = json.loads(read(".claude-plugin", "plugin.json"))["version"]
 MIB = 1024 * 1024
@@ -77,7 +82,7 @@ def settings(**changes) -> dict:
 
 @functools.lru_cache(maxsize=None)
 def stated_numbers() -> tuple[tuple[str, str, object], ...]:
-    """The numbers of README.md that are compared: name, pattern with one group, value in the program.
+    """The numbers of README.md and its pages that are compared: name, pattern with one group, value in the program.
 
     A number without a row is not compared, for example those of other programs (10,000 characters and
     1.5 seconds in Claude Code), section numbers, dates and versions, the 500 words that are only advice,
@@ -186,18 +191,18 @@ class TemporaryFolder(unittest.TestCase):
 
 class StatedNumbersTests(unittest.TestCase):
     def test_the_listed_numbers_are_the_numbers_in_the_program(self) -> None:
-        self.assertEqual(differences(README), [])
+        self.assertEqual(differences(MANUAL), [])
 
     def test_one_changed_number_is_found(self) -> None:
         for name, pattern, _ in stated_numbers():
             with self.subTest(number=name):
-                place = re.search(pattern, README)
+                place = re.search(pattern, MANUAL)
                 self.assertIsNotNone(place)
-                changed = README[:place.start(1)] + "7" + README[place.start(1):]
+                changed = MANUAL[:place.start(1)] + "7" + MANUAL[place.start(1):]
                 self.assertEqual(differences(changed), [name])
 
     def test_how_much_of_the_index_the_commit_check_reads(self) -> None:
-        stated = re.search(r"index에서 읽는다\(최대 ([\d,]+)개·노트당 (\d+)MB·합계 (\d+)MB\)", README)
+        stated = re.search(r"index에서 읽는다\(최대 ([\d,]+)개·노트당 (\d+)MB·합계 (\d+)MB\)", CHECK_PAGE)
         count, one, total = (int(value.replace(",", "")) for value in stated.groups())
 
         def notes_read(*sizes: int) -> tuple[int, bool]:
@@ -220,16 +225,16 @@ class StatedNumbersTests(unittest.TestCase):
 
 
 class ExitCodeTests(TemporaryFolder):
-    """The codes are read from the README, then the check is run."""
+    """The codes are read from the page on the check, then the check is run."""
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.fatal = int(re.search(r"\| \*\*치명\*\* \(exit (\d)\) \|", README)[1])
-        cls.management = int(re.search(r"\| \*\*관리성\*\* \(exit (\d)\) \|", README)[1])
-        cls.nothing_read = int(re.search(r"검사 대상 전부가 읽기 실패면 검사 미수행이므로 exit (\d)이다", README)[1])
+        cls.fatal = int(re.search(r"\| \*\*치명\*\* \(exit (\d)\) \|", CHECK_PAGE)[1])
+        cls.management = int(re.search(r"\| \*\*관리성\*\* \(exit (\d)\) \|", CHECK_PAGE)[1])
+        cls.nothing_read = int(re.search(r"검사 대상 전부가 읽기 실패면 검사 미수행이므로 exit (\d)이다", CHECK_PAGE)[1])
         sentence = re.search(r"`--vault` 경로가 없거나 폴더가 아니면 두 모드 모두 exit (\d)로 끝나고.*"
                              r"폴더는 full 모드에서 \"볼트 아님\"으로 exit (\d)이지만 `--require-vault`를 주면 "
-                             r"그 경우도 exit (\d)다", README)
+                             r"그 경우도 exit (\d)다", CHECK_PAGE)
         cls.missing, cls.no_vault, cls.required = (int(value) for value in sentence.groups())
 
     def test_fatal_and_management_findings(self) -> None:
@@ -241,7 +246,7 @@ class ExitCodeTests(TemporaryFolder):
         code, text = self.check(bad)
         self.assertIn("bare.md", text)
         self.assertEqual(code, self.fatal)
-        self.assertIn("SessionStart 훅으로 돌 때는 리포트를 똑같이 쓰되, 치명 이슈나 설정 오류가 있어도 0으로 끝낸다.", README)
+        self.assertIn("SessionStart 훅으로 돌 때는 리포트를 똑같이 쓰되, 치명 이슈나 설정 오류가 있어도 0으로 끝낸다.", CHECK_PAGE)
         self.assertEqual(self.check(bad, AGENTIC_VAULT_HOOK="1")[0], 0)
 
     def test_notes_that_cannot_be_read(self) -> None:
@@ -266,8 +271,8 @@ class ExitCodeTests(TemporaryFolder):
 class LogLineTests(TemporaryFolder):
     def test_what_the_check_says_about_log_lines(self) -> None:
         self.assertIn("날짜로 시작하지 않는 줄, 들여 쓴 줄, `log_tag_epoch`보다 앞선 날짜의 항목은 검사하지 않고 "
-                      "아무 말 없이 지나간다.", README)
-        self.assertIn("로그 항목의 태그 누락, `log_tags`에 없는 태그, 틀린 날짜 형식, 달력에 없는 날짜 |", README)
+                      "아무 말 없이 지나간다.", CHECK_PAGE)
+        self.assertIn("로그 항목의 태그 누락, `log_tags`에 없는 태그, 틀린 날짜 형식, 달력에 없는 날짜 |", CHECK_PAGE)
         silent = ("- broken line", "- 12-30 | me | no year", "  - 2026-02-03 | me | indented",
                   "- 2025-12-30 09:00 | me | older than the first day of the tags")
         vault = make_vault(self.base / "silent", {"00-meta/log.md": note("Log", "\n".join(silent))})
@@ -309,7 +314,7 @@ class StartTests(TemporaryFolder):
 
     def test_which_limit_comes_first(self) -> None:
         """Long English notes meet the character limit first, long Korean notes the token budget."""
-        self.assertIn("영문 노트는 글자 상한에 먼저 걸리고 한글 노트는 토큰 예산에 먼저 걸린다.", README)
+        self.assertIn("영문 노트는 글자 상한에 먼저 걸리고 한글 노트는 토큰 예산에 먼저 걸린다.", read("docs", "design.md"))
         new = settings()
         budget = new["hot_max_tokens"] + new["handoff_max_tokens"]
         limit = hook.HOST_MAX_OUTPUT_CHARS
@@ -329,16 +334,20 @@ class StartTests(TemporaryFolder):
         self.assertGreater(wider, characters + 500, "a larger budget gives Korean notes more room")
 
     def test_the_examples_of_hidden_and_shown_values(self) -> None:
-        labels, beginnings, shown = re.search(
-            r"\| \*\*비밀을 가리는 기능은[^|\n]*?\*\* (.+?) 같은 이름표 뒤에 적은 영문·숫자 값\(네 글자 이상\)과 (.+?)처럼 "
-            r"알려진 앞머리로 시작하는 키는 가린다\. “(.+?)”처럼 둘 다 없는 값", README).groups()
+        labels, strict, beginnings, shown = re.search(
+            r"\| \*\*비밀을 가리는 기능은[^|\n]*?\*\* (.+?) 같은 이름표 뒤에 적은 영문·숫자 값\(네 글자 이상, `([^`]+)` 뒤에서는 "
+            r"여덟 글자 이상의 뒤섞인 값\)과 (.+?)처럼 알려진 앞머리로 시작하는 키는 가린다\. “(.+?)”처럼 둘 다 없는 값", README).groups()
         hidden = [f"{label} a1b2" for label in re.findall(r"`([^`]+)`", labels)]
-        hidden += [beginning + "A1" * (8 if beginning == "AKIA" else 18) for beginning in re.findall(r"`([^`]+)`", beginnings)]
-        self.assertEqual(len(hidden), 6)
+        # The rest in three characters or more: two that repeat are a placeholder, not a key.
+        hidden += [beginning + ("A1" * 8 if beginning == "AKIA" else "Q7x" * 12) for beginning in re.findall(r"`([^`]+)`", beginnings)]
+        hidden.append(f"{strict} q7Rt2mZk")
+        self.assertEqual(len(hidden), 9)
+        visible = [shown, f"{strict} a1b2"]
         # An ordinary line between them: the line after a hidden one can be hidden as a part of it.
-        body = "\n\nAn ordinary line.\n\n".join([*hidden, shown])
+        body = "\n\nAn ordinary line.\n\n".join([*hidden, *visible])
         text = self.start(make_vault(self.base / "secrets", {"00-meta/hot.md": note("Hot", body)}))
-        self.assertIn(shown, text)
+        for line in visible:
+            self.assertIn(line, text)
         for line in hidden:
             with self.subTest(hidden=line[:6]):
                 self.assertNotIn(line, text)
@@ -387,7 +396,7 @@ class TextTests(TemporaryFolder):
     def test_the_picture_does_not_call_a_memory_server_read_only(self) -> None:
         for name in ("architecture-layers.svg", "architecture-layers-dark.svg"):
             self.assertNotIn("읽기 전용 도구", read("docs", "art", name))
-        self.assertNotIn("읽기 전용 도구: MemoryHub", README)
+        self.assertNotIn("읽기 전용 도구: MemoryHub", MANUAL)
 
     def test_install_and_removal_name_the_commands_of_the_programs(self) -> None:
         for command in ("/plugin marketplace update agentic-vault", "claude plugin update agentic-vault@agentic-vault"):
@@ -415,7 +424,7 @@ class TextTests(TemporaryFolder):
         known = {"--no-verify", "--ref"}  # of git and of Codex
         for path in SCRIPTS.glob("*.py"):
             known.update(re.findall(r"[\"'](--[a-z][a-z-]+)[\"']", path.read_text(encoding="utf-8")))
-        for page, text in PAGES.items():
+        for page, text in {**PAGES, "README.md and its pages": MANUAL}.items():
             with self.subTest(page=page):
                 self.assertEqual(sorted(options(text) - known), [])
         answer = run(SCRIPTS / "vault_install_state.py", "uninstall", "--help", folder=self.base)

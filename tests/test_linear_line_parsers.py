@@ -1098,9 +1098,23 @@ class CallerPreconditionTests(unittest.TestCase):
         with recorded(self, PAIR['recall heading label']) as calls:
             vault_retrieval._cite_units({'text': plain + body}, {}, units, {('alpha', True): 1.0})
         self.assertGreater(len(calls), len(BOUNDARIES))
+        # For the MCP server the search looks up the line of a title, to hide a secret in it.
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve()
+            (vault / '00-meta').mkdir()
+            (vault / '00-meta' / 'vault-config.json').write_text('{}', encoding='utf-8')
+            (vault / 'n.md').write_bytes((front + body).encode('utf-8'))
+            counts = {}
+            for caller, mask in (('_rank_units', None), ('retrieve', lambda lines, number, note: lines[number - 1])):
+                with self.subTest(caller=caller), recorded(self, PAIR['recall title value']) as calls:
+                    found = vault_retrieval.retrieve(vault, 'alpha', backend='auto', _mask_line=mask)
+                self.assertEqual([match['path'] for match in found['matches']], ['n.md'])
+                counts[caller] = len(calls)
+            self.assertGreater(counts['retrieve'], counts['_rank_units'])
         driven = {('vault_recall', '_rank_document'), ('vault_query_expansion', 'rank_expanded'),
                   ('vault_retrieval', '_fallback'), ('vault_query_expansion', '_expand_documents'),
-                  ('vault_retrieval', '_rank_units'), ('vault_retrieval', '_cite_units')}
+                  ('vault_retrieval', '_rank_units'), ('vault_retrieval', '_cite_units'),
+                  ('vault_retrieval', 'retrieve')}
         # Every shipped function that names a recall title helper is one of the callers driven above,
         # so a new caller fails here until it is driven through recorded() too.
         callers = set()

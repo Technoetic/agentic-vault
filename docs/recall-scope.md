@@ -25,12 +25,58 @@ incomplete, too: `query_truncated` is 1 and `omissions` names `query_character_l
 
 In a cited line the MCP server hides, as `vault_read_note` does, a value below its label, in a
 table column below a header cell, in a key block or of a known pattern. When `vault_read_note`
-withholds a whole note, the search still cites its other lines. It can also cite text that
-`vault_read_note` leaves out because it is not rendered, such as the content of `<textarea>` or an
-example in a code block. It leaves out notes that seem to hold a key block, such as a private key:
-`diagnostics.withheld_notes` gives their number, no path is named, and `search_complete` is false.
-The rule is wide. It also leaves out an ordinary note in which a word such as `begin`, `login`,
-`original`, `engine` or `plugin` stands together with `key`, `token` or `password`.
+withholds a whole note, the search still cites its other lines.
+
+One kind of note is read more strictly. A piece of `begin` (also in `login` or `plugin`) and a
+credential word such as `password` stand in it, also when one of them stands in a comment or in the
+front matter, but it seems to hold no key block. Through 0.94.0
+the search left such a note out. Now it cites the note, and a cited line, a title, a heading or the
+name of a successor comes as `[redacted]` in two cases:
+
+- `vault_read_note` hides it. When the piece and the word stand on one line, in any order, both
+  tools take it for the start of a key block, and that line and mostly all below it go. `path` and
+  `line` still say where the answer is.
+- It has a word that looks like a value, with a label or without one: eight or more ASCII characters
+  with letters and a digit, or with a sign between letters, such as a hash, a password or a name like
+  `checker_sha256`. In an address the text before the `@` counts as well, as in
+  `https://<token>@github.com/…` or `user:<password>@host`. Two words with one slash between them
+  count as a login pair, such as `admin/<password>`, so a branch name like `feat/v2-search` goes, too.
+
+Dates, plain versions such as 0.95.0 and names of files whose ending has only letters stay; lines with
+`install.ps1`, `setup-video.mp4` or `v1.2.3-beta1` do not. A mail address, the rest of an address, a
+path of more than two parts and a path below a folder like `20-knowledge` can stay, also with a
+password in them, when no part is jumbled, that is, has letters between digits or a sign between
+letters. Names in capitals such as `DB_KEY_2024`, codes such as `ABCD-1234-5678`, variables such as `%NAME%`
+and words that begin like the name of a method, such as `oauth-` or `tls`, stay also with a value in
+them. So do shorter values and values of letters or of digits alone, and `path` is shown. In the
+documents of this repository 18 of 100 lines of such notes are hidden, and in one note out of four
+all from some line on.
+
+Of other notes the search can also cite text that `vault_read_note` leaves out because it is not
+rendered, such as the content of `<textarea>` or an example in a code block. The search leaves out
+notes that seem to hold a key block, such as a private key: `diagnostics.withheld_notes` gives their
+number, no path is named, and `search_complete` is false.
+A note is left out when one of these holds:
+
+- The word `begin` stands before one of the credential words, with at most 24 letters between them
+  or, where two dashes or a tag stand beside them, at most 200, on one line or over three lines,
+  not counting blank ones. Both count inside longer words as well: `Begin typing on the keyboard.`
+  and `We begin with the tokenizer.` leave their notes out, `begins` and `beginner` do not. The
+  credential words are `private`, `secret`, `credential`, `token`, `password`, `passwd`,
+  `passphrase`, `mnemonic`, `bearer` and `key`, and in Korean `개인키`, `비밀키`, `인증키`, `토큰`,
+  `비밀번호`, `패스워드`, `시크릿` and `액세스키`. The verb also counts when it is split or written with
+  lookalike letters, and between dashes the words can be Chinese or Japanese.
+- The note shows other signs of a key: the end line of a key between dashes, a run of at least
+  40 characters such as in a key file with capitals, small letters and digits, or two lines in a row
+  that look like such text. This counts only when a piece of `begin` (`beg` or `gin`, so also in
+  `login` or `plugin` and across two words) and a credential word stand in the note as well, at any
+  distance and in any order.
+
+So a note about a login page and its password is searched, and an ordinary sentence such as "begin
+with the token" still leaves its note out. A disguised header, such as one with `BEG!N` between
+spaced dashes, can be missed when only short lines stand below it; then the stricter reading above
+hides the lines with letters and a digit. A cited line that holds such a piece and a credential
+word, as in "the login page asks for the password", is shown as `[redacted]` in every note. A path that holds both, such as `login token.md`, is hidden the same way.
 The command leaves out no such note and hides no secret.
 
 `auto`, `bm25` and `hybrid` read the notes that they return a second time to check that

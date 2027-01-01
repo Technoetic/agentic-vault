@@ -314,6 +314,9 @@ class SkillTextTests(unittest.TestCase):
                                  "`hot_note`를 핵심 결정·다음 행동이")
         expected = _replace_once(self, expected, "handoff·hot·log 갱신, 설정 시 백업 권고",
                                  "handoff·log 갱신, 볼트 전체에 걸리는 것이 바뀌었으면 hot도, 설정 시 백업 권고")
+        # It also fills what nobody has replaced yet in the hot template (v0.95.0).
+        expected = _replace_once(self, expected, "행동이 앞에 오게 다시 쓰고, ",
+                                 "행동이 앞에 오게 다시 쓰고(템플릿 자리표시가 남아 있으면 이 조건과 상관없이 채운다), ")
         self.assertEqual(_replace_once(self, self.text, route, ""), expected)
 
     def test_citation_review_is_an_explicit_opt_in_before_the_development_check(self) -> None:

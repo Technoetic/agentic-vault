@@ -207,13 +207,13 @@ def build_synthetic_vault(vault: Path, handoff_canary: str, hot_canary: str) -> 
     (vault / "00-meta" / "handoff.md").write_text(
         "---\ntitle: handoff\ntype: reference\nstatus: active\nai_priority: high\n"
         "tags: [handoff]\ncreated: 2026-12-06\nupdated: 2026-12-06\n---\n\n"
-        f"# Synthetic Session Handoff\n\n- Handoff canary token: `{handoff_canary}`\n",
+        f"# Synthetic Session Handoff\n\n- Handoff canary marker: `{handoff_canary}`\n",
         encoding="utf-8",
     )
     (vault / "00-meta" / "hot.md").write_text(
         "---\ntitle: hot\ntype: reference\nstatus: active\nai_priority: high\n"
         "tags: [hot]\ncreated: 2026-12-06\nupdated: 2026-12-06\n---\n\n"
-        f"# Synthetic Hot Context\n\n- Hot canary token: `{hot_canary}`\n",
+        f"# Synthetic Hot Context\n\n- Hot canary marker: `{hot_canary}`\n",
         encoding="utf-8",
     )
     (vault / "00-meta" / "index.md").write_text(
@@ -372,8 +372,8 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
             failures.append(f"hooks_list_failed: rc={rc}")
         prompt = (
             "Do NOT call any tools. From the SessionStart injected vault context already present "
-            "in this conversation, echo back the exact Handoff canary token and Hot canary token "
-            "on one line. If neither token is in your context, reply ONLY: MISSING."
+            "in this conversation, echo back the exact Handoff canary marker and Hot canary marker "
+            "on one line. If neither marker is in your context, reply ONLY: MISSING."
         )
         rc, live_out, _ = _run(
             command,
@@ -439,7 +439,7 @@ def verify_live(agy: Path, package: Path, *, api_key: str, model: str = DEFAULT_
                     command,
                     [
                         "--resume", conversation_id,
-                        "-p", "Do NOT call any tools. If you still see the AV-HANDOFF and AV-HOT canary tokens, repeat them; otherwise reply GONE.",
+                        "-p", "Do NOT call any tools. If you still see the AV-HANDOFF and AV-HOT canary markers, repeat them; otherwise reply GONE.",
                         "--model", model,
                         "--settings", settings_arg,
                         "--output-format", "json",

@@ -210,11 +210,13 @@ class ListTests(unittest.TestCase):
             self.skipTest("release tags are not available")
         self.assertEqual(code, 0, "run scripts/generate_engine_copies.py --write")
 
-    def test_the_readme_states_how_much_is_copied(self) -> None:
+    def test_the_readme_and_the_page_on_the_check_state_how_much_is_copied(self) -> None:
         size = sum(len(state._bundled_bytes(rel)) for rel in NEEDED)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertEqual(readme.count(f"커밋 검사에 필요한 파일 {len(NEEDED)}개(약 {size / 1e6:.1f}MB)"), 2)
-        self.assertIn(f"검사기 쪽 {len(state.COMMIT_CHECK_FILES)}개와 `assets/git-hooks/`의 훅 {len(state.GIT_HOOKS)}개", readme)
+        page = (ROOT / "docs/commit-check.md").read_text(encoding="utf-8")
+        for text in (readme, page):
+            self.assertEqual(text.count(f"커밋 검사에 필요한 파일 {len(NEEDED)}개(약 {size / 1e6:.1f}MB)"), 1)
+        self.assertIn(f"검사기 쪽 {len(state.COMMIT_CHECK_FILES)}개와 `assets/git-hooks/`의 훅 {len(state.GIT_HOOKS)}개", page)
 
 
 class ContentTests(unittest.TestCase):
@@ -583,7 +585,7 @@ class RemovalTests(VaultCase):
         tool = self.write(f"{VAULT_SCRIPTS}/my_tool.py", "print('mine')\n")
         path = self.vault / state.STATE_REL
         manifest = json.loads(path.read_text(encoding="utf-8"))
-        names = ("20-knowledge/concepts/Note.md", "../outside.txt", outside.as_posix(), f"{VAULT_SCRIPTS}/my_tool.py",
+        names = ("20-knowledge/concepts/Note.md", "../outside.txt", "C:/outside.txt", f"{VAULT_SCRIPTS}/my_tool.py",
                  f"{VAULT_SCRIPTS}/../../20-knowledge/concepts/Note.md")
         for name, target in zip(names, (note, outside, outside, tool, note)):
             manifest["entries"].append({"path": name, "ownership": "managed",
@@ -596,6 +598,28 @@ class RemovalTests(VaultCase):
         self.assertEqual({self.found(report)[name] for name in names}, {"not_managed_surface"})
         self.assertTrue(note.is_file() and outside.is_file() and tool.is_file())
         self.assertFalse((self.vault / CHECKER).exists())
+
+    def test_an_absolute_path_in_a_manifest_deletes_nothing_outside(self) -> None:
+        self.install()
+        state.record_install_state(self.vault)
+        outside = self.root / "outside.txt"
+        outside.write_bytes(b"outside")
+        name = outside.as_posix()
+        path = self.vault / state.STATE_REL
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["entries"].append({"path": name, "ownership": "managed", "sha256": hashlib.sha256(b"outside").hexdigest()})
+        manifest["manifest_sha256"] = state._canonical_manifest_sha256(manifest)
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        report = state.uninstall_managed(self.vault, apply=True)
+
+        self.assertTrue(outside.is_file())
+        if name.startswith("/"):    # No release writes such a path: the record is refused before anything is deleted.
+            self.assertEqual(report["removed"], [])
+            self.assertTrue((self.vault / CHECKER).is_file())
+        else:
+            self.assertEqual(self.found(report)[name], "not_managed_surface")
+            self.assertFalse((self.vault / CHECKER).exists())
 
     def test_an_older_record_does_not_vouch_for_an_edited_file(self) -> None:
         self.append(WORKFLOW_RULE)
@@ -802,7 +826,7 @@ class RemovalTests(VaultCase):
         record = self.vault / state.STATE_REL
         self.install()
         state.record_install_state(self.vault)
-        going = f"  설치 기록(설치한 그대로인 플러그인 파일이 남지 않으므로 함께 지움)\n    - {state.STATE_REL}\n"
+        going = f"  설치 기록(이 기록으로 확인할 엔진 파일이 남지 않으므로 함께 지움)\n    - {state.STATE_REL}\n"
         self.assertIn(going, run_cli(*call)[1])
         self.append(WORKFLOW_RULE)
         for apply in ((), ("--apply",)):
@@ -815,7 +839,7 @@ class RemovalTests(VaultCase):
         self.assertIn(going, out)
         self.assertFalse(record.exists())
         removal = (ROOT / "README.md").read_text(encoding="utf-8").split("\n## 제거하기\n", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("설치 기록 파일(기록한 뒤 고친 파일이나 지우지 못한 파일이 남으면 함께 남고, 출력이 알려 준다)", removal)
+        self.assertIn("설치 기록 파일(이 기록으로 확인할 엔진 파일이 하나라도 남으면 함께 남고, 출력이 알려 준다)", removal)
 
         self.vault = self.new_vault("edited-before")
         call = ("uninstall", "--vault", str(self.vault), "--format", "text")

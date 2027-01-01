@@ -5,9 +5,10 @@ and Antigravity** share. When you finish a piece of work, the assistant writes t
 notes. A new conversation starts with that handoff.
 
 **Korean only:** the command texts, the note templates, the rules, the messages of the checks and the full manual,
-[README.md](README.md), are written in Korean; this page is a summary. You can still work in English. Say so when
-you make the vault: "I read and write English. Write all notes in English." In one trial the notes and `CLAUDE.md`
-then came out in English, except for a few labels that the plugin reads. Leave those as they are.
+[README.md](README.md), are written in Korean; this page is a summary. You can work in English. Say so when you make
+the vault: "I read and write English. Write all notes in English." In one trial the notes and `CLAUDE.md` came out in
+English, except for a few labels that the plugin reads (leave those). Unless you ask, expect Korean notes. The setting
+`language` in `00-meta/vault-config.json` (`ko` or `en`) changes only the section titles of `/vault-day`.
 
 ## Is it for you?
 
@@ -32,18 +33,18 @@ more right answers, and it cost more ([numbers, in Korean](docs/rules-comparison
 Type these two lines into the input box of Claude Code. The number behind `#` pins the version.
 
 ```text
-/plugin marketplace add Technoetic/agentic-vault#v0.94.0
+/plugin marketplace add Technoetic/agentic-vault#v0.95.0
 /plugin install agentic-vault@agentic-vault
 ```
 
-In a terminal, `claude plugin marketplace add Technoetic/agentic-vault#v0.94.0` and
+In a terminal, `claude plugin marketplace add Technoetic/agentic-vault#v0.95.0` and
 `claude plugin install agentic-vault@agentic-vault` do the same. Then restart Claude Code. Version 2.1.295 or newer
 is recommended.
 
 ### Codex
 
 ```sh
-codex plugin marketplace add Technoetic/agentic-vault --ref v0.94.0
+codex plugin marketplace add Technoetic/agentic-vault --ref v0.95.0
 codex plugin add agentic-vault@agentic-vault-local
 ```
 
@@ -52,7 +53,7 @@ The automatic hooks run only after you have reviewed and trusted them in `/hooks
 ### Antigravity (CLI, App, IDE)
 
 ```sh
-agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.94.0/antigravity
+agy plugin install https://github.com/Technoetic/agentic-vault/tree/v0.95.0/antigravity
 ```
 
 ## Your first vault in five minutes
@@ -94,9 +95,9 @@ python -B scripts/first_handoff.py
 | `/vault-session-end` | writes the handoff, one log line and the decisions; with git it then commits on this computer |
 | `/vault-upgrade` | brings the files that the plugin copied into a vault to the installed version |
 
-In a git vault every commit is checked first. A broken note header or a link to a deleted note stops it. If
-the commit changes a fact, the check names lines in other notes that may still say the old one, and other
-notes on the same subject. These do not stop the commit. Only notes that share words with it are found.
+In a git vault every commit is checked first. A link to a deleted note stops it, and so does a broken note header
+in the folders that the setting `frontmatter_roots` lists. If a commit changes a fact, the check names lines in other
+notes that may still say the old one, and notes on the same subject, if they share words. This never stops a commit.
 
 ## What it writes
 
@@ -133,7 +134,7 @@ and the closing command shows you the sentences first and sends only those that 
 - The commit check can be skipped, for example with `git commit --no-verify`, with `git rebase`, or by a
   program that does not run git hooks. Run `/vault-lint` to check the whole vault afterwards.
 - When notes are loaded at the start, passwords and keys are hidden only in known forms, for example after
-  `password:` or with the beginning `ghp_`. The search command hides nothing. Do not write secrets into notes.
+  `password:` or with the beginning `ghp_` or `npm_`. The search command hides nothing. Do not write secrets in notes.
 - The small record that is written when a session is closed can be missing, without a message.
 - Backups do not run by themselves. A backup on the same disk does not help when the disk breaks.
 - One person maintains the plugin and promises no time for an answer. Only the newest version gets corrections,
@@ -146,8 +147,7 @@ and the closing command shows you the sentences first and sends only those that 
 A Claude Code plugin that you registered with `#v…` stays at that version. Remove the registration with
 `claude plugin marketplace remove agentic-vault` and run the two install lines with the new number. Without a
 number, use `/plugin marketplace update agentic-vault` and then the update in the `/plugin` window, or
-`claude plugin update agentic-vault@agentic-vault` in a terminal. It does not update by itself unless you switch
-that on.
+`claude plugin update agentic-vault@agentic-vault` in a terminal. It updates by itself only if you switch that on.
 
 For Codex, run `codex plugin marketplace remove agentic-vault-local` and then the two install lines with the new
 number. For Antigravity, run the install line with the new number. An update does not change your vaults: run

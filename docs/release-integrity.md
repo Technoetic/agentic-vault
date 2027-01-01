@@ -9,8 +9,8 @@ GitHub 기능 설명은 공식 문서 [Immutable releases](https://docs.github.c
 직접 조회·실행한 측정값이며 각 항목에 대상 수를 적는다. 저장소의 현재 불변 릴리스 설정은
 2026-10-20 API 조회에서 `"enabled": true`, `"enforced_by_owner": false`였다. v0.23.0과 v0.24.0은
 불변 릴리스로 게시됐고(같은 날 `gh release view`의 `isImmutable`이 둘 다 `true`), v0.25.0도 2026-10-19
-게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.94.0의 최종 소스·CI·ZIP/blob 대조와
-재빌드 명세는 [릴리스 검증](verification/v0.94.0.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
+게시 직후 확인에서 `immutable: true`였다(별도 게시 후 기록). 현재 v0.95.0의 최종 소스·CI·ZIP/blob 대조와
+재빌드 명세는 [릴리스 검증](verification/v0.95.0.md)과 게시 전 릴리스 자산 `verification.json`에 기록한다. 게시 뒤 릴리스 증명·공개 재다운로드 확인은 별도
 `post-publication.json`에 보관한다. 게시 전 대기 상태를 검증 통과로 해석하지 않는다.
 
 ## 공개 자산
@@ -152,6 +152,30 @@ gh release verify-asset TAG agentic-vault-VERSION.zip -R Technoetic/agentic-vaul
   (공식 문서). 릴리스에 올린 `agentic-vault-VERSION.zip`을 확인한다.
 - 이 확인은 건너뛰어도 된다. 하는 경우 1의 `SHA256SUMS` 대조와 함께 쓴다.
 
+### 3. 빌드 출처 증명 확인(v0.95.0부터)
+
+v0.95.0부터 릴리스를 공개한 뒤 `release.yml`의 별도 작업이 세 파일의 SLSA 빌드 출처 증명(provenance)을 남긴다.
+
+```text
+gh attestation verify agentic-vault-VERSION.zip --repo Technoetic/agentic-vault
+```
+
+어느 워크플로가 서명했는지까지 정해서 확인하려면 다음처럼 쓴다.
+
+```text
+gh attestation verify agentic-vault-VERSION.zip --repo Technoetic/agentic-vault --signer-workflow Technoetic/agentic-vault/.github/workflows/release.yml
+```
+
+- 통과하면 그 파일과 SHA-256이 같은 파일을 이 저장소의 워크플로 실행이 만들었다고 서명했다는 뜻이다. 증명에는 저장소,
+  워크플로 파일, 커밋, 실행 번호가 들어 있다. `SHA256SUMS`와 `verification.json`도 같은 명령으로 확인한다.
+- 서명은 파일을 만든 작업이 아니라 같은 실행의 다음 작업이 한다. 그 실행이 직접 공개한 파일의 해시만 넘겨받으므로,
+  이미 공개된 버전의 파일에는 서명하지 않는다.
+- v0.94.0까지의 릴리스에는 이 증명이 없어 명령이 실패한다. 2의 릴리스 증명과는 다른 증명이다.
+- 공개는 이 작업을 기다리지 않는다. 공개 직후이거나 이 작업이 실패했다면 릴리스는 있는데 증명이 없을 수 있다.
+  공개하자마자 끊긴 작업을 다시 돌린 버전과 사람이 직접 공개한 버전에도 증명이 없다.
+- 이 저장소에서 명령을 실행해 본 결과는 아직 적지 않았다. 설명은 [`actions/attest`](https://github.com/actions/attest)와
+  GitHub CLI 문서를 따른다.
+
 ## ZIP 재현과 재빌드 명세
 
 ZIP 항목의 시각 필드에는 시간대가 없다. git은 `git archive`로 ZIP을 만들 때 커밋 시각을 실행 환경의 지역
@@ -264,7 +288,8 @@ python scripts/release_rebuild.py check --spec verification.json --zip agentic-v
 - L2는 파일 목록과 내용만 본다. 항목 시각, 실행 권한, 압축 방식, ZIP 주석은 비교하지 않는다(ZIP 주석이 커밋
   id인지는 참고로만 보고한다).
 - 재빌드 확인은 ZIP이 태그 소스에서 다시 만들어지는지를 보여 준다. 그 ZIP이 게시된 자산과 같은지는 위의
-  `SHA256SUMS` 대조와 릴리스 증명으로 확인한다. 누가 어떤 환경에서 만들었는지(빌드 출처)는 여전히 증명하지 않는다.
+  `SHA256SUMS` 대조와 릴리스 증명으로 확인한다. 누가 어떤 환경에서 만들었는지(빌드 출처)는 이 확인이 증명하지 않는다.
+  v0.95.0부터는 [빌드 출처 증명](#3-빌드-출처-증명-확인v0950부터)으로 확인한다.
 
 ### v0.25.0 게시 후 기록(2026-10-20)
 
@@ -293,6 +318,7 @@ python scripts/release_rebuild.py check --tag v0.25.0 --zip agentic-vault-0.25.0
 | `SHA256SUMS` 대조 | 내려받은 파일이 같은 릴리스의 `SHA256SUMS` 목록과 같다. 전송 중 손상을 찾는다 | 목록의 진위. 불변이 아닌 릴리스에서는 자산과 목록을 함께 바꿀 수 있다 |
 | 재빌드 확인(`release_rebuild.py check`) | L1 일치: 이 git으로 태그에서 다시 만든 ZIP과 바이트가 같다. L2 일치: 파일 목록과 각 파일 바이트가 태그 트리의 blob과 같고 위험한 항목 이름이 없으며 ZIP 구조가 한 가지로만 읽힌다 | 게시된 자산과 같은지, 누가 만들었는지, 다른 git 빌드에서도 같은 바이트가 나오는지, 항목 시각·권한·압축 방식(L2) |
 | 릴리스 증명(`verify`·`verify-asset`) | 파일이 GitHub가 그 태그로 게시한 자산과 같고, 태그가 증명에 적힌 커밋을 가리킨다 | 누가 어떤 환경에서 ZIP을 만들었는지(빌드 출처), ZIP이 태그 소스에서 재현되는지, 게시를 승인한 사람의 신원, 내용의 안전성 |
+| 빌드 출처 증명(`gh attestation verify`, v0.95.0부터) | 이 저장소의 워크플로 실행이 그 해시의 파일을 만들었다고 서명했다. `--signer-workflow`를 쓰면 그 워크플로가 `release.yml`이다 | 그 파일이 릴리스에 올라 있는 것(2의 `verify-asset`이 확인), 소스의 안전성, 검토 여부, 공개를 승인한 사람. 위 명령은 브랜치를 정하지 않는다 |
 | `v*` 태그 규칙 집합(2026-11-16부터) | 규칙 집합이 켜져 있는 동안 `v*` 태그를 다른 커밋으로 옮기거나 지울 수 없다(생성은 허용) | 누가 태그를 만들었는지, 규칙 집합이 꺼져 있던 기간에 일어난 일. 저장소 관리자는 규칙 집합을 끄거나 고칠 수 있다 |
 
 - **SLSA Source 트랙:** [SLSA v1.2 Source 요구사항](https://slsa.dev/spec/v1.2/source-requirements)은 소스 관리 시스템이
@@ -302,13 +328,12 @@ python scripts/release_rebuild.py check --tag v0.25.0 --zip agentic-vault-0.25.0
 - **서명 주체:** 다른 저장소의 불변 릴리스 1건(zizmorcore/zizmor-action v0.7.1)을 `--format json`으로 보면 인증서
   발급자는 `CN=Fulcio Intermediate l1,O=GitHub\, Inc.`, 주체 대체 이름은 `https://dotcom.releases.github.com`이다
   (측정). 서명하는 쪽은 GitHub 릴리스 서비스이며 유지관리자나 CI 실행의 신원은 증명에 없다.
-- **빌드 출처:** v0.84.1부터 CI가 ZIP을 만들고 `verification.json`의 `built_by`에 실행 번호를 적지만, 이 값은 서명된 증명이 아니다. [`actions/attest`](https://github.com/actions/attest)로 빌드 출처
-  증명(SLSA provenance)을 남기면 `gh attestation verify`로 그 ZIP을 만든 워크플로를 확인할 수 있다. 이 방식에는
-  `id-token: write`와 `attestations: write` 등 쓰기 권한이 필요하며(actions/attest README) 아직 도입하지 않았다.
+- **빌드 출처:** v0.84.1부터 CI가 ZIP을 만들고 `verification.json`의 `built_by`에 실행 번호를 적지만, 이 값은 서명된 증명이 아니다. v0.95.0부터는 [`actions/attest`](https://github.com/actions/attest)로 빌드 출처
+  증명(SLSA provenance)을 따로 남긴다([확인 방법](#3-빌드-출처-증명-확인v0950부터)). 이 작업의 쓰기 권한은 `id-token: write`와
+  `attestations: write`뿐이라 저장소의 코드, 태그, 릴리스를 바꿀 수 없다. SLSA Build 수준은 주장하지 않는다.
 - **승인자 신원:** 릴리스 증명도 `verification.json`의 `verified_by`도 게시를 승인한 사람의 신원을 증명하지 않는다.
-- **설치본:** README의 Claude Code 설치 명령은 태그를 지정하지 않으므로 릴리스 증명이 설치된 커밋을 알려 주지 않는다.
-  Codex 설치는 `--ref` 태그를 쓴다. 불변 릴리스부터 그 태그는 게시 후 다른 커밋으로 옮겨지지 않지만, 설치된
-  캐시 파일 자체를 검증하지는 않는다.
+- **설치본:** README의 설치 명령은 모두 버전 태그를 적는다(Claude Code는 v0.94.0부터). 불변 릴리스부터 그 태그는
+  게시 후 다른 커밋으로 옮겨지지 않지만, 설치된 캐시 파일 자체를 검증하지는 않는다.
 
 ## v0.22.1까지의 릴리스
 
@@ -509,7 +534,7 @@ python -m pip_audit --no-deps --disable-pip --progress-spinner off -r requiremen
   막아 준다고 가정하지 말라고 적는다.
 - 해시 고정은 CI의 pip-audit 설치에만 적용된다. 플러그인 런타임은 계속 표준 라이브러리만 쓰며 새 런타임 의존성은 없다.
 
-## 릴리스 주장·오프라인 검증·경계 인벤토리·호환성 게이트 CLI (v0.63.0–v0.94.0)
+## 릴리스 주장·오프라인 검증·경계 인벤토리·호환성 게이트 CLI (v0.63.0–v0.95.0)
 
 게시 전 릴리스 주장과 정확한 번들 트리 소속은 `scripts/verify_release_claims.py`(v0.81.0부터 `verification.json` 중복 JSON 키 거부 및 미포착 예외→`2` 가드 포함)로, 문서↔코드 양방향 CLI·보안 범위 일치와 적대적 감사 보고서 스키마(v0.68.0 선택형 `--forbid-not-read`·`--require-read-clean` 포함)는 `scripts/verify_doc_code_parity.py`([감사 규약](security-audit-protocol.md))로 기계 검증한다. v0.85.0부터는 `scripts/verify_doc_code_parity.py`에 `--check-doc-links`(활성 문서 상대 링크·이미지·GitHub `#heading` 앵커 정적 검증)와 `--write-code-catalog PATH`·`--check-code-catalog [--code-catalog PATH]`(AST 추출 [진단·오류 코드 카탈로그](diagnostic-codes.md) 바이트 패리티)가 추가되었고, `scripts/run_unittest_parallel.py`에 `--manifest ci/test-manifest.json --check-manifest`(전체 `tests/test_*.py` 누락·중복 차단), `--fail-on-skip`, `--allow-skip-module`, `--json` 무음 스킵 차단 게이트가 추가되었다. 볼트 설치 상태 스냅숏은 `vault_install_state.py record --engine-version`으로 엔진 판을 고정한다. v0.94.0부터 `vault_install_state.py copy-check --apply`는 커밋 검사에 필요한 파일만 볼트에 복사하고, `remove-unneeded`는 이전 버전이 더 복사한 엔진 파일을, `uninstall`은 볼트의 엔진 파일 전체를 지운다. 세 명령 모두 `--apply`가 없으면 목록만 보여 준다. 설치 기록이 없어도 번들 원본과 이전 릴리스의 내용에 대조해 판정하며, 내용이 달라진 파일은 `--replace-changed`나 `--remove-changed`로 그 파일을 지정할 때만 바꾸거나 지운다. `copy-check --apply`는 한 파일이라도 쓰지 못하면 바꾼 파일을 되돌리고, 그 파일과 되돌리지 못한 파일을 알리며 종료 코드 `2`로 끝난다. `uninstall`은 저장소 자체의 `core.hooksPath`가 `/vault-init`이 적는 값(`00-meta/scripts/git-hooks`, 하위 폴더 볼트는 그 앞에 볼트 폴더 경로를 붙인 값)과 똑같고 다른 작업 폴더(`git worktree`)가 그 설정으로 훅을 실행하지 않을 때만 지운다. 남길 때는 이유를 알리고, 이 볼트의 훅 폴더를 가리키는 값이거나 이전 버전이 적던 값인데 저장소 맨 위에 그 폴더가 없으면 직접 지우는 명령도 알린다. 볼트의 `.mcp.json`에 이름이 나오는 스크립트는 알리지만 남기지는 않는다. 커밋 검사와 push 차단이 꺼진다는 것과 `CLAUDE.md`에 남는 줄 번호도 알린다. 지우지 못한 파일·설치 기록이나 지우거나 확인하지 못한 git 설정이 있으면 나머지를 마친 뒤 종료 코드 `1`로 끝난다. v0.67.0([CVE-2026-86063](https://nvd.nist.gov/vuln/detail/CVE-2026-86063))부터는 `vault_install_state.py verify-pins --plugins-manifest` 또는 `vault_install_state.py status --plugins-manifest`로 `git` 하위 프로세스 없이 `.git/HEAD`·`packed-refs`·연결 worktree `commondir`를 직접 읽어 설치된 플러그인의 실제 40자 Git 커밋 SHA가 매니페스트의 고정 SHA와 일치하는지 내용 비노출로 검증할 수 있다(`verify-pins` 종료 코드: `0` = `verified`, `1` = `mismatch`/`unverifiable`, `2` = 매니페스트 누락·스키마/경로 오류). v0.84.0부터는 `vault_install_state.py status --check-surface-consistency [--plugin-root DIR]`로 볼트 내 설치 표면 스탬프·설치 상태·플러그인 매니페스트 버전 교차 일관성을 함께 점검할 수 있고, `verify_release_offline.py --readback-dir DIR`로 로컬 릴리스 자산과 별도 내려받은 공개 사본 디렉터리의 2-way 바이트·크기·SHA-256·잉여 파일 동등성을 무네트워크로 대조할 수 있다. 또한 `release_rebuild.py`·`verify_contract_compat.py`·`build_antigravity_package.py`는 `GIT_NO_LAZY_FETCH=1`·`GIT_TERMINAL_PROMPT=0` 및 환경 `GIT_CONFIG_COUNT`·`GIT_CONFIG_PARAMETERS`·`GIT_CONFIG_KEY_*`·`GIT_CONFIG_VALUE_*` 제거로 부분 클론 지연 페치를 차단하며, `scripts/evaluate_verifier_mutations.py`로 핵심 검증기 16종 변이 살상(및 `--control always_pass` 음성 대조군)을, `skills/agentic-vault/scripts/vault_derived_audit.py`로 비신뢰 읽기 보조 파생 뷰(T1–T4)를 감사한다.
 
@@ -525,9 +550,9 @@ v0.84.1부터 릴리스 파일은 `scripts/release_receipt.py`가 만든다. `re
 
 ```bash
 python scripts/release_rebuild.py check --repo . --tag v0.81.0 --zip agentic-vault-0.81.0.zip --spec verification.json --tz UTC0 --strict-exit
-python scripts/verify_release_offline.py --tag v0.94.0 --repo . --checksums SHA256SUMS --zip agentic-vault-0.94.0.zip --verification verification.json --release-note docs/releases/v0.94.0.md --envelope release.dsse.json --envelope-subject agentic-vault-0.94.0.zip --envelope-subject-name agentic-vault-0.94.0.zip --hmac-key-file hmac.key --hmac-keyid hmac-sha256 --tz UTC0 --expected-checker-sha256 <SHA256> --require-independent-review --require-lf --readback-dir <READBACK_DIR> --json
-python scripts/release_receipt.py review --version 0.94.0 --repo . --commit HEAD
-python scripts/release_receipt.py build --version 0.94.0 --repo . --out <EMPTY_DIR>
+python scripts/verify_release_offline.py --tag v0.95.0 --repo . --checksums SHA256SUMS --zip agentic-vault-0.95.0.zip --verification verification.json --release-note docs/releases/v0.95.0.md --envelope release.dsse.json --envelope-subject agentic-vault-0.95.0.zip --envelope-subject-name agentic-vault-0.95.0.zip --hmac-key-file hmac.key --hmac-keyid hmac-sha256 --tz UTC0 --expected-checker-sha256 <SHA256> --require-independent-review --require-lf --readback-dir <READBACK_DIR> --json
+python scripts/release_receipt.py review --version 0.95.0 --repo . --commit HEAD
+python scripts/release_receipt.py build --version 0.95.0 --repo . --out <EMPTY_DIR>
 python scripts/evaluate_verifier_mutations.py --json
 python scripts/evaluate_verifier_mutations.py --control always_pass --json
 python skills/agentic-vault/scripts/vault_derived_audit.py --vault <VAULT> --view-manifest <VIEW_JSON> --allow-uncovered --max-examples 10 --json
@@ -535,7 +560,7 @@ python scripts/verify_boundary_inventory.py --repo . --tsv ci/boundary-access.ts
 python scripts/generate_protocol_vectors.py --check --out tests/fixtures/protocol_vectors.json --json
 python scripts/generate_protocol_vectors.py --write --out tests/fixtures/protocol_vectors.json --json
 python scripts/verify_contract_compat.py --repo . --base-ref v0.84.0 --allowlist breaking-changes.json --json
-python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.94.0.md --checksums SHA256SUMS --tag v0.94.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
+python scripts/verify_release_claims.py --verification verification.json --release-note docs/releases/v0.95.0.md --checksums SHA256SUMS --tag v0.95.0 --expected-checker-sha256 <SHA256> --bundle-dir <DIR> --expected-bundle-file verification.json --required-zero-evidence leaks.json --require-independent-review --out-numbers numbers_index.json --json
 python scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code-catalog --code-catalog docs/diagnostic-codes.md --json
 python scripts/verify_doc_code_parity.py --repo . --write-code-catalog docs/diagnostic-codes.md --json
 python scripts/verify_doc_code_parity.py --repo . --audit-report audit-report.json --forbid-not-read --require-read-clean skills/agentic-vault/scripts/vault_coverage.py --json
@@ -543,7 +568,7 @@ python scripts/run_unittest_parallel.py --manifest ci/test-manifest.json --check
 python scripts/run_unittest_parallel.py --workers 4 --timeout 300 --manifest ci/test-manifest.json --fail-on-skip --allow-skip-module test_windows_long_paths --json
 python scripts/run_unittest_parallel.py --list
 python scripts/run_unittest_parallel.py --workers 2 --modules test_000_environment test_first_handoff
-python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.94.0
+python skills/agentic-vault/scripts/vault_install_state.py record --vault <VAULT> --engine-version 0.95.0
 python skills/agentic-vault/scripts/vault_install_state.py status --vault <VAULT> --plugins-manifest <INSTALLED_PLUGINS_JSON> --check-surface-consistency --plugin-root <PLUGIN_ROOT> --format json
 python skills/agentic-vault/scripts/vault_install_state.py verify-pins --plugins-manifest <INSTALLED_PLUGINS_JSON> --format json
 python skills/agentic-vault/scripts/vault_install_state.py copy-check --vault <VAULT> --replace-changed <VAULT_FILE> --apply --format text

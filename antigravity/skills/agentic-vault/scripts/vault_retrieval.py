@@ -22,6 +22,7 @@ import stat
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 import vault_recall as _legacy
@@ -54,7 +55,6 @@ _ROLE_PRIORITY = {
     "guide": 2,
     "concept": 2,
 }
-_NON_RENDERING = _cred_scan._NON_RENDERING
 _NON_RENDERING_OPEN = re.compile(
     r"<(?:" + "|".join(_cred_scan.NON_RENDERING_NAMES) + r")\b",
     re.IGNORECASE,
@@ -699,12 +699,9 @@ def _fold_relpath(rel_path: str) -> str:
 
 def _blank_non_rendering(text: str) -> str:
     """Remove non-rendering HTML elements while preserving newlines; truncate unclosed openers fail-closed."""
-    def _blank(match: re.Match) -> str:
-        return "\n" * match.group(0).count("\n")
-
     cleaned = text
     while True:
-        stripped = _NON_RENDERING.sub(_blank, cleaned)
+        stripped = _cred_scan.blank_elements(cleaned)
         if stripped == cleaned:
             break
         cleaned = stripped
@@ -712,6 +709,13 @@ def _blank_non_rendering(text: str) -> str:
     if opener is not None:
         cleaned = cleaned[:opener.start()]
     return cleaned
+
+
+def _masked_part(part: str, lines: list[str], number: int, mask_line) -> str:
+    """The title or heading in line ``number`` with its secrets hidden. It can be a line of a key, which only its
+    note shows: then the line goes whole. A heading has no element that is not rendered, its line can have one."""
+    whole, alone = mask_line(lines, number), mask_line([part], 1)
+    return alone if whole == lines[number - 1] or part in whole or alone in whole else whole
 
 
 def _note_header_and_headings(text: str, mask_line=None) -> tuple[str, str, str, str, list[str]]:
@@ -752,7 +756,7 @@ def _note_header_and_headings(text: str, mask_line=None) -> tuple[str, str, str,
     headings: list[str] = []
     fence_char = ""
     fence_len = 0
-    for line in body_text.splitlines()[:512]:
+    for number, line in enumerate(body_text.splitlines()[:512], body_start + 1):
         if line.startswith("\t"):
             continue
         lead = len(line) - len(line.lstrip(" "))
@@ -780,7 +784,9 @@ def _note_header_and_headings(text: str, mask_line=None) -> tuple[str, str, str,
             if 1 <= hashes <= 3 and rest and rest[0] in (" ", "\t"):
                 label = rest.strip().rstrip("#").strip()
                 if label:
-                    headings.append((mask_line([label], 1) if mask_line else label)[:80])
+                    if mask_line:
+                        label = _masked_part(label, lines, number, mask_line)
+                    headings.append(label[:80])
                     if len(headings) >= MAX_SKELETON_HEADINGS:
                         break
     return note_type, role, note_status, " ".join(header_parts), headings
@@ -1858,7 +1864,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     complete_graph = bool(complete_names and diagnostics["search_complete"])
     if need_graph_meta:
         for rel, doc in eligible.items():
-            ntype, nrole, nstatus, nheader, nheads = _note_header_and_headings(doc["text"], _mask_line)
+            ntype, nrole, nstatus, nheader, nheads = _note_header_and_headings(doc["text"])
             note_types[rel] = ntype
             note_roles[rel] = nrole
             note_statuses[rel] = nstatus
@@ -1925,6 +1931,7 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
     selected = []
     dropped = []
     verified_hashes = {}
+    note_texts: dict[str, str] = {}  # the same notes as they are, for _mask_line
     expansion_sources = {entry['source_path'] for entry in diagnostics.get('query_expansion', {}).get('expansions', [])
                          if entry['source_kind'] == 'frontmatter_alias'}
     displaced = []
@@ -1963,6 +1970,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                     if not stable or _stamp(path) != documents[rel]["stamp"]:
                         raise ValueError("source changed while verifying")
                     verified_hashes[rel] = hashlib.sha256(raw).hexdigest()
+                    if _mask_line is not None:
+                        note_texts[rel] = raw.decode("utf-8", "ignore").removeprefix("\ufeff")
                 if verified_hashes[rel] != documents[rel]["sha256"]:
                     raise ValueError("source content changed")
         except (ValueError, OSError, OverflowError):
@@ -1979,14 +1988,18 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
             match["source"] = _source(doc, match)
         if _mask_line is not None and match["line"]:
             # The MCP server hides secrets in the whole line: its filter knows neither a piece of one nor the label above it.
+            # It gets the whole note as well, because the text of the search has no comments any more.
             lines = documents[match["path"]]["text"].splitlines()
-            if (masked := _mask_line(lines, match["line"])) != lines[match["line"] - 1]:
+            of_note = partial(_mask_line, note=note_texts[match["path"]])
+            if (masked := of_note(lines, match["line"])) != lines[match["line"] - 1]:
                 match["snippet"] = _heaviest_part(masked, units, unit_weights)
             title = unit_titles.get(match["path"], match["title"])  # not cut yet
-            if (masked := _mask_line([title], 1)) != title:
+            title_line = _legacy._title(lines, Path(match["path"]).stem)[1]
+            # A note without a title goes by its file name.
+            if (masked := _masked_part(title, lines, title_line, of_note) if title_line else _mask_line([title], 1, "")) != title:
                 match["title"] = masked[:_legacy.MAX_TITLE_CHARS]
             successor = match["temporal"].get("superseded_by", "").strip("[]")
-            if (masked := _mask_line([successor], 1)) != successor:
+            if (masked := of_note([successor], 1)) != successor:
                 match["temporal"] = {**match["temporal"], "superseded_by": masked}
         selected.append(match)
         if len(selected) >= limit:
@@ -2059,6 +2072,8 @@ def retrieve(vault: Path, query: str, limit: int = 5, max_tokens: int = 1500, *,
                 if idx == 0 or rel in spine_paths:
                     match["skeleton"] = False
                     continue
+                if _mask_line is not None and rel in note_headings:
+                    note_headings[rel] = _note_header_and_headings(documents[rel]["text"], partial(_mask_line, note=note_texts[rel]))[4]
                 skel = _skeleton_snippet(
                     note_types.get(rel, "untyped"),
                     note_statuses.get(rel, ""),

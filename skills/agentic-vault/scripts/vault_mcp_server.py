@@ -64,7 +64,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 SERVER_NAME = "agentic-vault"
 # Keep in step with the plugin manifests at release time.
-SERVER_VERSION = "0.94.0"
+SERVER_VERSION = "0.95.0"
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 LATEST_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -226,21 +226,21 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
 
 _IGNORABLES = _scan.IGNORABLES
 _fold = _scan.fold
-_NON_RENDERING = _scan._NON_RENDERING
 _NON_RENDERING_NAMES = _scan.NON_RENDERING_NAMES
 _key_block_header = _scan.key_block_header
 
 
-def _hidden_lines(lines: list[str]) -> set[int]:
-    """Lines that hold a secret only together with the lines around them.
+def _hidden_lines(lines: list[str], *, known_only: bool = False) -> set[int]:
+    """Lines that hold a secret only together with the lines around them, or in a form that the shared filter misses.
 
     These are the lines of a private key and a value below its label. The label
-    goes too where the two together would still read as a secret.
+    goes too where the two together would still read as a secret. ``known_only``
+    leaves out the labels and keys that the shared filter does not know at all.
     """
     hidden: set[int] = set()
     for first, (last, _closed) in _scan.private_key_blocks(lines).items():
         hidden.update(range(first, last + 1))
-    for value, label in _scan.values_below_labels(lines).items():
+    for value, label in _scan.values_below_labels(lines, known_only=known_only).items():
         hidden.add(value)
         if _is_sensitive(f"{lines[label]}\n{REDACTION_MARKER}"):
             hidden.add(label)
@@ -257,7 +257,7 @@ def _visible_lines(text: str, *, markdown: bool) -> tuple[str, list[str], int]:
     cleaned, removed = _strip_block_html_comments(cleaned)
     visible = cleaned
     while True:
-        stripped = _NON_RENDERING.sub(lambda match: "\n" * match.group(0).count("\n"), visible)
+        stripped = _scan.blank_elements(visible)
         if stripped == visible:
             return cleaned, visible.split("\n"), removed
         visible = stripped
@@ -271,6 +271,12 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     normalization-only variant) is redacted whole, a key-block header starts
     block redaction through its footer line, and text that still matches at
     the end is withheld entirely rather than partially released.
+
+    A line that goes whole takes a second label on it out of that last check,
+    and the value of this label can stand on the next line. So the labels and
+    keys that the shared filter does not know hide their lines only after the
+    check, on top of its answer, and the lines below each line that went whole
+    are asked about together with what stood on it.
     """
     cleaned, lines, redactions = _visible_lines(text, markdown=markdown)
     out_lines: list[str] = []
@@ -286,27 +292,64 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     # The scanner starts at a header; key text above a footer that has none,
     # or whose header was in a removed comment, goes here, and so does a value
     # below its label, which would withhold the note.
-    masked |= _hidden_lines(lines)
+    masked |= _hidden_lines(lines, known_only=True)
+    counts: list[int] = []
     for index, line in enumerate(lines):
+        count = 1
         if index in masked:
-            redactions += 1
-            out_lines.append(REDACTION_MARKER)
-            continue
-        matches = list(secret_filter.SENSITIVE.finditer(line))
-        if matches:
-            redactions += len(matches)
-            line = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
-        if _is_sensitive(line):
-            redactions += 1
             line = REDACTION_MARKER
+        else:
+            line, count = secret_filter.SENSITIVE.subn(REDACTION_MARKER, line)
+            if _is_sensitive(line):
+                count += 1
+                line = REDACTION_MARKER
         out_lines.append(line)
+        counts.append(count)
     result = "\n".join(out_lines).translate(_IGNORABLES)
     if _is_sensitive(result):
-        return WITHHELD_TEXT, redactions + 1
+        return WITHHELD_TEXT, redactions + sum(counts) + 1
+    more = _hidden_lines(lines) - masked
+    for index in more:
+        out_lines[index], counts[index] = REDACTION_MARKER, 1
+    below = _below_hidden(lines, out_lines)
+    for index in below:
+        out_lines[index], counts[index] = REDACTION_MARKER, 1
+    redactions += sum(counts)
+    if more or below:
+        result = "\n".join(out_lines).translate(_IGNORABLES)
+        if _is_sensitive(result):
+            return WITHHELD_TEXT, redactions + 1
     return result, redactions
 
 
-def _masked_line(lines: list[str], number: int) -> str:
+def _below_hidden(lines: list[str], shown: list[str]) -> set[int]:
+    """The shown lines that end a secret which starts on a line that is hidden whole."""
+    found: set[int] = set()
+    reach = 0       # as many lines with text as _ends_a_secret() looks back
+    for index, line in enumerate(shown):
+        if line == REDACTION_MARKER:
+            reach = 3
+        elif reach and secret_filter._normalized(lines[index]).strip():
+            reach -= 1
+            if _ends_a_secret(lines, index, line):
+                found.add(index)
+                reach = 3
+    return found
+
+
+def _hidden_in_versions(lines: list[str]) -> tuple[list[list[str]], set[int] | None]:
+    """The note as it is and without what is not rendered, and the lines that _hidden_lines names in either.
+
+    None stands for all lines.
+    """
+    visible = _visible_lines("\n".join(lines), markdown=True)[1]
+    versions = [lines] if visible == lines else [lines, visible]
+    if len(visible) != len(lines):
+        return versions, None
+    return versions, set().union(*map(_hidden_lines, versions))
+
+
+def _masked_line(lines: list[str], number: int, looked_at: tuple[list[list[str]], set[int] | None] | None = None) -> str:
     """Line ``number`` of a note with its secrets redacted, before recall cuts a piece out of it.
 
     A line that _hidden_lines names goes whole, and so does a value for which
@@ -316,11 +359,11 @@ def _masked_line(lines: list[str], number: int) -> str:
     A secret that only the normalized text shows redacts a short line whole, as
     in _clean_text. Of a long line the normalized text is used, so that the rest
     of it can still be shown. The shown piece passes _clean_text afterwards.
+    ``looked_at`` is what _hidden_in_versions() says of the note, when it is known.
     """
     place, line = number - 1, lines[number - 1]
-    visible = _visible_lines("\n".join(lines), markdown=True)[1]
-    versions = [lines] if visible == lines else [lines, visible]
-    if len(visible) != len(lines) or any(place in _hidden_lines(version) for version in versions):
+    versions, hidden = looked_at or _hidden_in_versions(lines)
+    if hidden is None or place in hidden:
         return REDACTION_MARKER
     masked = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
     if _is_sensitive(masked):
@@ -344,6 +387,9 @@ def _ends_a_secret(lines: list[str], place: int, line: str) -> bool:
             return False
         place -= 1
         upper = secret_filter.SENSITIVE.sub(REDACTION_MARKER, lines[place])
+        if _is_sensitive(upper):
+            # Only the normalized text shows its secret. Behind that secret a label can stand.
+            upper = secret_filter.SENSITIVE.sub(REDACTION_MARKER, secret_filter._normalized(upper))
         above = f"{REDACTION_MARKER if _is_sensitive(upper) else upper}\n{above}"
         if _is_sensitive(above + line) and not _is_sensitive(above):
             return True
@@ -373,6 +419,19 @@ def _clean_capped(text: str, *, markdown: bool,
     capped, truncated = _cap_text(cleaned, max_chars, max_bytes)
     return capped, redactions, truncated
 
+
+def _clean_context(text: str) -> tuple[str, int, bool]:
+    """The context of a search, cleaned line by line.
+
+    Its lines come from different notes. Cleaned as one text, a line with "login" and "password" in it,
+    or a file name with one of them, would be a key header and hide the matches below it.
+    """
+    pieces = [_clean_text(line, markdown=True) for line in text.split("\n")]
+    cleaned, redactions = "\n".join(piece for piece, _count in pieces), sum(count for _piece, count in pieces)
+    if _is_sensitive(cleaned):
+        cleaned, redactions = _clean_text(text, markdown=True)
+    capped, truncated = _cap_text(cleaned, MAX_CONTEXT_CHARS, MAX_TEXT_BYTES)
+    return capped, redactions, truncated
 
 
 # --- opt-in result hygiene -------------------------------------------------
@@ -942,7 +1001,7 @@ class VaultMcpServer:
                     diagnostics["search_complete"] = False
                     continue
                 text = raw.decode("utf-8")
-                if withheld_sink is not None and _scan.contains_credential_block(text):
+                if withheld_sink is not None and _scan.holds_key_block(text):
                     withheld_sink.add(rel_path)
                     diagnostics["withheld_notes"] = diagnostics.get("withheld_notes", 0) + 1
                     continue
@@ -1098,7 +1157,7 @@ class VaultMcpServer:
                     cred_cache[cache_key] = True
                     return True
                 note_text = raw_note.decode("utf-8", "ignore")
-                cred_cache[cache_key] = _scan.contains_credential_block(note_text)
+                cred_cache[cache_key] = _scan.holds_key_block(note_text)
             return cred_cache[cache_key]
 
         use_graph_opts = bool(
@@ -1118,9 +1177,27 @@ class VaultMcpServer:
                     mcp_withheld.add(rel_p)
 
         masked_lines: list[str] = []
+        # The lines that were asked for last, and what is hidden in them. The title, the headings and the
+        # cited line of a note follow each other, and a part of them comes as a line of its own.
+        last: list = [None, None]
+        # What vault_read_note gives of a note, when it is a doubtful one (below).
+        read: dict[str, str | None] = {"": None}
 
-        def _mask(lines: list[str], number: int) -> str:
-            masked = _masked_line(lines, number)
+        def _mask(lines: list[str], number: int, note: str) -> str:
+            """A line with its secrets redacted. ``note`` is the note that it comes from, as it was read, and
+            "" for a name: the lines have no comments any more, and the words that count can stand in one."""
+            if note not in read:
+                read[note] = _clean_text(note, markdown=True)[0] if _scan.contains_credential_block(note) else None
+            looked_at = last[1] if lines is last[0] else _hidden_in_versions(lines)
+            if len(lines) > 1:
+                last[:] = lines, looked_at
+            masked = _masked_line(lines, number, looked_at)
+            # A begin verb and a credential word stand in such a note, but not as the header of a key block, or
+            # it would not be searched. So nothing is shown of it that vault_read_note hides, and what looks
+            # like a value goes without a label, too.
+            if read[note] is not None and (masked not in read[note] or any(
+                    len(version) < number or _scan.has_value_look(version[number - 1]) for version in looked_at[0])):
+                masked = REDACTION_MARKER
             if masked != lines[number - 1]:
                 masked_lines.append(masked)
             return masked
@@ -1238,9 +1315,7 @@ class VaultMcpServer:
                     line_ctx += f"\nBlast radius: {dep_str}"
                 parts_ctx.append(line_ctx)
             raw_context = "\n\n".join(parts_ctx)
-        context, count, context_truncated = _clean_capped(
-            raw_context, markdown=True,
-            max_chars=MAX_CONTEXT_CHARS, max_bytes=MAX_TEXT_BYTES)
+        context, count, context_truncated = _clean_context(raw_context)
         redactions += count
         diag_out: dict = {
             "status": status,

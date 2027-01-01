@@ -52,7 +52,7 @@ disable-model-invocation: true
 3. **git 무결성 게이트** (볼트가 git 저장소일 때만): 위에서 실행한 `copy-check`의 `files`로 판정하라. 원본은 `<PLUGIN_ROOT>/skills/agentic-vault/scripts/vault_healthcheck.py`와 검사기가 불러오는 파일, `<PLUGIN_ROOT>/assets/git-hooks/`의 `pre-commit`·`pre-merge-commit`·`pre-push`이고, 설치 대상은 `00-meta/scripts/`와 `00-meta/scripts/git-hooks/`다. 모든 diff는 비밀값이 없는 엔진 파일끼리만 산출한다.
    - **누락**(`missing`)과 **설치 버전이 낮음**(`older_version`·`recorded`): 낮은 파일은 이전 릴리스가 배포한 내용 그대로라 로컬 수정이 없다. 추가·교체할 목록을 보여주고 아래 명령으로 복사한다.
    - **내용이 동일**(`identical`): `이미 있음(건너뜀)`.
-   - **로컬 수정**(`differs`·`modified_by_user`)과 **스탬프 없음**(`not_ours`·`user_owned`·`missing_engine_stamp`): 원본과의 diff를 보여주되 **자동 덮어쓰기 금지**이며 기존 파일을 유지한다. 사용자가 diff를 보고 명시 승인한 파일만 `--replace-changed <경로>`를 붙여 교체한다. 검사기 쪽 파일이 하나라도 이렇게 남으면 버전이 섞이지 않도록 명령이 아무것도 복사하지 않는다.
+   - **로컬 수정**(`differs`·`modified_by_user`)과 **스탬프 없음**(`not_ours`·`user_owned`·`missing_engine_stamp`): 원본과의 diff를 보여주되 **자동 덮어쓰기 금지**이며 기존 파일을 유지한다. 설치 기록이 없거나 깨진 볼트에서는 v0.94.0 이후의 파일이 고치지 않았어도 `differs`로 나오니, 이때는 고친 파일이라고 단정하지 마라. 사용자가 diff를 보고 명시 승인한 파일만 `--replace-changed <경로>`를 붙여 교체한다. 검사기 쪽 파일이 하나라도 이렇게 남으면 버전이 섞이지 않도록 명령이 아무것도 복사하지 않는다.
    - **설치 버전이 높음**(`newer`): 신버전 또는 별도 배포본으로 보고 절대 다운그레이드하지 않는다. 기존 파일을 유지하고 플러그인 갱신을 안내한다.
    - 복사: 위 `copy-check`를 `--apply --format text`로 다시 실행한다. 한 파일이라도 쓰지 못하면 바꾼 파일을 되돌리고, 그 파일과 되돌리지 못한 파일을 알려 준다. 종료 코드가 0이 아니면 이유를 보고하고 hooksPath를 활성화하지 않는다.
    - 파일 처리가 끝나면 `git config --get core.hooksPath`로 유효값을 본다. 맞는 값은 `00-meta/scripts/git-hooks`이고, `git rev-parse --show-prefix`가 빈 줄이 아니면(볼트가 더 큰 저장소의 하위 폴더) 앞에 그 출력을 붙인 값이다. 맞으면 유지하고, 없으면 사용자 확인 후 `git config core.hooksPath <맞는 값>`을 실행한다. **다른 값**이면 보여주고 교체할지 **명시적 확인**을 받아라. 물을 때 저장소 전체의 네트워크 push가 막히고 `.git/hooks`의 훅은 돌지 않는다고 알려라. 승인 없이는 그대로 유지한다.

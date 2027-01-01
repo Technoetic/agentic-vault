@@ -19,7 +19,7 @@ INIT_COMMAND = REPO_ROOT / "commands" / "vault-init.md"
 UPGRADE_COMMAND = REPO_ROOT / "commands" / "vault-upgrade.md"
 CONFIG_TEMPLATE = REPO_ROOT / "assets" / "templates" / "vault-config.json"
 HEALTHCHECK_ENGINE = REPO_ROOT / "skills" / "agentic-vault" / "scripts" / "vault_healthcheck.py"
-README = REPO_ROOT / "README.md"
+CONFIGURATION = REPO_ROOT / "docs" / "configuration.md"
 
 
 def find_shell() -> Path:
@@ -508,13 +508,13 @@ class HookAssetContractTests(unittest.TestCase):
         self.assertIn("명시적 확인", command)
         self.assertIn("유지", command)
 
-    def test_readme_documents_complete_template_keys_and_separates_extensions(self) -> None:
-        readme = README.read_text(encoding="utf-8")
+    def test_configuration_page_documents_complete_template_keys_and_separates_extensions(self) -> None:
+        page = CONFIGURATION.read_text(encoding="utf-8")
         template = json.loads(CONFIG_TEMPLATE.read_text(encoding="utf-8"))
-        marker = f"📋 기본 템플릿 설정 키 {len(template)}개 전체"
-        self.assertIn(marker, readme)
-        details = readme.split(marker, 1)[1].split("</details>", 1)[0]
-        extension_marker = "#### 선택 확장(기본 템플릿 미포함)"
+        marker = f"## 기본 템플릿 설정 키 {len(template)}개 전체"
+        self.assertIn(marker, page)
+        details = page.split(marker, 1)[1].split("\n## 백업 범위 확인\n", 1)[0]
+        extension_marker = "## 선택 확장(기본 템플릿 미포함)"
         self.assertIn(extension_marker, details)
         template_table, extension_table = details.split(extension_marker, 1)
         documented_keys = re.findall(
@@ -533,11 +533,11 @@ class HookAssetContractTests(unittest.TestCase):
         )
         self.assertIn(
             "`required_keys`와 `enums`는 설정된 `frontmatter_roots` 내부 노트에만 적용된다",
-            readme,
+            page,
         )
         self.assertIn(
             "`frontmatter_roots` 키가 없는 레거시 config의 full 모드는 모든 활성 노트에 적용된다",
-            readme,
+            page,
         )
 
 

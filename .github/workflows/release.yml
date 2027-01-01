@@ -2,7 +2,8 @@ name: Release
 
 # Merging a new version into master publishes that version, unless its independent review
 # is not on record. See docs/releasing.md. The jobs use the Node.js and Python of the runner
-# image, so that the jobs with write access run no action but the checkout.
+# image, so that the jobs that can write to the repository or restart its checks run no action
+# but the checkout. The job that runs another action (attest) cannot write to the repository.
 on:
   push:
     branches: [master]
@@ -79,6 +80,8 @@ jobs:
     permissions:
       contents: write # the only job that can write to the repository
       actions: read
+    outputs:
+      sums: ${{ steps.publish.outputs.sums }} # empty when the release was public before
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,6 +93,33 @@ jobs:
         run: node .github/release/release.cjs build "$RUNNER_TEMP/release"
 
       - name: Upload to a draft, compare, tag and publish
+        id: publish
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github/release/release.cjs publish "$RUNNER_TEMP/release"
+
+  # The release is public before this job starts, so a failure here takes nothing back: "Re-run failed
+  # jobs" repeats only this job. It signs the files that this run published, and is skipped without them.
+  attest:
+    name: Attest the Build
+    needs: [check, publish]
+    if: >-
+      github.repository == 'Technoetic/agentic-vault' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+      needs.check.outputs.publish == 'true' && needs.publish.outputs.sums != ''
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write # proves to the signing service which workflow run this is
+      attestations: write
+    steps:
+      - name: Take over the digests of the published files
+        env:
+          SUMS: ${{ needs.publish.outputs.sums }}
+        run: |
+          printf '%s\n' "$SUMS" | tee "$RUNNER_TEMP/attest.sha256"
+
+      - name: Sign the build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/attest.sha256

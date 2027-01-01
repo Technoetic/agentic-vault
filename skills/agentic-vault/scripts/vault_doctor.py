@@ -555,13 +555,14 @@ def _base_section(status: str, reason_code: str, budget: int, next_action: str) 
 
 
 def _truncation_state(
-    source_truncated: bool, rendered: session_hook.RenderedSection | None,
+    source_truncated: bool, rendered: session_hook.RenderedSection | None, unfilled: bool = False,
 ) -> tuple[str, str, str]:
     """Return status, reason_code and next_action for one rendered section.
 
     The source byte limit is reported first: the note is too large to read
     whole, which also explains any later cut. A section left with no room
-    at all (rendered is None) was cut by the host output cap.
+    at all (rendered is None) was cut by the host output cap. A hot note that
+    is the unfilled template still is no fault: the session close fills it.
     """
     if source_truncated:
         return "truncated", "source_byte_limit", "reduce_the_note_or_review_the_budget"
@@ -570,6 +571,8 @@ def _truncation_state(
         return "truncated", "host_char_cap", "shorten_the_notes_below_the_host_cap"
     if rendered.truncated:
         return "truncated", "token_budget_limit", "reduce_the_note_or_review_the_budget"
+    if unfilled:
+        return "ready", "template_unfilled", "fill_the_note_at_the_session_close"
     return "ready", "section_ready", "none"
 
 
@@ -661,6 +664,10 @@ def _diagnose_section(
         section["effective_token_budget"] = budget
         return section, None
     source = session_hook.SectionSource(header, text, budget, source_truncated, rel_path)
+    # Since v0.95.0 the hook leaves out the placeholder lines of the hot template.
+    hot_source = getattr(session_hook, "_hot_source", None)
+    if path_key == "hot_note" and hot_source is not None:
+        source = hot_source(source, config["vault_name"])
     # This section alone, under the same token budget and host output cap.
     rendered = session_hook.compose_context([source]).sections[0]
     if rendered is None:
@@ -672,7 +679,9 @@ def _diagnose_section(
         return section, None
 
     emitted_tokens = estimate_tokens(rendered.text)
-    status, reason_code, next_action = _truncation_state(source_truncated, rendered)
+    status, reason_code, next_action = _truncation_state(
+        source_truncated, rendered, getattr(source, "unfilled", False)
+    )
     section = _base_section(status, reason_code, budget, next_action)
     section.update(
         effective_token_budget=budget,
@@ -880,7 +889,7 @@ def diagnose(vault: Path, *, instructions: bool = False) -> tuple[dict, int]:
             if source is None:
                 continue
             section_status, section_reason, section_action = _truncation_state(
-                source.source_truncated, rendered
+                source.source_truncated, rendered, getattr(source, "unfilled", False)
             )
             text = "" if rendered is None else rendered.text
             sections[name].update(

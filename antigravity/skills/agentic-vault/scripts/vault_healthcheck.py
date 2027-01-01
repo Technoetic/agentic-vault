@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# agentic-vault:healthcheck engine=0.94.0
+# agentic-vault:healthcheck engine=0.95.0
 """범용 볼트 무결성 검증 엔진 — agentic-vault 플러그인 (표준 라이브러리만 사용, 의존성 0).
 
 설계 원칙: 플러그인 = 엔진, 볼트 = 데이터.
@@ -127,7 +127,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-ENGINE_VERSION = "0.94.0"
+ENGINE_VERSION = "0.95.0"
 HEALTHCHECK_SUMMARY_SCHEMA = "agentic-vault/healthcheck-summary/v1"
 CONFIG_RELPATH = "00-meta/vault-config.json"
 ENGINE_RUNTIME_RELPATH = "00-meta/.agentic-vault/runtime"
@@ -3033,6 +3033,7 @@ def _frontmatter_line_numbers(text: str, fm: str) -> list[int]:
 
 
 _FM_BREAK_RE = re.compile(r"\s*(?:#{1,6}\s|$)")  # a blank line or a heading, which YAML reads as a comment
+_FM_NOT_CLOSED = "마지막 키 아래에 닫는 줄(`---`)이 빠졌는지 먼저 본다. 빠지지 않았으면 이 줄을 고친다"
 
 
 def _required_key_re(required_keys) -> re.Pattern:
@@ -3062,6 +3063,27 @@ def _first_body_row(lines: list[str], reading: FrontmatterReading, required_keys
     return None
 
 
+def _links_outside_values(lines: list[str], reading: FrontmatterReading, links) -> set[int]:
+    """The rows at the margin whose link can be no part of a value. The reader finds no place for such a
+    line, or it is an item of a list that cannot be the list of the key above: that key has its value, or a
+    list of its own further in, or a heading below a blank line stands between them."""
+    links, faulty = set(links), {row for row, _message in reading.errors}
+    filled = {row: bool(reading.values.get(key)) for key, row in reading.key_lines.items()}
+    outside: set[int] = set()
+    taken = blank = False
+    for row, line in enumerate(lines):
+        if row in filled:
+            taken = filled[row]
+        elif line[:1].isspace():
+            taken = taken or not _FM_BREAK_RE.match(line)
+        elif _FM_BREAK_RE.match(line):
+            taken = taken or blank and bool(line)
+        elif row in links and (taken if line.startswith(("- ", "-\t")) else row in faulty or line.startswith("![[")):
+            outside.add(row)
+        blank = not line.strip()
+    return outside
+
+
 def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_keys,
                      enums: dict) -> dict[str, list[tuple]]:
     """The fatal problems of one front matter by kind, each starting with its line (0: none), for the
@@ -3075,15 +3097,19 @@ def _schema_problems(text: str, fm: str, reading: FrontmatterReading, required_k
     for row in torn:  # one message for all marks of a merge that was not finished
         del errors[row]
     body = _first_body_row(lines, reading, required_keys, errors)
+    asked: dict[int | None, str] = {}
     if body is not None:  # one message for the body that was read as front matter
         errors = {row: message for row, message in errors.items() if row <= body}
-        errors[body] = ("마지막 키 아래에 닫는 줄(`---`)이 빠졌는지 먼저 본다. 빠지지 않았으면 이 줄을 고친다. "
-                        + errors[body])
+        errors[body] = f"{_FM_NOT_CLOSED}. {errors[body]}"
+    else:  # a body of links, in a place where no value of a key can stand
+        body = _first_body_row(lines, reading, required_keys, _links_outside_values(lines, reading, links))
+        asked[body] = f" — {_FM_NOT_CLOSED}"
     if torn:
         errors[torn[0]] = _FM_MERGE
     problems: dict[str, list[tuple]] = {
         "yaml": [(numbers[row], f"{message}: `{lines[row].strip()}`") for row, message in sorted(errors.items())],
-        "keys": [], "enum": [], "link": [(numbers[row], lines[row].strip()) for row in links]}
+        "keys": [], "enum": [],
+        "link": [(numbers[row], lines[row].strip(), asked.get(row, "")) for row in links]}
     absent = [] if reading.partial else [key for key in required_keys if key not in reading.values]
     if absent:
         named = _required_key_re(absent)
@@ -3137,7 +3163,7 @@ def _staged_schema_errors(path: str, text: str, config: dict) -> list[str]:
         *((line, f"프런트매터 YAML 오류: {what}") for line, what in problems["yaml"]),
         *((line, f"필수 키 누락: {what}") for line, what in problems["keys"]),
         *((line, f"Enum 위반: {field}={value} ({hint})") for line, field, value, hint in problems["enum"]),
-        *((line, f"프런트매터 내 따옴표 없는 위키링크: {what}") for line, what in problems["link"]))]
+        *((line, f"프런트매터 내 따옴표 없는 위키링크: {what}{hint}") for line, what, hint in problems["link"]))]
 
 
 def _grep_index_backlink_paths(vault: Path, config: dict) -> list[str]:
@@ -3242,12 +3268,25 @@ def _secret_lines(text: str, known: bool) -> list[int]:
 
 
 def _secret_left(text: str, rows: list[int]) -> bool:
-    """Whether the shared check still finds something when the named lines are out: a secret over two lines has no number."""
-    from secret_filter import _matches_sensitive
+    """Whether the shared check still finds something when the named lines are out: a secret over two lines has no
+    number. It can also start on a named line, behind the value that the line is named for."""
+    from secret_filter import SENSITIVE, _matches_sensitive, _normalized
     lines = _LINE_BREAK_RE.split(text)
-    for row in rows:
-        lines[row - 1] = "-"
-    return _matches_sensitive("\n".join(lines))
+    left, named = lines[:], {row - 1 for row in rows}
+    for row in named:
+        left[row] = "-"
+    if _matches_sensitive("\n".join(left)):
+        return True
+    filled = [row for row, line in enumerate(left) if (line if line.isascii() else _normalized(line)).strip()]
+    for place, row in enumerate(filled):
+        if row in named:
+            start = SENSITIVE.sub("-", lines[row])
+            if _matches_sensitive(start):       # only the normalized text shows its secret
+                start = SENSITIVE.sub("-", _normalized(start))
+            if not _matches_sensitive(start) and _matches_sensitive(
+                    "\n".join([start, *(left[below] for below in filled[place + 1:place + 4])])):
+                return True
+    return False
 
 
 def _secrets_in_commit(notes: dict[str, str], config: dict) -> tuple[list[dict], int]:
@@ -4071,7 +4110,7 @@ def _main(args: argparse.Namespace, summary: dict) -> int:
             missing_keys += [f"{rel} → 누락: {what}" for _line, what in problems["keys"]]
             enum_violations += [f"{_at_line(rel, line)} → {field}: `{value}` ({hint})"
                                 for line, field, value, hint in problems["enum"]]
-            unquoted_links += [f"{_at_line(rel, line)} → `{what}`" for line, what in problems["link"]]
+            unquoted_links += [f"{_at_line(rel, line)} → `{what}`{hint}" for line, what, hint in problems["link"]]
             if stale_days > 0 and not (exclude_retired and is_retired):
                 try:
                     upd_d = datetime.strptime(keys.get("updated", ""), "%Y-%m-%d").date()

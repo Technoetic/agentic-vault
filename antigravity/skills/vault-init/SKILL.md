@@ -18,7 +18,10 @@ disable-model-invocation: true
 ## 0. 가드 (이미 볼트면 중단)
 
 - `00-meta/vault-config.json`이 이미 존재하면 **어떤 파일도 만들거나 덮어쓰지 말고 즉시 중단**하라. "이 디렉토리는 이미 볼트로 초기화되어 있다"고 한 줄로 보고만 한다(재구성·수리는 사용자가 명시적으로 요청할 때만 별도 진행).
-- 디렉토리가 비어 있지 않으면(기존 파일 존재) 최상위 항목 목록을 간단히 보여주고 "이 디렉토리에 볼트를 구축할까요?"를 확인받아라.
+- 디렉토리가 비어 있지 않으면 최상위 항목 목록을 간단히 보여주고 "이 디렉토리에 볼트를 구축할까요?"를 확인받아라. 2의 표준 폴더 밖에 Markdown 노트가 있으면(README·CLAUDE.md·AGENTS.md와 `node_modules` 같은 의존성 폴더는 뺀다) 폴더별 수와, 인계·결정·할 일을 이미 맡은 노트(파일 이름과 제목으로 찾는다: `HANDOFF`·`DECISIONS`·`TODO`·`인계`·`결정`·`할 일` 등)를 보여 주고 같은 질문에서 **한 번만** 물어라:
+  - 그 노트를 그대로 쓸지, 새로 만들지. 그대로 쓴 인계 노트는 세션을 시작할 때마다 주입되고 `/vault-session-end`가 고친다고 알려라. 답이 없으면 그대로 쓴다.
+  - 노트가 있는 폴더도 커밋할 때 속성 검사를 받게 할지. 답이 없으면 넣지 않는다.
+- **이미 있던 노트는 이 명령이 고치거나 옮기거나 덮어쓰지 않는다.** 만들 경로에 파일이 이미 있으면 쓰지 말고 보고하라.
 
 ## 1. 볼트명·프로젝트명 확정
 
@@ -38,7 +41,7 @@ python -c "import pathlib; [pathlib.Path(d).mkdir(parents=True, exist_ok=True) f
 
 ## 3. 템플릿 복사 + 플레이스홀더 치환
 
-`<PLUGIN_ROOT>/assets/templates/`의 각 템플릿을 Read로 읽고, `{{VAULT_NAME}}` → 볼트명, `{{PROJECT_NAME}}` → 프로젝트명, `{{DATE}}` → 오늘 날짜로 **모든 등장 위치를** 치환한 뒤 Write로 대상 경로에 생성하라:
+`<PLUGIN_ROOT>/assets/templates/`의 각 템플릿을 Read로 읽고, `{{VAULT_NAME}}` → 볼트명, `{{PROJECT_NAME}}` → 프로젝트명, `{{DATE}}` → 오늘 날짜로 **모든 등장 위치를** 치환한 뒤 Write로 대상 경로에 생성하라(0에서 기존 노트를 쓰기로 한 종류는 만들지 않는다):
 
 | 템플릿 | 대상 경로 | 조건 |
 |---|---|---|
@@ -56,9 +59,17 @@ python -c "import pathlib; [pathlib.Path(d).mkdir(parents=True, exist_ok=True) f
 
 (`CLAUDE-vault-stub.md`·`AGENTS-vault-stub.md`·`rules/`·`settings-permissions.json`은 복사 대상이 아니라 4·5단계의 입력이다.)
 
+`00-meta/hot.md`의 "이 볼트는" 줄에서 ` — ` 뒤의 괄호 안내는, 사용자가 볼트의 쓰임을 말했으면 그 내용의 한 문장으로 바꾸고 말하지 않았으면 ` — `와 함께 지워라(묻지 마라).
+
+0에서 기존 노트를 그대로 쓰기로 했으면(프로젝트명이 없어도):
+- `00-meta/vault-config.json`의 `handoff_note`에 인계 노트, `tasks_note`(없는 키라 더한다)에 할 일 노트의 볼트 기준 경로를 적는다. 인계 노트에 기준 커밋 줄이 없으면 검사가 첫 `/vault-session-end`까지 그렇게 알린다고 말해 두라. 결정 노트는 설정이 없고 index로 찾으므로, 셋 모두 `00-meta/index.md`의 "## 프로젝트"에 등록한다.
+- 새로 만든 노트에서 만들지 않은 노트를 가리키는 링크(`[[<프로젝트명> handoff]]` 등)는 기존 노트 이름으로 바꾼다.
+
+0에서 노트가 있는 폴더도 검사하기로 했으면 `frontmatter_roots`에 그 폴더를 더하고(예: `"notes"`, 볼트 루트의 노트는 파일 이름), 7의 healthcheck를 `--output "<볼트 밖 임시 파일>"`을 붙여 실행해 리포트 1~4절에 나온 그 폴더의 노트를 세라. 있으면 "지금 노트 <N>개가 검사에 걸립니다. 고칠 때까지 전체 검사가 실패로 끝나고, 커밋 검사를 켜면 그 노트를 건드린 커밋이 막힙니다"라고 알려 그대로 둘지 확인하고, 답이 없으면 도로 뺀다.
+
 프로젝트 미니볼트를 만들었으면 추가로:
-- `00-meta/vault-config.json`의 `handoff_note` 값을 `"50-projects/<프로젝트명>/<프로젝트명> handoff.md"`로 Edit하라.
-- `00-meta/index.md`의 "## 프로젝트" 섹션에 core 노트 5종을 등록하라 (`- [[<프로젝트명> context]] — 프로젝트 컨텍스트` 형식으로 5줄).
+- handoff를 만들었으면 `00-meta/vault-config.json`의 `handoff_note` 값을 `"50-projects/<프로젝트명>/<프로젝트명> handoff.md"`로 Edit하라.
+- 만든 core 노트를 `00-meta/index.md`의 "## 프로젝트" 섹션에 등록하라 (`- [[<프로젝트명> context]] — 프로젝트 컨텍스트` 형식으로 한 줄씩).
 
 치환 검증: 쓰기 완료 후 생성 파일들에 `{{`가 남아 있지 않은지 grep으로 확인하라(남아 있으면 치환 누락 — 즉시 수정).
 
@@ -133,7 +144,8 @@ __pycache__/
 - 먼저 설치한 파일을 기록한다(git을 켜지 않았어도 한다): `python "<PLUGIN_ROOT>/skills/agentic-vault/scripts/vault_install_state.py" record --vault . --format text`. 복사한 rules·AGENTS.md·검사기·훅의 해시가 `00-meta/.vault-install-state.json`에 남아, 나중에 업그레이드하거나 지울 때 사용자가 고친 파일을 알아본다.
 - `python "<PLUGIN_ROOT>/skills/agentic-vault/scripts/vault_healthcheck.py" --vault .`를 실행하라.
 - 스크립트가 그 경로에 없으면 `<PLUGIN_ROOT>/skills/agentic-vault/scripts/`에서 이름에 healthcheck가 들어간 .py를 찾아 같은 인자로 실행하라. 그래도 없으면 검증을 건너뛰되 그 사실을 보고하고 `/vault-lint`로 추후 검증을 안내하라.
-- exit code가 0이 아니면 `00-meta/health-report.md`를 읽고 치명 위반(대개 플레이스홀더 치환 누락·프런트매터 오류)을 즉시 수정한 뒤 재실행해 0을 확인하라.
+- exit code가 0이 아니면 `00-meta/health-report.md`를 읽고 이 명령이 만든 파일의 치명 위반(대개 플레이스홀더 치환 누락·프런트매터 오류)을 즉시 수정한 뒤 재실행해 0을 확인하라. 이미 있던 노트의 위반은 고치지 말고 수만 보고한다. 커밋 검사를 켰으면 그 노트를 건드린 커밋은 속성을 다 채울 때까지 막힌다고 함께 알려라.
+- 출력에 `읽기 실패`가 있으면 `00-meta/health-report.md` 14절에서 `UTF-8이 아님`·`UnicodeDecodeError` 파일을 세어 알려라. 커밋 검사를 켰으면 어느 폴더든 UTF-8로 다시 저장할 때까지 그 파일의 커밋이 막힌다. 인계 노트가 그러면 세션에 깨져 나오니 다시 저장할지 물어라.
 
 ## 7-1. 백업 위치 (선택 — 답을 받은 뒤에만)
 
@@ -151,4 +163,4 @@ __pycache__/
 
 ## 9. 완료 보고
 
-사용자에게 보고하라: ① 생성된 트리 요약(디렉토리 수·파일 수) ② 수행/생략된 선택 단계(프로젝트 미니볼트·도구 어댑터·deny zone 가드·권한 병합·git·백업 위치) ③ healthcheck 결과 ④ 다음 단계 안내 — 권한·훅 반영을 위해 세션 재시작 권장, 첫 지식은 `10-inbox/`에 수집한 뒤 볼트 명령(`/vault-*`, Codex는 `$agentic-vault:agentic-vault <작업>`)으로 처리, 세션 시작 시 이미 주입된 컨텍스트를 재사용하고 없으면 검증·예산이 적용된 session-start 절차로 복원. Codex의 플러그인 훅은 `/hooks`에서 현재 정의를 검토하고 신뢰한 뒤 실행된다.
+사용자에게 보고하라: ① 생성된 트리 요약(디렉토리 수·파일 수) ② 수행/생략된 선택 단계(프로젝트 미니볼트·도구 어댑터·deny zone 가드·권한 병합·git·백업 위치) ③ healthcheck 결과와, 이미 노트가 있던 디렉토리면 그대로 쓰기로 한 노트와 커밋의 속성 검사가 읽지 않는 폴더(`frontmatter_roots` 밖) ④ 다음 단계 안내 — 권한·훅 반영을 위해 세션 재시작 권장, 첫 지식은 `10-inbox/`에 수집한 뒤 볼트 명령(`/vault-*`, Codex는 `$agentic-vault:agentic-vault <작업>`)으로 처리, 세션 시작 시 이미 주입된 컨텍스트를 재사용하고 없으면 검증·예산이 적용된 session-start 절차로 복원. Codex의 플러그인 훅은 `/hooks`에서 현재 정의를 검토하고 신뢰한 뒤 실행된다.

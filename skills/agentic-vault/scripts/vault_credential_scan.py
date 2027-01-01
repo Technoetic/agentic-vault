@@ -42,11 +42,12 @@ examples are copied. Standard library only, no model or network calls.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 import html as _html
-from itertools import combinations
+from itertools import combinations, islice
 import re
 import unicodedata
-from typing import NamedTuple
+from typing import Iterable, Iterator, NamedTuple
 
 import secret_filter
 
@@ -99,17 +100,197 @@ NON_RENDERING_NAMES = (
     "datalist", "head", "svg", "math", "iframe", "object", "select",
     "textarea", "option", "canvas", "video", "audio", "progress",
     "meter", "noembed", "noframes", "rp", "map", "picture", "popover")
-_NON_RENDERING = re.compile(
-    r"<(script|style|template|noscript|title|dialog|datalist|head|svg"
-    r"|math|iframe|object|select|textarea|option|canvas|video|audio"
-    r"|progress|meter|noembed|noframes|rp|map|picture|popover)\b"
-    r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*?</\1[^>]*>",
-    re.S | re.IGNORECASE)
-# Both historical tag shapes are stripped: one tolerates a stray quote
-# inside a tag, the other does not. Stripping more only opens blocks
-# wider, which is the fail-closed side for opening.
-_TAG_WIDE = re.compile(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>")
-_TAG_STRICT = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+
+# --- tags and elements -----------------------------------------------------
+#
+# A tag goes from "<" to a ">". A quoted piece in it is passed over as a whole,
+# and when the rest of the tag is not found that way, its quote is one character
+# like the others: <(?:"[^"]*"|'[^']*'|[^>])*> as a pattern. Such a pattern tries
+# 2^k ways for k quotes when the rest is missing. The functions here give the
+# matches of these patterns in a time that grows with the text. They rest on
+# this: what has to follow the tag is found behind every ">" up to a last one,
+# and from each place before that one some way leads to such a ">", if only
+# character by character. So "is the rest found from here" is a comparison with
+# the place of that last ">".
+
+_TAG_SIGN = re.compile("[>\"']")
+_ELEMENT_HEAD = re.compile(rf"<({'|'.join(NON_RENDERING_NAMES)})\b", re.IGNORECASE)
+_HIDING = r"\bhidden\b|display\s*:\s*none|visibility\s*:\s*hidden|\bpopover\b"
+_HIDING_WORDS = re.compile(_HIDING, re.IGNORECASE)
+# Every place where such words start, also one inside another.
+_SIGN_OR_HIDING = re.compile(rf"[>\"']|(?=({_HIDING}))", re.IGNORECASE)
+_ANY_HEAD = re.compile(r"<(\w+)\b")
+_FOOTER_HEAD = re.compile(
+    r"<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b)(\w+)\b",
+    re.IGNORECASE)
+_CLOSER_WORD = re.compile(r"</(\w+)")
+
+
+def _lowered(text: str) -> str:
+    """The text in small letters, each in its place, as a back reference compares it."""
+    return text.replace("\u0130", "i").replace("\u03a3", "\u03c3").lower()
+
+
+def _cut(text: str, spans: Iterable[tuple[int, int]], *, line_ends: bool) -> str:
+    """The text without the spans, or with nothing but the line ends left of them."""
+    kept, place = [], 0
+    for start, end in spans:
+        kept += text[place:start], "\n" * text.count("\n", start, end) if line_ends else ""
+        place = end
+    return "".join(kept) + text[place:] if kept else text
+
+
+def _tag_close(text: str, place: int, last: int) -> int:
+    """The ">" that ends the tag read from ``place`` on; ``last``, not before it, is the last one that can."""
+    while True:
+        sign = _TAG_SIGN.search(text, place)
+        if sign[0] == ">":
+            return sign.start()
+        quote = text.find(sign[0], sign.end(), last)
+        place = sign.end() if quote < 0 else quote + 1
+
+
+def _wide_tags(text: str) -> Iterator[tuple[int, int]]:
+    """Every tag, also one with a stray quote in it."""
+    last = text.rfind(">")
+    start = text.find("<", 0, max(last, 0))
+    while start >= 0:
+        end = _tag_close(text, start + 1, last) + 1
+        yield start, end
+        start = text.find("<", end, last)
+
+
+def _strict_tags(text: str) -> Iterator[tuple[int, int]]:
+    """Every tag in which each quote has its partner."""
+    start = text.find("<")
+    if start < 0 or ">" not in text:
+        return
+    signs = list(_TAG_SIGN.finditer(text, start))
+    ends: list[int | None] = [None] * (len(signs) + 1)    # of the tag that goes on at this sign
+    following: dict[str, int] = {}
+    for index in range(len(signs) - 1, -1, -1):
+        sign = signs[index]
+        if sign[0] == ">":
+            ends[index] = sign.end()
+        else:
+            ends[index] = ends[following.get(sign[0], len(signs) - 1) + 1]
+            following[sign[0]] = index
+    index = 0
+    while start >= 0:
+        while index < len(signs) and signs[index].start() < start:
+            index += 1
+        end = ends[index]
+        if end is not None:
+            yield start, end
+        start = text.find("<", end or start + 1)
+
+
+def _elements(text: str) -> Iterator[tuple[int, int]]:
+    """Every element that is not rendered, from its tag to the nearest end tag."""
+    if "</" not in text or not _ELEMENT_HEAD.search(text):
+        return
+    lowered, last = _lowered(text), text.rfind(">")
+    last_signs: dict[str, int] = {}     # name -> the last ">" that has an end tag behind it
+    place = 0
+    for head in _ELEMENT_HEAD.finditer(text):
+        if head.start() < place:
+            continue
+        closer = "</" + lowered[head.start(1):head.end(1)]
+        if closer not in last_signs:
+            last_signs[closer] = text.rfind(">", 0, max(lowered.rfind(closer, 0, max(last, 0)), 0))
+        if head.end() > last_signs[closer]:
+            continue
+        behind = _tag_close(text, head.end(), last_signs[closer]) + 1
+        place = text.find(">", lowered.find(closer, behind)) + 1
+        yield head.start(), place
+
+
+def blank_elements(text: str) -> str:
+    """The text with nothing but the line ends left of the elements that are not rendered."""
+    return _cut(text, _elements(text), line_ends=True)
+
+
+class _Hiding:
+    """For each place of a text, where words that hide an element first end in the tag read from there on."""
+
+    def __init__(self, text: str) -> None:
+        never = len(text) + 1
+        signs = list(_SIGN_OR_HIDING.finditer(text))
+        self.places = [sign.start() for sign in signs]
+        self.ends = [never] * (len(signs) + 1)
+        following: dict[str, int] = {}
+        for index in range(len(signs) - 1, -1, -1):
+            sign = signs[index]
+            if sign[0] == ">":
+                continue
+            other = sign.end(1)
+            if sign[0]:
+                other = self.ends[following.get(sign[0], len(signs) - 1) + 1]
+                following[sign[0]] = index
+            self.ends[index] = min(other, self.ends[index + 1])
+
+    def end_from(self, place: int) -> int:
+        return self.ends[bisect_left(self.places, place)]
+
+
+def _hides(tag: str) -> bool:
+    """Whether the tag at the start of this text hides its element."""
+    head = _ANY_HEAD.match(tag)
+    return (head is not None and _HIDING_WORDS.search(tag, head.end()) is not None
+            and _Hiding(tag).end_from(head.end()) <= tag.rfind(">"))
+
+
+def _closed_hidden_elements(text: str) -> Iterator[tuple[int, int]]:
+    """Every element that its tag hides, from there to the last end tag of its name."""
+    lowered, last = _lowered(text), text.rfind(">")
+    closers = sorted((lowered[found.start(1):found.end(1)], found.start())
+                     for found in _CLOSER_WORD.finditer(text) if found.start() < last)
+    if not closers or not _HIDING_WORDS.search(text):
+        return
+    hiding = _Hiding(text)
+    signs = [place for place in hiding.places if text[place] == ">"]
+    spans: dict[str, tuple[int, int]] = {}      # name -> the last ">" before its last end tag, the end of that
+    place = 0
+    for head in _FOOTER_HEAD.finditer(text):
+        if head.start() < place:
+            continue
+        name = lowered[head.start(1):head.end(1)]
+        if name not in spans:
+            # An end tag can go on behind the name: </b> and </body> both end <b>.
+            found = closers[bisect_left(closers, (name,)):bisect_left(closers, (name + "\U0010ffff",))]
+            closer = max((start for _word, start in found), default=-1)
+            before = bisect_left(signs, closer)
+            spans[name] = (signs[before - 1], signs[before] + 1) if found and before else (-1, -1)
+        if hiding.end_from(head.end()) <= spans[name][0]:
+            place = spans[name][1]
+            yield head.start(), place
+
+
+def _open_hidden_element(text: str) -> Iterator[tuple[int, int]]:
+    """From the first tag that hides its element to the end of the text."""
+    if not _HIDING_WORDS.search(text):
+        return
+    hiding, last = _Hiding(text), text.rfind(">")
+    for head in _FOOTER_HEAD.finditer(text):
+        if hiding.end_from(head.end()) <= last:
+            yield head.start(), len(text)
+            return
+
+
+def _blank_named(text: str, name: str) -> str:
+    """The text with the line ends left from the first tag of this name to its last end tag, and of what is
+    behind the next one."""
+    head = re.search(rf"<{name}\b", text, re.IGNORECASE)
+    if head is None:
+        return text
+    last = text.rfind(">")
+    closers = [found.start() for found in re.finditer(f"</{name}", text, re.IGNORECASE) if found.start() < last]
+    if closers and head.end() <= text.rfind(">", 0, closers[-1]):
+        text = _cut(text, [(head.start(), text.find(">", closers[-1]) + 1)], line_ends=True)
+        head = re.search(rf"<{name}\b", text, re.IGNORECASE)
+    if head and head.end() <= text.rfind(">"):
+        text = _cut(text, [(head.start(), len(text))], line_ends=True)
+    return text
 
 
 _LATIN = re.compile("[A-Za-z]")
@@ -155,9 +336,13 @@ def key_block_header(folded: str, verb: str,
     if keep_contents:
         variants = (folded,)
     else:
+        shown = _cut(folded, _elements(folded), line_ends=False)
+        # Both historical tag shapes are stripped: one tolerates a stray quote
+        # inside a tag, the other does not. Stripping more only opens blocks
+        # wider, which is the fail-closed side for opening.
         variants = (
-            _TAG_WIDE.sub("", _NON_RENDERING.sub("", folded)),
-            _TAG_STRICT.sub("", _NON_RENDERING.sub("", folded)),
+            _cut(shown, _wide_tags(shown), line_ends=False),
+            _cut(shown, _strict_tags(shown), line_ends=False),
         )
     for text in variants:
         for wide in (False, True):
@@ -201,8 +386,9 @@ def key_block_header(folded: str, verb: str,
 def contains_credential_block(text: str) -> bool:
     """A credential block header anywhere in text, at any nesting."""
     folded = fold(text)
-    return (key_block_header(folded, "begin")
-            or key_block_header(folded, "begin", keep_contents=True))
+    # The text as it stands first: it answers for most notes, and to take the tags out can take long.
+    return (key_block_header(folded, "begin", keep_contents=True)
+            or key_block_header(folded, "begin"))
 
 
 # --- plainness -------------------------------------------------------------
@@ -315,11 +501,6 @@ def _footer_tail(line: str) -> str | None:
 
 _PREFIX_HIDDEN_ELEMENTS = frozenset(NON_RENDERING_NAMES) | {
     "details", "frameset"}
-_HIDDEN_ELEMENT = re.compile(
-    r"<(\w+)\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
-    r"(?:\bhidden\b|display\s*:\s*none|visibility\s*:\s*hidden"
-    r"|\bpopover\b)(?:\"[^\"]*\"|'[^']*'|[^>])*>",
-    re.IGNORECASE)
 _OPEN_TAG = re.compile(r"<([a-zA-Z][\w-]*)\b")
 _CLOSE_TAG = re.compile(r"</\s*([a-zA-Z][\w-]*)\s*>")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
@@ -527,7 +708,7 @@ def _line_contexts(text: str, lines: list[str]) -> list[bool]:
                 poisoned = True
                 break
             tag = text[index:end]
-            hidden = _HIDDEN_ELEMENT.match(tag)
+            hidden = _hides(tag)
             opened = _OPEN_TAG.match(tag)
             name = opened.group(1).casefold() if opened else ""
             void = name in ("area", "base", "br", "col", "embed", "hr",
@@ -599,43 +780,63 @@ def _tag_end(text: str, start: int) -> int | None:
 # footer must also survive blanking of hidden constructs in both the
 # original and the sanitized text. It only ever adds masking.
 
+_LABEL_END = re.compile(r"\]\s*:")
+
+
 def _blank(match: "re.Match[str]") -> str:
     return "\n" * match.group(0).count("\n")
 
 
-def _footer_scan(scan: str) -> str:
-    for pattern in (r"<!--.*-->", r"<\?.*\?>",
-                    r"<!\[CDATA\[.*\]\]>", r"%%.*%%",
-                    r"\$\$.*\$\$", r"\$\$.*", r"\$[^$]*\$", r"<!.*?>",
-                    r"</\s+[^>]*>",
-                    r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*",
-                    r"%%.*", r"\$\$.*"):
+def _blanked(scan: str, start: int, end: int) -> str:
+    """The text with only the line ends left from start to end."""
+    return scan[:start] + "\n" * scan.count("\n", start, end) + scan[end:]
+
+
+def _blank_widest(scan: str, opener: str, closer: str) -> str:
+    """The text without what stands from the first opener to the last closer behind it.
+
+    The pattern ``opener.*closer`` gives the same, but follows each opener without a
+    closer to the end of the text, which can take a minute in a note of 500 KB.
+    """
+    first = re.search(re.escape(opener), scan, re.IGNORECASE)
+    last = scan.rfind(closer, first.end()) if first else -1
+    return scan if last < 0 else _blanked(scan, first.start(), last + len(closer))
+
+
+def _blank_brackets(scan: str) -> str:
+    """The same for a label, "[" to "]:", and then for a picture, "![" to "](...)"."""
+    first = scan.find("[")
+    if first >= 0:
+        ends = [found.end() for found in _LABEL_END.finditer(scan, first + 1)]
+        scan = _blanked(scan, first, ends[-1]) if ends else scan
+    first = scan.find("![")
+    last = scan.rfind("](", first + 2, max(scan.rfind(")"), 0)) if first >= 0 else -1
+    return scan if last < 0 else _blanked(scan, first, scan.find(")", last) + 1)
+
+
+def _blank_marks(scan: str) -> str:
+    """The text without comments, processing instructions, CDATA, mathematics and other declarations."""
+    for opener, closer in (("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>"), ("%%", "%%"), ("$$", "$$")):
+        scan = _blank_widest(scan, opener, closer)
+    for pattern in (r"\$\$.*", r"\$[^$]*\$"):
+        scan = re.sub(pattern, _blank, scan, flags=re.S)
+    for pattern in (r"<!.*?>", r"</\s+[^>]*>"):
+        end = scan.rfind(">") + 1    # neither of the two has an end behind it
+        scan = re.sub(pattern, _blank, scan[:end], flags=re.S) + scan[end:]
+    for pattern in (r"<!--.*", r"<\?.*", r"<!\[CDATA\[.*", r"%%.*", r"\$\$.*"):
         scan = re.sub(pattern, _blank, scan, flags=re.S | re.IGNORECASE)
-    scan = re.sub(
-        r"<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b)(\w+)\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
-        r"(?:\bhidden\b|display\s*:\s*none"
-        r"|visibility\s*:\s*hidden|\bpopover\b)"
-        r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*</\1[^>]*>",
-        _blank, scan, flags=re.S | re.IGNORECASE)
-    scan = re.sub(
-        r"<(?!(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)\b)\w+\b(?:\"[^\"]*\"|'[^']*'|[^>])*"
-        r"(?:\bhidden\b|display\s*:\s*none"
-        r"|visibility\s*:\s*hidden|\bpopover\b)"
-        r"(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
-        _blank, scan, flags=re.S | re.IGNORECASE)
-    for name in NON_RENDERING_NAMES + ("frameset",):
-        scan = re.sub(
-            r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>"
-            r".*</" + name + r"[^>]*>",
-            _blank, scan, flags=re.S | re.IGNORECASE)
-        scan = re.sub(
-            r"<" + name + r"\b(?:\"[^\"]*\"|'[^']*'|[^>])*>.*",
-            _blank, scan, flags=re.S | re.IGNORECASE)
-    scan = re.sub(r"<(?:\"[^\"]*\"|'[^']*'|[^>])*>", _blank, scan,
-                  flags=re.S)
-    scan = re.sub(r"\[.*\]\s*:", _blank, scan, flags=re.S)
-    scan = re.sub(r"!\[.*\]\([^)]*\)", _blank, scan, flags=re.S)
     return scan
+
+
+def _footer_scan(scan: str) -> str:
+    scan = _blank_marks(scan)
+    if "<" in scan:
+        scan = _cut(scan, _closed_hidden_elements(scan), line_ends=True)
+        scan = _cut(scan, _open_hidden_element(scan), line_ends=True)
+        for name in NON_RENDERING_NAMES + ("frameset",):
+            scan = _blank_named(scan, name)
+        scan = _cut(scan, _wide_tags(scan), line_ends=True)
+    return _blank_brackets(scan)
 
 
 def masked_line_reasons(text: str,
@@ -734,9 +935,9 @@ def masked_line_reasons(text: str,
 # end line, and without one to the end of the note. Behind a quote, in a list, in
 # code or in a sentence most headers are only mentioned, and only what looks like
 # key text goes.
-# values_below_labels() finds a value below or beside its label. The shared
-# filter decides which header and which label count; no second list of them is
-# kept here.
+# values_below_labels() finds a value below or beside its label, and the keys of
+# some more services. The shared filter decides which header and which label
+# count; _MORE_LABELS and _SERVICE_KEYS hold only what it does not know.
 
 _DASH_PAIR = re.compile(f"[{_DASHES}\ufe58\ufe63\uff0d]{{2}}")
 _BOUNDARY = re.compile(
@@ -1040,10 +1241,54 @@ def _blocks_by_form(lines: list[str]) -> dict[int, tuple[int, bool]]:
     return blocks
 
 
+# Keys that their first letters give away, of services that the shared filter does not know. One more
+# form is one more line. What repeats stands last or before a sign that it cannot be: that keeps it linear.
+_SERVICE_KEYS = (
+    # GitLab: access, deploy, runner, job, trigger, feed, mail, agent, SCIM, OAuth, feature flag and workspace
+    # tokens. The newer ones have a dot before their length and checksum.
+    r"gl(?:pat|dt|rt|cbt|ptt|ft|imt|agent|soat|oas|ffct|wt)-[A-Za-z0-9_.-]{20,}",
+    r"npm_[A-Za-z0-9]{36,}",                                # npm: 36 letters and digits, no second "_"
+    r"pypi-Ag[A-Za-z0-9_-]{40,}",                           # PyPI: a macaroon in base64, which always starts so
+    r"hf_[A-Za-z0-9]{30,}",                                 # Hugging Face: one piece, unlike hf_hub_download
+    r"SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",          # SendGrid: the name of the key, a dot, the key
+)
+# A key starts where no letter or digit stands before it, or behind a line end or a sign in code (\n, %3D).
+_SERVICE_KEY = re.compile(
+    rf"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{{2}}))(?:{'|'.join(_SERVICE_KEYS)})")
+_KEY_PREFIX = re.compile(r"[A-Za-z]+[_.-]")
+_NAME_PART = re.compile(r"(?:[A-Z]?[a-z]*|[A-Z]+)\d*")
+# Characters that the normalized text can show in another way; letters of Korean and Chinese are none.
+_CHANGED_BY_PLAIN = re.compile("[^\x00-\x7f\u3131-\u3163\u4e00-\u9fff\uac00-\ud7a3]|&")
+
+
+def _has_service_key(line: str) -> bool:
+    """Whether a key of _SERVICE_KEYS stands anywhere in the line."""
+    texts = [line]
+    if _CHANGED_BY_PLAIN.search(line):
+        texts.append(_plain(line))
+    if "\\" in line:       # Markdown writes npm\_ as well
+        texts.append(texts[-1].replace("\\", ""))
+    return any(_is_service_key(found[0]) for text in texts for found in _SERVICE_KEY.finditer(text))
+
+
+def _is_service_key(key: str) -> bool:
+    """Whether such a text is a key, not a name made of words (glpat-your-token-goes-here) or of one character."""
+    body = key[_KEY_PREFIX.match(key).end():]
+    parts = re.split(r"[_.-]+", body)
+    return len(set("".join(parts).casefold())) > 2 and not all(map(_NAME_PART.fullmatch, parts))
+
+
 # A value that every label pattern of the shared filter accepts.
 _LABEL_PROBE = "Bearer Zq7x9Kw2Lm"
 _PASSWORD_LABEL = re.compile(
     r"(?:password|passwd|비밀\s?번호|비번|패스워드)\Z", re.IGNORECASE)
+# Labels that the shared filter does not know, as the last word of a label or of a name (GITHUB_TOKEN, authToken).
+_MORE_LABELS = re.compile(
+    r"(?:(?<![A-Za-z0-9])|(?<=(?-i:[a-z]))(?=(?-i:[TPS])))"
+    r"(?:(?P<token>token)|pwd|(?P<aws>secret[ _-]?access[ _-]?key))\Z", re.IGNORECASE)
+_MORE_PLACES = re.compile(r"(?:token|pwd|access[ _-]?key)[\s\"'`*_~]{0,8}[:=\uff1a\uff1d]", re.IGNORECASE)
+# An AWS secret key has 40 such characters; _bare() takes a "+" at its ends for a mark.
+_AWS_SECRET = re.compile(r"[A-Za-z0-9/+]{38,40}")
 _STATEMENT = re.compile(
     r"(?:if|elif|while|case|def|class|except|unless)\s|for\s.*\sin\s|with\s.*\sas\s")
 _RULE_CELL = re.compile(r"\s*:?-+:?\s*")
@@ -1088,20 +1333,28 @@ _NO_VALUE = re.compile(
     r"|none|null|nil|n/?a|tbd|todo|unset|empty|blank|undefined|nullable"
     r"|required|optional|string|text|number|integer|boolean|true|false"
     r"|hidden|redacted|masked|hashed|encrypted|unknown|same", re.IGNORECASE)
+# The same for _MORE_LABELS alone, which stand in code and price lists as well: a variable, a call or an item
+# with a path or an attribute behind it ($PWD/build, Path(x).parent), and prices (US$0.25/1M, $3/$15).
+_PRICE = r"(?:(?:[a-z]{2,3})?\$\d[\d.,]*[kmb]?|\d[\d.,]*\$)(?:/\d*[a-z]{1,8})?(?:\([\w ]{1,12}\))?"
+_NO_VALUE_IN_CODE = re.compile(
+    r"(?:\$(?:env:)?\w+|\$\{.*\}|\$\(.*\)|[\w.]+\(.*\))[\"']?(?:[./\\:\[]|->).*|[\w.]+\[.*\].*"
+    rf"|{_PRICE}(?:[/+~-]{_PRICE})*", re.IGNORECASE)
 
 
 class _Label(NamedTuple):
     sure: bool       # a separator follows it, or it is a header cell
     strong: bool     # names a credential and nothing else
     digits: bool     # a number alone can be its value
+    known: bool = True    # to the shared filter; if not, it is one of _MORE_LABELS
+    aws: bool = False     # its value can look like a path
 
 
-_BESIDE = _Label(sure=False, strong=True, digits=True)
+_BESIDE = _Label(sure=False, strong=True, digits=True, aws=True)
 _ANY_LABEL = _Label(sure=False, strong=False, digits=False)
 
 
-def _label(text: str, *, cell: bool = False) -> _Label | None:
-    """The label that is all of this text, if the shared filter knows it."""
+def _label(text: str, *, cell: bool = False, known_only: bool = False) -> _Label | None:
+    """The label that is all of this text, if the shared filter or, without ``known_only``, _MORE_LABELS knows it."""
     text = _shown(text)
     if len(text) > 200:
         return None
@@ -1109,9 +1362,16 @@ def _label(text: str, *, cell: bool = False) -> _Label | None:
     sure = cell or text.endswith((":", "="))
     text = text.rstrip(":= \t").rstrip(" \t*_~\"'`")
     short = len(text.split()) <= 4 and not any(c in ".,;!?" for c in text)
-    if not text or not (sure or short) or _STATEMENT.match(text) \
-            or not secret_filter._matches_sensitive(f"{text}: {_LABEL_PROBE}"):
+    if not text or not (sure or short) or _STATEMENT.match(text):
         return None
+    if not secret_filter._matches_sensitive(f"{text}: {_LABEL_PROBE}"):
+        more = None if known_only else _MORE_LABELS.search(text)
+        if not more:
+            return None
+        if more["token"]:       # also counts text, like "토큰"
+            return _Label(sure, strong=False, digits=False, known=False)
+        return _Label(sure, strong=short, digits=sure or not more["aws"],
+                      known=False, aws=more["aws"] is not None)
     strong = secret_filter._CREDENTIAL_LABEL.search(text) is not None
     # "토큰" also counts text, and a number beside an API key is a count.
     return _Label(sure, strong and short, not text.endswith("토큰") and (
@@ -1135,8 +1395,10 @@ def _is_secret(word: str, label: _Label) -> bool:
     a separator that last label takes no more than letters and digits in one
     piece, such as summer2026.
     """
+    if label.aws and _AWS_SECRET.fullmatch(word) and _kinds(word) == 3:
+        return True
     if len(word) < 4 or not word.isascii() or word.endswith(":") \
-            or _NO_VALUE.fullmatch(word):
+            or _NO_VALUE.fullmatch(word) or not label.known and _NO_VALUE_IN_CODE.fullmatch(word):
         return False
     if _is_jumbled(word):
         return label.strong or len(word) >= 8
@@ -1150,6 +1412,11 @@ def _is_secret(word: str, label: _Label) -> bool:
         and not word.isupper()
 
 
+def _words(text: str) -> list[str]:
+    """The words of the text without quotes and punctuation around them."""
+    return [word.strip("\"'`,;\u2018\u2019\u201c\u201d") for word in _bare(_shown(text)).split()]
+
+
 def _is_value(text: str, label: _Label, sibling: bool = False) -> bool:
     """Whether this text is a value for the label rather than a remark on it.
 
@@ -1159,8 +1426,7 @@ def _is_value(text: str, label: _Label, sibling: bool = False) -> bool:
     ``sibling`` marks a line on the level of the label, where "name: value" is
     the next field.
     """
-    words = [word.strip("\"'`,;\u2018\u2019\u201c\u201d")
-             for word in _bare(_shown(text)).split()]
+    words = _words(text)
     if not words or not label.sure and _NOTE_TAG.match(text):
         return False
     if len(words) == 1:
@@ -1175,7 +1441,7 @@ def _is_value(text: str, label: _Label, sibling: bool = False) -> bool:
             or len(words) == 3 and not words[1][:1].isalnum():
         alone = words[-1]
     return any(len(word) >= 8 and any(map(str.isdigit, word))
-               and _is_secret(word, label if word == alone else _ANY_LABEL)
+               and _is_secret(word, label if word == alone else _ANY_LABEL._replace(known=label.known, aws=label.aws))
                for word in words[:3])
 
 
@@ -1198,30 +1464,30 @@ def _level(line: str) -> tuple[int, bool]:
     return len(line) - len(text), text.startswith(("- ", "* ", "+ "))
 
 
-def values_below_labels(lines: list[str]) -> dict[int, int]:
-    """Value line -> label line of every secret written below or beside its label.
+def values_below_labels(lines: list[str], *, known_only: bool = False) -> dict[int, int]:
+    """Value line -> label line of every secret written below or beside its label; a service key -> its own line.
 
     The label stands alone: as a line, a heading, a list item or a table
     cell. Only the next line that is not blank is looked at (behind an opening
     code fence, the first one inside), in a table the same column of every row
     below a header cell, and the cell beside a label. On the line of the label
     itself the shared filter finds "password: x"; here are the spellings that
-    it does not know.
+    it does not know. ``known_only`` leaves out the service keys and the labels
+    of _MORE_LABELS, which it does not know in any spelling.
     """
+    beside = _BESIDE._replace(aws=not known_only)
     found: dict[int, int] = {}
     columns: dict[int, _Label] = {}
     header = 0
     table = False
     for index, line in enumerate(lines):
-        if _value_beside(line):
-            found[index] = index
         cells = _cells(line)
         if cells and all(map(_RULE_CELL.fullmatch, cells)):
             header = max(index - 1, 0)
             table = True
             columns = {position: label
                        for position, cell in enumerate(_cells(lines[header]))
-                       if (label := _label(cell, cell=True))}
+                       if (label := _label(cell, cell=True, known_only=known_only))}
             continue
         if not cells:
             columns = {}
@@ -1232,15 +1498,20 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
         # Outside a table "|" is mostly a shell pipe or a pattern.
         if table or line.lstrip(" \t>").startswith("|"):
             for left, right in zip(cells, cells[1:]):
-                if not _MIXERS.isdisjoint(right) and _is_value(right, _BESIDE) \
-                        and (label := _label(left)) and _is_value(right, label):
+                if not _MIXERS.isdisjoint(right) and _is_value(right, beside) \
+                        and (label := _label(left, known_only=known_only)) and _is_value(right, label):
                     found.setdefault(index, index)
+        if known_only:
+            if _value_beside(line, known_only=True):
+                found[index] = index
+        elif _has_service_key(line) or _value_beside(line):
+            found.setdefault(index, index)
         if len(cells) > 1 or not line.strip(" \t\r\n>"):
             continue
         below = _next_line(lines, index)
         if below and _may_be_label(line, lines[below]) \
                 and not _NEW_BLOCK.match(lines[below]) \
-                and (label := _label(line)) and _is_value(
+                and (label := _label(line, known_only=known_only)) and _is_value(
                     lines[below], label, _level(lines[below]) <= _level(line)):
             found[below] = index
     return found
@@ -1250,17 +1521,32 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
 _WORD_SIGNS = str.maketrans("*_`~", "    ")
 _WRITTEN_APART = re.compile(r"\b(api|access|refresh|client) (?=(?:key|token|secret)\b)", re.IGNORECASE)
 _SEPARATOR = re.compile(r"[:=\uff1a\uff1d]")
+# The value as far as the next field: "token":"x","id":1 and token=x&page=2.
+_FIELD_VALUE = re.compile(r"\s*([\"'])(.*?)\1[,}]|(.*?)(?:&(?:amp;)?[\w.\[\]-]+=|\Z)", re.DOTALL)
 
 
-def _value_beside(line: str) -> bool:
-    """Whether the line has a value behind a label that the shared filter does not know because of its
-    spelling: **Password:** x, DB_PASSWORD=x, API key: x."""
+def _value_beside(line: str, *, known_only: bool = False) -> bool:
+    """Whether the line has a value behind a label that the shared filter does not know, because of its
+    spelling (**Password:** x, DB_PASSWORD=x, API key: x) or, without ``known_only``, at all (token: x, PWD=x)."""
     text = _WRITTEN_APART.sub(r"\1_", line.translate(_WORD_SIGNS))
-    if text == line:
-        return False
-    places = [found.end() for found in _SEPARATOR.finditer(text, 0, 400)][:8]
-    return any((label := _label(text[max(0, place - 200):place])) and _is_value(text[place:place + 400], label)
-               for place in places)
+    places = [] if known_only else [found.end() for found in islice(_MORE_PLACES.finditer(line), 32)]
+    if text != line:
+        places += [found.end() for found in _SEPARATOR.finditer(text, 0, 400)][:8]
+    for place in dict.fromkeys(places):
+        label, value = _label(text[max(0, place - 200):place], known_only=known_only), text[place:place + 400]
+        if label and not label.known:
+            # A "_" can belong to the value, and the label can stand behind other fields: Uid=x;Pwd=y.
+            label = label._replace(strong=label.digits)
+            found = _FIELD_VALUE.match(line[place:place + 400])
+            value = found[2] if found[1] else found[3]
+            first = (_words(value) or [""])[0]
+            # pwd takes a word such as summer2026 also with other words behind it.
+            if label.digits and len(first) >= 8 and "(" not in first and any(map(str.isdigit, first)) \
+                    and _is_secret(first, label):
+                return True
+        if label and _is_value(value, label):
+            return True
+    return False
 
 
 def _next_line(lines: list[str], index: int) -> int:
@@ -1281,3 +1567,187 @@ def _may_be_label(line: str, below: str) -> bool:
     text = line.rstrip(" \t\r\n*_~\"'`|>+-0123456789")
     return text.endswith((":", "=", "\uff1a", "\uff1d")) \
         or len(text) <= 80 and not _MIXERS.isdisjoint(below)
+
+
+# --- the narrower question of a search -------------------------------------
+#
+# contains_credential_block() asks the whole text at once, so "login" in one
+# paragraph and "password" in another are a header for it, and with a wide
+# answer like that most technical notes are never searched. holds_key_block()
+# asks each place of the text by itself.
+
+_LETTERS = "\uac00-\ud7a3"
+_NOT_A_LETTER = re.compile(f"[^a-z0-9{_LETTERS}]+")
+# A word of four Latin letters or more, with no lookalike beside it.
+_WHOLE_WORD = re.compile(
+    rf"(?<![^\W\d_{_LETTERS}])[a-z]{{4,}}(?![^\W\d_{_LETTERS}])")
+_ORDINARY_BEGIN = re.compile(r"begins|beginnings?|beginners?")
+# Three letters of the verb in their order, whatever stood between them.
+_THREE_OF_BEGIN = re.compile("|".join(map("".join, combinations("begin", 3))))
+_BEGIN_PIECE = re.compile(r"(?<![a-z])(?:begi|egin|beg|gin)(?![a-z])")
+_SIGN_INSIDE = re.compile(r"(?<=[a-z0-9])[$+<=>^`|~](?=[a-z0-9])")    # can be a lookalike
+_ONLY_A_RULE = re.compile(r"[\s|:>=-]*")
+_HEADER_GAP = 24      # letters between the verb and the credential word,
+_MARKED_GAP = 200     # and where dashes or a tag stand beside them
+
+
+# Tags as above, but with bounds on what stands in quotes and how often.
+_SHORT_TAG = re.compile(r"<[^<>]*>")
+_QUOTED_TAG = re.compile(r"<(?:[^<>\"']|\"[^\"]{0,80}\"|'[^']{0,80}'){0,200}>")
+_HIDES = re.compile(rf"<(?:!--|({'|'.join(NON_RENDERING_NAMES)})\b[^<>]*>)")
+
+
+def _without_hidden(text: str) -> str:
+    """The text without comments and without elements that are not rendered."""
+    kept, place, open_ended = [], 0, set()
+    for found in _HIDES.finditer(text):
+        closer = f"</{found[1]}" if found[1] else "-->"
+        if found.start() < place or closer in open_ended:
+            continue
+        end = text.find(closer, found.end())
+        if end < 0:
+            open_ended.add(closer)
+            continue
+        kept.append(text[place:found.start()])
+        place = end if found[1] else end + 3    # what is left of the element is a tag
+    return "".join(kept) + text[place:]
+
+
+def _without_words(text: str) -> str:
+    """The text with a zero for each letter of a word that is no piece of "begin".
+
+    The places stay. The short words stay as well: a header can be split into them.
+    """
+    return _WHOLE_WORD.sub(
+        lambda found: found[0] if found[0] in ("begi", "egin")
+        or "begin" in found[0] and not _ORDINARY_BEGIN.fullmatch(found[0])
+        else "0" * len(found[0]), text)
+
+
+def _header_in(text: str, bare: str) -> bool:
+    """Whether a verb of its own stands shortly before a credential word.
+
+    ``bare`` is the text as _without_words() returns it. Without dashes or a
+    tag beside it the verb has to be there, not only a piece of it.
+    """
+    marked = "<" in text or any(
+        _DASH_PAIR.search(line) and not _ONLY_A_RULE.fullmatch(line) for line in text.split("\n"))
+    if not marked and bare.isascii() and not _SIGN_INSIDE.search(bare) \
+            and "begin" not in _NOT_A_LETTER.sub("", bare):
+        return False
+    for wide in (False, True):
+        verbs = [found.end() for found in _VERB_PATTERNS["begin"].finditer(_squash(bare, wide))]
+        if marked and not wide:
+            start = length = 0
+            for found in _BEGIN_PIECE.finditer(bare):
+                length += len(_squash(bare[start:found.end()], False))
+                start = found.end()
+                verbs.append(length)
+        if not verbs:
+            continue
+        squashed = _squash(text, wide)
+        words = sorted(found.start() for pattern in _CREDENTIAL_PATTERNS for found in pattern.finditer(squashed))
+        for verb in verbs:
+            place = bisect_left(words, verb)
+            if place < len(words) and words[place] - verb <= (_MARKED_GAP if marked else _HEADER_GAP):
+                return True
+    return False
+
+
+def _wide_header(variants: list[str]) -> bool:
+    """Whether a piece of the verb and a credential word stand anywhere in one of these texts."""
+    return any(any(piece in squashed for piece in ("beg", "gin"))
+               and any(pattern.search(squashed) for pattern in _CREDENTIAL_PATTERNS)
+               for squashed in (_squash(variant, wide) for variant in variants for wide in (False, True)))
+
+
+# What ends a word, and whether letters and a digit in it are enough. A word goes up to the next space or other
+# letter, and between the signs in it: "id:x", "(x)"; a ":" before a slash belongs to an address or a drive.
+# The parts of an address or a path are mostly names with a number, so there only a jumbled one counts.
+_WORD_ENDS = (
+    (re.compile(r"[^!-~]+|\]\("), True),
+    (re.compile(r"[^!-~]|[\"'`<>()\[\]{},;|=]|:(?![\\/])|&(?=[\w.-]+=)"), True),
+    (re.compile(r"[^!-~]|[\"'`<>()\[\]{},;|=:/\\?#&]"), False),
+    (re.compile(r"[^!-~]|[\"'`<>()\[\]{},;|=:/\\?#&@]"), False),
+)
+# The name or the password before the "@" of an address: https://x@host, user:x@host, user/x@db.
+_LOGIN_PART = re.compile(r"[:/\\]([!-.0-9;-\[\]-~]{8,})@")
+# One slash stands in a login pair (admin/x) as in a path, so each side counts by itself. Not where the first
+# side is a folder for sure: "..", or one with a number as in this plugin's vaults, 20-knowledge.
+_PAIR = re.compile(r"(?!\.+/|\d+-[a-z]+/)([^/]+)/([^/]+)")
+
+
+def has_value_look(line: str) -> bool:
+    """Whether the line has an ASCII word of eight characters or more that is jumbled or mixes letters and
+    digits, and is none of the forms in _NO_VALUE (one of more than 400 characters never is).
+
+    No label has to stand near it, so this is a question only for a note that contains_credential_block()
+    names and holds_key_block() does not.
+    """
+    for text in dict.fromkeys((_plain(line), _shown(line))):
+        for ends, mixed in _WORD_ENDS:
+            words = [word.strip("\"'`,;()[]{}<>") for word in ends.split(text)]
+            if mixed:
+                words += [side for pair in map(_PAIR.fullmatch, words) if pair for side in pair.groups()]
+                words += _LOGIN_PART.findall(text)
+            for word in dict.fromkeys(words):
+                if len(word) >= 8 and (_is_jumbled(word) or mixed and any(map(str.isalpha, word))
+                                       and any(map(str.isdigit, word))) \
+                        and (len(word) > 400 or not _NO_VALUE.fullmatch(word.rstrip(".:!?*"))):
+                    return True
+    return False
+
+
+def _holds_key_text(lines: list[str]) -> bool:
+    """Whether the note has a full line of key text, a block that private_key_blocks()
+    finds, or two lines in a row that look like key text and mix capitals, small
+    letters and digits."""
+    if any(map(_has_full_line, lines)) or private_key_blocks(lines):
+        return True
+    before = False
+    for line in lines:
+        if not line.strip(" \t>"):
+            continue
+        mixed = _kinds(line) == 3 and _key_text(line) is True
+        if mixed and before:
+            return True
+        before = mixed
+    return False
+
+
+def holds_key_block(text: str) -> bool:
+    """Whether a search has to leave the note out because of a key block in it.
+
+    True for a note with a header, however it is written: the verb as a word of
+    its own, or split, with lookalikes or with tags between its letters, and a
+    credential word shortly behind it, on one line or over three that are not
+    blank. Also for a
+    note with other signs of a key, as _holds_key_text() lists them, when a
+    piece of the verb and a credential word stand anywhere in it. Never true
+    where contains_credential_block() is false. Words such as "login" or
+    "plugin" are no verb here. A disguised header above text that does not look
+    like a key can be missed, so what a search shows of a note goes through the
+    masking all the same, and where contains_credential_block() is true, through
+    has_value_look() as well.
+    """
+    folded = fold(text)
+    variants, footer = [folded], False
+    if "<" in folded:
+        shown = _without_hidden(folded)
+        variants += dict.fromkeys((_SHORT_TAG.sub("", shown), _QUOTED_TAG.sub("", shown)))
+    for variant in variants:
+        for words in _FRAMED.findall(variant):
+            squashed = _squash(words, True, framed=True)
+            footer = footer or squashed.startswith("end") and any(
+                pattern.search(squashed, 3) for pattern in _CREDENTIAL_PATTERNS)
+            verb = _FRAMED_VERB.search(squashed)
+            if verb and any(pattern.search(squashed, verb.end()) for pattern in _FRAMED_WORDS):
+                return contains_credential_block(text)
+        # Blank lines can stand between the parts of a header.
+        lines, bare = ([line for line in form.split("\n") if line.strip()] for form in (variant, _without_words(variant)))
+        letters = [_NOT_A_LETTER.sub("", line) for line in bare]
+        for index in range(len(lines)):
+            if _THREE_OF_BEGIN.search("".join(letters[index:index + 3])) and _header_in(
+                    "\n".join(lines[index:index + 3]), "\n".join(bare[index:index + 3])):
+                return contains_credential_block(text)
+    return (footer or _holds_key_text(text.splitlines())) and _wide_header(variants) and contains_credential_block(text)
