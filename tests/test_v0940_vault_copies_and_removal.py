@@ -802,7 +802,7 @@ class RemovalTests(VaultCase):
         record = self.vault / state.STATE_REL
         self.install()
         state.record_install_state(self.vault)
-        going = f"  설치 기록(설치한 그대로인 플러그인 파일이 남지 않으므로 함께 지움)\n    - {state.STATE_REL}\n"
+        going = f"  설치 기록(이 기록에 엔진 파일로 적힌 파일이 남지 않으므로 함께 지움)\n    - {state.STATE_REL}\n"
         self.assertIn(going, run_cli(*call)[1])
         self.append(WORKFLOW_RULE)
         for apply in ((), ("--apply",)):
