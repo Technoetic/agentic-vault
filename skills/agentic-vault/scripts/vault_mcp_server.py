@@ -226,7 +226,6 @@ def _strip_block_html_comments(text: str) -> tuple[str, int]:
 
 _IGNORABLES = _scan.IGNORABLES
 _fold = _scan.fold
-_NON_RENDERING = _scan._NON_RENDERING
 _NON_RENDERING_NAMES = _scan.NON_RENDERING_NAMES
 _key_block_header = _scan.key_block_header
 
@@ -257,7 +256,7 @@ def _visible_lines(text: str, *, markdown: bool) -> tuple[str, list[str], int]:
     cleaned, removed = _strip_block_html_comments(cleaned)
     visible = cleaned
     while True:
-        stripped = _NON_RENDERING.sub(lambda match: "\n" * match.group(0).count("\n"), visible)
+        stripped = _scan.blank_elements(visible)
         if stripped == visible:
             return cleaned, visible.split("\n"), removed
         visible = stripped
