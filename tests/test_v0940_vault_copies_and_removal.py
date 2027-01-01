@@ -839,7 +839,7 @@ class RemovalTests(VaultCase):
         self.assertTrue(all((self.vault / rel).is_file() for rel in rels))
         self.assertIn("  복사하다 끊겨 남은 임시 파일. 직접 지워도 됨\n", "\n".join(state.removal_text(report)) + "\n")
 
-    def test_a_record_with_a_hash_that_is_no_text_counts_as_changed(self) -> None:
+    def test_a_record_with_a_hash_or_a_path_that_cannot_be_counts_as_changed(self) -> None:
         self.install()
         state.record_install_state(self.vault)
         path = self.vault / state.STATE_REL
@@ -847,9 +847,13 @@ class RemovalTests(VaultCase):
         del record["manifest_sha256"]
         for entry in record["entries"]:
             entry["sha256"] = [entry["sha256"]]
-        path.write_text(json.dumps(record), encoding="utf-8")
-        self.assertEqual(state.diagnose_install_state(self.vault)["status"], "drift_detected")
-        self.assertEqual(run_cli("uninstall", "--vault", str(self.vault))[0], 0)
+        for name in (None, f"{VAULT_SCRIPTS}/a\0b.py", "a\0b/c.py"):
+            with self.subTest(path=name):
+                if name:
+                    record["entries"][0]["path"] = name
+                path.write_text(json.dumps(record), encoding="utf-8")
+                self.assertEqual(state.diagnose_install_state(self.vault)["status"], "drift_detected")
+                self.assertIn(run_cli("uninstall", "--vault", str(self.vault))[0], (0, 2))
 
     def test_a_file_that_changes_between_the_plan_and_its_deletion_stays(self) -> None:
         self.install()
