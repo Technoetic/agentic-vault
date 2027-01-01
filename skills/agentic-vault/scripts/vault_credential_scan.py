@@ -1281,7 +1281,7 @@ def _is_service_key(key: str) -> bool:
 # A value that every label pattern of the shared filter accepts.
 _LABEL_PROBE = "Bearer Zq7x9Kw2Lm"
 _PASSWORD_LABEL = re.compile(
-    r"(?:password|passwd|pwd|비밀\s?번호|비번|패스워드)\Z", re.IGNORECASE)
+    r"(?:password|passwd|비밀\s?번호|비번|패스워드)\Z", re.IGNORECASE)
 # Labels that the shared filter does not know, as the last word of a label or of a name (GITHUB_TOKEN, authToken).
 _MORE_LABELS = re.compile(
     r"(?:(?<![A-Za-z0-9])|(?<=(?-i:[a-z]))(?=(?-i:[TPS])))"
@@ -1353,8 +1353,8 @@ _BESIDE = _Label(sure=False, strong=True, digits=True, aws=True)
 _ANY_LABEL = _Label(sure=False, strong=False, digits=False)
 
 
-def _label(text: str, *, cell: bool = False) -> _Label | None:
-    """The label that is all of this text, if the shared filter or _MORE_LABELS knows it."""
+def _label(text: str, *, cell: bool = False, known_only: bool = False) -> _Label | None:
+    """The label that is all of this text, if the shared filter or, without ``known_only``, _MORE_LABELS knows it."""
     text = _shown(text)
     if len(text) > 200:
         return None
@@ -1365,12 +1365,12 @@ def _label(text: str, *, cell: bool = False) -> _Label | None:
     if not text or not (sure or short) or _STATEMENT.match(text):
         return None
     if not secret_filter._matches_sensitive(f"{text}: {_LABEL_PROBE}"):
-        more = _MORE_LABELS.search(text)
+        more = None if known_only else _MORE_LABELS.search(text)
         if not more:
             return None
         if more["token"]:       # also counts text, like "토큰"
             return _Label(sure, strong=False, digits=False, known=False)
-        return _Label(sure, strong=short, digits=sure or _PASSWORD_LABEL.search(text) is not None,
+        return _Label(sure, strong=short, digits=sure or not more["aws"],
                       known=False, aws=more["aws"] is not None)
     strong = secret_filter._CREDENTIAL_LABEL.search(text) is not None
     # "토큰" also counts text, and a number beside an API key is a count.
@@ -1464,7 +1464,7 @@ def _level(line: str) -> tuple[int, bool]:
     return len(line) - len(text), text.startswith(("- ", "* ", "+ "))
 
 
-def values_below_labels(lines: list[str]) -> dict[int, int]:
+def values_below_labels(lines: list[str], *, known_only: bool = False) -> dict[int, int]:
     """Value line -> label line of every secret written below or beside its label; a service key -> its own line.
 
     The label stands alone: as a line, a heading, a list item or a table
@@ -1472,8 +1472,10 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
     code fence, the first one inside), in a table the same column of every row
     below a header cell, and the cell beside a label. On the line of the label
     itself the shared filter finds "password: x"; here are the spellings that
-    it does not know.
+    it does not know. ``known_only`` leaves out the service keys and the labels
+    of _MORE_LABELS, which it does not know in any spelling.
     """
+    beside = _BESIDE._replace(aws=not known_only)
     found: dict[int, int] = {}
     columns: dict[int, _Label] = {}
     header = 0
@@ -1485,7 +1487,7 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
             table = True
             columns = {position: label
                        for position, cell in enumerate(_cells(lines[header]))
-                       if (label := _label(cell, cell=True))}
+                       if (label := _label(cell, cell=True, known_only=known_only))}
             continue
         if not cells:
             columns = {}
@@ -1496,17 +1498,20 @@ def values_below_labels(lines: list[str]) -> dict[int, int]:
         # Outside a table "|" is mostly a shell pipe or a pattern.
         if table or line.lstrip(" \t>").startswith("|"):
             for left, right in zip(cells, cells[1:]):
-                if not _MIXERS.isdisjoint(right) and _is_value(right, _BESIDE) \
-                        and (label := _label(left)) and _is_value(right, label):
+                if not _MIXERS.isdisjoint(right) and _is_value(right, beside) \
+                        and (label := _label(left, known_only=known_only)) and _is_value(right, label):
                     found.setdefault(index, index)
-        if _has_service_key(line) or _value_beside(line):
+        if known_only:
+            if _value_beside(line, known_only=True):
+                found[index] = index
+        elif _has_service_key(line) or _value_beside(line):
             found.setdefault(index, index)
         if len(cells) > 1 or not line.strip(" \t\r\n>"):
             continue
         below = _next_line(lines, index)
         if below and _may_be_label(line, lines[below]) \
                 and not _NEW_BLOCK.match(lines[below]) \
-                and (label := _label(line)) and _is_value(
+                and (label := _label(line, known_only=known_only)) and _is_value(
                     lines[below], label, _level(lines[below]) <= _level(line)):
             found[below] = index
     return found
@@ -1520,15 +1525,15 @@ _SEPARATOR = re.compile(r"[:=\uff1a\uff1d]")
 _FIELD_VALUE = re.compile(r"\s*([\"'])(.*?)\1[,}]|(.*?)(?:&(?:amp;)?[\w.\[\]-]+=|\Z)", re.DOTALL)
 
 
-def _value_beside(line: str) -> bool:
+def _value_beside(line: str, *, known_only: bool = False) -> bool:
     """Whether the line has a value behind a label that the shared filter does not know, because of its
-    spelling (**Password:** x, DB_PASSWORD=x, API key: x) or at all (token: x, PWD=x)."""
+    spelling (**Password:** x, DB_PASSWORD=x, API key: x) or, without ``known_only``, at all (token: x, PWD=x)."""
     text = _WRITTEN_APART.sub(r"\1_", line.translate(_WORD_SIGNS))
-    places = [found.end() for found in islice(_MORE_PLACES.finditer(line), 32)]
+    places = [] if known_only else [found.end() for found in islice(_MORE_PLACES.finditer(line), 32)]
     if text != line:
         places += [found.end() for found in _SEPARATOR.finditer(text, 0, 400)][:8]
     for place in dict.fromkeys(places):
-        label, value = _label(text[max(0, place - 200):place]), text[place:place + 400]
+        label, value = _label(text[max(0, place - 200):place], known_only=known_only), text[place:place + 400]
         if label and not label.known:
             # A "_" can belong to the value, and the label can stand behind other fields: Uid=x;Pwd=y.
             label = label._replace(strong=label.digits)

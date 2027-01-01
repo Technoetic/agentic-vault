@@ -657,7 +657,8 @@ class ServerMaskingTests(SearchCase):
         for number in range(6):
             self.write(f"20-knowledge/{number}.md", "# 창고\n창고 온도는 4도이다.\n둘째 줄\n")
         original, seen = mcp._scan.values_below_labels, []
-        with mock.patch.object(mcp._scan, "values_below_labels", lambda lines: seen.append(len(lines)) or original(lines)):
+        with mock.patch.object(mcp._scan, "values_below_labels",
+                               lambda lines, **narrow: seen.append(len(lines)) or original(lines, **narrow)):
             self.call("vault_recall", query="창고 온도", limit=2)
         self.assertEqual(seen.count(3), 2)
 

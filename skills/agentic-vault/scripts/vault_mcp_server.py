@@ -230,16 +230,17 @@ _NON_RENDERING_NAMES = _scan.NON_RENDERING_NAMES
 _key_block_header = _scan.key_block_header
 
 
-def _hidden_lines(lines: list[str]) -> set[int]:
-    """Lines that hold a secret only together with the lines around them.
+def _hidden_lines(lines: list[str], *, known_only: bool = False) -> set[int]:
+    """Lines that hold a secret only together with the lines around them, or in a form that the shared filter misses.
 
     These are the lines of a private key and a value below its label. The label
-    goes too where the two together would still read as a secret.
+    goes too where the two together would still read as a secret. ``known_only``
+    leaves out the labels and keys that the shared filter does not know at all.
     """
     hidden: set[int] = set()
     for first, (last, _closed) in _scan.private_key_blocks(lines).items():
         hidden.update(range(first, last + 1))
-    for value, label in _scan.values_below_labels(lines).items():
+    for value, label in _scan.values_below_labels(lines, known_only=known_only).items():
         hidden.add(value)
         if _is_sensitive(f"{lines[label]}\n{REDACTION_MARKER}"):
             hidden.add(label)
@@ -270,6 +271,12 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     normalization-only variant) is redacted whole, a key-block header starts
     block redaction through its footer line, and text that still matches at
     the end is withheld entirely rather than partially released.
+
+    A line that goes whole takes a second label on it out of that last check,
+    and the value of this label can stand on the next line. So the labels and
+    keys that the shared filter does not know hide their lines only after the
+    check, on top of its answer, and the lines below each line that went whole
+    are asked about together with what stood on it.
     """
     cleaned, lines, redactions = _visible_lines(text, markdown=markdown)
     out_lines: list[str] = []
@@ -285,24 +292,49 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     # The scanner starts at a header; key text above a footer that has none,
     # or whose header was in a removed comment, goes here, and so does a value
     # below its label, which would withhold the note.
-    masked |= _hidden_lines(lines)
+    masked |= _hidden_lines(lines, known_only=True)
+    counts: list[int] = []
     for index, line in enumerate(lines):
+        count = 1
         if index in masked:
-            redactions += 1
-            out_lines.append(REDACTION_MARKER)
-            continue
-        matches = list(secret_filter.SENSITIVE.finditer(line))
-        if matches:
-            redactions += len(matches)
-            line = secret_filter.SENSITIVE.sub(REDACTION_MARKER, line)
-        if _is_sensitive(line):
-            redactions += 1
             line = REDACTION_MARKER
+        else:
+            line, count = secret_filter.SENSITIVE.subn(REDACTION_MARKER, line)
+            if _is_sensitive(line):
+                count += 1
+                line = REDACTION_MARKER
         out_lines.append(line)
+        counts.append(count)
     result = "\n".join(out_lines).translate(_IGNORABLES)
     if _is_sensitive(result):
-        return WITHHELD_TEXT, redactions + 1
+        return WITHHELD_TEXT, redactions + sum(counts) + 1
+    more = _hidden_lines(lines) - masked
+    for index in more:
+        out_lines[index], counts[index] = REDACTION_MARKER, 1
+    below = _below_hidden(lines, out_lines, masked | more)
+    for index in below:
+        out_lines[index], counts[index] = REDACTION_MARKER, 1
+    redactions += sum(counts)
+    if more or below:
+        result = "\n".join(out_lines).translate(_IGNORABLES)
+        if _is_sensitive(result):
+            return WITHHELD_TEXT, redactions + 1
     return result, redactions
+
+
+def _below_hidden(lines: list[str], shown: list[str], hidden: set[int]) -> set[int]:
+    """The shown lines that end a secret which starts on a line that is hidden whole."""
+    found: set[int] = set()
+    reach = 0       # as many lines with text as _ends_a_secret() looks back
+    for index, line in enumerate(shown):
+        if index in hidden:
+            reach = 3
+        elif reach and secret_filter._normalized(lines[index]).strip():
+            reach -= 1
+            if _ends_a_secret(lines, index, line):
+                found.add(index)
+                reach = 3
+    return found
 
 
 def _hidden_in_versions(lines: list[str]) -> tuple[list[list[str]], set[int] | None]:

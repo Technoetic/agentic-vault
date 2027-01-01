@@ -192,6 +192,77 @@ class ServiceKeyTests(unittest.TestCase):
         self.assertLessEqual(asked.call_count, 40)
 
 
+class SecondLabelTests(unittest.TestCase):
+    """Two secrets on one line, and the value of the second on the next line.
+
+    The line goes whole for its first value. With it goes the second label, and the last check of the tool
+    server, which withholds a note with a secret over two lines, can miss the value below.
+    """
+
+    NEW = (f"token: {TOKEN}", f"GITHUB_TOKEN={TOKEN}", "PWD=Summer2026!", f"AWS_SECRET_ACCESS_KEY={AWS[1]}", KEYS["glpat"],
+           "PRIVATE-TOKEN: " + KEYS["glpat"], f'curl -H "PRIVATE-TOKEN: {KEYS["glpat"]}')
+    OLD = (f"DB_PASSWORD={TOKEN}", f"**Password:** {TOKEN}", f"API key: {TOKEN}")
+    GAPS = ("\n", "\n\n", "\n  ", "\n<!-- x -->\n")
+    BELOW = "Yg6Ea2" + "Ye4"
+
+    def test_a_note_that_was_withheld_is_withheld(self) -> None:
+        """v0.94.0, which did not know the first value, withheld each of these notes."""
+        for first in self.NEW:
+            for second in ("| password:", "| secret =", '" -H "Authorization: Bearer'):
+                for gap in self.GAPS:
+                    with self.subTest(first=first[:12], second=second, gap=gap):
+                        text = f"{FIRST}\n{first} {second}{gap}{self.BELOW}\n{LAST}"
+                        self.assertEqual(server._clean_text(text, markdown=True)[0], server.WITHHELD_TEXT)
+
+    def test_the_line_below_goes_with_a_form_that_was_known(self) -> None:
+        for first in (*self.OLD, *self.NEW):
+            for second in ("Authorization: Bearer", "; password:", "/ 비밀번호:"):
+                for gap in self.GAPS:
+                    with self.subTest(first=first[:12], second=second, gap=gap):
+                        text = f"{FIRST}\n{first} {second}{gap}{self.BELOW}\n{LAST}"
+                        cleaned, _redactions = server._clean_text(text, markdown=True)
+                        self.assertNotIn(self.BELOW, cleaned)
+                        self.assertNotIn(first[-8:], cleaned)
+        for first in self.OLD:      # the rest of the note stays
+            cleaned, redactions = server._clean_text("\n".join([FIRST, f"{first} Authorization: Bearer", self.BELOW, LAST]), markdown=True)
+            self.assertEqual((cleaned, redactions), ("\n".join([FIRST, *[server.REDACTION_MARKER] * 2, LAST]), 2))
+
+    def test_a_hidden_value_can_end_with_the_next_label(self) -> None:
+        text = "\n".join([FIRST, f"API key: {TOKEN} Authorization: Bearer", f"{self.BELOW} Authorization: Bearer", self.BELOW[::-1], LAST])
+        cleaned, _redactions = server._clean_text(text, markdown=True)
+        for value in (TOKEN, self.BELOW, self.BELOW[::-1]):
+            self.assertNotIn(value, cleaned)
+
+    def test_the_lines_below_a_hidden_line_stay(self) -> None:
+        below = ["the next line", "", "user: admin", "login: bob", "password 안내", LAST]
+        for first in (*self.OLD, *self.NEW):
+            with self.subTest(first=first[:12]):
+                cleaned, redactions = server._clean_text("\n".join([FIRST, first, *below]), markdown=True)
+                self.assertEqual((cleaned, redactions), ("\n".join([FIRST, server.REDACTION_MARKER, *below]), 1))
+
+    def test_the_narrow_answer_leaves_the_new_forms_out(self) -> None:
+        for line in (*KEYS.values(), *LABELLED):
+            with self.subTest(line=line[-40:]):
+                self.assertEqual(scan.values_below_labels([line, "", "x"], known_only=True), {})
+        for *lines, value in BELOW:
+            self.assertEqual(scan.values_below_labels([line.format(value) for line in lines], known_only=True), {})
+        for lines in (*([line] for line in self.OLD), ["비밀번호:", TOKEN], ["| password |", "|---|", f"| {TOKEN} |"]):
+            found = scan.values_below_labels(lines)
+            self.assertTrue(found)
+            self.assertEqual(scan.values_below_labels(lines, known_only=True), found)
+
+    def test_the_commit_check_says_that_a_second_secret_is_left(self) -> None:
+        """Line 0 stands for a secret that only the whole note shows; v0.94.0 gave it, too."""
+        config = health.validate_config(CommitCheckTests.CONFIG)
+        head = '---\ntitle: "t"\n---\n'
+        for first in (*self.NEW, *self.OLD):
+            for second, lines in ((" Authorization: Bearer", [0, 4]), ("", [4])):
+                with self.subTest(first=first[:12], second=second):
+                    note = f"{head}{first}{second}\n{self.BELOW}\n"
+                    found = health.staged_extension_warnings({"a.md": note}, config, [health.StagedChange("M", "a.md")], incomplete=False)
+                    self.assertEqual(sorted(x["line"] for x in found if x["code"] == "egress-secret"), lines)
+
+
 class CommitCheckTests(unittest.TestCase):
     """A commit that holds such a value is warned about and goes through."""
 

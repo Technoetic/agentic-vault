@@ -3268,12 +3268,18 @@ def _secret_lines(text: str, known: bool) -> list[int]:
 
 
 def _secret_left(text: str, rows: list[int]) -> bool:
-    """Whether the shared check still finds something when the named lines are out: a secret over two lines has no number."""
-    from secret_filter import _matches_sensitive
+    """Whether the shared check still finds something when the named lines are out: a secret over two lines has no
+    number. It can also start on a named line, behind the value that the line is named for."""
+    from secret_filter import SENSITIVE, _matches_sensitive
     lines = _LINE_BREAK_RE.split(text)
+    left = lines[:]
     for row in rows:
-        lines[row - 1] = "-"
-    return _matches_sensitive("\n".join(lines))
+        left[row - 1] = "-"
+    if _matches_sensitive("\n".join(left)):
+        return True
+    starts = [(row, SENSITIVE.sub("-", lines[row - 1])) for row in rows]
+    return any(not _matches_sensitive(start) and _matches_sensitive("\n".join([start, *left[row:row + 3]]))
+               for row, start in starts)
 
 
 def _secrets_in_commit(notes: dict[str, str], config: dict) -> tuple[list[dict], int]:
