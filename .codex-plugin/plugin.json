@@ -1,6 +1,6 @@
 {
   "name": "agentic-vault",
-  "version": "0.95.0",
+  "version": "0.95.1",
   "description": "Shared Markdown memory, bounded session context, source-attributed recall and verified backups for Codex and Claude Code.",
   "author": {
     "name": "전문준"
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "Agentic Vault",
     "shortDescription": "Shared file-based memory for Codex and Claude Code.",
-    "longDescription": "Agentic Vault keeps handoffs, decisions and source notes in plain Markdown for Claude Code, Codex and Antigravity CLI. A hook gives a new session the last handoff; Codex runs it only after you trust it in /hooks, and in Antigravity CLI its effect is unconfirmed. Search returns note paths and line numbers, and an optional commit check stops notes with broken front matter. It needs Python 3.10 or later and Git (Git Bash on Windows). Its hooks and engine scripts use no packages and no network. It writes notes, settings, reports and run records in the vault, and backup copies in a folder that you name. Limits: pattern-based masking can miss a secret, and --no-verify skips the git hooks. Release notes are in docs/releases/ of the repository. Release v0.95.0 withholds more kinds of keys, leaves out an unfilled template, asks before setup in a folder with notes, and attests its release files.",
+    "longDescription": "Agentic Vault keeps handoffs, decisions and source notes in plain Markdown for Claude Code, Codex and Antigravity CLI. A hook gives a new session the last handoff; Codex runs it only after you trust it in /hooks, and in Antigravity CLI its effect is unconfirmed. Search returns note paths and line numbers, and an optional commit check stops notes with broken front matter. It needs Python 3.10 or later and Git (Git Bash on Windows). Its hooks and engine scripts use no packages and no network. It writes notes, settings, reports and run records in the vault, and backup copies in a folder that you name. Limits: pattern-based masking can miss a secret, and --no-verify skips the git hooks. Release notes are in docs/releases/ of the repository. Release v0.95.1 hides values below second, spaced or broken labels, warns on skipped init files, and uses CPU-time tests.",
     "developerName": "Technoetic",
     "category": "Productivity",
     "capabilities": [
