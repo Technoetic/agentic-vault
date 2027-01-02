@@ -1538,6 +1538,46 @@ def values_below_labels(lines: list[str], *, known_only: bool = False, baseline:
 
 
 _AUTH_VALUE_LABEL = _Label(sure=True, strong=True, digits=True, known=True)
+_MD_LIST_NUM = re.compile(r"\d{1,6}[.)][ \t]+")
+_YAML_BLOCK_TAIL = re.compile(r"\s*[|>][+-]?\d?\s*\Z")
+
+
+def _strip_md_lead(text: str) -> str:
+    """Strip leading Markdown quote/heading/bullet/numbered-list markers without touching 1-char 'X:' tails."""
+    pos = 0
+    end = len(text)
+    while pos < end:
+        while pos < end and text[pos] in " \t":
+            pos += 1
+        if pos >= end:
+            break
+        ch = text[pos]
+        if ch == ">":
+            pos += 1
+            continue
+        if ch == "#":
+            h = pos
+            while h < end and text[h] == "#":
+                h += 1
+            if h < end and text[h] in " \t":
+                pos = h + 1
+                continue
+        if ch in "-*+" and pos + 1 < end and text[pos + 1] in " \t":
+            pos += 2
+            continue
+        match = _MD_LIST_NUM.match(text, pos)
+        if match:
+            pos = match.end()
+            continue
+        break
+    return text[pos:]
+
+
+def _fast_shown(line: str) -> str:
+    """Return _shown(line) while skipping regex/normalization on plain ASCII/Hangul lines."""
+    if "<" not in line and not _CHANGED_BY_PLAIN.search(line):
+        return line
+    return _shown(line)
 
 
 def _is_ascii_word_char(ch: str) -> bool:
@@ -1582,7 +1622,7 @@ def _head_word(text: str, ascii_mode: bool) -> str | None:
 
 def _trailing_label(line: str) -> _Label | None:
     """The label standing at the end of a line after an earlier secret and a separator."""
-    shown = _shown(line)
+    shown = _fast_shown(line)
     tail_src = shown[-160:] if len(shown) > 160 else shown
     text = _bare(re.sub(r"\s[|>][+-]?\d?\s*$", "", tail_src))
     if not text.endswith((":", "=")):
@@ -1609,12 +1649,12 @@ def _trailing_label(line: str) -> _Label | None:
 
 def _broken_label(prev_line: str, cur_line: str) -> tuple[_Label | None, bool]:
     """A label split once mid-word across two adjacent lines, when the joined word is a known label."""
-    prev = _shown(prev_line).rstrip(" \t\r\n*_~\"'`")
+    prev = _fast_shown(prev_line).rstrip(" \t\r\n*_~\"'`")
     tw = _tail_word(prev)
     if tw is None:
         return None, False
     tw_start, tail_word = tw
-    cur = _unmarked(_shown(cur_line)).lstrip(" \t")
+    cur = _strip_md_lead(_fast_shown(cur_line)).rstrip(" \t\r\n")
     head = _head_word(cur, tail_word.isascii())
     if head is None:
         return None, False
@@ -1629,6 +1669,16 @@ def _broken_label(prev_line: str, cur_line: str) -> tuple[_Label | None, bool]:
             if all(w.replace("_", "").replace("-", "").isalpha() for w in part):
                 prefixes.append(" ".join(part) + " ")
     prefixes.append("")
+    rest = cur[len(head):].lstrip(" \t*_~\"'`")
+    if rest and rest[0] in ":=\uff1a\uff1d" \
+            and rest[1:].strip(" \t\r\n*_~\"'`") \
+            and not _YAML_BLOCK_TAIL.fullmatch(rest[1:]):
+        if not (_value_beside(cur_line) or secret_filter._matches_sensitive(cur_line)):
+            for prefix in prefixes:
+                joined = f"{prefix}{tail_word}{cur}"
+                if _value_beside(joined) or secret_filter._matches_sensitive(joined):
+                    return None, True
+        return None, False
     if len(cur) <= 200:
         for prefix in prefixes:
             label = _label(f"{prefix}{tail_word}{cur}")
@@ -1636,12 +1686,6 @@ def _broken_label(prev_line: str, cur_line: str) -> tuple[_Label | None, bool]:
                 if _label(cur_line) is not None or _value_beside(cur_line) or secret_filter._matches_sensitive(cur_line):
                     return None, False
                 return label, False
-    after_head = cur[len(head):len(head) + 12]
-    if any(ch in after_head for ch in ":="):
-        joined = f"{prefixes[0]}{tail_word}{cur}"
-        if (_value_beside(joined) or secret_filter._matches_sensitive(joined)) \
-                and not (_value_beside(cur_line) or secret_filter._matches_sensitive(cur_line)):
-            return None, True
     return None, False
 
 

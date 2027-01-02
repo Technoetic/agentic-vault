@@ -179,6 +179,61 @@ class BrokenLabelTests(unittest.TestCase):
         self.assertFalse(_search_hidden(text, JUMBLED))
         self.assertFalse(_start_hidden(text, JUMBLED))
 
+    def test_one_char_tail_broken_labels_including_crlf_and_trailing_space(self) -> None:
+        # Regression for Round 1 Major Finding #1: _LINE_MARKS must not strip 1-char tails like '번:' or 'd:'.
+        pairs = (
+            ("비", "번:"), ("암", "호:"), ("토", "큰:"), ("비밀번", "호:"),
+            ("passwor", "d:"), ("pw", "d:"), ("API ke", "y:"), ("toke", "n:"), ("secre", "t:"),
+            (f"DB_PASSWORD={FIRST} 비", "번:"),
+        )
+        for head, tail in pairs:
+            for eol, sp in (("\n", ""), ("\r\n", ""), ("\n", " ")):
+                text = f"{head}{eol}{tail}{sp}{eol}{JUMBLED}{eol}"
+                with self.subTest(head=head, tail=tail, eol=repr(eol), sp=repr(sp)):
+                    self.assertTrue(_read_hidden(text, JUMBLED))
+                    self.assertTrue(_search_hidden(text, JUMBLED))
+                    self.assertTrue(_start_hidden(text, JUMBLED))
+
+    def test_broken_label_with_same_line_value_hides_line2_not_line3(self) -> None:
+        # Regression for Round 1 Major Finding #2: same-line value triggers beside_hit without touching line 3.
+        unrelated = "a1b2c3d4"
+        cases = (
+            (f"pass\nword: {JUMBLED}\n{unrelated}\n", False),
+            (f"sec\nret: {JUMBLED}\n{unrelated}\n", False),
+            (f"API_K\nEY: {JUMBLED}\n{unrelated}\n", False),
+            (f"access_t\noken: {JUMBLED}\n{unrelated}\n", False),
+            (f"비\n번: {JUMBLED}\n{unrelated}\n", False),
+            # secret_filter matches `비밀\s*번호` across lines, so _clean_text already withholds whole in v0.95.0.
+            (f"비밀\n번호: {JUMBLED}\n{unrelated}\n", True),
+            (f"DB_PASSWORD={FIRST} pass\nword: {JUMBLED}\n{unrelated}\n", False),
+            (f"pass\nword={JUMBLED}\n{unrelated}\n", False),
+        )
+        for text, already_withheld in cases:
+            with self.subTest(text=text.splitlines()[:2]):
+                vbl = scan.values_below_labels(text.splitlines())
+                self.assertIn(1, vbl)
+                self.assertNotIn(2, vbl)
+                self.assertTrue(_read_hidden(text, JUMBLED))
+                self.assertTrue(_search_hidden(text, JUMBLED))
+                self.assertTrue(_start_hidden(text, JUMBLED))
+                if already_withheld:
+                    cleaned, _ = server._clean_text(text, markdown=True)
+                    self.assertEqual(cleaned, server.WITHHELD_TEXT)
+                else:
+                    self.assertFalse(_read_hidden(text, unrelated))
+                self.assertFalse(_search_hidden(text, unrelated))
+                self.assertFalse(_start_hidden(text, unrelated))
+
+    def test_below_hidden_on_large_benign_list_is_fast(self) -> None:
+        # Regression for Round 1 Major Finding #3: benign bullet lists must not run _ends_a_secret per line.
+        import time
+        lines = [f"- 2026-12-01 09:00 | Claude | [ops] entry number {i}" for i in range(5_000)]
+        t0 = time.process_time()
+        found = server._below_hidden(lines, lines, reach_limit=4, strip_marks=True)
+        elapsed = time.process_time() - t0
+        self.assertEqual(found, set())
+        self.assertLess(elapsed, 0.25)
+
 
 class VaultInitBudgetReasonsTests(unittest.TestCase):
     """Item 4: `/vault-init` section 7 names both EVIDENCE_BUDGET_REASONS."""

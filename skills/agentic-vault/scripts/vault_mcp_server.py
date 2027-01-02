@@ -230,6 +230,23 @@ _NON_RENDERING_NAMES = _scan.NON_RENDERING_NAMES
 _key_block_header = _scan.key_block_header
 
 
+def _label_hidden_lines(lines: list[str], value_map: dict[int, int]) -> set[int]:
+    """Turn a value->label map into the set of lines to hide, adding labels that stay sensitive with [redacted]."""
+    hidden: set[int] = set()
+    for value, label in value_map.items():
+        hidden.add(value)
+        if _is_sensitive(f"{lines[label]}\n{REDACTION_MARKER}"):
+            hidden.add(label)
+    return hidden
+
+
+def _key_block_lines(lines: list[str]) -> set[int]:
+    hidden: set[int] = set()
+    for first, (last, _closed) in _scan.private_key_blocks(lines).items():
+        hidden.update(range(first, last + 1))
+    return hidden
+
+
 def _hidden_lines(lines: list[str], *, known_only: bool = False, baseline: bool = False) -> set[int]:
     """Lines that hold a secret only together with the lines around them, or in a form that the shared filter misses.
 
@@ -238,14 +255,9 @@ def _hidden_lines(lines: list[str], *, known_only: bool = False, baseline: bool 
     leaves out the labels and keys that the shared filter does not know at all.
     ``baseline`` keeps the v0.95.0 verdict so v0.95.1 additions apply strictly on top.
     """
-    hidden: set[int] = set()
-    for first, (last, _closed) in _scan.private_key_blocks(lines).items():
-        hidden.update(range(first, last + 1))
-    for value, label in _scan.values_below_labels(lines, known_only=known_only, baseline=baseline).items():
-        hidden.add(value)
-        if _is_sensitive(f"{lines[label]}\n{REDACTION_MARKER}"):
-            hidden.add(label)
-    return hidden
+    return _key_block_lines(lines) | _label_hidden_lines(
+        lines, _scan.values_below_labels(lines, known_only=known_only, baseline=baseline),
+    )
 
 
 def _visible_lines(text: str, *, markdown: bool) -> tuple[str, list[str], int]:
@@ -293,8 +305,10 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     # The scanner starts at a header; key text above a footer that has none,
     # or whose header was in a removed comment, goes here, and so does a value
     # below its label, which would withhold the note.
-    masked |= _hidden_lines(lines, known_only=True)
+    key_lines = _key_block_lines(lines)
+    masked |= key_lines | _label_hidden_lines(lines, _scan.values_below_labels(lines, known_only=True))
     counts: list[int] = []
+    any_whole_hidden = False
     for index, line in enumerate(lines):
         count = 1
         if index in masked:
@@ -304,13 +318,27 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
             if _is_sensitive(line):
                 count += 1
                 line = REDACTION_MARKER
+        if line == REDACTION_MARKER:
+            any_whole_hidden = True
         out_lines.append(line)
         counts.append(count)
     result = "\n".join(out_lines).translate(_IGNORABLES)
     if _is_sensitive(result):
         return WITHHELD_TEXT, redactions + sum(counts) + 1
+    vbl_full = _scan.values_below_labels(lines)
+    if not vbl_full and not any_whole_hidden:
+        # Fast benign path: v0.95.0 hides nothing here; only check list/quote value lines if stripping reveals a secret.
+        below = _below_hidden(lines, out_lines, reach_limit=4, strip_marks=True)
+        for index in below:
+            out_lines[index], counts[index] = REDACTION_MARKER, 1
+        redactions += sum(counts)
+        if below:
+            result = "\n".join(out_lines).translate(_IGNORABLES)
+            if _is_sensitive(result):
+                return WITHHELD_TEXT, redactions + 1
+        return result, redactions
     # Build the exact v0.95.0 answer first so nothing it withholds can ever be shown.
-    more_base = _hidden_lines(lines, baseline=True) - masked
+    more_base = (_label_hidden_lines(lines, _scan.values_below_labels(lines, baseline=True)) if vbl_full else set()) - masked
     for index in more_base:
         out_lines[index], counts[index] = REDACTION_MARKER, 1
     below_base = _below_hidden(lines, out_lines, reach_limit=3, strip_marks=False)
@@ -321,7 +349,7 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
         if _is_sensitive(result):
             return WITHHELD_TEXT, redactions + sum(counts) + 1
     # Apply v0.95.1 additions strictly on top of the v0.95.0 answer.
-    more = _hidden_lines(lines) - (masked | more_base | below_base)
+    more = (_label_hidden_lines(lines, vbl_full) if vbl_full else set()) - (masked | more_base | below_base)
     for index in more:
         out_lines[index], counts[index] = REDACTION_MARKER, 1
     below = _below_hidden(lines, out_lines, reach_limit=4, strip_marks=True)
@@ -366,6 +394,11 @@ def _below_hidden(
     """The shown lines that end a secret which starts on a line that is hidden whole,
     or (when ``strip_marks`` is true) a list/quote value line that ends a secret from above."""
     found: set[int] = set()
+    # When reach == 0 (no hidden line above), a marked value line can only complete a
+    # secret_filter.SENSITIVE match if the note with list/quote prefixes stripped matches once.
+    check_unhidden_marked = False
+    if strip_marks and any(_strip_list_quote(line) != line for line in shown if line != REDACTION_MARKER):
+        check_unhidden_marked = _is_sensitive("\n".join(_strip_list_quote(line) for line in shown))
     reach = 0       # as many lines with text as _ends_a_secret() looks back
     for index, line in enumerate(shown):
         if line == REDACTION_MARKER:
@@ -376,7 +409,8 @@ def _below_hidden(
                 if _ends_a_secret(lines, index, line, reach_limit=reach_limit, strip_marks=strip_marks):
                     found.add(index)
                     reach = reach_limit
-        elif strip_marks and _strip_list_quote(line) != line and secret_filter._normalized(lines[index]).strip():
+        elif check_unhidden_marked and _strip_list_quote(line) != line \
+                and secret_filter._normalized(lines[index]).strip():
             if _ends_a_secret(lines, index, line, reach_limit=reach_limit, strip_marks=strip_marks):
                 found.add(index)
                 reach = reach_limit
