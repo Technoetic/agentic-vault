@@ -21,7 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from secret_filter import _matches_sensitive
-from vault_credential_scan import private_key_blocks, values_below_labels
+from vault_credential_scan import private_key_blocks, values_below_auth_headers, values_below_labels
 from vault_evidence import fs_path
 from vault_healthcheck import (
     HealthcheckError, config_key_display, estimate_tokens, split_frontmatter, validate_config,
@@ -165,7 +165,7 @@ def _mask_sensitive_lines(text: str) -> tuple[str, int]:
         return text, 0
     lines = text.splitlines(keepends=True)
     blocks = private_key_blocks(lines)
-    values = values_below_labels(lines)
+    values = set(values_below_labels(lines)) | values_below_auth_headers(lines)
     if not blocks and not values and not _matches_sensitive(text):
         return text, 0
     out: list[str] = []

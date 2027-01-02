@@ -1,0 +1,305 @@
+{
+  "schema": "agentic-vault/release-review/v1",
+  "version": "0.95.1",
+  "reviewer": "Independent read-only Antigravity review subagent without a part in the change",
+  "reviewer_wrote_the_change": false,
+  "reviewed_commit": "e203c902ffbfac4a738dc167b1f38e51768fd086",
+  "reviewed_tree": "f7454c622532e3c239c09de7dddf8dba74e51b23",
+  "verdict": "PASS",
+  "rounds": [
+    {
+      "round": 1,
+      "commit": "e8ba28fcba816261f24914b6a2b0576e1b206b0a",
+      "verdict": "FAIL",
+      "summary": "Full read-only audit of v0.95.1 release candidate. Reported three major findings (1-character broken-label tails stripped by _LINE_MARKS across LF/CRLF/trailing space, same-line broken-label values leaking line 2 and redacting unrelated line 3, and 4x-7x benign bullet-list latency regression in _below_hidden/_clean_text), one new minor doc-precision finding on API key / broken-label equivalence wording, and one pre-existing since-v0.95.0 minor MCP vault_recall limitation. All four new findings were fixed before Round 2 in bf3779f9596a4819c2d35a16a44e2288c8516dc4.",
+      "findings_reported": 5,
+      "findings_refuted": 0
+    },
+    {
+      "round": 2,
+      "commit": "bf3779f9596a4819c2d35a16a44e2288c8516dc4",
+      "verdict": "FAIL",
+      "summary": "Verified all four Round 1 findings fixed, but uncovered one new blocking monotonicity regression: _WRITTEN_APART_END rewrote spaced 'API secret', 'access secret', and 'refresh secret' to unknown '*_secret' forms (15 regressions vs v0.95.0 across session_start, MCP vault_recall, and commit-check). Also reported two minor findings (global check_unhidden_marked mixed-list latency cliff and non-final-word/bold broken-label variants). All three findings were fixed before Round 3 in e203c902ffbfac4a738dc167b1f38e51768fd086.",
+      "findings_reported": 3,
+      "findings_refuted": 0
+    },
+    {
+      "round": 3,
+      "commit": "e203c902ffbfac4a738dc167b1f38e51768fd086",
+      "verdict": "PASS",
+      "summary": "Verified all three Round 2 fixes: restricted _WRITTEN_APART_END to the four secret_filter compound spellings (0 regressions across 144 spaced-label cases vs v0.95.0), divide-and-conquer _marked_candidate_lines using only _is_sensitive (0 mismatches vs brute force, test_only_secret_filter_applies_the_raw_pattern passes, 5,000-line mixed-list _below_hidden <= 0.289 s), and non-final-word/bold broken-label handling (0 diffs across 76 repository docs vs v0.95.0). All seven certificate-bound files and docs/verification/v0.95.0-review.json remain byte-identical to v0.95.0. Zero open blocking or major findings; one pre-existing since-v0.95.0 minor limitation remains open.",
+      "findings_reported": 0,
+      "findings_refuted": 0
+    }
+  ],
+  "not_run": [
+    "Full 245-module unittest suite (scripts/run_unittest_parallel.py --workers 4 --manifest ci/test-manifest.json --fail-on-skip), left to GitHub CI",
+    "Stateful Hypothesis test suite (tests.test_stateful_memory_lifecycle, tests.test_stateful_relation_probes, tests.test_stateful_revocation_egress)",
+    "Slow equivalence tests (AGENTIC_VAULT_SLOW_TESTS=1 in tests.test_linear_line_parsers)",
+    "Long-running randomized fuzzer comparisons (readcompare.py, searchcompare.py, commitcompare.py, and 10,000+ synthetic note session_start fuzzing)",
+    "Real interactive Claude Code, Codex, and Antigravity CLI/App/IDE sessions and live git pre-commit hook execution",
+    "GitHub Actions workflows (tests.yml, antigravity-verify.yml, release.yml), Trial Build, and post-publication gh attestation verify / release-integrity asset verification",
+    "Work order Item 7 live GitHub state (Dependabot alerts and PR #32)"
+  ],
+  "report": {
+    "schema": "agentic-vault/security-audit-report/v1",
+    "verdict": "PASS",
+    "reviewed_commit": "e203c902ffbfac4a738dc167b1f38e51768fd086",
+    "reviewed_tree": "f7454c622532e3c239c09de7dddf8dba74e51b23",
+    "base_commit": "804ae7781dec50043aed88322583c76727fb792c",
+    "claims_checked": {
+      "forward_checked": true,
+      "reverse_checked": true
+    },
+    "checks": [
+      "git diff --stat 804ae778..e203c90 on all 7 certificate-bound files (root and antigravity/) plus docs/verification/v0.95.0-review.json: 0 bytes changed",
+      "python -B skills/agentic-vault/scripts/vault_warning_policy.py --certificate: checker_sha256 == 5ef555270da2e294774acec10405a9c27ce06d743897e3b9cb3aa93e36fa600f",
+      "python -B -X utf8 scripts/build_antigravity_package.py check: 210 identical files, 124 git modes matched (exit 0)",
+      "python -B -X utf8 scripts/verify_doc_code_parity.py --repo . --check-doc-links --check-code-catalog --code-catalog docs/diagnostic-codes.md --json: status=pass (exit 0)",
+      "python -B -X utf8 scripts/verify_boundary_inventory.py --repo . --tsv ci/boundary-access.tsv --check --json: verdict=VERIFIED (exit 0)",
+      "python -B -X utf8 scripts/run_unittest_parallel.py --manifest ci/test-manifest.json --check-manifest --json: ok=true (245/245 modules, exit 0)",
+      "git diff --check 804ae778..e203c90: exit 0",
+      "samples.py and second-label.py against e203c90: exit 0, all expected cells matched",
+      "python -B -m unittest tests.test_v0951_release tests.test_v0950_service_keys tests.test_rule_sources -v: 65 tests OK (including test_only_secret_filter_applies_the_raw_pattern)",
+      "In-memory adversarial probes: 144-case spaced-label monotonicity matrix vs v0.95.0 (0 regressions) plus end-to-end VaultMcpServer/session_start/vault_healthcheck check, _marked_candidate_lines divide-and-conquer equivalence vs brute force across midpoint-straddling/blank/invisible cases (0 mismatches), benign/mixed/worst-case 5,000-line list latency probes (_below_hidden <= 0.289 s), broken-label multi-word/bold/YAML/prose/long-line probes, and 76-doc false-positive comparison vs v0.95.0 (0 diffs)"
+    ],
+    "coverage": {
+      "read_clean": [
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        "README.en.md",
+        "README.md",
+        "SECURITY.md",
+        "antigravity/docs/codex.md",
+        "antigravity/docs/reliability.md",
+        "antigravity/hooks/session_start.py",
+        "antigravity/plugin.json",
+        "antigravity/skills/agentic-vault/scripts/vault_credential_scan.py",
+        "antigravity/skills/agentic-vault/scripts/vault_healthcheck.py",
+        "antigravity/skills/agentic-vault/scripts/vault_install_state.py",
+        "antigravity/skills/agentic-vault/scripts/vault_mcp_server.py",
+        "antigravity/skills/vault-init/SKILL.md",
+        "ci/test-manifest.json",
+        "commands/vault-init.md",
+        "docs/README.md",
+        "docs/antigravity.md",
+        "docs/codex.md",
+        "docs/integrity-interop.md",
+        "docs/release-integrity.md",
+        "docs/releases/v0.95.1.md",
+        "docs/reliability.md",
+        "docs/repository-tree.md",
+        "docs/security-audit-protocol.md",
+        "docs/verification/v0.95.0-review.json",
+        "docs/verification/v0.95.0.md",
+        "docs/verification/v0.95.1.md",
+        "hooks/session_start.py",
+        "skills/agentic-vault/scripts/secret_filter.py",
+        "skills/agentic-vault/scripts/vault_credential_scan.py",
+        "skills/agentic-vault/scripts/vault_egress.py",
+        "skills/agentic-vault/scripts/vault_healthcheck.py",
+        "skills/agentic-vault/scripts/vault_install_state.py",
+        "skills/agentic-vault/scripts/vault_lint_extensions.py",
+        "skills/agentic-vault/scripts/vault_mcp_server.py",
+        "skills/agentic-vault/scripts/vault_paths.py",
+        "skills/agentic-vault/scripts/vault_provenance.py",
+        "skills/agentic-vault/scripts/vault_ssot.py",
+        "skills/agentic-vault/scripts/vault_warning_policy.py",
+        "tests/test_linear_line_parsers.py",
+        "tests/test_release_metadata.py",
+        "tests/test_task_workflow_release.py",
+        "tests/test_v0951_release.py"
+      ],
+      "not_read": [
+        "antigravity/README.md and generated antigravity/docs/*.md beyond codex.md and reliability.md (verified by build_antigravity_package.py check)",
+        "hooks/antigravity_hook.py",
+        "hooks/session_checkpoint.py",
+        "hooks/session_start.py outside lines 130-230 and the v0.95.1 diff",
+        "skills/agentic-vault/scripts/vault_credential_scan.py outside lines 750-1760 and the v0.95.1 diff",
+        "skills/agentic-vault/scripts/vault_doctor.py",
+        "skills/agentic-vault/scripts/vault_healthcheck.py outside lines 1-180, EVIDENCE_BUDGET_REASONS, _secret_lines, and the v0.95.1 diff",
+        "skills/agentic-vault/scripts/vault_mcp_server.py outside lines 220-500, 880-1320, and the v0.95.1 diff",
+        "skills/agentic-vault/scripts/vault_retrieval.py",
+        "skills/agentic-vault/scripts/vault_stale_lines.py",
+        "tests/test_antigravity_package.py (executed in Round 1, body not read)",
+        "tests/test_readme_truth.py (executed in Round 1, body not read)",
+        "tests/test_rule_sources.py (executed in Rounds 1-3, body not read)",
+        "tests/test_v0950_provenance_and_init.py (executed in Round 1, body not read)",
+        "tests/test_v0950_service_keys.py (executed in Rounds 1-3, body not read)"
+      ],
+      "out_of_scope": [
+        "Full 245-module unittest suite and stateful Hypothesis tests (deferred to CI)",
+        "GitHub Actions workflows (.github/workflows/*), remote Dependabot alerts / PR #32, and post-publication gh attestation verify",
+        "Upstream Claude Code, Codex, and Antigravity host internals",
+        "Unchanged local plugin installations and external vaults outside this repository"
+      ]
+    },
+    "findings": [
+      {
+        "title": "Round 1 Major #1: _broken_label stripped 1-character label tails ending in ':' when followed by whitespace",
+        "severity": "major",
+        "status": "fixed",
+        "round": 1,
+        "fixed_in": "bf3779f9596a4819c2d35a16a44e2288c8516dc4",
+        "adversary_and_input": "A synthetic note containing a known credential label split mid-word so line 2 starts with a 1-character Latin or Hangul tail followed by ':' across LF, CRLF, or trailing space.",
+        "guard": "_broken_label in skills/agentic-vault/scripts/vault_credential_scan.py previously called _unmarked(_shown(cur_line)), where _LINE_MARKS stripped 1-char 'X:' before whitespace.",
+        "trust_boundary": "Secret egress boundary across hooks/session_start.py, MCP vault_read_note, MCP vault_recall, and vault_healthcheck.py.",
+        "broken_goal": "Mid-word broken labels should hide the value below regardless of 1-char tail length, LF/CRLF endings, or trailing whitespace.",
+        "observed_result": "Fixed in bf3779f via _strip_md_lead(_fast_shown(cur_line)) and trailing whitespace stripping; verified passing across all 10 1-char-tail pairs x (LF, CRLF, trailing space) and Markdown block prefixes in Rounds 2 and 3.",
+        "refutation_attempted": true,
+        "refutation_summary": "Original Round 1 finding was unrefuted on e8ba28f. Verified fixed on bf3779f and still passing on e203c90.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_credential_scan.py",
+          "antigravity/skills/agentic-vault/scripts/vault_credential_scan.py",
+          "hooks/session_start.py",
+          "antigravity/hooks/session_start.py",
+          "skills/agentic-vault/scripts/vault_mcp_server.py",
+          "antigravity/skills/agentic-vault/scripts/vault_mcp_server.py"
+        ]
+      },
+      {
+        "title": "Round 1 Major #2: _broken_label misclassified broken labels with a same-line value as bare labels, leaving line 2 visible and redacting line 3",
+        "severity": "major",
+        "status": "fixed",
+        "round": 1,
+        "fixed_in": "bf3779f9596a4819c2d35a16a44e2288c8516dc4",
+        "adversary_and_input": "A synthetic note with a secret_filter-known label broken mid-word and a value on the same line after ':' or '=' followed by an unrelated line.",
+        "guard": "_broken_label in skills/agentic-vault/scripts/vault_credential_scan.py previously called bare _label() before the inline beside_hit branch.",
+        "trust_boundary": "Secret egress boundary and note integrity (avoiding false redaction of unrelated adjacent lines).",
+        "broken_goal": "A broken label with a same-line value should redact line 2 via beside_hit without exposing the value or redacting an unrelated line below it.",
+        "observed_result": "Fixed in bf3779f and further extended in e203c90: inline value detection runs before bare _label() across all prefixes while excluding YAML block scalar tails; verified line 2 is redacted and unrelated line 3 remains intact.",
+        "refutation_attempted": true,
+        "refutation_summary": "Original Round 1 finding was unrefuted on e8ba28f. Verified fixed on bf3779f and re-verified on e203c90.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_credential_scan.py",
+          "antigravity/skills/agentic-vault/scripts/vault_credential_scan.py",
+          "skills/agentic-vault/scripts/vault_mcp_server.py",
+          "antigravity/skills/agentic-vault/scripts/vault_mcp_server.py",
+          "hooks/session_start.py",
+          "antigravity/hooks/session_start.py"
+        ]
+      },
+      {
+        "title": "Round 1 Major #3: _below_hidden ran _ends_a_secret on every list/quote line in benign notes, causing a 4x-7x latency regression in MCP vault_read_note",
+        "severity": "major",
+        "status": "fixed",
+        "round": 1,
+        "fixed_in": "bf3779f9596a4819c2d35a16a44e2288c8516dc4",
+        "adversary_and_input": "Benign Markdown bullet-list or blockquote notes with 1,000-8,000 lines under MAX_FILE_BYTES.",
+        "guard": "_below_hidden and _clean_text in skills/agentic-vault/scripts/vault_mcp_server.py.",
+        "trust_boundary": "Bounded-latency availability of the synchronous single-threaded stdio MCP server.",
+        "broken_goal": "Reading benign bullet-list notes via vault_read_note should not incur multi-second per-line _ends_a_secret scanning.",
+        "observed_result": "Fixed in bf3779f (fast benign path, single private_key_blocks pass) and refined in e203c90 via _marked_candidate_lines divide-and-conquer. On 5,000 benign bullet-list lines, _below_hidden completes in ~0.10 s with 0 _ends_a_secret calls.",
+        "refutation_attempted": true,
+        "refutation_summary": "Original Round 1 finding was unrefuted on e8ba28f. Verified fixed on bf3779f and further improved on e203c90.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_mcp_server.py",
+          "antigravity/skills/agentic-vault/scripts/vault_mcp_server.py",
+          "skills/agentic-vault/scripts/vault_credential_scan.py"
+        ]
+      },
+      {
+        "title": "Round 1 Minor #4: Release note, verification contract, and docs/reliability.md overstated exact equivalence of 'API key:' to 'API_KEY:' and broken labels to joined labels",
+        "severity": "minor",
+        "status": "fixed",
+        "round": 1,
+        "fixed_in": "bf3779f9596a4819c2d35a16a44e2288c8516dc4",
+        "adversary_and_input": "No adversary. Multi-word lines below 'API key:' or plain words below broken weak labels.",
+        "guard": "Bidirectional documentation parity in docs/releases/v0.95.1.md, docs/verification/v0.95.1.md, docs/reliability.md, and docs/codex.md.",
+        "trust_boundary": "Documentation accuracy regarding secret masking guarantees.",
+        "broken_goal": "Equivalence claims should scope explicitly to the value table in docs/reliability.md rather than unconditional identity with unchanged secret_filter.SENSITIVE.",
+        "observed_result": "Fixed in bf3779f across all four documents and rebuilt antigravity/ copies; unchanged and verified still accurate on e203c90.",
+        "refutation_attempted": true,
+        "refutation_summary": "Inspected full diffs of docs/releases/v0.95.1.md, docs/verification/v0.95.1.md, docs/reliability.md, docs/codex.md, and generated antigravity/ copies; claims match implementation.",
+        "variant_hunt_paths": [
+          "docs/releases/v0.95.1.md",
+          "docs/verification/v0.95.1.md",
+          "docs/reliability.md",
+          "antigravity/docs/reliability.md",
+          "docs/codex.md",
+          "antigravity/docs/codex.md"
+        ]
+      },
+      {
+        "title": "Round 2 Blocking: _WRITTEN_APART_END rewrote 'API secret', 'access secret', and 'refresh secret' to unknown '*_secret' forms, regressing v0.95.0 monotonicity",
+        "severity": "blocking",
+        "status": "fixed",
+        "round": 2,
+        "fixed_in": "e203c902ffbfac4a738dc167b1f38e51768fd086",
+        "adversary_and_input": "A synthetic note with a credential below or in a table under spaced 'API secret', 'access secret', or 'refresh secret' labels (colon, bare, heading, table header, table row).",
+        "guard": "_label and _WRITTEN_APART_END in skills/agentic-vault/scripts/vault_credential_scan.py.",
+        "trust_boundary": "Secret egress boundary across hooks/session_start.py, MCP vault_recall, and commit-check egress-secret reporting.",
+        "broken_goal": "Monotonicity invariant of v0.95.1: nothing hidden or reported in v0.95.0 may become visible or go unreported in v0.95.1.",
+        "observed_result": "Fixed in e203c90: _WRITTEN_APART_END is now restricted strictly to the four compound spellings known to secret_filter ('api key', 'access token', 'refresh token', 'client secret'). Re-verified against v0.95.0 across 144 spaced-label cases and end-to-end VaultMcpServer/session_start/vault_healthcheck checks: 0 regressions, and test_spaced_secret_labels_keep_v0950_monotonicity passes.",
+        "refutation_attempted": true,
+        "refutation_summary": "Original Round 2 finding was unrefuted on bf3779f (15 regressions). Verified fixed on e203c90: all 4 rewritten targets resolve to strong secret_filter labels, making the transform strictly monotonic, and all 144 matrix cases plus end-to-end checks show 0 regressions.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_credential_scan.py",
+          "antigravity/skills/agentic-vault/scripts/vault_credential_scan.py",
+          "skills/agentic-vault/scripts/vault_mcp_server.py",
+          "antigravity/skills/agentic-vault/scripts/vault_mcp_server.py",
+          "hooks/session_start.py",
+          "antigravity/hooks/session_start.py",
+          "skills/agentic-vault/scripts/vault_healthcheck.py",
+          "antigravity/skills/agentic-vault/scripts/vault_healthcheck.py"
+        ]
+      },
+      {
+        "title": "Round 2 Minor #1: Global boolean check_unhidden_marked in _below_hidden re-triggered a ~9.5 s latency cliff on large bullet-list notes containing a single matching label/list pair",
+        "severity": "minor",
+        "status": "fixed",
+        "round": 2,
+        "fixed_in": "e203c902ffbfac4a738dc167b1f38e51768fd086",
+        "adversary_and_input": "A 5,000-line bullet-list note containing one or more matching list-prefixed label/value pairs.",
+        "guard": "_marked_candidate_lines and _below_hidden in skills/agentic-vault/scripts/vault_mcp_server.py.",
+        "trust_boundary": "Bounded-latency responsiveness of synchronous MCP vault_read_note on large list notes.",
+        "broken_goal": "A single matching label/list pair in a large list note should not trigger O(N) per-line _ends_a_secret scans across unrelated lines.",
+        "observed_result": "Fixed in e203c90 via iterative divide-and-conquer _marked_candidate_lines using only _is_sensitive (passing test_only_secret_filter_applies_the_raw_pattern). Verified 0 mismatches against brute-force scanning across midpoint-straddling/blank/invisible-char tests; 5,000-line mixed-list _below_hidden dropped from ~9.3 s to 0.027-0.075 s (_clean_text ~1.0 s), and 1,000 consecutive pairs complete in 0.138 s.",
+        "refutation_attempted": true,
+        "refutation_summary": "Original Round 2 finding was unrefuted on bf3779f. Verified fixed on e203c90 by deterministic spy call-count tests (<=32 calls), midpoint equivalence testing, and mixed/worst-case timing probes.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_mcp_server.py",
+          "antigravity/skills/agentic-vault/scripts/vault_mcp_server.py"
+        ]
+      },
+      {
+        "title": "Round 2 Minor #2: _broken_label missed non-final-word multi-word splits with same-line values and inline-bolded second halves",
+        "severity": "minor",
+        "status": "fixed",
+        "round": 2,
+        "fixed_in": "e203c902ffbfac4a738dc167b1f38e51768fd086",
+        "adversary_and_input": "A synthetic note with a multi-word credential label split in an earlier word with a same-line value or inline bold/code markers on line 2.",
+        "guard": "_broken_label in skills/agentic-vault/scripts/vault_credential_scan.py.",
+        "trust_boundary": "Secret egress coverage for broken-label formatting variants without false positives.",
+        "broken_goal": "Multi-word broken labels with same-line values and inline-styled second halves should be redacted consistently while preserving benign prose and YAML block scalars.",
+        "observed_result": "Fixed in e203c90: _broken_label strips leading '*~`' while preserving '_', allows up to 2 alphabetic words before the separator within 40 chars (capped to cur[:500]), and excludes YAML block tails. Verified all positive cases hide across read/search/start, benign prose stays visible, 76 repo docs have 0 diffs vs v0.95.0, and test_inline_bold_and_yaml_block_broken_labels passes.",
+        "refutation_attempted": true,
+        "refutation_summary": "Original Round 2 finding was unrefuted on bf3779f. Verified fixed on e203c90 with both positive edge cases and benign prose / 76-doc false-positive checks.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_credential_scan.py",
+          "antigravity/skills/agentic-vault/scripts/vault_credential_scan.py"
+        ]
+      },
+      {
+        "title": "Pre-existing (since v0.95.0): MCP vault_recall snippet masking does not redact a value separated from an Authorization header by an opening code fence when vault_read_note withholds the note",
+        "severity": "minor",
+        "status": "open",
+        "round": 1,
+        "adversary_and_input": "A synthetic note where an Authorization header line is followed by an opening Markdown code fence before a value line, queried via MCP vault_recall.",
+        "guard": "_hidden_lines and _ends_a_secret in skills/agentic-vault/scripts/vault_mcp_server.py.",
+        "trust_boundary": "Secret egress parity between MCP vault_read_note and MCP vault_recall.",
+        "broken_goal": "MCP vault_recall should avoid surfacing a value line from a note that vault_read_note withholds.",
+        "observed_result": "On both v0.95.0 and e203c90, vault_read_note withholds the note and v0.95.1 session_start now masks the value line via values_below_auth_headers, whereas MCP vault_recall snippet masking skips the lookback once the header-plus-fence prefix already satisfies the shared filter.",
+        "refutation_attempted": true,
+        "refutation_summary": "Verified identically present in v0.95.0 (not introduced by v0.95.1; v0.95.1 strictly improves session_start on this shape). Left open as a pre-existing minor limitation for a future release.",
+        "variant_hunt_paths": [
+          "skills/agentic-vault/scripts/vault_mcp_server.py",
+          "antigravity/skills/agentic-vault/scripts/vault_mcp_server.py",
+          "skills/agentic-vault/scripts/vault_credential_scan.py",
+          "hooks/session_start.py"
+        ]
+      }
+    ]
+  }
+}

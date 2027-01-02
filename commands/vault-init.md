@@ -18,7 +18,7 @@ description: 새 프로젝트에 에이전틱 지식 볼트를 스캐폴딩 — 
 ## 1. 볼트명·프로젝트명 확정
 
 - **볼트명**: `$ARGUMENTS`의 첫 토큰. 없으면 사용자에게 물어라(기본값 제안: 현재 디렉토리 이름).
-- **프로젝트명(선택)**: 둘째 토큰. 없으면 "초기 프로젝트 미니볼트(50-projects/)도 만들까요? 만들면 프로젝트명을 알려주세요"라고 한 번만 물어라. 사용자가 생략하면 프로젝트 템플릿 5종(context/tasks/handoff/decisions/mistakes)은 건너뛴다.
+- **프로젝트명(선택)**: 둘째 토큰. 없으면 "초기 프로젝트 미니볼트(50-projects/)도 만들까요? 만들면 프로젝트명을 알려주세요"를 묻고, 생략하면 프로젝트 템플릿 5종을 건너뛴다.
 - 오늘 날짜(ISO `YYYY-MM-DD`)를 `{{DATE}}` 치환값으로 쓴다.
 
 ## 2. 표준 트리 생성
@@ -152,7 +152,7 @@ __pycache__/
 ```
 
 - **첫 커밋의 이름·메일:** 커밋하기 전에 `git config user.name`과 `git config user.email`을 실행해 값이 있는지 확인하라. 하나라도 비어 있으면 로그인 계정·PC 사용자 이름·다른 저장소의 값을 스스로 가져다 쓰지 말고 무엇을 넣을지 사용자에게 물은 뒤, 답한 값을 이 볼트에만 설정하라(`git config user.name "<이름>"`, `git config user.email "<메일>"` — `--global`은 붙이지 않는다). 사용자가 지금 정하지 않으면 파일은 스테이징한 채로 두고, 첫 커밋이 아직 남아 있다는 것과 마치는 방법(위 두 명령으로 설정한 뒤 `git commit -m "볼트 초기화"`)을 알려라.
-- **원격 push는 권하지 마라.** 볼트에는 기밀 노트가 쌓일 수 있으므로, 원격 도입은 사용자가 기밀 여부를 점검한 뒤 별도로 결정할 사안이라고 한 줄로만 안내하라(로컬 전용 권고).
+- **원격 push는 권하지 마라.** 기밀 노트가 쌓일 수 있으니 원격 도입은 기밀 점검 뒤 별도 결정할 사안이라고 한 줄로 안내하라(로컬 전용).
 - **git 무결성 게이트 설치** (git을 켠 경우에만): 아래 순서를 지켜 엔진과 훅을 설치하라. 앞 단계가 실패하면 뒤 단계를 실행하지 않는다.
   1. `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_install_state.py" copy-check --vault . --apply --format text`를 실행한다. 커밋 검사에 필요한 파일만 복사하고, 쓴 내용을 다시 읽어 원본과 대조한다. 종료 코드가 0이 아니면 출력한 이유를 보고하고 활성화하지 않은 채 fail-closed로 중단한다. 다른 스크립트를 손으로 더 복사하지 마라.
   2. 이 명령은 검사기 `${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py`와 검사기가 불러오는 파일을 먼저 `00-meta/scripts/`에 쓰고(검사기는 `00-meta/scripts/vault_healthcheck.py`), 그 뒤에만 `${CLAUDE_PLUGIN_ROOT}/assets/git-hooks/`의 `pre-commit`·`pre-merge-commit`·`pre-push`를 `00-meta/scripts/git-hooks/`에 쓴다. LF 줄바꿈, `engine=` 스탬프, 훅의 실행 권한도 명령이 지킨다. `00-meta/.agentic-vault/runtime/`와 `__pycache__/` 줄은 기존 `.gitignore`에도 없을 때만 추가한다.
@@ -161,11 +161,11 @@ __pycache__/
 
 ## 7. 검증 (healthcheck)
 
-- 먼저 설치한 파일을 기록한다(git을 켜지 않았어도 한다): `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_install_state.py" record --vault . --format text`. 복사한 rules·AGENTS.md·검사기·훅의 해시가 `00-meta/.vault-install-state.json`에 남아, 나중에 업그레이드하거나 지울 때 사용자가 고친 파일을 알아본다.
+- 먼저 설치한 파일을 기록한다(git 미사용 시에도): `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_install_state.py" record --vault . --format text`. 복사한 파일의 해시를 `00-meta/.vault-install-state.json`에 남겨 업그레이드·제거 시 수정본을 알아본다.
 - `python "${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/vault_healthcheck.py" --vault .`를 실행하라.
-- 스크립트가 그 경로에 없으면 `${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/`에서 이름에 healthcheck가 들어간 .py를 찾아 같은 인자로 실행하라. 그래도 없으면 검증을 건너뛰되 그 사실을 보고하고 `/vault-lint`로 추후 검증을 안내하라.
+- 스크립트가 없으면 `${CLAUDE_PLUGIN_ROOT}/skills/agentic-vault/scripts/`의 `*healthcheck*.py`를 같은 인자로 실행하고, 그래도 없으면 건너뛴 사실과 `/vault-lint`를 안내하라.
 - exit code가 0이 아니면 `00-meta/health-report.md`를 읽고 이 명령이 만든 파일의 치명 위반(대개 플레이스홀더 치환 누락·프런트매터 오류)을 즉시 수정한 뒤 재실행해 0을 확인하라. 이미 있던 노트의 위반은 고치지 말고 수만 보고한다. 커밋 검사를 켰으면 그 노트를 건드린 커밋은 속성을 다 채울 때까지 막힌다고 함께 알려라.
-- 출력에 `읽기 실패`가 있으면 `00-meta/health-report.md` 14절에서 `UTF-8이 아님`·`UnicodeDecodeError` 파일을 세어 알려라. 커밋 검사를 켰으면 어느 폴더든 UTF-8로 다시 저장할 때까지 그 파일의 커밋이 막힌다. 인계 노트가 그러면 세션에 깨져 나오니 다시 저장할지 물어라.
+- 출력에 `읽기 실패`가 있으면 `00-meta/health-report.md` 14절에서 `UTF-8이 아님`·`UnicodeDecodeError` 파일을 세어 알려라. 커밋 검사를 켰으면 어느 폴더든 UTF-8로 다시 저장할 때까지 그 파일의 커밋이 막힌다. 인계 노트가 그러면 세션에 깨져 나오니 다시 저장할지 물어라. 14절의 `extension evidence total byte limit`·`extension evidence note/total byte limit` 파일도 이름을 알리고, 크기 한도 때문에 확인하지 못해 UTF-8이 아니면 커밋이 막힌다고 알려라.
 
 ## 7-1. 백업 위치 (선택 — 답을 받은 뒤에만)
 

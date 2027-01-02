@@ -1353,7 +1353,7 @@ _BESIDE = _Label(sure=False, strong=True, digits=True, aws=True)
 _ANY_LABEL = _Label(sure=False, strong=False, digits=False)
 
 
-def _label(text: str, *, cell: bool = False, known_only: bool = False) -> _Label | None:
+def _label(text: str, *, cell: bool = False, known_only: bool = False, baseline: bool = False) -> _Label | None:
     """The label that is all of this text, if the shared filter or, without ``known_only``, _MORE_LABELS knows it."""
     text = _shown(text)
     if len(text) > 200:
@@ -1361,6 +1361,8 @@ def _label(text: str, *, cell: bool = False, known_only: bool = False) -> _Label
     text = _bare(re.sub(r"\s[|>][+-]?\d?\s*$", "", text))
     sure = cell or text.endswith((":", "="))
     text = text.rstrip(":= \t").rstrip(" \t*_~\"'`")
+    if not known_only and not baseline:
+        text = _WRITTEN_APART_END.sub(r"\1_", text)
     short = len(text.split()) <= 4 and not any(c in ".,;!?" for c in text)
     if not text or not (sure or short) or _STATEMENT.match(text):
         return None
@@ -1464,7 +1466,7 @@ def _level(line: str) -> tuple[int, bool]:
     return len(line) - len(text), text.startswith(("- ", "* ", "+ "))
 
 
-def values_below_labels(lines: list[str], *, known_only: bool = False) -> dict[int, int]:
+def values_below_labels(lines: list[str], *, known_only: bool = False, baseline: bool = False) -> dict[int, int]:
     """Value line -> label line of every secret written below or beside its label; a service key -> its own line.
 
     The label stands alone: as a line, a heading, a list item or a table
@@ -1473,7 +1475,8 @@ def values_below_labels(lines: list[str], *, known_only: bool = False) -> dict[i
     below a header cell, and the cell beside a label. On the line of the label
     itself the shared filter finds "password: x"; here are the spellings that
     it does not know. ``known_only`` leaves out the service keys and the labels
-    of _MORE_LABELS, which it does not know in any spelling.
+    of _MORE_LABELS, which it does not know in any spelling. ``baseline`` keeps
+    the v0.95.0 verdict so callers can build v0.95.1 additions strictly on top.
     """
     beside = _BESIDE._replace(aws=not known_only)
     found: dict[int, int] = {}
@@ -1487,7 +1490,7 @@ def values_below_labels(lines: list[str], *, known_only: bool = False) -> dict[i
             table = True
             columns = {position: label
                        for position, cell in enumerate(_cells(lines[header]))
-                       if (label := _label(cell, cell=True, known_only=known_only))}
+                       if (label := _label(cell, cell=True, known_only=known_only, baseline=baseline))}
             continue
         if not cells:
             columns = {}
@@ -1496,30 +1499,236 @@ def values_below_labels(lines: list[str], *, known_only: bool = False) -> dict[i
             if position < len(cells) and _is_value(cells[position], label):
                 found.setdefault(index, header)
         # Outside a table "|" is mostly a shell pipe or a pattern.
-        if table or line.lstrip(" \t>").startswith("|"):
+        is_table = table or line.lstrip(" \t>").startswith("|")
+        if is_table:
             for left, right in zip(cells, cells[1:]):
                 if not _MIXERS.isdisjoint(right) and _is_value(right, beside) \
-                        and (label := _label(left, known_only=known_only)) and _is_value(right, label):
+                        and (label := _label(left, known_only=known_only, baseline=baseline)) and _is_value(right, label):
                     found.setdefault(index, index)
         if known_only:
             if _value_beside(line, known_only=True):
                 found[index] = index
         elif _has_service_key(line) or _value_beside(line):
             found.setdefault(index, index)
-        if len(cells) > 1 or not line.strip(" \t\r\n>"):
+        if (len(cells) > 1 and (known_only or baseline or is_table)) or not line.strip(" \t\r\n>"):
             continue
         below = _next_line(lines, index)
-        if below and _may_be_label(line, lines[below]) \
-                and not _NEW_BLOCK.match(lines[below]) \
-                and (label := _label(line, known_only=known_only)) and _is_value(
-                    lines[below], label, _level(lines[below]) <= _level(line)):
-            found[below] = index
+        if below and not _NEW_BLOCK.match(lines[below]):
+            sibling = _level(lines[below]) <= _level(line)
+            if _may_be_label(line, lines[below]) \
+                    and (label := _label(line, known_only=known_only, baseline=baseline)) \
+                    and _is_value(lines[below], label, sibling):
+                found[below] = index
+            elif not known_only and not baseline and (index in found or secret_filter._matches_sensitive(line)) \
+                    and (label := _trailing_label(line)) \
+                    and _is_value(lines[below], label, sibling):
+                found.setdefault(below, index)
+        if not known_only and not baseline and index + 1 < len(lines):
+            next_line = lines[index + 1]
+            if not next_line.lstrip(" \t>").startswith("|"):
+                blabel, beside_hit = _broken_label(line, next_line)
+                if beside_hit:
+                    found.setdefault(index + 1, index)
+                elif blabel:
+                    below2 = _next_line(lines, index + 1)
+                    if below2 and not _NEW_BLOCK.match(lines[below2]) \
+                            and _is_value(lines[below2], blabel, _level(lines[below2]) <= _level(next_line)):
+                        found.setdefault(below2, index + 1)
+    return found
+
+
+_AUTH_VALUE_LABEL = _Label(sure=True, strong=True, digits=True, known=True)
+_MD_LIST_NUM = re.compile(r"\d{1,6}[.)][ \t]+")
+_YAML_BLOCK_TAIL = re.compile(r"\s*[|>][+-]?\d?\s*\Z")
+
+
+def _strip_md_lead(text: str) -> str:
+    """Strip leading Markdown quote/heading/bullet/numbered-list markers without touching 1-char 'X:' tails."""
+    pos = 0
+    end = len(text)
+    while pos < end:
+        while pos < end and text[pos] in " \t":
+            pos += 1
+        if pos >= end:
+            break
+        ch = text[pos]
+        if ch == ">":
+            pos += 1
+            continue
+        if ch == "#":
+            h = pos
+            while h < end and text[h] == "#":
+                h += 1
+            if h < end and text[h] in " \t":
+                pos = h + 1
+                continue
+        if ch in "-*+" and pos + 1 < end and text[pos + 1] in " \t":
+            pos += 2
+            continue
+        match = _MD_LIST_NUM.match(text, pos)
+        if match:
+            pos = match.end()
+            continue
+        break
+    return text[pos:]
+
+
+def _fast_shown(line: str) -> str:
+    """Return _shown(line) while skipping regex/normalization on plain ASCII/Hangul lines."""
+    if "<" not in line and not _CHANGED_BY_PLAIN.search(line):
+        return line
+    return _shown(line)
+
+
+def _is_ascii_word_char(ch: str) -> bool:
+    return ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch == "_"
+
+
+def _tail_word(text: str) -> tuple[int, str] | None:
+    """Trailing ASCII-word or Hangul-syllable run of 1..24 chars in O(1) time."""
+    end = len(text)
+    if not end:
+        return None
+    ch = text[end - 1]
+    if _is_ascii_word_char(ch):
+        pos = end - 1
+        limit = max(0, end - 25)
+        while pos > limit and _is_ascii_word_char(text[pos - 1]):
+            pos -= 1
+        return None if end - pos > 24 else (pos, text[pos:end])
+    if "\uac00" <= ch <= "\ud7a3":
+        pos = end - 1
+        limit = max(0, end - 25)
+        while pos > limit and "\uac00" <= text[pos - 1] <= "\ud7a3":
+            pos -= 1
+        return None if end - pos > 24 else (pos, text[pos:end])
+    return None
+
+
+def _head_word(text: str, ascii_mode: bool) -> str | None:
+    """Leading ASCII-word or Hangul-syllable run of 1..24 chars in O(1) time."""
+    if not text:
+        return None
+    end = min(len(text), 25)
+    pos = 0
+    if ascii_mode:
+        while pos < end and _is_ascii_word_char(text[pos]):
+            pos += 1
+    else:
+        while pos < end and "\uac00" <= text[pos] <= "\ud7a3":
+            pos += 1
+    return None if pos == 0 or pos > 24 else text[:pos]
+
+
+def _trailing_label(line: str) -> _Label | None:
+    """The label standing at the end of a line after an earlier secret and a separator."""
+    shown = _fast_shown(line)
+    tail_src = shown[-160:] if len(shown) > 160 else shown
+    text = _bare(re.sub(r"\s[|>][+-]?\d?\s*$", "", tail_src))
+    if not text.endswith((":", "=")):
+        return None
+    end_sep = text[-1]
+    tail = text[-120:-1]
+    cut = max((tail.rfind(ch) for ch in "|/,;:="), default=-1)
+    chunk = tail[cut + 1:]
+    words = [w.strip("*`~\"'\u2018\u2019\u201c\u201d") for w in chunk.split()]
+    words = [w for w in words if w]
+    if not words:
+        return None
+    for count in (3, 2, 1):
+        if count > len(words):
+            continue
+        prefix = words[-count:-1]
+        if prefix and not all(w.replace("_", "").replace("-", "").isalpha() for w in prefix):
+            continue
+        label = _label(" ".join(words[-count:]) + end_sep)
+        if label is not None:
+            return label
+    return None
+
+
+def _broken_label(prev_line: str, cur_line: str) -> tuple[_Label | None, bool]:
+    """A label split once mid-word across two adjacent lines, when the joined word is a known label."""
+    prev = _fast_shown(prev_line).rstrip(" \t\r\n*_~\"'`")
+    tw = _tail_word(prev)
+    if tw is None:
+        return None, False
+    tw_start, tail_word = tw
+    cur = _strip_md_lead(_fast_shown(cur_line)).lstrip("*~`").rstrip(" \t\r\n")
+    head = _head_word(cur, tail_word.isascii())
+    if head is None:
+        return None, False
+    before = prev[max(0, tw_start - 60):tw_start]
+    cut = max((before.rfind(ch) for ch in "|/,;:="), default=-1)
+    extra_words = [w.strip("*`~\"'\u2018\u2019\u201c\u201d") for w in before[cut + 1:].split()]
+    extra_words = [w for w in extra_words if w]
+    prefixes: list[str] = []
+    for count in (2, 1):
+        if count <= len(extra_words):
+            part = extra_words[-count:]
+            if all(w.replace("_", "").replace("-", "").isalpha() for w in part):
+                prefixes.append(" ".join(part) + " ")
+    prefixes.append("")
+    rest = cur[len(head):]
+    sep_match = _SEPARATOR.search(rest, 0, 40)
+    if sep_match is not None:
+        between = rest[:sep_match.start()].strip(" \t*_~\"'`")
+        after = rest[sep_match.end():]
+        between_words = [w.strip("*`~\"'\u2018\u2019\u201c\u201d") for w in between.split()] if between else []
+        if len(between_words) <= 2 \
+                and all(w.replace("_", "").replace("-", "").isalpha() for w in between_words) \
+                and after.strip(" \t\r\n*_~\"'`") \
+                and not _YAML_BLOCK_TAIL.fullmatch(after):
+            if not (_value_beside(cur_line) or secret_filter._matches_sensitive(cur_line)):
+                cur_head = cur[:500]
+                for prefix in prefixes:
+                    joined = f"{prefix}{tail_word}{cur_head}"
+                    if _value_beside(joined) or secret_filter._matches_sensitive(joined):
+                        return None, True
+            return None, False
+    if len(cur) <= 200:
+        for prefix in prefixes:
+            label = _label(f"{prefix}{tail_word}{cur}")
+            if label is not None:
+                if _label(cur_line) is not None or _value_beside(cur_line) or secret_filter._matches_sensitive(cur_line):
+                    return None, False
+                return label, False
+    return None, False
+
+
+def values_below_auth_headers(lines: list[str]) -> set[int]:
+    """Value lines below a line ending in an Authorization Bearer/Basic header (used by session start)."""
+    found: set[int] = set()
+    for index, raw_line in enumerate(lines):
+        line = raw_line.rstrip("\r\n")
+        low = (line if line.isascii() else secret_filter._normalized(line)).casefold()
+        if "bearer" not in low and "basic" not in low:
+            continue
+        upper = secret_filter.SENSITIVE.sub("-", line)
+        if secret_filter._matches_sensitive(upper):
+            upper = secret_filter.SENSITIVE.sub("-", secret_filter._normalized(upper))
+        if secret_filter._matches_sensitive(upper):
+            continue
+        below = _next_line(lines, index)
+        if not below or _NEW_BLOCK.match(lines[below]):
+            continue
+        below_text = lines[below].rstrip("\r\n")
+        candidate = _bare(_shown(below_text))
+        if not candidate:
+            continue
+        if secret_filter._matches_sensitive(f"{upper}\n{candidate}") \
+                and _is_value(below_text, _AUTH_VALUE_LABEL, _level(below_text) <= _level(line)):
+            found.add(below)
     return found
 
 
 # Signs that Markdown puts around words, and "_", which joins them in names.
 _WORD_SIGNS = str.maketrans("*_`~", "    ")
 _WRITTEN_APART = re.compile(r"\b(api|access|refresh|client) (?=(?:key|token|secret)\b)", re.IGNORECASE)
+_WRITTEN_APART_END = re.compile(
+    r"\b(api(?= key\Z)|access(?= token\Z)|refresh(?= token\Z)|client(?= secret\Z)) ",
+    re.IGNORECASE,
+)
 _SEPARATOR = re.compile(r"[:=\uff1a\uff1d]")
 # The value as far as the next field: "token":"x","id":1 and token=x&page=2.
 _FIELD_VALUE = re.compile(r"\s*([\"'])(.*?)\1[,}]|(.*?)(?:&(?:amp;)?[\w.\[\]-]+=|\Z)", re.DOTALL)

@@ -27,7 +27,7 @@ agentic-vault-2level/
 │   └── plugins/
 ├── .claude/         ← 기여자 안내 불러오기 (.claude/CLAUDE.md)
 │   └── CLAUDE.md
-├── .claude-plugin/  ← Claude Code 플러그인·마켓플레이스 manifest (v0.95.0)
+├── .claude-plugin/  ← Claude Code 플러그인·마켓플레이스 manifest (v0.95.1)
 │   ├── icon.png
 │   ├── marketplace.json
 │   └── plugin.json
@@ -102,7 +102,7 @@ agentic-vault-2level/
 
 ```text
 agentic-vault/
-├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.95.0 · MIT)
+├── .claude-plugin/                    ← plugin.json · marketplace.json (v0.95.1 · MIT)
 ├── .codex-plugin/plugin.json          ← Codex 플러그인 manifest · 공통 skills 사용
 ├── .agents/plugins/marketplace.json   ← Codex용 로컬 marketplace
 ├── antigravity/                       ← Antigravity CLI용 생성 패키지 (scripts/build_antigravity_package.py가 만든다, 손으로 고치지 않음)

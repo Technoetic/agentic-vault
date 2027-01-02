@@ -64,7 +64,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 SERVER_NAME = "agentic-vault"
 # Keep in step with the plugin manifests at release time.
-SERVER_VERSION = "0.95.0"
+SERVER_VERSION = "0.95.1"
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 LATEST_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = (
@@ -230,21 +230,34 @@ _NON_RENDERING_NAMES = _scan.NON_RENDERING_NAMES
 _key_block_header = _scan.key_block_header
 
 
-def _hidden_lines(lines: list[str], *, known_only: bool = False) -> set[int]:
+def _label_hidden_lines(lines: list[str], value_map: dict[int, int]) -> set[int]:
+    """Turn a value->label map into the set of lines to hide, adding labels that stay sensitive with [redacted]."""
+    hidden: set[int] = set()
+    for value, label in value_map.items():
+        hidden.add(value)
+        if _is_sensitive(f"{lines[label]}\n{REDACTION_MARKER}"):
+            hidden.add(label)
+    return hidden
+
+
+def _key_block_lines(lines: list[str]) -> set[int]:
+    hidden: set[int] = set()
+    for first, (last, _closed) in _scan.private_key_blocks(lines).items():
+        hidden.update(range(first, last + 1))
+    return hidden
+
+
+def _hidden_lines(lines: list[str], *, known_only: bool = False, baseline: bool = False) -> set[int]:
     """Lines that hold a secret only together with the lines around them, or in a form that the shared filter misses.
 
     These are the lines of a private key and a value below its label. The label
     goes too where the two together would still read as a secret. ``known_only``
     leaves out the labels and keys that the shared filter does not know at all.
+    ``baseline`` keeps the v0.95.0 verdict so v0.95.1 additions apply strictly on top.
     """
-    hidden: set[int] = set()
-    for first, (last, _closed) in _scan.private_key_blocks(lines).items():
-        hidden.update(range(first, last + 1))
-    for value, label in _scan.values_below_labels(lines, known_only=known_only).items():
-        hidden.add(value)
-        if _is_sensitive(f"{lines[label]}\n{REDACTION_MARKER}"):
-            hidden.add(label)
-    return hidden
+    return _key_block_lines(lines) | _label_hidden_lines(
+        lines, _scan.values_below_labels(lines, known_only=known_only, baseline=baseline),
+    )
 
 
 def _visible_lines(text: str, *, markdown: bool) -> tuple[str, list[str], int]:
@@ -292,8 +305,10 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     # The scanner starts at a header; key text above a footer that has none,
     # or whose header was in a removed comment, goes here, and so does a value
     # below its label, which would withhold the note.
-    masked |= _hidden_lines(lines, known_only=True)
+    key_lines = _key_block_lines(lines)
+    masked |= key_lines | _label_hidden_lines(lines, _scan.values_below_labels(lines, known_only=True))
     counts: list[int] = []
+    any_whole_hidden = False
     for index, line in enumerate(lines):
         count = 1
         if index in masked:
@@ -303,15 +318,41 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
             if _is_sensitive(line):
                 count += 1
                 line = REDACTION_MARKER
+        if line == REDACTION_MARKER:
+            any_whole_hidden = True
         out_lines.append(line)
         counts.append(count)
     result = "\n".join(out_lines).translate(_IGNORABLES)
     if _is_sensitive(result):
         return WITHHELD_TEXT, redactions + sum(counts) + 1
-    more = _hidden_lines(lines) - masked
+    vbl_full = _scan.values_below_labels(lines)
+    if not vbl_full and not any_whole_hidden:
+        # Fast benign path: v0.95.0 hides nothing here; only check list/quote value lines if stripping reveals a secret.
+        below = _below_hidden(lines, out_lines, reach_limit=4, strip_marks=True)
+        for index in below:
+            out_lines[index], counts[index] = REDACTION_MARKER, 1
+        redactions += sum(counts)
+        if below:
+            result = "\n".join(out_lines).translate(_IGNORABLES)
+            if _is_sensitive(result):
+                return WITHHELD_TEXT, redactions + 1
+        return result, redactions
+    # Build the exact v0.95.0 answer first so nothing it withholds can ever be shown.
+    more_base = (_label_hidden_lines(lines, _scan.values_below_labels(lines, baseline=True)) if vbl_full else set()) - masked
+    for index in more_base:
+        out_lines[index], counts[index] = REDACTION_MARKER, 1
+    below_base = _below_hidden(lines, out_lines, reach_limit=3, strip_marks=False)
+    for index in below_base:
+        out_lines[index], counts[index] = REDACTION_MARKER, 1
+    if more_base or below_base:
+        result = "\n".join(out_lines).translate(_IGNORABLES)
+        if _is_sensitive(result):
+            return WITHHELD_TEXT, redactions + sum(counts) + 1
+    # Apply v0.95.1 additions strictly on top of the v0.95.0 answer.
+    more = (_label_hidden_lines(lines, vbl_full) if vbl_full else set()) - (masked | more_base | below_base)
     for index in more:
         out_lines[index], counts[index] = REDACTION_MARKER, 1
-    below = _below_hidden(lines, out_lines)
+    below = _below_hidden(lines, out_lines, reach_limit=4, strip_marks=True)
     for index in below:
         out_lines[index], counts[index] = REDACTION_MARKER, 1
     redactions += sum(counts)
@@ -322,18 +363,88 @@ def _clean_text(text: str, *, markdown: bool) -> tuple[str, int]:
     return result, redactions
 
 
-def _below_hidden(lines: list[str], shown: list[str]) -> set[int]:
-    """The shown lines that end a secret which starts on a line that is hidden whole."""
+_LIST_ITEM = re.compile(r"(?:[-*+]|\d{1,6}\.)[ \t]+")
+
+
+def _strip_list_quote(line: str) -> str:
+    """Strip leading quote (`>`) and list (`- `, `* `, `+ `, `1. `) markers in linear time."""
+    pos = 0
+    end = len(line)
+    while pos < end:
+        while pos < end and line[pos] in " \t":
+            pos += 1
+        if pos < end and line[pos] == ">":
+            pos += 1
+            continue
+        match = _LIST_ITEM.match(line, pos)
+        if match:
+            pos = match.end()
+            continue
+        break
+    return line[pos:]
+
+
+def _marked_candidate_lines(shown: list[str], reach_limit: int) -> set[int]:
+    """Line indices of marked lines in ``shown`` that can end a ``secret_filter`` match
+    on the list/quote-stripped text, found via divide-and-conquer over ``_is_sensitive``
+    so large bullet-list notes avoid O(N) per-line ``_ends_a_secret`` calls."""
+    stripped_lines = [_strip_list_quote(line) for line in shown]
+    if stripped_lines == shown:
+        return set()
+    nb = [
+        idx for idx, line in enumerate(stripped_lines)
+        if (line.strip() if line.isascii() else secret_filter._normalized(line).strip())
+    ]
+    if not nb:
+        return set()
+    nb_lines = [stripped_lines[idx] for idx in nb]
+    total_nb = len(nb)
+    candidates: set[int] = set()
+    work: list[tuple[int, int]] = [(0, total_nb)]
+    while work:
+        lo, hi = work.pop()
+        if lo >= hi or not _is_sensitive("\n".join(nb_lines[lo:hi])):
+            continue
+        if hi - lo <= 16:
+            for pos in range(lo, min(total_nb, hi + reach_limit)):
+                idx = nb[pos]
+                if stripped_lines[idx] != shown[idx]:
+                    candidates.add(idx)
+        else:
+            mid = (lo + hi) // 2
+            left_hi = min(hi, mid + reach_limit)
+            work.append((mid, hi))
+            work.append((lo, left_hi))
+    return candidates
+
+
+def _below_hidden(
+    lines: list[str],
+    shown: list[str],
+    *,
+    reach_limit: int = 4,
+    strip_marks: bool = True,
+) -> set[int]:
+    """The shown lines that end a secret which starts on a line that is hidden whole,
+    or (when ``strip_marks`` is true) a list/quote value line that ends a secret from above."""
     found: set[int] = set()
+    # When reach == 0 (no hidden line above), only check marked lines near a SENSITIVE
+    # match on the list/quote-stripped text, avoiding O(N) per-line scans on large lists.
+    marked_candidates = _marked_candidate_lines(shown, reach_limit) if strip_marks else set()
     reach = 0       # as many lines with text as _ends_a_secret() looks back
     for index, line in enumerate(shown):
         if line == REDACTION_MARKER:
-            reach = 3
-        elif reach and secret_filter._normalized(lines[index]).strip():
-            reach -= 1
-            if _ends_a_secret(lines, index, line):
+            reach = reach_limit
+        elif reach:
+            if secret_filter._normalized(lines[index]).strip():
+                reach -= 1
+                if _ends_a_secret(lines, index, line, reach_limit=reach_limit, strip_marks=strip_marks):
+                    found.add(index)
+                    reach = reach_limit
+        elif index in marked_candidates and secret_filter._normalized(lines[index]).strip():
+            if _ends_a_secret(lines, index, line, reach_limit=reach_limit, strip_marks=strip_marks):
                 found.add(index)
-                reach = 3
+                reach = reach_limit
     return found
 
 
@@ -373,14 +484,25 @@ def _masked_line(lines: list[str], number: int, looked_at: tuple[list[list[str]]
     return REDACTION_MARKER if any(_ends_a_secret(version, place, masked) for version in versions) else masked
 
 
-def _ends_a_secret(lines: list[str], place: int, line: str) -> bool:
+def _ends_a_secret(
+    lines: list[str],
+    place: int,
+    line: str,
+    *,
+    reach_limit: int = 4,
+    strip_marks: bool = True,
+) -> bool:
     """Whether the shared filter knows a secret that starts above ``place`` and ends in this line.
 
-    A label, a quotation mark, a sign and a value can stand on four lines, with blank ones between them.
-    A secret that the lines above hold themselves is taken out first, as in _clean_text.
+    A label split across lines, a quotation mark, a sign and a value can stand on five lines,
+    with blank ones between them. A secret that the lines above hold themselves is taken out
+    first, as in _clean_text. Leading list or quote markers on the value line are also stripped
+    before checking when ``strip_marks`` is true, so `- value` or `> value` gets the same verdict as `value`.
     """
+    stripped = _strip_list_quote(line) if strip_marks else line
+    candidates = (line,) if stripped == line else (line, stripped)
     above = ""
-    for _part in range(3):
+    for _part in range(reach_limit):
         while place and not secret_filter._normalized(lines[place - 1]).strip():
             place -= 1
         if not place:
@@ -391,7 +513,7 @@ def _ends_a_secret(lines: list[str], place: int, line: str) -> bool:
             # Only the normalized text shows its secret. Behind that secret a label can stand.
             upper = secret_filter.SENSITIVE.sub(REDACTION_MARKER, secret_filter._normalized(upper))
         above = f"{REDACTION_MARKER if _is_sensitive(upper) else upper}\n{above}"
-        if _is_sensitive(above + line) and not _is_sensitive(above):
+        if not _is_sensitive(above) and any(_is_sensitive(above + candidate) for candidate in candidates):
             return True
     return False
 

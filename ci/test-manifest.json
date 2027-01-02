@@ -174,6 +174,7 @@
     "test_v0950_service_keys",
     "test_v0950_session_start",
     "test_v0950_tool_server_search",
+    "test_v0951_release",
     "test_vault_adapters",
     "test_vault_assembly",
     "test_vault_bundle",
