@@ -149,6 +149,25 @@ class SpacedLabelTests(unittest.TestCase):
         self.assertFalse(_search_hidden(text, JUMBLED))
         self.assertFalse(_start_hidden(text, JUMBLED))
 
+    def test_spaced_secret_labels_keep_v0950_monotonicity(self) -> None:
+        # Regression for Round 2 Blocking Finding: _WRITTEN_APART_END must not rewrite
+        # 'API secret', 'access secret', or 'refresh secret' into unknown '*_secret' forms.
+        for prefix in ("API", "access", "refresh", "client"):
+            lbl = f"{prefix} secret"
+            forms = (
+                f"note\n\n{lbl}:\n{JUMBLED}\n",
+                f"note\n\n{lbl}\n{JUMBLED}\n",
+                f"note\n\n## {lbl}\n{JUMBLED}\n",
+                f"note\n\n| app | {lbl} |\n| --- | --- |\n| app1 | {JUMBLED} |\n",
+                f"note\n\n| {lbl} | {JUMBLED} |\n",
+            )
+            for text in forms:
+                with self.subTest(label=lbl, form=text.splitlines()[2]):
+                    self.assertTrue(_read_hidden(text, JUMBLED))
+                    self.assertTrue(_search_hidden(text, JUMBLED))
+                    self.assertTrue(_start_hidden(text, JUMBLED))
+                    self.assertTrue(bool(health._secret_lines(text, False)))
+
 
 class BrokenLabelTests(unittest.TestCase):
     """Item 3: mid-word broken labels across a line break."""
@@ -207,6 +226,10 @@ class BrokenLabelTests(unittest.TestCase):
             (f"비밀\n번호: {JUMBLED}\n{unrelated}\n", True),
             (f"DB_PASSWORD={FIRST} pass\nword: {JUMBLED}\n{unrelated}\n", False),
             (f"pass\nword={JUMBLED}\n{unrelated}\n", False),
+            # Regression for Round 2 Minor Finding #2: non-final-word splits and inline bold.
+            (f"AP\nI key: {JUMBLED}\n{unrelated}\n", False),
+            (f"Secret acc\ness key: {JUMBLED}\n{unrelated}\n", False),
+            (f"pass\n**word:** {JUMBLED}\n{unrelated}\n", False),
         )
         for text, already_withheld in cases:
             with self.subTest(text=text.splitlines()[:2]):
@@ -224,15 +247,37 @@ class BrokenLabelTests(unittest.TestCase):
                 self.assertFalse(_search_hidden(text, unrelated))
                 self.assertFalse(_start_hidden(text, unrelated))
 
+    def test_inline_bold_and_yaml_block_broken_labels(self) -> None:
+        # Regression for Round 2 Minor Finding #2: bolded second half and multi-word YAML block scalar.
+        cases = (
+            f"pass\n**word:**\n{JUMBLED}\n",
+            f"pass\n**word**:\n{JUMBLED}\n",
+            f"AP\nI key: |\n{JUMBLED}\n",
+            f"access\n_token:\n{JUMBLED}\n",
+        )
+        for text in cases:
+            with self.subTest(text=text.splitlines()[:2]):
+                self.assertTrue(_read_hidden(text, JUMBLED))
+                self.assertTrue(_search_hidden(text, JUMBLED))
+                self.assertTrue(_start_hidden(text, JUMBLED))
+
     def test_below_hidden_on_large_benign_list_is_fast(self) -> None:
-        # Regression for Round 1 Major Finding #3: benign bullet lists must not run _ends_a_secret per line.
-        import time
-        lines = [f"- 2026-12-01 09:00 | Claude | [ops] entry number {i}" for i in range(5_000)]
-        t0 = time.process_time()
-        found = server._below_hidden(lines, lines, reach_limit=4, strip_marks=True)
-        elapsed = time.process_time() - t0
-        self.assertEqual(found, set())
-        self.assertLess(elapsed, 0.25)
+        # Regression for Round 1 Major #3 and Round 2 Minor #1: benign bullet lists—even
+        # with a matching list-prefixed label/value pair—must avoid O(N) _ends_a_secret calls.
+        from unittest import mock
+        base = [f"- 2026-12-01 09:00 | Claude | [ops] entry number {i}" for i in range(5_000)]
+        for name, prefix, expect_found, max_calls in (
+            ("pure", [], set(), 0),
+            ("tok_2000", ["- 토큰:", "- 2000자 제한"], {1}, 32),
+            ("secret_none", ["secret:", "- none"], {1}, 32),
+            ("secret_summer", ["secret:", "- summer2026"], {1}, 32),
+        ):
+            lines = prefix + base
+            with self.subTest(case=name):
+                with mock.patch.object(server, "_ends_a_secret", wraps=server._ends_a_secret) as spy:
+                    found = server._below_hidden(lines, lines, reach_limit=4, strip_marks=True)
+                self.assertEqual(found, expect_found)
+                self.assertLessEqual(spy.call_count, max_calls)
 
 
 class VaultInitBudgetReasonsTests(unittest.TestCase):

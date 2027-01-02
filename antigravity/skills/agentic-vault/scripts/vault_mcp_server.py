@@ -384,6 +384,40 @@ def _strip_list_quote(line: str) -> str:
     return line[pos:]
 
 
+def _marked_candidate_lines(shown: list[str], reach_limit: int) -> set[int]:
+    """Line indices of marked lines in ``shown`` that can end a ``secret_filter`` match
+    on the list/quote-stripped text, found via divide-and-conquer over ``_is_sensitive``
+    so large bullet-list notes avoid O(N) per-line ``_ends_a_secret`` calls."""
+    stripped_lines = [_strip_list_quote(line) for line in shown]
+    if stripped_lines == shown:
+        return set()
+    nb = [
+        idx for idx, line in enumerate(stripped_lines)
+        if (line.strip() if line.isascii() else secret_filter._normalized(line).strip())
+    ]
+    if not nb:
+        return set()
+    nb_lines = [stripped_lines[idx] for idx in nb]
+    total_nb = len(nb)
+    candidates: set[int] = set()
+    work: list[tuple[int, int]] = [(0, total_nb)]
+    while work:
+        lo, hi = work.pop()
+        if lo >= hi or not _is_sensitive("\n".join(nb_lines[lo:hi])):
+            continue
+        if hi - lo <= 16:
+            for pos in range(lo, min(total_nb, hi + reach_limit)):
+                idx = nb[pos]
+                if stripped_lines[idx] != shown[idx]:
+                    candidates.add(idx)
+        else:
+            mid = (lo + hi) // 2
+            left_hi = min(hi, mid + reach_limit)
+            work.append((mid, hi))
+            work.append((lo, left_hi))
+    return candidates
+
+
 def _below_hidden(
     lines: list[str],
     shown: list[str],
@@ -394,11 +428,9 @@ def _below_hidden(
     """The shown lines that end a secret which starts on a line that is hidden whole,
     or (when ``strip_marks`` is true) a list/quote value line that ends a secret from above."""
     found: set[int] = set()
-    # When reach == 0 (no hidden line above), a marked value line can only complete a
-    # secret_filter.SENSITIVE match if the note with list/quote prefixes stripped matches once.
-    check_unhidden_marked = False
-    if strip_marks and any(_strip_list_quote(line) != line for line in shown if line != REDACTION_MARKER):
-        check_unhidden_marked = _is_sensitive("\n".join(_strip_list_quote(line) for line in shown))
+    # When reach == 0 (no hidden line above), only check marked lines near a SENSITIVE
+    # match on the list/quote-stripped text, avoiding O(N) per-line scans on large lists.
+    marked_candidates = _marked_candidate_lines(shown, reach_limit) if strip_marks else set()
     reach = 0       # as many lines with text as _ends_a_secret() looks back
     for index, line in enumerate(shown):
         if line == REDACTION_MARKER:
@@ -409,8 +441,7 @@ def _below_hidden(
                 if _ends_a_secret(lines, index, line, reach_limit=reach_limit, strip_marks=strip_marks):
                     found.add(index)
                     reach = reach_limit
-        elif check_unhidden_marked and _strip_list_quote(line) != line \
-                and secret_filter._normalized(lines[index]).strip():
+        elif index in marked_candidates and secret_filter._normalized(lines[index]).strip():
             if _ends_a_secret(lines, index, line, reach_limit=reach_limit, strip_marks=strip_marks):
                 found.add(index)
                 reach = reach_limit

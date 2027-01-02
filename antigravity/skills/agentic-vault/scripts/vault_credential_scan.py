@@ -1654,7 +1654,7 @@ def _broken_label(prev_line: str, cur_line: str) -> tuple[_Label | None, bool]:
     if tw is None:
         return None, False
     tw_start, tail_word = tw
-    cur = _strip_md_lead(_fast_shown(cur_line)).rstrip(" \t\r\n")
+    cur = _strip_md_lead(_fast_shown(cur_line)).lstrip("*~`").rstrip(" \t\r\n")
     head = _head_word(cur, tail_word.isascii())
     if head is None:
         return None, False
@@ -1669,16 +1669,23 @@ def _broken_label(prev_line: str, cur_line: str) -> tuple[_Label | None, bool]:
             if all(w.replace("_", "").replace("-", "").isalpha() for w in part):
                 prefixes.append(" ".join(part) + " ")
     prefixes.append("")
-    rest = cur[len(head):].lstrip(" \t*_~\"'`")
-    if rest and rest[0] in ":=\uff1a\uff1d" \
-            and rest[1:].strip(" \t\r\n*_~\"'`") \
-            and not _YAML_BLOCK_TAIL.fullmatch(rest[1:]):
-        if not (_value_beside(cur_line) or secret_filter._matches_sensitive(cur_line)):
-            for prefix in prefixes:
-                joined = f"{prefix}{tail_word}{cur}"
-                if _value_beside(joined) or secret_filter._matches_sensitive(joined):
-                    return None, True
-        return None, False
+    rest = cur[len(head):]
+    sep_match = _SEPARATOR.search(rest, 0, 40)
+    if sep_match is not None:
+        between = rest[:sep_match.start()].strip(" \t*_~\"'`")
+        after = rest[sep_match.end():]
+        between_words = [w.strip("*`~\"'\u2018\u2019\u201c\u201d") for w in between.split()] if between else []
+        if len(between_words) <= 2 \
+                and all(w.replace("_", "").replace("-", "").isalpha() for w in between_words) \
+                and after.strip(" \t\r\n*_~\"'`") \
+                and not _YAML_BLOCK_TAIL.fullmatch(after):
+            if not (_value_beside(cur_line) or secret_filter._matches_sensitive(cur_line)):
+                cur_head = cur[:500]
+                for prefix in prefixes:
+                    joined = f"{prefix}{tail_word}{cur_head}"
+                    if _value_beside(joined) or secret_filter._matches_sensitive(joined):
+                        return None, True
+            return None, False
     if len(cur) <= 200:
         for prefix in prefixes:
             label = _label(f"{prefix}{tail_word}{cur}")
@@ -1718,7 +1725,10 @@ def values_below_auth_headers(lines: list[str]) -> set[int]:
 # Signs that Markdown puts around words, and "_", which joins them in names.
 _WORD_SIGNS = str.maketrans("*_`~", "    ")
 _WRITTEN_APART = re.compile(r"\b(api|access|refresh|client) (?=(?:key|token|secret)\b)", re.IGNORECASE)
-_WRITTEN_APART_END = re.compile(r"\b(api|access|refresh|client) (?=(?:key|token|secret)\Z)", re.IGNORECASE)
+_WRITTEN_APART_END = re.compile(
+    r"\b(api(?= key\Z)|access(?= token\Z)|refresh(?= token\Z)|client(?= secret\Z)) ",
+    re.IGNORECASE,
+)
 _SEPARATOR = re.compile(r"[:=\uff1a\uff1d]")
 # The value as far as the next field: "token":"x","id":1 and token=x&page=2.
 _FIELD_VALUE = re.compile(r"\s*([\"'])(.*?)\1[,}]|(.*?)(?:&(?:amp;)?[\w.\[\]-]+=|\Z)", re.DOTALL)
